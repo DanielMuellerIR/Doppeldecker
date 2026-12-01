@@ -281,6 +281,14 @@ impl Safety {
             })
     }
 
+    pub(super) fn verify_copy_content(&self) -> bool {
+        if let Some(permit) = self.content_sync_permit() {
+            return permit.verify_copy_content();
+        }
+        self.real_permit()
+            .is_none_or(RealRunPermit::verify_copy_content)
+    }
+
     pub(super) fn mtime_omission_reason<'a>(
         &self,
         error: &'a io::Error,

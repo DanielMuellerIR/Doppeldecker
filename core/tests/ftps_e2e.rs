@@ -8139,6 +8139,16 @@ fn metadata_case(
     Arc<FaultControl>,
 ) {
     use std::sync::atomic::Ordering;
+    let (config, control) = fault_transport_config(tls);
+    control.advertise_mfmt.store(advertised, Ordering::SeqCst);
+    control
+        .require_mode_selection
+        .store(require_mode_selection, Ordering::SeqCst);
+    let (vfs, area, queue) = owned_vfs(config);
+    (vfs, area, queue, control)
+}
+
+fn fault_transport_config(tls: bool) -> (FtpsConnectionConfig, Arc<FaultControl>) {
     let server_tls = tls.then(|| {
         let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
@@ -8154,10 +8164,6 @@ fn metadata_case(
         )
     });
     let (port, control) = fault_ftp_server_transport(&[], server_tls);
-    control.advertise_mfmt.store(advertised, Ordering::SeqCst);
-    control
-        .require_mode_selection
-        .store(require_mode_selection, Ordering::SeqCst);
     let mut config = fault_config(port);
     if tls {
         config.host = "localhost".into();
@@ -8165,8 +8171,186 @@ fn metadata_case(
         config.certificate = Some(discover_ftps_certificate("localhost", port).unwrap());
         config.certificate_policy = Some(FtpsCertificatePolicy::PinnedCertificate);
     }
-    let (vfs, area, queue) = owned_vfs(config);
-    (vfs, area, queue, control)
+    (config, control)
+}
+
+#[test]
+fn ftp_und_ftps_uploads_lesen_den_inhalt_nur_auf_wunsch_zurueck() {
+    use doppeldecker_core::queue::{
+        execute_provider_file_queue_entry_with_options, ProviderFileRunOptions,
+    };
+    use std::sync::atomic::Ordering;
+    for (tls, verification, corrupt_readback) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (connection, control) = fault_transport_config(tls);
+        control.enable_stou.store(true, Ordering::SeqCst);
+        control.deny_retr.store(!verification, Ordering::SeqCst);
+        if corrupt_readback {
+            *control.retr_payload_override.lock().unwrap() = Some(b"falsch".to_vec());
+        }
+        let area = private_area();
+        let source = area.path().canonicalize().unwrap().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let item = source.join("Datei");
+        std::fs::write(&item, b"upload").unwrap();
+        let queue = OperationQueue::open(area.path().join("queue.json")).unwrap();
+        queue
+            .enqueue(QueueOperation::ProviderFile {
+                kind: FileQueueKind::Copy,
+                source: Box::new(BidirectionalQueueEndpoint::Local {
+                    root: source.to_str().unwrap().into(),
+                }),
+                target: Box::new(BidirectionalQueueEndpoint::Ftps {
+                    connection: Box::new(connection),
+                    root: "/".into(),
+                }),
+                items: vec![item.to_str().unwrap().into()],
+                destination: "/".into(),
+                overwrite: false,
+                expected_conflicts: Vec::new(),
+                source_tree_expected: None,
+                expected_conflict_proofs: Vec::new(),
+                keep_both_targets: Vec::new(),
+                best_effort_commit_expected: None,
+                local_copy_new_best_effort_expected: None,
+                copy_new_best_effort_expected: Some(true),
+                replace_best_effort_expected: Some(false),
+                remove_source_best_effort_expected: None,
+            })
+            .unwrap();
+        let entry = queue.claim_next().unwrap().unwrap();
+        let mut finalizing_before_commit = false;
+        let result = execute_provider_file_queue_entry_with_options(
+            &queue,
+            entry,
+            &LocalQueueExecution {
+                sandbox: None,
+                sync_quarantine: None,
+                max_delete_entries: 100,
+                max_delete_fraction: 0.25,
+            },
+            Arc::new(TestSecrets),
+            ProviderFileRunOptions {
+                verify_ftp_uploads: verification,
+                ..Default::default()
+            },
+            &Cancel::new(),
+            &mut |progress| {
+                if progress.phase == "copy_finalize" {
+                    assert_eq!((progress.bytes_done, progress.files_done), (6, 0));
+                    assert!(!control.contents.lock().unwrap().contains_key("/Datei"));
+                    finalizing_before_commit = true;
+                }
+            },
+        );
+        assert!(finalizing_before_commit);
+        let retrieved = control.retr_paths.lock().unwrap();
+        if corrupt_readback {
+            assert!(result.is_err());
+            assert!(!control.contents.lock().unwrap().contains_key("/Datei"));
+        } else {
+            let QueueExecutionResult::File(stats) = result.unwrap() else {
+                panic!("Dateibilanz fehlt")
+            };
+            assert_eq!((stats.files, stats.bytes), (1, 6));
+            assert_eq!(control.contents.lock().unwrap()["/Datei"], b"upload");
+            assert_eq!(queue.snapshot().entries[0].state, QueueState::Completed);
+            assert_eq!(retrieved.iter().any(|path| path == "/Datei"), verification);
+        }
+        assert_eq!(retrieved.is_empty(), !verification);
+        assert_eq!(std::fs::read(item).unwrap(), b"upload");
+    }
+}
+
+#[test]
+fn content_sync_ftp_und_ftps_aktualisiert_und_spiegelt_ohne_retr() {
+    use doppeldecker_core::execute_prepared_content_sync_queue_entry;
+    use std::sync::atomic::Ordering;
+    for tls in [false, true] {
+        let (connection, control) = fault_transport_config(tls);
+        control.enable_stou.store(true, Ordering::SeqCst);
+        control.deny_retr.store(true, Ordering::SeqCst);
+        control.accept_mfmt.store(true, Ordering::SeqCst);
+        {
+            let mut fs = control.fs.lock().unwrap();
+            fs.get_mut("/")
+                .unwrap()
+                .extend([("datei".into(), false), ("alt".into(), true)]);
+            fs.insert("/alt".into(), [("kind".into(), false)].into());
+            let mut contents = control.contents.lock().unwrap();
+            contents.insert("/datei".into(), b"alt".to_vec());
+            contents.insert("/alt/kind".into(), b"extra".to_vec());
+        }
+        let (vfs, area, queue) = owned_vfs(connection.clone());
+        let source = area.path().canonicalize().unwrap().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let item = source.join("datei");
+        std::fs::write(&item, b"aktuell").unwrap();
+        let newer = vfs.stat(Path::new("/datei")).unwrap().mtime.unwrap() + 60;
+        filetime::set_file_mtime(&item, filetime::FileTime::from_unix_time(newer, 0)).unwrap();
+        let vfs = Arc::new(vfs);
+        for mode in [SyncMode::Update, SyncMode::Mirror] {
+            let options = SyncOptions {
+                mode,
+                ..Default::default()
+            };
+            let prepared = doppeldecker_core::prepare_content_sync_for_queue(
+                &queue,
+                ProviderEndpoint::local(&source).unwrap(),
+                ProviderEndpoint::ftps(vfs.clone(), Path::new("/")).unwrap(),
+                options.clone(),
+                &Cancel::new(),
+            )
+            .unwrap();
+            let preview = prepared.preview();
+            assert_eq!(preview.plan.hashed_files, 0);
+            assert_eq!(
+                preview.plan.update_count,
+                u64::from(mode == SyncMode::Update)
+            );
+            assert_eq!(
+                preview.plan.delete_count,
+                2 * u64::from(mode == SyncMode::Mirror)
+            );
+            queue
+                .enqueue(QueueOperation::ContentSync {
+                    source: Box::new(BidirectionalQueueEndpoint::Local {
+                        root: source.to_str().unwrap().into(),
+                    }),
+                    target: Box::new(BidirectionalQueueEndpoint::Ftps {
+                        connection: Box::new(connection.clone()),
+                        root: "/".into(),
+                    }),
+                    options,
+                    expected_plan: Box::new(preview.plan.clone()),
+                    binding_digest: preview.digest,
+                })
+                .unwrap();
+            let entry = queue.claim_next().unwrap().unwrap();
+            let result = execute_prepared_content_sync_queue_entry(
+                &queue,
+                &entry,
+                prepared,
+                true,
+                &area.path().join("audit.jsonl"),
+                &Cancel::new(),
+                &mut |_| {},
+            )
+            .unwrap();
+            let QueueExecutionResult::Sync(stats) = result else {
+                panic!("Syncbilanz fehlt")
+            };
+            assert_eq!(stats.files_deleted, 2 * u64::from(mode == SyncMode::Mirror));
+            assert_eq!(control.contents.lock().unwrap()["/datei"], b"aktuell");
+        }
+        assert!(control.retr_paths.lock().unwrap().is_empty());
+        assert!(!control.fs.lock().unwrap().contains_key("/alt"));
+    }
 }
 
 #[test]

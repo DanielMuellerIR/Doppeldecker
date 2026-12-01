@@ -1492,7 +1492,7 @@ pub(crate) async fn copy_paths(
 
 #[derive(Default)]
 pub(crate) struct ResumePreparationSlot {
-    active: Option<(String, doppeldecker_core::Cancel)>,
+    active: Option<(Option<String>, doppeldecker_core::Cancel)>,
     cancelled: std::collections::VecDeque<String>,
 }
 
@@ -1501,14 +1501,14 @@ impl ResumePreparationSlot {
         self.active.is_some()
     }
 
-    fn begin(&mut self, id: String) -> Result<doppeldecker_core::Cancel, AppError> {
-        if self.cancelled.contains(&id) {
+    fn begin(&mut self, id: Option<String>) -> Result<doppeldecker_core::Cancel, AppError> {
+        if id.as_ref().is_some_and(|id| self.cancelled.contains(id)) {
             return Err(resume_preparation_cancelled());
         }
         if self.is_active() {
             return Err(AppError::new(
                 "busy",
-                "Ein fortsetzbarer Download wird bereits vorbereitet",
+                "Eine fortsetzbare Kopie wird bereits vorbereitet",
             ));
         }
         let cancel = doppeldecker_core::Cancel::new();
@@ -1520,7 +1520,11 @@ impl ResumePreparationSlot {
         if id.is_empty() || id.len() > 64 {
             return;
         }
-        if let Some((_, cancel)) = self.active.as_ref().filter(|(active, _)| active == &id) {
+        if let Some((_, cancel)) = self
+            .active
+            .as_ref()
+            .filter(|(active, _)| active.as_ref() == Some(&id))
+        {
             cancel.cancel();
         }
         // Die IPC-Nachricht kann den Start der zugehörigen Anfrage überholen.
@@ -1559,15 +1563,21 @@ pub(crate) async fn enqueue_resumable_copy(
     }
     let state = app.state::<AppState>();
     let window_state = state.window(window.label());
-    let preparation = if remote_source.is_some() {
-        let id = request_id
-            .filter(|id| !id.is_empty() && id.len() <= 64)
-            .ok_or_else(|| {
-                AppError::new(
-                    "invalid_input",
-                    "Fortsetzbarer Download benötigt eine Anfragekennung",
-                )
-            })?;
+    let id = if remote_source.is_some() {
+        Some(
+            request_id
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| {
+                    AppError::new(
+                        "invalid_input",
+                        "Fortsetzbarer Download benötigt eine Anfragekennung",
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let preparation = if remote_source.is_some() || source_paths.len() > 1 {
         Some(with_queue_extension(&state, &window_state, || {
             let cancel = window_state
                 .resumable_copy_preparation
@@ -1618,9 +1628,9 @@ pub(crate) async fn enqueue_resumable_copy(
                 sandbox.as_deref(),
                 cancel,
             );
-            ensure_resume_preparation_active(cancel)?;
+            let plans = finish_remote_resume_preparation(plans, cancel)?;
             crate::queue_runtime::ensure_profile_bindings_current(&app, &bindings)?;
-            (plans.map_err(AppError::from)?, bindings)
+            (plans, bindings)
         } else {
             let sources: Vec<_> = source_paths.iter().map(expand_home_path).collect();
             let plans = doppeldecker_core::resumable_copy::prepare_resume_copies(
@@ -1653,6 +1663,65 @@ pub(crate) async fn enqueue_resumable_copy(
     })
     .await
     .map_err(|error| AppError::new("app", error.to_string()))?
+}
+
+#[cfg(test)]
+#[test]
+fn cancelled_resume_preparation_keeps_unclear_outcome_and_recovery_paths() {
+    let cancel = doppeldecker_core::Cancel::new();
+    cancel.cancel();
+    let error = doppeldecker_core::error::with_recovery_paths(
+        doppeldecker_core::coded_error(
+            std::io::ErrorKind::Other,
+            doppeldecker_core::ErrorCode::OutcomeUnclear,
+            "Probe blieb zurück",
+        ),
+        &["/fixture/recovery".into()],
+    );
+    let public = finish_remote_resume_preparation::<()>(Err(error), &cancel).unwrap_err();
+    assert_eq!(public.code, "outcome_unclear");
+    assert_eq!(public.recovery_paths, ["/fixture/recovery"]);
+    assert_eq!(
+        finish_remote_resume_preparation(Ok(()), &cancel)
+            .unwrap_err()
+            .code,
+        "interrupted"
+    );
+
+    let state = AppState::default();
+    let window = state.window("main");
+    let local_cancel = window
+        .resumable_copy_preparation
+        .lock_recover()
+        .begin(None)
+        .unwrap();
+    let preparation = ResumableCopyPreparation {
+        window: window.clone(),
+        cancel: local_cancel,
+    };
+    assert!(window.has_active_operation());
+    window
+        .resumable_copy_preparation
+        .lock_recover()
+        .cancel("foreign-request".into());
+    assert!(!preparation.cancel.is_cancelled());
+    drop(preparation);
+    assert!(!window.has_active_operation());
+}
+
+fn finish_remote_resume_preparation<T>(
+    result: std::io::Result<T>,
+    cancel: &doppeldecker_core::Cancel,
+) -> Result<T, AppError> {
+    if let Err(error) = &result {
+        if doppeldecker_core::error_code(error) == doppeldecker_core::ErrorCode::OutcomeUnclear
+            || !doppeldecker_core::error::recovery_paths(error).is_empty()
+        {
+            return result.map_err(AppError::from);
+        }
+    }
+    ensure_resume_preparation_active(cancel)?;
+    result.map_err(AppError::from)
 }
 
 fn ensure_resume_preparation_active(cancel: &doppeldecker_core::Cancel) -> Result<(), AppError> {
@@ -1976,11 +2045,11 @@ mod tests {
         let mut right = ResumePreparationSlot::default();
         left.cancel("frueh".to_owned());
         assert_eq!(
-            left.begin("frueh".to_owned()).err().unwrap().code,
+            left.begin(Some("frueh".to_owned())).err().unwrap().code,
             "interrupted"
         );
-        let current = left.begin("aktuell".to_owned()).unwrap();
-        let other = right.begin("aktuell".to_owned()).unwrap();
+        let current = left.begin(Some("aktuell".to_owned())).unwrap();
+        let other = right.begin(Some("aktuell".to_owned())).unwrap();
         left.cancel("frueh".to_owned());
         assert!(!current.is_cancelled());
         left.cancel("aktuell".to_owned());
@@ -2393,6 +2462,7 @@ mod tests {
                     size: 8,
                     provider_token: Some(vec![5, 7]),
                     content_digest: Some([7; 32]),
+                    mtime: None,
                 }],
             }],
             entries: 1,

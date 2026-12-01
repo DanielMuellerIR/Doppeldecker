@@ -1,10 +1,14 @@
 # FTP-/FTPS: gewöhnliche Wirkungen und STOU-Transport
 
-Stand: 2026-10-23. Gewöhnliche Dateiaktionen ermitteln ihre Wirkungsklasse ohne
+Stand: 2026-11-30. Gewöhnliche Dateiaktionen ermitteln ihre Wirkungsklasse ohne
 künstliche MKD-, STOU-, Rename- oder Löschprobe. mkdir führt die echte Anlage mit
 frischem Kollisionslisting und Readback aus. Dateiübertragung verwendet die echte
-STOU-Tempdatei, den vorhandenen Transportabschluss und Inhaltsreadback; anschließend
-folgt genau ein RNFR/RNTO. Unbelegte No-Replace-Semantik wird als Best Effort
+STOU-Tempdatei und wartet auf die Bestätigung des Datenkanals. Beim Commit folgen
+der frische Größen- und Typbeleg, genau ein RNFR/RNTO und der Listing-Readback für
+den Zielnamen. In den Einstellungen unter **Dateien und Ordner** aktiviert
+**FTP-/FTPS-Uploads zusätzlich auf Inhalt prüfen** den vollständigen BLAKE3-Readback
+der Kopie. Ein Move prüft den Zielinhalt vor dem Entfernen der Quelle.
+Unbelegte No-Replace-Semantik wird als Best Effort
 benannt. Eine bestätigte Ersetzung darf die Altversion dauerhaft verwerfen.
 
 Gewöhnliches dauerhaftes Löschen benötigt keine Quarantäne. Ein vollständiger
@@ -53,7 +57,7 @@ Auswahlen ohne solche Gruppen behalten ihre bisherige Inhaltsklasse und Bilanz;
 Vorbereitungs-, Stat- und Abbruchfehler bleiben sichtbar. Move, Ersetzen,
 Downloads und andere Zielprovider übernehmen dadurch keine zusätzliche Freigabe.
 FTP und explizites FTPS behalten ihren jeweiligen Transportstatus und den
-bestehenden Best-Effort-Commit mit Temptransfer und Inhaltsreadback.
+Best-Effort-Commit mit Temptransfer und gewählter Inhaltsprüfung.
 
 ## Historischer Stand bis 2026-10-18
 

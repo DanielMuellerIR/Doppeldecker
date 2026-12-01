@@ -58,8 +58,8 @@ pub(crate) struct AppState {
     /// vorübergehender Fremdbesitz wird nicht gecacht; nach dessen Freigabe darf
     /// derselbe Appprozess den Versuch wiederholen.
     queue_process_lock_init: Mutex<()>,
-    /// Papierkorb-Recovery betrifft gemeinsame lokale Pfade und muss vor dem ersten
-    /// Queue-Worker genau einmal pro Prozess abgeschlossen sein.
+    /// Papierkorb-Recovery betrifft gemeinsame lokale Pfade. Sie läuft einmal
+    /// pro Prozess, bevor ein Queue-Worker seinen ersten Eintrag übernimmt.
     trash_recovery: OnceLock<Result<(), String>>,
     /// Prozessweite Sperre für den gemeinsamen Papierkorb-Journalordner.
     ///
@@ -82,6 +82,7 @@ pub(crate) struct AppState {
     /// und dient nur dazu, genau das verursachende Fenster während der Wirkung
     /// offen zu halten; ein anderes sauberes Fenster bleibt unabhängig schließbar.
     profile_transaction_owner: Mutex<Option<String>>,
+    pub(crate) cli_setup_owner: Arc<Mutex<Option<String>>>,
     /// Noch nicht verbrauchte native Secret-Eingaben. Der Webview kennt nur die
     /// zufällige Einmal-ID; der Wert bleibt als `Zeroizing` im Backend und wird
     /// beim Entfernen aus dieser Map sicher überschrieben.
@@ -89,12 +90,6 @@ pub(crate) struct AppState {
     /// Native Passwortdialoge sind appweit single-flight. Insbesondere der
     /// GTK-Nested-Loop darf keinem zweiten Fenster einen parallelen Prompt öffnen.
     pub(crate) secret_capture_active: AtomicBool,
-    /// Der Beenden-Dialog bestätigt nur den exakt angezeigten appweiten Zustand.
-    /// Token und anschließende Freigabe werden je nur einmal entnommen.
-    pub(crate) pending_exit_confirmation:
-        Mutex<Option<crate::app_commands::PendingExitConfirmation>>,
-    pub(crate) authorized_exit: Mutex<Option<crate::app_commands::ExitSnapshot>>,
-    pub(crate) exit_confirmation_sequence: AtomicU64,
     /// Sobald eine native Exitprüfung beginnt, dürfen in keinem Fenster neue
     /// Operationen reserviert werden. Bei einem verhinderten Exit wird das Gate
     /// wieder geöffnet; beim erlaubten Exit bleibt es bis zum Prozessende zu.
@@ -896,7 +891,13 @@ impl QueueTerminalEvent {
         label: &str,
         context: &crate::operation_events::OperationViewContext,
     ) {
-        if let Some((class, progress)) = self.terminal_progress {
+        let terminal_progress = self.terminal_progress.filter(|_| {
+            matches!(
+                &self.outcome,
+                QueueTerminalOutcome::FileDone(_) | QueueTerminalOutcome::SyncDone(_)
+            )
+        });
+        if let Some((class, progress)) = terminal_progress {
             let event = match class {
                 QueueOperationClass::File => "fileop-progress",
                 QueueOperationClass::Sync => "sync-progress",
@@ -926,8 +927,7 @@ impl QueueTerminalEvent {
     }
 }
 
-// Neue Vorbereitungen erhalten hier zugleich ihren Namen für den Exit-Snapshot.
-// Die Reihenfolge der Vorbereitungsliste bestimmt die Reihenfolge der Locks.
+// Vorbereitungen mit eigenem Laufjournal werden vor dem RAM-Reset explizit geprüft.
 macro_rules! window_state {
     (
         $(#[$state_attr:meta])*
@@ -936,7 +936,7 @@ macro_rules! window_state {
             preparations {
                 $(
                     $(#[$prep_attr:meta])*
-                    $field:ident: $slot:ty => $kind:literal,
+                    $field:ident: $slot:ty,
                 )*
             }
         }
@@ -951,19 +951,10 @@ macro_rules! window_state {
         }
 
         impl $name {
-            /// Geheimnisfreie Arten aller noch nicht gestarteten Vorbereitungen. Auch ein
-            /// Queue-Bestätigungspermit bleibt hier sichtbar: Der zugehörige Queueeintrag
-            /// blockiert zwar ebenfalls, doch der vollständige Snapshot darf einen Slotwechsel
-            /// nicht mit demselben Queuezustand verwechseln.
-            pub(crate) fn pending_preparation_kinds(&self) -> Vec<String> {
-                let mut kinds = Vec::new();
+            pub(crate) fn discard_ram_preparations(&self) {
                 $(
-                    if self.$field.lock_recover().is_some() {
-                        kinds.push($kind.to_owned());
-                    }
+                    *self.$field.lock_recover() = Default::default();
                 )*
-                kinds.sort();
-                kinds
             }
         }
     };
@@ -996,10 +987,6 @@ window_state! {
             pub(crate) sftp_sync_generation: AtomicU64,
             pub(crate) provider_sync_generation: AtomicU64,
             pub(crate) content_sync_generation: AtomicU64,
-            pub(crate) content_sync_runs:
-                Mutex<HashMap<String, crate::content_sync_commands::QueuedContentSync>>,
-            pub(crate) local_sync_runs:
-                Mutex<HashMap<String, crate::normal_sync_commands::QueuedLocalSync>>,
             pub(crate) file_conflict_choices: Mutex<crate::file_commands::FileConflictChoiceCache>,
             pub(crate) archive_extract_preparation:
                 Mutex<crate::archive_extract_commands::ArchiveExtractCache>,
@@ -1007,37 +994,38 @@ window_state! {
             pub(crate) duplicate_preparation: Mutex<crate::duplicate_commands::DuplicateCache>,
             pub(crate) forward_bidirectional_generation: AtomicU64,
             pub(crate) forward_bidirectional_preparing: AtomicBool,
-            pub(crate) forward_bidirectional_runs:
-                Mutex<HashMap<String, crate::forward_bidirectional_commands::QueuedForwardRun>>,
             /// Lazy geöffnet, damit ein beschädigtes Journal die App nicht unsichtbar beim
             /// Start beendet, sondern als klarer Command-Fehler in der Queue-UI erscheint.
             operation_queue: Mutex<Option<Arc<OperationQueue>>>,
             queue_worker_active: AtomicBool,
         }
         preparations {
+            content_sync_runs: Mutex<HashMap<String, crate::content_sync_commands::QueuedContentSync>>,
+            local_sync_runs: Mutex<HashMap<String, crate::normal_sync_commands::QueuedLocalSync>>,
+            forward_bidirectional_runs: Mutex<HashMap<String, crate::forward_bidirectional_commands::QueuedForwardRun>>,
             /// Nicht serialisierbare Realmodus-Vorbereitung samt gehaltenen Deskriptoren. Ein
             /// Neustart oder explizites Verwerfen lässt sie automatisch verschwinden.
-            pending_real: Mutex<Option<PreparedLocalRealRun>> => "local-real",
-            pending_local_sync: Mutex<crate::normal_sync_commands::LocalSyncPreparationSlot> => "local-sync",
-            pending_content_sync: Mutex<Option<crate::content_sync_commands::PendingContentSync>> => "content-sync",
+            pending_real: Mutex<Option<PreparedLocalRealRun>>,
+            pending_local_sync: Mutex<crate::normal_sync_commands::LocalSyncPreparationSlot>,
+            pending_content_sync: Mutex<Option<crate::content_sync_commands::PendingContentSync>>,
             /// Remote-Vorbereitungen und Verbindungen enthalten lebende Sitzungen und bleiben
             /// ausschließlich im Prozessspeicher. Profile auf Platte sind geheimnisfrei.
-            pending_sftp_real: Mutex<Option<PendingRemoteRealRun>> => "sftp-real",
-            pending_sftp_queue: Mutex<Option<PendingRemoteQueueRun>> => "sftp-queue-confirmation",
-            pending_ftps_real: Mutex<Option<PendingRemoteRealRun>> => "ftps-real",
-            pending_ftps_queue: Mutex<Option<PendingRemoteQueueRun>> => "ftps-queue-confirmation",
-            pending_webdav_real: Mutex<Option<PendingRemoteRealRun>> => "webdav-real",
-            pending_webdav_queue: Mutex<Option<PendingRemoteQueueRun>> => "webdav-queue-confirmation",
-            pending_smb_real: Mutex<Option<PendingRemoteRealRun>> => "smb-real",
-            pending_smb_queue: Mutex<Option<PendingRemoteQueueRun>> => "smb-queue-confirmation",
+            pending_sftp_real: Mutex<Option<PendingRemoteRealRun>>,
+            pending_sftp_queue: Mutex<Option<PendingRemoteQueueRun>>,
+            pending_ftps_real: Mutex<Option<PendingRemoteRealRun>>,
+            pending_ftps_queue: Mutex<Option<PendingRemoteQueueRun>>,
+            pending_webdav_real: Mutex<Option<PendingRemoteRealRun>>,
+            pending_webdav_queue: Mutex<Option<PendingRemoteQueueRun>>,
+            pending_smb_real: Mutex<Option<PendingRemoteRealRun>>,
+            pending_smb_queue: Mutex<Option<PendingRemoteQueueRun>>,
             /// Generische Provider→Provider-Vorbereitung. Auch hier bleiben beide lebenden
             /// Sitzungen und das Einmal-Permit ausschließlich im RAM.
-            pending_provider_real: Mutex<Option<crate::provider_sync_commands::PendingProviderRun>> => "provider-real",
-            pending_provider_queue: Mutex<Option<PendingRemoteQueueRun>> => "provider-queue-confirmation",
-            pending_bidirectional: Mutex<Option<bidirectional_commands::PendingBidirectionalRun>> => "bidirectional-real",
-            pending_forward_bidirectional: Mutex<Option<crate::forward_bidirectional_commands::PendingForwardRun>> => "forward-bidirectional",
-            pending_bidirectional_queue: Mutex<Option<PendingBidirectionalQueueRun>> => "bidirectional-queue-confirmation",
-            pending_bidirectional_rollback: Mutex<Option<bidirectional_commands::PendingBidirectionalRollback>> => "bidirectional-rollback",
+            pending_provider_real: Mutex<Option<crate::provider_sync_commands::PendingProviderRun>>,
+            pending_provider_queue: Mutex<Option<PendingRemoteQueueRun>>,
+            pending_bidirectional: Mutex<Option<bidirectional_commands::PendingBidirectionalRun>>,
+            pending_forward_bidirectional: Mutex<Option<crate::forward_bidirectional_commands::PendingForwardRun>>,
+            pending_bidirectional_queue: Mutex<Option<PendingBidirectionalQueueRun>>,
+            pending_bidirectional_rollback: Mutex<Option<bidirectional_commands::PendingBidirectionalRollback>>,
         }
     }
 }
@@ -1085,6 +1073,13 @@ pub(crate) fn reserve_queue_cleanup(
 }
 
 impl WindowState {
+    /// Schließen und Beenden halten das Start-Gate geschlossen, bis unbestätigte
+    /// Vorschauen ihre Journale freigeben. Queue und Recovery behalten ihre Belege.
+    pub(crate) fn discard_journal_preparations(&self) -> Result<(), AppError> {
+        bidirectional_commands::discard_unstarted_window_preparation(self)?;
+        crate::forward_bidirectional_commands::discard_unstarted_window_preparation(self)
+    }
+
     pub(crate) fn has_active_operation(&self) -> bool {
         self.active_cancel.lock_recover().is_some()
             || self.queue_cleanups.load(Ordering::Acquire) != 0
@@ -1803,41 +1798,25 @@ pub(crate) fn start_queue_worker(app: tauri::AppHandle, label: String) {
         return;
     }
     std::thread::spawn(move || {
-        let queue = match operation_queue(&app, &state, &label) {
-            Ok(queue) => queue,
-            Err(error) => {
-                let _ = emit_to_window_label(&app, &label, "queue-error", error);
-                state.queue_worker_active.store(false, Ordering::SeqCst);
-                return;
-            }
-        };
-        let trash_journal_dir = match app_config_dir(&app) {
-            Ok(path) => path.join("trash-journals"),
-            Err(error) => {
-                let _ = emit_to_window_label(&app, &label, "queue-error", error.message);
-                state.queue_worker_active.store(false, Ordering::SeqCst);
-                return;
-            }
-        };
         let app_state = app.state::<AppState>();
-        let recovery = app_state.trash_recovery.get_or_init(|| {
-            // Dieselbe prozessweite Sperre wie die Papierkorboperation selbst.
-            let _journals = app_state.trash_journal_guard.lock_recover();
-            match recover_trash_journals(&trash_journal_dir) {
-                Ok(recovery) if recovery.is_clean() => Ok(()),
-                Ok(recovery) => Err(format!(
-                    "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
-                    recovery.recovery_paths.join(", "),
-                    recovery.errors.join("; ")
-                )),
-                Err(error) => Err(error.to_string()),
+        let (queue, config_dir) = {
+            // Schon der Start kann Journale verändern, bevor der erste Eintrag reserviert ist.
+            let Ok(_startup) = reserve_queue_cleanup(&app_state, &state) else {
+                state.queue_worker_active.store(false, Ordering::SeqCst);
+                // Ein verhindertes Schließen kann das Gate vor Freigabe des Flags
+                // wieder geöffnet haben. Dann übernimmt dieser Worker den Wakeup.
+                wake_runnable_queue(&app, &label, &state);
+                return;
+            };
+            match initialize_queue_worker(&app, &app_state, &state, &label) {
+                Ok(startup) => startup,
+                Err(error) => {
+                    let _ = emit_to_window_label(&app, &label, "queue-error", error);
+                    state.queue_worker_active.store(false, Ordering::SeqCst);
+                    return;
+                }
             }
-        });
-        if let Err(error) = recovery {
-            let _ = emit_to_window_label(&app, &label, "queue-error", error);
-            state.queue_worker_active.store(false, Ordering::SeqCst);
-            return;
-        }
+        };
         let mut stopped_on_error = false;
         loop {
             if !queue.has_runnable() {
@@ -1861,10 +1840,8 @@ pub(crate) fn start_queue_worker(app: tauri::AppHandle, label: String) {
                     break;
                 }
             };
-            let context = crate::operation_events::OperationViewContext::for_entry(
-                trash_journal_dir.parent().expect("Konfigurationsordner"),
-                &entry,
-            );
+            let context =
+                crate::operation_events::OperationViewContext::for_entry(&config_dir, &entry);
             let _ = emit_to_window_label(&app, &label, "operation-context", &context);
             emit_queue_snapshot(&app, &label, &queue);
             let terminal = execute_queue_entry(&app, &label, &queue, entry, &cancel, &context);
@@ -1891,6 +1868,34 @@ pub(crate) fn start_queue_worker(app: tauri::AppHandle, label: String) {
             start_queue_worker(app, label);
         }
     });
+}
+
+fn initialize_queue_worker(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    state: &WindowState,
+    label: &str,
+) -> Result<(Arc<OperationQueue>, PathBuf), AppError> {
+    let queue = operation_queue(app, state, label)?;
+    let config_dir = app_config_dir(app)?;
+    let trash_journal_dir = config_dir.join("trash-journals");
+    let recovery = app_state.trash_recovery.get_or_init(|| {
+        // Dieselbe prozessweite Sperre wie die Papierkorboperation selbst.
+        let _journals = app_state.trash_journal_guard.lock_recover();
+        match recover_trash_journals(&trash_journal_dir) {
+            Ok(recovery) if recovery.is_clean() => Ok(()),
+            Ok(recovery) => Err(format!(
+                "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
+                recovery.recovery_paths.join(", "),
+                recovery.errors.join("; ")
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    });
+    recovery
+        .as_ref()
+        .map_err(|error| AppError::new("queue", error.clone()))?;
+    Ok((queue, config_dir))
 }
 
 fn queue_worker_restart_allowed(
@@ -2028,6 +2033,7 @@ fn execute_queue_entry(
     });
     let mut announced_running = false;
     let mut last_event = Instant::now() - Duration::from_secs(1);
+    let mut last_event_was_transfer = false;
     let mut terminal_progress = None;
     let mut progress_callback = |progress: &Progress| {
         let terminal = matches!(progress.phase.as_str(), "done" | "cancelled");
@@ -2044,8 +2050,13 @@ fn execute_queue_entry(
                 std::thread::sleep(delay);
             }
         }
-        if last_event.elapsed() >= Duration::from_millis(50) {
+        let finishing_transfer =
+            matches!(progress.phase.as_str(), "copy_finalize" | "move_finalize");
+        if last_event.elapsed() >= Duration::from_millis(50)
+            || (last_event_was_transfer && finishing_transfer)
+        {
             last_event = Instant::now();
+            last_event_was_transfer = matches!(progress.phase.as_str(), "copy" | "move");
             let event = match class {
                 doppeldecker_core::QueueOperationClass::File => "fileop-progress",
                 doppeldecker_core::QueueOperationClass::Sync => "sync-progress",
@@ -2133,12 +2144,16 @@ fn execute_queue_entry(
         };
 
         let detailed = if provider_file {
-            doppeldecker_core::queue::execute_provider_file_queue_entry_detailed_with_snapshot_store(
+            doppeldecker_core::queue::execute_provider_file_queue_entry_with_options(
                 queue,
                 entry,
                 &execution,
                 std::sync::Arc::new(crate::sftp_commands::KeyringResolver),
-                snapshot_store.as_ref(),
+                doppeldecker_core::queue::ProviderFileRunOptions {
+                    snapshot_store: snapshot_store.as_ref(),
+                    verify_ftp_uploads: crate::desktop_settings::preferences(app)
+                        .verify_ftp_uploads,
+                },
                 cancel,
                 &mut progress_callback,
             )
@@ -2234,21 +2249,35 @@ fn persist_queue_execution_error(
     class: QueueOperationClass,
     error: &std::io::Error,
 ) -> QueueTerminalOutcome {
-    let progress = queue
+    let entry = queue
         .snapshot()
         .entries
         .into_iter()
-        .find(|candidate| candidate.operation_id == operation_id)
-        .map(|candidate| candidate.progress)
-        .unwrap_or_default();
-    let _ = queue.fail_coded(operation_id, progress, error);
-    queue_execution_error(
-        class,
-        AppError::new(
-            doppeldecker_core::error_code(error).as_str(),
-            error.to_string(),
-        ),
-    )
+        .find(|candidate| candidate.operation_id == operation_id);
+    let mut report = AppError::from(error);
+    if let Some(entry) = entry.filter(|candidate| {
+        matches!(
+            candidate.state,
+            doppeldecker_core::QueueState::Validating | doppeldecker_core::QueueState::Running
+        )
+    }) {
+        if let Err(journal_error) = queue.fail_coded(operation_id, entry.progress, error) {
+            report.code = doppeldecker_core::ErrorCode::OutcomeUnclear.as_str().into();
+            report.message = format!(
+                "{error}; Queue-Fehlerabschluss konnte nicht gesichert werden: {journal_error}"
+            );
+            for path in entry
+                .temp_recovery_paths
+                .into_iter()
+                .chain(doppeldecker_core::error::recovery_paths(&journal_error))
+            {
+                if !report.recovery_paths.contains(&path) {
+                    report.recovery_paths.push(path);
+                }
+            }
+        }
+    }
+    queue_execution_error(class, report)
 }
 
 fn finalize_detailed_file_failure(
@@ -2371,11 +2400,7 @@ mod tests {
         let app = AppState::default();
         let window = app.window("main");
         let other = app.window("window-zwei");
-        let inspect = || {
-            crate::app_commands::assess_exit(&["main".into()], false, |_| {
-                (window.has_active_operation(), Ok(Vec::new()))
-            })
-        };
+        let inspect = || crate::app_commands::assess_app_exit(&app);
         assert!(!inspect().must_prevent_exit());
         let guard = reserve_queue_cleanup(&app, &window).unwrap();
         let second = reserve_queue_cleanup(&app, &window).unwrap();
@@ -2392,7 +2417,6 @@ mod tests {
         reached_cleanup.recv().unwrap();
         let during = inspect();
         assert!(during.must_prevent_exit());
-        assert!(!during.can_confirm_exit());
         assert!(!other.has_active_operation());
         // Keine zusätzliche Single-Flight-Sperre für normale Arbeit.
         reserve_operation(&window).unwrap();
@@ -3391,29 +3415,39 @@ mod tests {
     }
 
     #[test]
-    fn exit_inventar_meldet_nur_belegte_vorbereitungsslots_sortiert() {
-        window_state! {
-            #[derive(Default)]
-            struct TestWindow {
-                fields {}
-                preparations {
-                    pending_later: Mutex<Option<u8>> => "zweite",
-                    pending_earlier: Mutex<Option<u16>> => "erste",
-                }
-            }
-        }
+    fn beenden_wartet_auf_aktive_fenster_und_erhaelt_wartende_queue() {
+        let app = AppState::default();
+        let main = app.window("main");
+        let second = app.window("window-1");
+        let temp = tempfile::tempdir().unwrap();
+        let queue = Arc::new(OperationQueue::open(temp.path().join("queue.json")).unwrap());
+        queue
+            .enqueue(QueueOperation::File {
+                kind: doppeldecker_core::FileQueueKind::Copy,
+                items: vec![temp.path().join("datei").to_string_lossy().into_owned()],
+                destination: temp.path().join("ziel").to_string_lossy().into_owned(),
+                overwrite: false,
+                expected_conflicts: Vec::new(),
+                expected_conflict_proofs: Vec::new(),
+                keep_both_targets: Vec::new(),
+                local_replace_best_effort_expected: None,
+                local_copy_new_best_effort_expected: None,
+            })
+            .unwrap();
+        *main.operation_queue.lock_recover() = Some(queue.clone());
+        assert!(!crate::app_commands::assess_app_exit(&app).must_prevent_exit());
 
-        assert!(WindowState::default()
-            .pending_preparation_kinds()
-            .is_empty());
-        let window = TestWindow::default();
-        assert!(window.pending_preparation_kinds().is_empty());
-        *window.pending_later.lock_recover() = Some(1);
-        assert_eq!(window.pending_preparation_kinds(), ["zweite"]);
-        *window.pending_earlier.lock_recover() = Some(2);
-        assert_eq!(window.pending_preparation_kinds(), ["erste", "zweite"]);
-        window.pending_later.lock_recover().take();
-        assert_eq!(window.pending_preparation_kinds(), ["erste"]);
+        reserve_operation(&second).unwrap();
+        let activity = crate::app_commands::assess_app_exit(&app);
+        assert_eq!(activity.active_windows, ["window-1"]);
+        assert!(activity.must_prevent_exit());
+
+        second.active_cancel.lock_recover().take();
+        assert!(!crate::app_commands::assess_app_exit(&app).must_prevent_exit());
+        assert_eq!(
+            queue.snapshot().entries[0].state,
+            doppeldecker_core::QueueState::Pending
+        );
     }
 
     #[test]
@@ -4296,6 +4330,55 @@ mod tests {
         assert_eq!(stored.error_code.unwrap().as_str(), error.code);
         assert_eq!(stored.error.as_deref(), Some(error.message.as_str()));
         assert_eq!(stored.progress.files_done, 1);
+    }
+
+    #[test]
+    fn queue_terminal_commit_failure_surfaces_the_execution_and_journal_errors() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("operations-queue.json");
+        let queue = OperationQueue::open(&path).unwrap();
+        let entry = queue
+            .enqueue_claimed(QueueOperation::File {
+                kind: doppeldecker_core::FileQueueKind::Copy,
+                items: vec!["/quelle/datei".into()],
+                destination: "/ziel".into(),
+                overwrite: false,
+                expected_conflicts: Vec::new(),
+                keep_both_targets: Vec::new(),
+                expected_conflict_proofs: Vec::new(),
+                local_replace_best_effort_expected: Some(false),
+                local_copy_new_best_effort_expected: None,
+            })
+            .unwrap();
+        queue.mark_running(&entry.operation_id).unwrap();
+        let saved_journal = temporary.path().join("journal-before-failure");
+        std::fs::rename(&path, &saved_journal).unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        let failure = doppeldecker_core::error::with_recovery_paths(
+            std::io::Error::other("Ausführung fehlgeschlagen"),
+            &["/fixture/recovery".into()],
+        );
+        let QueueTerminalOutcome::Error { event, error } = persist_queue_execution_error(
+            &queue,
+            &entry.operation_id,
+            QueueOperationClass::Sync,
+            &failure,
+        ) else {
+            panic!("Fehlerereignis fehlt")
+        };
+        assert_eq!(event, "sync-error");
+        assert_eq!(error.code, "outcome_unclear");
+        assert!(error.message.contains("Ausführung fehlgeschlagen"));
+        assert!(error
+            .message
+            .contains("Queue-Fehlerabschluss konnte nicht gesichert werden"));
+        assert_eq!(error.recovery_paths, ["/fixture/recovery"]);
+        assert_eq!(
+            queue.snapshot().entries[0].state,
+            doppeldecker_core::QueueState::Running
+        );
+        assert!(saved_journal.is_file());
     }
 
     #[test]

@@ -9,6 +9,7 @@ export interface DesktopPreferencesWire {
   byteUnits: ByteUnits;
   localFolderSizes: boolean;
   networkDiscovery: boolean;
+  verifyFtpUploads: boolean;
   restoreSession: boolean;
   diffTool: DiffTool;
 }

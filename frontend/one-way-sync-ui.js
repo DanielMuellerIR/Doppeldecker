@@ -1,4 +1,5 @@
 import { invoke } from "./tauri-api.js";
+import { isStrictWebDavSource } from "./real-mode-ui.js";
 
 /** @typedef {{
  * protocol: string,
@@ -59,9 +60,7 @@ export function createOneWaySyncUi({
     }
     const owner = ++generation;
     const remote = remoteSyncContext();
-    if (remote?.protocol === "webdav"
-      || remote?.source?.provider === "webdav"
-      || remote?.target?.provider === "webdav") ensureContentHash();
+    if (remote && isStrictWebDavSource(remote)) ensureContentHash();
     const scope = syncScope();
     const current = () => owner === generation && scope === syncScope();
     await discardPreparation();

@@ -87,6 +87,7 @@ pub struct FtpsVfs {
     operation: Option<Arc<FtpsOperation>>,
     ordinary_root: Option<std::path::PathBuf>,
     content_sync_metadata: bool,
+    verify_ordinary_uploads: bool,
 }
 
 struct FtpsOperation {
@@ -208,6 +209,10 @@ impl FtpsVfs {
         Ok(Arc::new(value))
     }
 
+    pub(crate) fn verify_ordinary_uploads(&mut self) {
+        self.verify_ordinary_uploads = true;
+    }
+
     /// Nur gewöhnlicher Inhaltssync versucht MFMT und SITE CHMOD am echten Ziel.
     /// FEAT ist kein Wirkungsbeleg; die jeweilige Metadatenklasse zählt erst nach
     /// exaktem Readback. Globale und strikte Providerfähigkeiten bleiben unverändert.
@@ -291,6 +296,7 @@ impl FtpsVfs {
             operation: None,
             ordinary_root: None,
             content_sync_metadata: false,
+            verify_ordinary_uploads: false,
         })
     }
 
@@ -1545,6 +1551,10 @@ impl Vfs for FtpsVfs {
         self.ordinary_root.is_some()
     }
 
+    fn verify_copied_content(&self) -> bool {
+        self.ordinary_root.is_none() || self.verify_ordinary_uploads
+    }
+
     fn supports_mode_write(&self) -> bool {
         self.content_sync_metadata && self.ordinary_root.is_some()
     }
@@ -1773,6 +1783,12 @@ impl Vfs for FtpsVfs {
         let entry = stat_remote(&mut session.stream, &remote)?;
         if !entry.is_file || entry.is_symlink {
             return Err(invalid("FTPS-Datei-Readback meldet keine reguläre Datei"));
+        }
+        // FTP kann kein fsync zusagen. In der gewöhnlichen Sicht bestätigt der
+        // Writer den Datenkanal bereits beim Flush. Ein weiterer RETR an eine
+        // Senke bestätigt keine Dauerhaftigkeit oder Inhaltsgleichheit.
+        if self.ordinary_root.is_some() {
+            return Ok(());
         }
         let mut stream = session.stream.retr_as_stream(&remote).map_err(ftp_error)?;
         io::copy(&mut stream, &mut io::sink())?;

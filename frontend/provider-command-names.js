@@ -8,7 +8,6 @@
  * @template {RemoteProvider} Provider
  * @typedef {{
  *   list: `list_${Provider}_profiles`,
- *   save: `save_${Provider}_profile`,
  *   remove: `remove_${Provider}_profile`,
  *   connect: `connect_${Provider}_profile`,
  *   scan: `scan_${Provider}_dir`,
@@ -28,28 +27,24 @@
 const providers = {
   sftp: {
     list: "list_sftp_profiles",
-    save: "save_sftp_profile",
     remove: "remove_sftp_profile",
     connect: "connect_sftp_profile",
     scan: "scan_sftp_dir",
   },
   ftps: {
     list: "list_ftps_profiles",
-    save: "save_ftps_profile",
     remove: "remove_ftps_profile",
     connect: "connect_ftps_profile",
     scan: "scan_ftps_dir",
   },
   webdav: {
     list: "list_webdav_profiles",
-    save: "save_webdav_profile",
     remove: "remove_webdav_profile",
     connect: "connect_webdav_profile",
     scan: "scan_webdav_dir",
   },
   smb: {
     list: "list_smb_profiles",
-    save: "save_smb_profile",
     remove: "remove_smb_profile",
     connect: "connect_smb_profile",
     scan: "scan_smb_dir",

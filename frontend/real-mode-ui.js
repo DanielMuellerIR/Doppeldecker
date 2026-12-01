@@ -43,6 +43,12 @@ function mountSummary(identity) {
 /** @typedef {import("./real-mode-wire.js").ContentSyncPreviewWire} ContentSyncPreviewWire */
 /** @typedef {import("./local-sync-wire.js").SyncOptionsWire} SyncOptionsWire */
 
+/** @param {{protocol: string, source?: {provider: string}}} remote */
+export function isStrictWebDavSource(remote) {
+  return remote.protocol === "webdav"
+    || (remote.protocol === "provider" && remote.source?.provider === "webdav");
+}
+
 /**
  * @param {RemoteSyncContext} remote
  * @param {SyncOptionsWire} options
@@ -214,9 +220,9 @@ export function createRealModeUi({
 
   /** @param {RemoteSyncContext} remote */
   function prepareRemotePreview(remote) {
-    if (remote.protocol === "content" && mode() !== "AddOnly" || remote.protocol === "webdav"
-      || remote.source?.provider === "webdav"
-      || remote.target?.provider === "webdav") ensureContentHash();
+    if (remote.protocol !== "content" && (mode() !== "AddOnly" || isStrictWebDavSource(remote))) {
+      ensureContentHash();
+    }
     const current = currentAction();
     return withPreparation(async () => {
       if (!current()) return;
@@ -238,9 +244,9 @@ export function createRealModeUi({
 
   /** @param {RemoteSyncContext} remote */
   function runRemote(remote) {
-    if (mode() !== "AddOnly" || remote.protocol === "webdav"
-      || remote.source?.provider === "webdav"
-      || remote.target?.provider === "webdav") ensureContentHash();
+    if (remote.protocol !== "content" && (mode() !== "AddOnly" || isStrictWebDavSource(remote))) {
+      ensureContentHash();
+    }
     const current = currentAction();
     return withStart(() => runRemoteCurrent(remote, current));
   }
@@ -399,7 +405,6 @@ export function createRealModeUi({
     if (remote) {
       return runRemote(remote);
     }
-    if (mode() !== "AddOnly") ensureContentHash();
     const current = currentAction();
     return withStart(() => runLocal(current));
   }
@@ -415,8 +420,9 @@ export function createRealModeUi({
     if (!source || !target || source === target) {
       return showDock("<span class=\"pill delete\">Ungültige Wurzeln</span>Quelle und Ziel müssen verschiedene vorhandene Ordner sein.", { closable: true });
     }
-    showDock("<span class=\"pill delete\">Realmodus-Prüfung</span>Mount-Identitäten, vollständige Listings, BLAKE3, Speicher und Restore-Pfad werden geprüft …", {});
     const request = { source, target, options: syncOptions() };
+    const compare = request.options.compare === "ContentHash" ? "BLAKE3" : "Größe und Änderungszeit";
+    showDock(`<span class="pill delete">Realmodus-Prüfung</span>Vergleich: ${compare}. Prüfe Mounts, Bestand, Speicher und Wiederherstellung …`, {});
     const actionKey = stableKey({ protocol: "local", request });
     let next = preparedKey === actionKey && prepared?.protocol === null
       && preparedScope === syncScope() ? prepared.preview : null;

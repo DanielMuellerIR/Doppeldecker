@@ -11,14 +11,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 
 use crate::AppError;
-#[cfg(any(test, target_os = "macos"))]
 use crate::{AppState, MutexExt};
+use tauri::Manager;
 
 #[cfg(target_os = "macos")]
 const CLI_NAME: &str = "doppeldecker-cli";
@@ -29,35 +29,38 @@ const SYSTEM_CLI: &str = "/usr/local/bin/doppeldecker-cli";
 // Einrichtung und Marker gelten für alle Fenster. Auch während eines offenen
 // Administrator-Dialogs darf kein zweiter Worker den Zustand ändern.
 static CLI_SETUP: Mutex<()> = Mutex::new(());
-static CLI_INSTALL_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn cli_install_active() -> bool {
-    CLI_INSTALL_ACTIVE.load(Ordering::Acquire)
+pub(crate) fn cli_install_active(state: &AppState) -> bool {
+    state.cli_setup_owner.lock_recover().is_some()
 }
 
-#[cfg(any(test, target_os = "macos"))]
-struct CliInstallGuard;
+pub(crate) fn cli_setup_owned_by(state: &AppState, label: &str) -> bool {
+    state.cli_setup_owner.lock_recover().as_deref() == Some(label)
+}
 
-#[cfg(any(test, target_os = "macos"))]
+struct CliInstallGuard(Arc<Mutex<Option<String>>>);
+
 impl CliInstallGuard {
-    fn reserve(state: &AppState) -> Result<Self, AppError> {
+    fn reserve(state: &AppState, label: &str) -> Result<Self, AppError> {
         let _barrier = state.exit_barrier.lock_recover();
+        let mut owner = state.cli_setup_owner.lock_recover();
         if state.exit_in_progress.load(Ordering::Acquire)
-            || CLI_INSTALL_ACTIVE.swap(true, Ordering::AcqRel)
+            || state.window(label).closing.load(Ordering::Acquire)
+            || owner.is_some()
         {
             return Err(AppError::new(
                 "busy",
-                "CLI-Einrichtung oder Beenden läuft bereits",
+                "CLI-Einrichtung, Fensterschließen oder Beenden läuft bereits",
             ));
         }
-        Ok(Self)
+        *owner = Some(label.to_owned());
+        Ok(Self(state.cli_setup_owner.clone()))
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
 impl Drop for CliInstallGuard {
     fn drop(&mut self) {
-        CLI_INSTALL_ACTIVE.store(false, Ordering::Release);
+        self.0.lock_recover().take();
     }
 }
 
@@ -138,8 +141,16 @@ pub(crate) async fn cli_install_status(
 /// Speichert die ausdrückliche Wahl „Nicht mehr fragen“ im normalen App-
 /// Konfigurationsordner. GUI-Sandbox-Tests werden dadurch automatisch isoliert.
 #[tauri::command]
-pub(crate) async fn decline_cli_install(app: tauri::AppHandle) -> Result<(), AppError> {
-    run_cli_setup(move || write_declined_marker(&app)).await
+pub(crate) async fn decline_cli_install(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), AppError> {
+    let reservation = CliInstallGuard::reserve(&app.state::<AppState>(), window.label())?;
+    run_cli_setup(move || {
+        let _reservation = reservation;
+        write_declined_marker(&app)
+    })
+    .await
 }
 
 fn write_declined_marker(app: &tauri::AppHandle) -> Result<(), AppError> {
@@ -160,14 +171,12 @@ fn write_declined_marker(app: &tauri::AppHandle) -> Result<(), AppError> {
 /// Administrator-Dialog ausschließlich `mkdir` und eine nicht überschreibende
 /// Symlinkanlage; Passwörter oder andere Secrets passieren diesen Code nie.
 #[tauri::command]
-pub(crate) async fn install_cli(app: tauri::AppHandle) -> Result<(), AppError> {
-    #[cfg(target_os = "macos")]
-    let reservation = {
-        use tauri::Manager;
-        CliInstallGuard::reserve(&app.state::<AppState>())?
-    };
+pub(crate) async fn install_cli(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), AppError> {
+    let reservation = CliInstallGuard::reserve(&app.state::<AppState>(), window.label())?;
     run_cli_setup(move || {
-        #[cfg(target_os = "macos")]
         let _reservation = reservation;
         install_cli_blocking(&app)
     })
@@ -283,14 +292,21 @@ fn current_cli_install_state(app: &tauri::AppHandle) -> Result<CliInstallState, 
 #[test]
 fn cli_einrichtung_reserviert_bis_zum_ende_gegen_beenden() {
     let app = AppState::default();
-    let reservation = CliInstallGuard::reserve(&app).unwrap();
-    assert!(cli_install_active());
-    assert!(CliInstallGuard::reserve(&app).is_err());
+    let reservation = CliInstallGuard::reserve(&app, "main").unwrap();
+    assert!(cli_install_active(&app));
+    assert!(cli_setup_owned_by(&app, "main"));
+    assert!(!cli_setup_owned_by(&app, "window-2"));
+    assert!(!crate::app_commands::assess_app_exit(&AppState::default()).must_prevent_exit());
+    assert!(CliInstallGuard::reserve(&app, "main").is_err());
     drop(reservation);
-    assert!(!cli_install_active());
+    assert!(!cli_install_active(&app));
+    let window = app.window("window-2");
+    window.closing.store(true, Ordering::Release);
+    assert!(CliInstallGuard::reserve(&app, "window-2").is_err());
+    assert!(!cli_install_active(&app));
     app.exit_in_progress.store(true, Ordering::Release);
-    assert!(CliInstallGuard::reserve(&app).is_err());
-    assert!(!cli_install_active());
+    assert!(CliInstallGuard::reserve(&app, "main").is_err());
+    assert!(!cli_install_active(&app));
 }
 
 #[cfg(test)]

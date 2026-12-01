@@ -68,6 +68,7 @@ pub struct Progress {
     /// - `"archive_pack"`, `"archive_finalize"`, `"archive_verify"`, `"archive_commit"` — ZIP-Erzeugung
     /// - `"copy"` — Kopieren oder Aktualisieren
     /// - `"move"` — Verschieben
+    /// - `"copy_finalize"`, `"move_finalize"` — Übertragung bestätigen, prüfen und übernehmen
     /// - `"metadata"` — Metadaten übertragen oder anpassen
     /// - `"delete"` — endgültiges Entfernen
     /// - `"quarantine"` — Entfernen über die Quarantäne, also wiederherstellbar

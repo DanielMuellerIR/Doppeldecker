@@ -32,7 +32,6 @@ export function createEventController(actions) {
     await listen("settings-error", event => {
       actions.showError("Einstellungen", event.payload);
     });
-    await listen("queue-exit-requested", event => actions.warnBeforeQueueExit(event.payload));
     await listen("bidirectional-ready", event => {
       actions.showDock(`<span class="pill update">Bidirektional geprüft</span>${escapeHtml(event.payload)}`, { closable: true });
       actions.refreshQueue();
@@ -84,7 +83,7 @@ export function createEventController(actions) {
       actions.refreshPanes(context);
       actions.refreshQuarantine();
     });
-    await listen("fileop-progress", event => actions.onProgress(event.payload));
+    await listen("fileop-progress", event => actions.onProgress(event.payload, true));
     await listen("fileop-done", event => fileOperationDone(event.payload));
     await listen("fileop-error", event => {
       actions.onFileOperationDone?.(event.payload, true);
@@ -166,7 +165,7 @@ export function createEventController(actions) {
     await listen("connections-updated", event => actions.onConnectionsUpdated(event.payload));
     await listen("window-close-blocked", event => {
       actions.showDock(
-        `<span class="pill update">Fenster bleibt offen</span>${escapeHtml(event.payload)} Queue abschließen oder offene Einträge entfernen.`,
+        `<span class="pill update">Fenster bleibt offen</span>${escapeHtml(event.payload)}`,
         { closable: true },
       );
     });
@@ -176,13 +175,7 @@ export function createEventController(actions) {
   async function syncDone(summary) {
     if (!actions.acceptOperationEvent(summary)) return;
     actions.finishRealRun();
-    actions.onProgress({
-      ...summary,
-      phase: "done",
-      files_done: summary.files_copied,
-      files_total: summary.files_copied,
-    });
-    const context = actions.endProgress();
+    const context = actions.endProgress(summary);
     const removed = summary.files_deleted || 0;
     const removalText = removed > 0
       ? `${removed} ${summary.quarantine != null ? "in Quarantäne" : "dauerhaft entfernt"}`
@@ -217,9 +210,7 @@ export function createEventController(actions) {
   function fileOperationDone(summary) {
     actions.onFileOperationDone?.(summary);
     if (!actions.acceptOperationEvent(summary)) return;
-    $("#bar-fill").style.width = "100%";
-    const context = actions.endProgress();
-    $("#progress").hidden = true;
+    const context = actions.endProgress(summary);
     const resumable = ["resumable_copy", "resumable_webdav_copy", "resumable_ftps_copy", "resumable_sftp_copy"].includes(summary.operationKind);
     if (resumable && summary.cancelled) {
       actions.showDock(
@@ -272,7 +263,7 @@ export function createEventController(actions) {
       : "";
     actions.showDock(
       `<span class="pill ${pill}">${label}</span>${parts.join(" · ")} · ${fmtTransferBytes(summary.bytes)}${sourceNotice}${backupNotice}${recovery}${sourceReport.details}${targetNotice}`,
-      { closable: true },
+      { closable: true, keepTransfer: true },
     );
     actions.refreshPanes(context);
   }

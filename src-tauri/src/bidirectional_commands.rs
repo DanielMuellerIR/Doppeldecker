@@ -49,6 +49,25 @@ impl PendingBidirectionalRun {
     pub(crate) fn queue_transition_active(&self) -> bool {
         self.enqueued_operation_id.is_some()
     }
+
+    fn discard_new_preparation(&self) -> Result<(), AppError> {
+        if self.queue_transition_active() {
+            return Err(AppError::new(
+                "busy",
+                "Der bewiesene Queueeintrag wartet noch auf den Journalübergang; Einreihen erneut versuchen",
+            ));
+        }
+        self.prepared.discard().map_err(AppError::from)
+    }
+}
+
+pub(crate) fn discard_unstarted_window_preparation(window: &WindowState) -> Result<(), AppError> {
+    let mut slot = window.pending_bidirectional.lock_recover();
+    if let Some(pending) = slot.as_ref().filter(|pending| pending.operation.is_some()) {
+        pending.discard_new_preparation()?;
+        slot.take();
+    }
+    Ok(())
 }
 
 pub(crate) struct PendingBidirectionalRollback {
@@ -2354,6 +2373,11 @@ fn bidirektionaler_queueuebergang_erhaelt_vorbereitung_bis_zum_duplikatfreien_re
     window
         .closing
         .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        window.discard_journal_preparations().unwrap_err().code,
+        "busy"
+    );
+    assert_eq!(std::fs::read(&journal_path).unwrap(), journal);
     let error = enqueue_pending_bidirectional(
         &state,
         &window,
@@ -2522,13 +2546,7 @@ pub(crate) fn discard_bidirectional_sync<R: tauri::Runtime>(
             "Eine Resume-Vorbereitung kann nur fortgesetzt oder zurückgerollt werden",
         ));
     }
-    if prepared.enqueued_operation_id.is_some() {
-        return Err(AppError::new(
-            "busy",
-            "Der bewiesene Queueeintrag wartet noch auf den Journalübergang; Einreihen erneut versuchen",
-        ));
-    }
-    prepared.prepared.discard().map_err(AppError::from)?;
+    prepared.discard_new_preparation()?;
     pending.take();
     Ok(())
 }
@@ -2587,6 +2605,27 @@ fn bidirektionales_discard_erhaelt_vorbereitung_bis_zur_journalentfernung() {
     assert!(discard().is_ok());
     assert!(!journal_path.exists());
     assert!(window.pending_bidirectional.lock_recover().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn fensterschliessen_verwirft_striktes_vorschaujournal() {
+    let temp = tempfile::tempdir().unwrap();
+    let queue = OperationQueue::open(temp.path().join("config/operations-queue.json")).unwrap();
+    let (prepared, journal_path) = prepare_bidirectional_for_queue_test(temp.path(), &queue);
+    let app = AppState::default();
+    let window = app.window("main");
+    *window.pending_bidirectional.lock_recover() = Some(prepared);
+    window
+        .closing
+        .store(true, std::sync::atomic::Ordering::Release);
+
+    assert!(journal_path.is_file());
+    window.discard_journal_preparations().unwrap();
+    window.discard_ram_preparations();
+    assert!(!journal_path.exists());
+    assert!(window.pending_bidirectional.lock_recover().is_none());
+    assert!(queue.snapshot().entries.is_empty());
 }
 
 #[tauri::command]

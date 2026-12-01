@@ -90,10 +90,9 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
     }
     let mut totals = PlanTotals::default();
     let mut paths = HashSet::with_capacity(plan.actions.len());
-    let mut all_paths = Vec::with_capacity(plan.actions.len());
     let mut delete_directories = Vec::new();
 
-    for (action_index, action) in plan.actions.iter().enumerate() {
+    for action in &plan.actions {
         let path = match action {
             Action::CreateDir { path, .. }
             | Action::CopyFile { path, .. }
@@ -109,7 +108,6 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
             | Action::SkipUnsupported { path } => path,
         };
         crate::path::validate_relative_path(Path::new(path))?;
-        all_paths.push(path.as_str());
         // Zwei nicht sicher dekodierbare Namen dürfen denselben verlustbehafteten
         // Anzeige-String ergeben. Skip-Aktionen adressieren keinen Providerpfad und
         // sind deshalb von der Eindeutigkeitsprüfung ausgenommen.
@@ -426,7 +424,7 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 totals.delete_count = totals.delete_count.saturating_add(*entries);
                 totals.delete_bytes = totals.delete_bytes.saturating_add(*bytes);
                 totals.quarantines = totals.quarantines.saturating_add(1);
-                delete_directories.push((action_index, path.as_str()));
+                delete_directories.push(path.as_str());
             }
             Action::SkipSymlink { .. }
             | Action::SkipConflict { .. }
@@ -437,9 +435,9 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
         }
     }
 
-    for (delete_index, delete_path) in delete_directories {
-        if all_paths.iter().enumerate().any(|(index, other)| {
-            index != delete_index && Path::new(other).starts_with(Path::new(delete_path))
+    for delete_path in delete_directories {
+        if paths.iter().any(|&other| {
+            other != delete_path && Path::new(other).starts_with(Path::new(delete_path))
         }) {
             return Err(invalid_plan(format!(
                 "DeleteDir überlappt eine weitere Planaktion: {delete_path}"
@@ -1511,6 +1509,7 @@ fn execute_removal_phase(
                         is_dir: false,
                         expected_target_proof: target_proof,
                         expected_hash: target_hash.as_deref(),
+                        expected_tree_metadata_digest: None,
                         quarantine_run_proof,
                         safety,
                     })? {
@@ -1527,6 +1526,7 @@ fn execute_removal_phase(
                 bytes,
                 target_proof,
                 target_tree_hash,
+                target_tree_metadata_digest,
             } => {
                 removal_progress.current = path.clone();
                 on_progress(&removal_progress);
@@ -1556,6 +1556,11 @@ fn execute_removal_phase(
                             ));
                         }
                     }
+                    if let Some(expected) = target_tree_metadata_digest {
+                        if super::atomic::tree_metadata_digest(dst, &target)? != *expected {
+                            return Err(plan_changed(path, "Zielordner-Metadaten änderten sich"));
+                        }
+                    }
                     validate_anchor_identity(src, dst, safety)?;
                     if remove_or_quarantine(RemoveOrQuarantineRequest {
                         dst,
@@ -1564,6 +1569,7 @@ fn execute_removal_phase(
                         is_dir: true,
                         expected_target_proof: target_proof,
                         expected_hash: target_tree_hash.as_deref(),
+                        expected_tree_metadata_digest: target_tree_metadata_digest.as_deref(),
                         quarantine_run_proof,
                         safety,
                     })? {

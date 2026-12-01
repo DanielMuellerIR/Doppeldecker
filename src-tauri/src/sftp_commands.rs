@@ -2206,11 +2206,7 @@ mod tests {
                 // wirksam, die Profildatei aber noch nicht geschrieben. Genau hier
                 // darf ein nativer Exit den Prozess nicht beenden.
                 assert!(store.len() > 0);
-                let assessment = crate::app_commands::assess_exit(
-                    &["main".into()],
-                    state.profile_transaction_active.load(Ordering::Acquire),
-                    |_| (false, Ok(Vec::new())),
-                );
+                let assessment = crate::app_commands::assess_app_exit(&state);
                 exit_was_blocked.store(assessment.must_prevent_exit(), Ordering::Release);
                 Ok::<_, AppError>(saved_profile)
             },
@@ -2220,8 +2216,7 @@ mod tests {
 
         assert!(exit_was_blocked.load(Ordering::Acquire));
         assert!(!state.profile_transaction_active.load(Ordering::Acquire));
-        let after =
-            crate::app_commands::assess_exit(&["main".into()], false, |_| (false, Ok(Vec::new())));
+        let after = crate::app_commands::assess_app_exit(&state);
         assert!(!after.must_prevent_exit());
     }
 

@@ -416,10 +416,10 @@ fn abgelehnte_wirkung_mutiert_auch_add_only_nicht() {
 }
 
 #[test]
-fn content_sync_prueft_inhaltsvergleich_vor_profil_und_queue() {
+fn content_sync_prueft_inhaltsvergleich_fuer_native_profile_vor_profil_und_queue() {
     for (mode, metadata) in [
-        ("update", "portable"),
-        ("mirror", "portable"),
+        ("update", "native-best-effort"),
+        ("mirror", "native-strict"),
         ("add-only", "native-best-effort"),
     ] {
         let sandbox = CliSandbox::new();
@@ -646,7 +646,7 @@ fn provider_sync_erhaelt_bestand_bei_abgelehnter_wirkung() {
     let audit = sandbox.path().join("provider-audit.jsonl");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(source.join("datei.txt"), b"neu").unwrap();
+    std::fs::write(source.join("datei.txt"), b"neuer Inhalt").unwrap();
     std::fs::write(target.join("datei.txt"), b"alt").unwrap();
 
     let (status, events, _) = run_provider_sync(
@@ -654,9 +654,11 @@ fn provider_sync_erhaelt_bestand_bei_abgelehnter_wirkung() {
         &source,
         &target,
         &audit,
-        &["--mode", "update", "--compare", "content"],
+        &["--mode", "update"],
         |preview| {
             assert_eq!(preview["backup_confirmation_required"], true);
+            assert_eq!(preview["options"]["compare"], "SizeAndTime");
+            assert_eq!(preview["impact"]["replacements"], 1);
             "nein\n".to_string()
         },
     );

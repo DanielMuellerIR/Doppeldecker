@@ -1,7 +1,7 @@
 {
   "name": "doppeldecker-ui-tests",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "type": "module",
   "scripts": {
     "check:ipc": "tsc --project tsconfig.ipc.json && node tools/check-ipc-names.mjs && node --test tools/tests/test-ipc-arguments.mjs",

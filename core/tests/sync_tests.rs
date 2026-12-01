@@ -856,7 +856,108 @@ fn mirror_laesst_zielbaum_mit_uneindeutigem_namen_bereits_im_plan_aus() {
         doppeldecker_core::ErrorCode::MirrorBlocked
     );
     assert!(!dst.path().join("neu").exists());
-    assert_eq!(fs::read(invalid).unwrap(), b"roh");
+    assert_eq!(fs::read(&invalid).unwrap(), b"roh");
+
+    let same_label = extra.join("probe-\u{fffd}");
+    fs::remove_file(&same_label).unwrap();
+    fs::create_dir(&same_label).unwrap();
+    write_file(&same_label, "behalten.txt", b"regular");
+    let with_directory = plan(&vfs, src.path(), &vfs, dst.path(), &options).unwrap();
+    let label = "extra/probe-\u{fffd}";
+    assert!(with_directory.actions.iter().any(|action| matches!(
+        action, Action::DeleteDir { path, .. } if path == label
+    )));
+    assert!(with_directory.actions.iter().any(|action| matches!(
+        action, Action::SkipUnsupported { path } if path == label
+    )));
+    for (safety, dry_run) in [
+        (Safety::default(), true),
+        (real_with_explicit_delete_permission(), false),
+    ] {
+        let result = execute(
+            ExecuteRequest {
+                src: &vfs,
+                src_root: src.path(),
+                dst: &vfs,
+                dst_root: dst.path(),
+                plan: &with_directory,
+                safety: &safety,
+            },
+            &Cancel::new(),
+            &mut ignore_progress,
+        );
+        if dry_run {
+            assert!(result.unwrap().dry_run);
+        } else {
+            assert_eq!(
+                doppeldecker_core::error_code(&result.unwrap_err()),
+                doppeldecker_core::ErrorCode::MirrorBlocked
+            );
+        }
+        assert_eq!(fs::read(&invalid).unwrap(), b"roh");
+        assert_eq!(
+            fs::read(same_label.join("behalten.txt")).unwrap(),
+            b"regular"
+        );
+    }
+}
+
+#[test]
+fn mirror_simulation_does_not_treat_a_diagnostic_label_as_a_delete_path() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    write_file(src.path(), "neu", b"new");
+    write_file(dst.path(), "nur-ziel/behalten", b"original");
+    let vfs = LocalVfs::new();
+    let options = SyncOptions {
+        compare: Compare::ContentHash,
+        ..opts(SyncMode::Mirror)
+    };
+    let mut plan_with_skip = plan(&vfs, src.path(), &vfs, dst.path(), &options).unwrap();
+    let path = plan_with_skip
+        .actions
+        .iter()
+        .find_map(|action| {
+            if let Action::DeleteDir { path, .. } = action {
+                Some(path.clone())
+            } else {
+                None
+            }
+        })
+        .expect("target-only directory should be a DeleteDir");
+    // APFS akzeptiert keine Namen ohne gültiges UTF-8. Das plattformneutrale
+    // Executor-Fixture stellt den daraus möglichen Anzeigenamenskonflikt direkt dar.
+    plan_with_skip
+        .actions
+        .push(Action::SkipUnsupported { path });
+    plan_with_skip.skip_count += 1;
+    plan_with_skip.comparison = Default::default();
+    let run = |safety| {
+        execute(
+            ExecuteRequest {
+                src: &vfs,
+                src_root: src.path(),
+                dst: &vfs,
+                dst_root: dst.path(),
+                plan: &plan_with_skip,
+                safety,
+            },
+            &Cancel::new(),
+            &mut ignore_progress,
+        )
+    };
+    let dry = Safety::default();
+    let real = real_with_explicit_delete_permission();
+    assert!(run(&dry).unwrap().dry_run);
+    let blocked = run(&real).unwrap_err();
+    assert_eq!(
+        doppeldecker_core::error_code(&blocked),
+        doppeldecker_core::ErrorCode::MirrorBlocked
+    );
+    assert_eq!(
+        fs::read(dst.path().join("nur-ziel/behalten")).unwrap(),
+        b"original"
+    );
 }
 
 #[test]

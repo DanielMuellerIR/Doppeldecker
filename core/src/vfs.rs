@@ -485,6 +485,11 @@ pub trait Vfs: Send + Sync {
         Ok(())
     }
 
+    /// Ob gewöhnliche Kopien den Zielinhalt zur zusätzlichen Prüfung zurücklesen.
+    fn verify_copied_content(&self) -> bool {
+        true
+    }
+
     /// Nach nachweislich eigenen Mirror-Entfernungen dürfen Collectionversionen
     /// ihrer gehaltenen Eltern frisch gebunden werden; keine neue Auswahl.
     fn observe_content_sync_removals(&self, _parent: &Path) -> io::Result<()> {

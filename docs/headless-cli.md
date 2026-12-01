@@ -173,8 +173,9 @@ Der Prozess führt Mount- und Root-Identität, vollständige Listings, Planbindu
 Platzprüfung und erforderliche Restore-Probe aus. Nach der sichtbaren
 Wirkungsbilanz bestätigt die Zeile `ja` den Lauf. Zufallsphrase und behauptete
 externe Backup-/Restorebestätigung sind keine Routinevoraussetzung mehr.
-Der Kern erzwingt für Update und Mirror weiterhin `content`; Quarantäne,
-frische Planbindung und einmaliges Zehn-Minuten-Permit bleiben erhalten.
+Standard ist `--compare fast` für Größe und Änderungszeit. `--compare content`
+vergleicht die Inhalte mit BLAKE3. Quarantäne, frische Planbindung und das
+einmalige Zehn-Minuten-Permit gelten bei beiden Varianten.
 
 `Ctrl-C` setzt das gemeinsame Abbruchsignal. Der Lauf beendet die aktuelle sichere
 Grenze, schreibt seinen Audit-Abschluss und liefert Exitcode 130. Fehler liefern 2.
@@ -314,8 +315,8 @@ Meldet `file_preview` für ein FTPS-/WebDAV-Ziel `replace_best_effort`, darf
 `--replace` ausschließlich die bestätigten vorhandenen regulären Dateien ohne
 Quarantäne ersetzen. Die Altversionen sind danach nicht wiederherstellbar. Der Core
 bindet unmittelbar vorher das vollständige Elternlisting, mutiert genau einmal und
-liest Endname, Größe und Inhalt vollständig zurück. Typkonflikte und Sync verwenden
-diesen Weg nicht; `outcome_unclear` wird nie automatisch wiederholt.
+prüft Endname und Größe. WebDAV prüft zusätzlich den vollständigen Inhalt.
+`outcome_unclear` wird nie automatisch wiederholt.
 
 `rename` läuft in der stärksten frisch geprüften Ausführungsklasse: abgesichert
 (bewiesenes No-Replace-Rename) oder Best Effort (gewöhnliches Provider-Rename nach
@@ -349,7 +350,7 @@ Queue solche Reste nur zur manuellen Prüfung, ohne Schreibwiederholung oder
 automatische Remote-Löschung. [FTPS-Intentvertrag](ftps-stou-transport.md#wirkungsbezogene-vorbereitung-und-dauerhafte-intents).
 
 `sync` steuert denselben normalen Einweg-Provider-Sync wie
-`prepare_provider_sync` in der App. Quelle und Ziel dürfen lokal oder gespeicherte
+`prepare_content_sync` in der App. Quelle und Ziel dürfen lokal oder gespeicherte
 Remote-Endpunkte sein. Vorschau, wirkungsbezogene Zustimmung,
 Fortschritt, Quarantäne und append-only Audit bleiben im selben Prozess gebunden.
 

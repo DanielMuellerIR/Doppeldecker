@@ -695,6 +695,9 @@ pub enum Action {
         target_proof: SyncTargetProof,
         #[serde(default)]
         target_tree_hash: Option<String>,
+        /// Metadatenbeleg des vollständigen Teilbaums beim Schnellvergleich.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_tree_metadata_digest: Option<String>,
     },
     /// Symlink in Quelle oder Ziel — wird aus Sicherheitsgründen nicht verändert.
     SkipSymlink { path: String },

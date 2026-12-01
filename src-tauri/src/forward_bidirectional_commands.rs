@@ -266,8 +266,22 @@ fn discard_window_preparation(ws: &crate::queue_runtime::WindowState) -> Result<
             cancel.cancel();
         }
     }
-    if let Some(pending) = slot.take() {
-        pending.prepared.discard().map_err(AppError::from)?;
+    discard_pending_forward_run(&mut slot)
+}
+
+pub(crate) fn discard_unstarted_window_preparation(
+    window: &crate::queue_runtime::WindowState,
+) -> Result<(), AppError> {
+    discard_pending_forward_run(&mut window.pending_forward_bidirectional.lock_recover())
+}
+
+fn discard_pending_forward_run(slot: &mut Option<PendingForwardRun>) -> Result<(), AppError> {
+    if let Some(pending) = slot.as_ref() {
+        pending
+            .prepared
+            .discard_preparation()
+            .map_err(AppError::from)?;
+        slot.take();
     }
     Ok(())
 }
@@ -832,6 +846,7 @@ mod tests {
     }
     #[test]
     fn discard_eines_fensters_verbraucht_keine_fremde_forward_vorbereitung() {
+        use doppeldecker_core::bidirectional::{BinaryRelativePath, ConflictDecision};
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -844,7 +859,12 @@ mod tests {
             let right = root.join(format!("rechts-{id}"));
             std::fs::create_dir(&left).unwrap();
             std::fs::create_dir(&right).unwrap();
+            std::fs::write(left.join("datei"), b"vorbereitet").unwrap();
             let baseline = root.join(format!("baseline-{id}.json"));
+            let resolutions = vec![ConflictResolution {
+                path: BinaryRelativePath(vec![b"datei".to_vec()]),
+                decision: ConflictDecision::KeepLeft,
+            }];
             let prepared =
                 doppeldecker_core::bidirectional::forward::prepare_forward_bidirectional_for_queue(
                     &queue,
@@ -852,7 +872,7 @@ mod tests {
                     ProviderEndpoint::local(&left).unwrap(),
                     ProviderEndpoint::local(&right).unwrap(),
                     &baseline,
-                    &[],
+                    &resolutions,
                     false,
                     None,
                     &Cancel::new(),
@@ -869,7 +889,7 @@ mod tests {
                     root: right.to_string_lossy().into_owned(),
                 }),
                 baseline_path: baseline.to_string_lossy().into_owned(),
-                resolutions: Vec::new(),
+                resolutions,
                 expected_baseline_digest: preview.plan.baseline_digest,
                 expected_plan_digest: preview.plan.plan_digest,
                 expected_unresolved_digest: preview.unresolved_digest,
@@ -906,7 +926,25 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             0
         );
-        discard_window_preparation(&b).unwrap();
+        b.active_cancel.lock_recover().take();
+        b.closing.store(true, std::sync::atomic::Ordering::Release);
+        let journal = root.join("baseline-2.forward.json");
+        let backup = root.join("saved-forward.json");
+        std::fs::rename(&journal, &backup).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+        assert!(b.discard_journal_preparations().is_err());
+        assert!(b.pending_forward_bidirectional.lock_recover().is_some());
+
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::rename(&backup, &journal).unwrap();
+        b.discard_journal_preparations().unwrap();
+        assert!(b.pending_forward_bidirectional.lock_recover().is_none());
+        let status =
+            doppeldecker_core::bidirectional::forward::forward_bidirectional_journal_status(
+                &root.join("baseline-2.json"),
+            )
+            .unwrap();
+        assert!(status.is_none());
     }
 }
 

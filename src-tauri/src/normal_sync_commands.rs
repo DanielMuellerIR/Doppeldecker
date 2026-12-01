@@ -47,10 +47,6 @@ impl LocalSyncPreparationSlot {
         self.preparation = Some(preparation);
         Ok(())
     }
-
-    pub(crate) fn is_some(&self) -> bool {
-        self.preparation.is_some()
-    }
 }
 
 pub(crate) struct QueuedLocalSync {
@@ -491,7 +487,7 @@ mod tests {
             digest
         );
         slot.begin();
-        assert!(!slot.is_some());
+        assert!(slot.preparation.is_none());
     }
 
     #[test]

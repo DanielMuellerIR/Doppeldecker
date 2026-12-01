@@ -879,8 +879,8 @@ pub struct ProviderFileCapabilities {
     pub provider: ProviderKind,
     pub copy_new: bool,
     /// Neue Dateien laufen als sichtbarer Best-Effort-Commit: frischer vollständiger
-    /// Elternbestand, providergebundene Tempanlage, genau ein Commit und vollständiger
-    /// Inhaltsreadback. Konkrete Serverbedingungen und fehlende Garantien stehen
+    /// Elternbestand, providergebundene Tempanlage, genau ein Commit und Readback
+    /// gemäß der gewählten Inhaltsprüfung. Serverbedingungen und fehlende Garantien stehen
     /// in limitations; daraus entsteht keine allgemeine Syncfreigabe.
     #[serde(default)]
     pub copy_new_best_effort: bool,
@@ -1890,7 +1890,9 @@ impl ProviderEndpoint {
         cancel: &Cancel,
     ) -> io::Result<Arc<dyn Vfs>> {
         match &self.inner {
-            ProviderEndpointInner::Sftp(vfs, root) => vfs.content_sync_context(root, cancel, None),
+            ProviderEndpointInner::Sftp(vfs, root) => {
+                vfs.content_sync_context(root, cancel, None, Compare::ContentHash)
+            }
             ProviderEndpointInner::Ftps(vfs, root) => vfs.content_sync_mutations(root),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1905,8 +1907,20 @@ impl ProviderEndpoint {
         cancel: &Cancel,
         owner: Option<InteractiveFileOwner>,
     ) -> io::Result<Arc<dyn Vfs>> {
+        self.content_sync_context_with_compare(target, cancel, owner, Compare::ContentHash)
+    }
+
+    pub(crate) fn content_sync_context_with_compare(
+        &self,
+        target: bool,
+        cancel: &Cancel,
+        owner: Option<InteractiveFileOwner>,
+        compare: Compare,
+    ) -> io::Result<Arc<dyn Vfs>> {
         match &self.inner {
-            ProviderEndpointInner::Sftp(vfs, root) => vfs.content_sync_context(root, cancel, owner),
+            ProviderEndpointInner::Sftp(vfs, root) => {
+                vfs.content_sync_context(root, cancel, owner, compare)
+            }
             ProviderEndpointInner::Ftps(vfs, root) if target => vfs.content_sync_mutations(root),
             ProviderEndpointInner::Ftps(vfs, root) => vfs.ordinary_mutations(root),
             ProviderEndpointInner::Smb(vfs, root) if target => {
@@ -1958,6 +1972,12 @@ impl ProviderEndpoint {
         cancel: &Cancel,
     ) -> io::Result<InteractiveFileContexts> {
         self.interactive_file_contexts_owned(target, items, move_source, overwrite, cancel, None)
+    }
+
+    pub(crate) fn verify_ftp_uploads(&mut self) {
+        if let ProviderEndpointInner::Ftps(vfs, _) = &mut self.inner {
+            Arc::make_mut(vfs).verify_ordinary_uploads();
+        }
     }
 
     pub(crate) fn interactive_file_contexts_owned(
@@ -3381,6 +3401,18 @@ fn prepare_remote_run_guarded(
     // Optionssyntax ist reine Eingabevalidierung und muss vor jedem Listing sowie
     // erst recht vor mutierenden Capability-Proben scheitern können.
     options.validate()?;
+    if options.mode != SyncMode::AddOnly
+        && options.compare != Compare::ContentHash
+        && !matches!(
+            (&source_vfs, &target_vfs),
+            (RunVfs::Local(_), RunVfs::Local(_))
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Der strikte Remote-Sync verlangt ContentHash für Update und Mirror",
+        ));
+    }
     if source_vfs.is_webdav() && options.compare != Compare::ContentHash {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

@@ -1,6 +1,6 @@
 # Doppeldecker — dauerhafte Projektregeln
 
-Stand: 2026-11-18. Dual-Pane-Dateimanager für macOS und Linux. Vorrangiges Produktziel
+Stand: 2026-11-30. Dual-Pane-Dateimanager für macOS und Linux. Vorrangiges Produktziel
 ist umfassende, komfortable, schnelle und effiziente Dateiarbeit. Datenintegrität
 unterstützt dieses Ziel; zusätzliche Absicherung ist kein Selbstzweck und rechtfertigt
 keine pauschalen Sperren üblicher Dateiaktionen. Keine allgemeine Vorschaupflicht:
@@ -51,8 +51,12 @@ interaktive Klasse erteilt keine strikte Sync-/Mirror- oder Quarantänefähigkei
 - Symlinks, Spezialdateien, unsicher dekodierbare Namen und unbekannte Provider-
   Fähigkeiten sichtbar bilanzieren. Nur die konkret davon abhängige Wirkung
   überspringen oder sperren; unabhängige praktische Funktionen bleiben verfügbar.
-- Neue Dateien in kollisionsfreie Temps schreiben, vollständig übertragen, BLAKE3-
-  prüfen, soweit verfügbar fsyncen und mit der stärksten Provideroperation committen.
+- Neue Dateien in kollisionsfreie Temps schreiben, vollständig übertragen,
+  Transferabschluss, Typ und Größe prüfen, soweit verfügbar fsyncen und mit der
+  stärksten Provideroperation committen. Gewöhnliche FTP-/FTPS-Kopien und
+  Einweg-Sync mit Schnellvergleich laden den Zielinhalt nur bei gewählter
+  Inhaltsprüfung zurück. Ein FTP-/FTPS-Move, der seine Quelle entfernt, prüft den
+  Zielinhalt vor der Entfernung.
   Fehlt atomarer No-Replace, ist ein sichtbar bestätigter Best-Effort-Commit mit
   frischem Zielcheck und Readback zulässig; stilles Ersetzen bleibt verboten.
 - Metadaten folgen dem gewählten Profil. `Portable` ist sicherer Default;
@@ -88,15 +92,17 @@ Entfernungen. Er darf nicht unverändert als pauschale Eintrittsschranke für no
 interaktiv ausgelöste Dateioperationen verwendet werden. Modi:
 
 - `AddOnly`: Standard, nur Fehlendes hinzufügen.
-- `Update`: hinzufügen/aktualisieren, nichts entfernen; für echte Läufe ContentHash.
-- Beim strikten `Mirror` überzählige Ziele in laufbezogene Quarantäne verschieben.
-  Für gewöhnlichen Inhaltssync gilt der oben verlinkte Providervertrag.
+- `Update`: hinzufügen und aktualisieren. Überzählige Ziele bleiben erhalten.
+- `Mirror`: überzählige Ziele in Quarantäne verschieben oder gemäß dem oben
+  verlinkten Providervertrag dauerhaft entfernen.
+- Gewöhnlicher Einweg-Sync mit `Portable` vergleicht standardmäßig Größe und
+  Änderungszeit. Der optionale Inhaltsvergleich bindet die Dateiinhalte mit BLAKE3.
 
 Verbindliche Schranken:
 
 - Normaler lokaler AddOnly-/Update-Sync verwendet eine backendgehaltene,
-  wirkungsbezogen bestätigte Vorbereitung und die Fensterqueue. Update verlangt
-  ContentHash. Abgesicherte Ersetzungen behalten Quarantäne und Restore-Probe.
+  wirkungsbezogen bestätigte Vorbereitung und die Fensterqueue. Abgesicherte
+  Ersetzungen behalten Quarantäne und Restore-Probe.
   Auf einem dafür geeigneten schwachen lokalen Ziel kann die Vorschau eine
   ausdrücklich zu bestätigende dauerhafte Ersetzung anbieten. Additionen brauchen
   keine Laufphrase oder Quarantäneprobe. Mirror behält seinen getrennten Assistenten.
@@ -110,8 +116,10 @@ Verbindliche Schranken:
   für die der Plan Wiederherstellung zusagt. Vorbereitung und Permit gelten höchstens zehn Minuten;
   Permits sind einmalig und nicht serialisierbar. Die Oberfläche bestätigt die
   konkrete Wirkung ohne Routine-Laufphrase.
-- Strikter Mirror verlangt ContentHash, vollständigen Zweitscan, Quarantäne und eine
-  wirkungsbezogene Bestätigung. Leere Quellen, hohe Entfernungszahlen und -anteile
+- Lokaler Mirror verlangt vollständigen Zweitscan, Quarantäne und eine
+  wirkungsbezogene Bestätigung. Der Schnellvergleich bindet die Metadaten
+  jedes zur Entfernung bestätigten Teilbaums. Der strikte Remote-Sync verlangt
+  für Update und Mirror ContentHash. Leere Quellen, hohe Entfernungszahlen und -anteile
   werden deutlich gewarnt und dürfen bewusst bestätigt werden; die früheren
   50-/100-Eintrags- und 5-/25-Prozent-Grenzen sind keine Sperren mehr. Ordner
   rekursiv nach Einträgen und Bytes zählen. Normale Sync-Starts benötigen keine
@@ -147,8 +155,9 @@ Vor Build, Installation, Release oder Tests der betroffenen Plattform [Bauen und
   anfängerfreundlich kommentieren. Kommentare bei Refactor/Rename erhalten.
 - Nur konkrete Pfade stagen, fremdes WIP und Artefakte erhalten. Kein `git add .`,
   `git add -A`, Reset/Clean oder destruktive Dateioperation.
-- Nach vollständiger Verifikation committen; Tags, Releases und öffentliche Pakete
-  nur auf ausdrücklichen konkreten Auftrag.
+- Nach vollständiger Verifikation committen; macOS-Releasekandidaten dürfen bei
+  Bedarf für die lokale Abnahme notarisiert werden. Tags, Releases und öffentliche
+  Pakete erfolgen nur auf ausdrücklichen konkreten Auftrag.
 - Öffentliche Artefakte auf lokale Buildpfade, private Hosts/Kontakte, Secrets und
   interne Formulierungen prüfen.
 

@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cc",
  "doppeldecker-core",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker-cli"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "cc",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "blake3",
  "filetime",

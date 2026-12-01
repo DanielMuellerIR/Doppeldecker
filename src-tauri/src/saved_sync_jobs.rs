@@ -101,8 +101,6 @@ impl SavedSyncJob {
         }
         self.left.validate()?;
         self.right.validate()?;
-        // Die lokale Mirror-Vorschau erlaubt den Schnellvergleich. Erst der
-        // Übergang zur bestätigten Ausführung verlangt den Inhaltsvergleich.
         self.options.validate().map_err(AppError::from)
     }
 }

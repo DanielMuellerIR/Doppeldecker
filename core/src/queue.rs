@@ -6876,13 +6876,42 @@ pub fn execute_provider_file_queue_entry_detailed(
         on_progress,
     )
 }
-#[allow(clippy::too_many_arguments)]
+
 pub fn execute_provider_file_queue_entry_detailed_with_snapshot_store(
     queue: &OperationQueue,
     entry: QueueEntry,
     execution: &LocalQueueExecution,
     secrets: Arc<dyn SecretResolver>,
     snapshot_store: Option<&crate::remote_snapshot::SnapshotStore>,
+    cancel: &Cancel,
+    on_progress: &mut dyn FnMut(&Progress),
+) -> Result<QueueExecutionResult, ProviderFileExecutionFailure> {
+    execute_provider_file_queue_entry_with_options(
+        queue,
+        entry,
+        execution,
+        secrets,
+        ProviderFileRunOptions {
+            snapshot_store,
+            ..Default::default()
+        },
+        cancel,
+        on_progress,
+    )
+}
+
+#[derive(Default)]
+pub struct ProviderFileRunOptions<'a> {
+    pub snapshot_store: Option<&'a crate::remote_snapshot::SnapshotStore>,
+    pub verify_ftp_uploads: bool,
+}
+
+pub fn execute_provider_file_queue_entry_with_options(
+    queue: &OperationQueue,
+    entry: QueueEntry,
+    execution: &LocalQueueExecution,
+    secrets: Arc<dyn SecretResolver>,
+    options: ProviderFileRunOptions<'_>,
     cancel: &Cancel,
     on_progress: &mut dyn FnMut(&Progress),
 ) -> Result<QueueExecutionResult, ProviderFileExecutionFailure> {
@@ -6903,6 +6932,7 @@ pub fn execute_provider_file_queue_entry_detailed_with_snapshot_store(
             actuals: &mut actuals,
             recovery: &mut recovery,
             pending_completion: &mut pending_completion,
+            verify_ftp_uploads: options.verify_ftp_uploads,
         };
         (|| {
             let entry = if matches!(&entry.operation, QueueOperation::ArchiveUpload { .. }) {
@@ -6910,7 +6940,7 @@ pub fn execute_provider_file_queue_entry_detailed_with_snapshot_store(
                     queue,
                     entry,
                     execution,
-                    snapshot_store,
+                    options.snapshot_store,
                     cancel,
                     &mut capture_progress,
                     tracking.actuals,
@@ -7046,6 +7076,7 @@ struct ProviderFileExecutionTracking<'a> {
     actuals: &'a mut FileOperationActuals,
     recovery: &'a mut Option<ProviderFileRecovery>,
     pending_completion: &'a mut Option<Box<PendingFileCompletion>>,
+    verify_ftp_uploads: bool,
 }
 
 /// Formuliert, warum ein Provider-Schreibvorgang auf eine Bestätigung wartet.
@@ -7264,8 +7295,13 @@ fn execute_provider_file_queue_entry_inner(
         },
         Some(cancel),
     )?;
-    let target =
+    let mut target =
         target.with_queue_owner_with_cancel(queue, Some(&operation_id), &[], Some(cancel))?;
+    if tracking.verify_ftp_uploads || kind == FileQueueKind::Move {
+        // Kopieren darf mit dem Serverbeleg enden. Bevor ein providerübergreifendes
+        // Move die Quelle entfernt, muss der Zielinhalt zusätzlich stimmen.
+        target.verify_ftp_uploads();
+    }
     let source_is_local = source.kind() == crate::ProviderKind::Local;
     let target_is_local = target.kind() == crate::ProviderKind::Local;
     source.validate_interactive_file_transfer(&target, kind == FileQueueKind::Move, overwrite)?;
@@ -9730,13 +9766,11 @@ fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
         } => {
             options.validate()?;
             if matches!(operation, QueueOperation::LocalSync { .. })
-                && (options.mode == crate::SyncMode::Mirror
-                    || (options.mode == crate::SyncMode::Update
-                        && options.compare != crate::Compare::ContentHash))
+                && options.mode == crate::SyncMode::Mirror
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Normaler lokaler Sync erlaubt AddOnly oder Update mit ContentHash; Mirror bleibt getrennt",
+                    "Mirror verwendet den getrennten Assistenten",
                 ));
             }
             if source.trim().is_empty() || target.trim().is_empty() {
@@ -12512,6 +12546,7 @@ mod tests {
                         size: 7,
                         provider_token: Some(b"\"datei-1\"".to_vec()),
                         content_digest: Some([9; 32]),
+                        mtime: None,
                     }],
                 }],
                 entries: 1,

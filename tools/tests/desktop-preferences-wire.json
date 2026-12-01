@@ -12,6 +12,7 @@
     "byteUnits": "binary",
     "localFolderSizes": true,
     "networkDiscovery": false,
+    "verifyFtpUploads": true,
     "restoreSession": true,
     "diffTool": "bbedit"
   },
@@ -22,6 +23,7 @@
       "byteUnits": "decimal",
       "localFolderSizes": false,
       "networkDiscovery": true,
+      "verifyFtpUploads": false,
       "restoreSession": false,
       "diffTool": "xcode"
     },

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::atomic_file::{
     copy_stream, create_neighbor_temp, hash_vfs_file, rename_noreplace_with_phase, sync_parent,
-    sync_rename_parents, SyncedRenameFailure, COPY_BUFFER_BYTES,
+    sync_rename_parents, StreamCopyProgress, SyncedRenameFailure, COPY_BUFFER_BYTES,
 };
 use crate::path::checked_join;
 use crate::progress::{Cancel, Progress};
@@ -266,6 +266,7 @@ pub(super) fn copy_one(
         safety,
     } = request;
     let source_before = regular_copy_snapshot(src, src_path)?;
+    let verify_content = safety.verify_copy_content();
     if source_before != (expected_size, expected_source_mtime, expected_source_mode) {
         return Err(plan_changed(
             &relative_path.to_string_lossy(),
@@ -374,10 +375,14 @@ pub(super) fn copy_one(
                 }
             }
 
-            // Die geschriebenen Bytes werden nochmals vom Ziel gelesen. Damit kann weder
-            // ein kurzer/fehlerhafter Write noch ein Providerfehler unbemerkt committed werden.
-            let temp_hash = hash_vfs_file(dst, &temp_path)?;
-            if temp_hash != transferred_hash {
+            let temp = dst.stat(&temp_path)?;
+            if !temp.is_file || temp.is_symlink || temp.size != expected_size {
+                return Err(plan_changed(
+                    &relative_path.to_string_lossy(),
+                    "Schreibziel meldet keine reguläre Temp-Datei mit der erwarteten Größe",
+                ));
+            }
+            if verify_content && hash_vfs_file(dst, &temp_path)? != transferred_hash {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
@@ -484,7 +489,7 @@ pub(super) fn copy_one(
                 safety,
                 temp_released: &mut temp_released,
                 transferred_size: expected_size,
-                transferred_hash: *transferred_hash.as_bytes(),
+                transferred_hash: verify_content.then(|| *transferred_hash.as_bytes()),
             })
             .and_then(|quarantined| {
                 if let Some(metadata) = verified_metadata.as_ref() {
@@ -701,11 +706,13 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
                 safety,
                 temp_released: &mut temp_released,
                 transferred_size: expected_source.0,
-                transferred_hash: *blake3::Hash::from_hex(source_hash)
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Quellhash")
-                    })?
-                    .as_bytes(),
+                transferred_hash: Some(
+                    *blake3::Hash::from_hex(source_hash)
+                        .map_err(|_| {
+                            io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Quellhash")
+                        })?
+                        .as_bytes(),
+                ),
             })
         })();
         if let Err(error) = result {
@@ -1019,9 +1026,11 @@ fn transfer_file_data(
         &mut reader.as_mut().take(expected_size),
         writer.as_mut(),
         cancel,
-        &mut |bytes| {
-            prog.bytes_done = prog.bytes_done.saturating_add(bytes);
-            on_progress(prog);
+        &mut |step| {
+            if let StreamCopyProgress::Bytes(bytes) = step {
+                prog.bytes_done = prog.bytes_done.saturating_add(bytes);
+                on_progress(prog);
+            }
         },
     )
     .and_then(|result| {
@@ -1253,7 +1262,7 @@ struct CommitTempRequest<'a> {
     safety: &'a Safety,
     temp_released: &'a mut bool,
     transferred_size: u64,
-    transferred_hash: [u8; 32],
+    transferred_hash: Option<[u8; 32]>,
 }
 
 fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
@@ -1286,19 +1295,22 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         "Ersetzung ohne bestätigten Zielbeleg",
                     )
                 })?;
-                let hash = expected_target_hash.ok_or_else(|| {
-                    plan_changed(
+                if safety.verify_copy_content() && expected_target_hash.is_none() {
+                    return Err(plan_changed(
                         &relative_path.to_string_lossy(),
                         "Ersetzung ohne bestätigten Zielhash",
-                    )
-                })?;
-                let hash = blake3::Hash::from_hex(hash).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Zielhash")
-                })?;
+                    ));
+                }
+                let hash = expected_target_hash
+                    .map(blake3::Hash::from_hex)
+                    .transpose()
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Zielhash")
+                    })?;
                 Some(crate::fileops::FileConflictProof::from_listed(
                     dst_path,
                     &proof.as_listed_for_path(dst_path)?,
-                    Some(*hash.as_bytes()),
+                    hash.map(|hash| *hash.as_bytes()),
                 )?)
             } else {
                 None
@@ -1372,6 +1384,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
             dst_path,
             expected_target_proof,
             expected_target_hash,
+            None,
             false,
         )?;
         if let Err(commit_failure) =
@@ -1521,6 +1534,7 @@ pub(super) struct RemoveOrQuarantineRequest<'a> {
     pub(super) is_dir: bool,
     pub(super) expected_target_proof: &'a super::SyncTargetProof,
     pub(super) expected_hash: Option<&'a str>,
+    pub(super) expected_tree_metadata_digest: Option<&'a str>,
     pub(super) quarantine_run_proof: Option<&'a super::SyncTargetProof>,
     pub(super) safety: &'a Safety,
 }
@@ -1533,6 +1547,7 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
         is_dir,
         expected_target_proof,
         expected_hash,
+        expected_tree_metadata_digest,
         quarantine_run_proof,
         safety,
     } = request;
@@ -1585,6 +1600,7 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
             target,
             Some(expected_target_proof),
             expected_hash,
+            expected_tree_metadata_digest,
             is_dir,
         )?;
         return Ok(true);
@@ -1774,6 +1790,7 @@ fn verify_parked_target(
     original: &Path,
     expected: Option<&super::SyncTargetProof>,
     expected_hash: Option<&str>,
+    expected_tree_metadata_digest: Option<&str>,
     is_dir: bool,
 ) -> io::Result<()> {
     let verified = (|| -> io::Result<()> {
@@ -1809,6 +1826,14 @@ fn verify_parked_target(
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "Inhalt am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                ));
+            }
+        }
+        if let Some(expected) = expected_tree_metadata_digest {
+            if tree_metadata_digest(vfs, parked)? != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Baum unter dem Quarantänenamen stimmt nicht mit dem bestätigten Bestand überein",
                 ));
             }
         }
@@ -1915,6 +1940,18 @@ pub(super) fn hash_file_hex(vfs: &dyn Vfs, path: &Path) -> io::Result<String> {
 /// erkennt der Hashmodus auch Änderungen tief in einem als eine Aktion dargestellten
 /// `DeleteDir`.
 pub(super) fn hash_tree(vfs: &dyn Vfs, root: &Path) -> io::Result<(String, u64, u64)> {
+    scan_tree_digest(vfs, root, true)
+}
+
+pub(super) fn tree_metadata_digest(vfs: &dyn Vfs, root: &Path) -> io::Result<String> {
+    scan_tree_digest(vfs, root, false).map(|(digest, _, _)| digest)
+}
+
+fn scan_tree_digest(
+    vfs: &dyn Vfs,
+    root: &Path,
+    include_content: bool,
+) -> io::Result<(String, u64, u64)> {
     fn visit(
         vfs: &dyn Vfs,
         path: &Path,
@@ -1922,6 +1959,7 @@ pub(super) fn hash_tree(vfs: &dyn Vfs, root: &Path) -> io::Result<(String, u64, 
         hasher: &mut blake3::Hasher,
         files: &mut u64,
         bytes: &mut u64,
+        include_content: bool,
     ) -> io::Result<()> {
         let entry = vfs.stat(path)?;
         let relative_bytes = relative.to_string_lossy();
@@ -1935,8 +1973,12 @@ pub(super) fn hash_tree(vfs: &dyn Vfs, root: &Path) -> io::Result<(String, u64, 
         hasher.update(&entry.size.to_le_bytes());
         hasher.update(&entry.mtime.unwrap_or(i64::MIN).to_le_bytes());
         hasher.update(&entry.mode.unwrap_or(u32::MAX).to_le_bytes());
+        if !include_content {
+            hasher.update(&entry.device.unwrap_or(u64::MAX).to_le_bytes());
+            hasher.update(&entry.inode.unwrap_or(u64::MAX).to_le_bytes());
+        }
 
-        if entry.is_file && !entry.is_symlink {
+        if include_content && entry.is_file && !entry.is_symlink {
             *files = files.saturating_add(1);
             let mut reader = vfs.open_read(path)?;
             let mut buffer = vec![0u8; COPY_BUFFER_BYTES];
@@ -1983,6 +2025,7 @@ pub(super) fn hash_tree(vfs: &dyn Vfs, root: &Path) -> io::Result<(String, u64, 
                     hasher,
                     files,
                     bytes,
+                    include_content,
                 )?;
             }
         }
@@ -1999,6 +2042,7 @@ pub(super) fn hash_tree(vfs: &dyn Vfs, root: &Path) -> io::Result<(String, u64, 
         &mut hasher,
         &mut files,
         &mut bytes,
+        include_content,
     )?;
     Ok((hasher.finalize().to_hex().to_string(), files, bytes))
 }
@@ -2833,7 +2877,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .unwrap_err();
 
@@ -2884,7 +2928,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .unwrap_err();
 
@@ -2973,7 +3017,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .unwrap_err();
 
@@ -3026,7 +3070,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .expect_err("ein ausgetauschter Nachfolger darf nicht als altes Ziel gelten");
 
@@ -3094,7 +3138,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .expect_err("der bedingte Claim muss den ausgetauschten Namen ablehnen");
 
@@ -3147,7 +3191,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .expect_err("ein ausgetauschter Laufordner darf keinen erfolgreichen Claim ergeben");
 
@@ -3229,7 +3273,7 @@ mod tests {
             safety: &safety,
             temp_released: &mut temp_released,
             transferred_size: 0,
-            transferred_hash: [0; 32],
+            transferred_hash: Some([0; 32]),
         })
         .expect_err("der bedingte Claim muss den ausgetauschten Laufordner ablehnen");
 
@@ -3281,6 +3325,7 @@ mod tests {
             is_dir: true,
             expected_target_proof: &target_proof,
             expected_hash: Some(&tree_hash),
+            expected_tree_metadata_digest: None,
             quarantine_run_proof: Some(run.proof()),
             safety: &safety,
         })

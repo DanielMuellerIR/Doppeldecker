@@ -70,16 +70,6 @@ pub(crate) use queue_runtime::{
 };
 use tauri::{Manager, WebviewWindowBuilder};
 
-/// Nur abgeschlossene oder ausdrücklich abgebrochene Einträge sind beim Beenden
-/// vollständig erledigt. Auch ein fehlgeschlagener Eintrag bleibt in der Queue und
-/// kann neu geprüft werden; deshalb gehört er in den sichtbaren Beenden-Hinweis.
-pub(crate) fn queue_state_needs_exit_warning(state: doppeldecker_core::QueueState) -> bool {
-    !matches!(
-        state,
-        doppeldecker_core::QueueState::Completed | doppeldecker_core::QueueState::Cancelled
-    )
-}
-
 fn exit_message_target(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     app.webview_windows()
         .into_values()
@@ -88,97 +78,33 @@ fn exit_message_target(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
         .or_else(|| app.webview_windows().into_values().next())
 }
 
-fn labeled_queue_error(failure: &app_commands::ExitFailure) -> AppError {
-    AppError::new(
-        &failure.code,
-        format!(
-            "Queue-Journal des Fensters „{}“: {}",
-            failure.label, failure.message
-        ),
-    )
-}
-
-/// Meldet einen appweiten Exit-Blocker an ein tatsächlich sichtbares Fenster. Nur
-/// inaktive offene oder unlesbare Queues bekommen einen bestätigbaren Einmaltoken.
-/// Laufende Operationen und Vorbereitungen lassen sich nicht damit übergehen.
-fn report_exit_blockers(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    assessment: &app_commands::ExitSnapshot,
-) {
+fn report_exit_blockers(app: &tauri::AppHandle, activity: &app_commands::ExitActivity) {
     let Some(target) = exit_message_target(app) else {
         return;
     };
-    for failure in assessment.failures() {
-        let _ = crate::emit_to_window(&target, "queue-error", labeled_queue_error(failure));
+    let active_windows = activity.active_windows.len();
+    if active_windows > 0 {
+        let reason = if active_windows == 1 {
+            "Eine Dateioperation oder Bereinigung läuft noch.".into()
+        } else {
+            format!("In {active_windows} Fenstern laufen noch Dateioperationen.")
+        };
+        let _ = crate::emit_to_window(&target, "window-close-blocked", reason);
     }
-    if assessment.has_active_operations() {
-        let labels = assessment
-            .windows
-            .iter()
-            .filter(|window| window.active_operation)
-            .map(|window| window.label.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !labels.is_empty() {
-            let _ = crate::emit_to_window(
-                &target,
-                "window-close-blocked",
-                format!("In diesen Fenstern laufen noch Dateioperationen: {labels}."),
-            );
-        }
-        if assessment.profile_transaction_active {
-            let _ = crate::emit_to_window(
-                &target,
-                "window-close-blocked",
-                "Ein Verbindungsprofil wird gerade sicher gespeichert.",
-            );
-        }
-        if assessment.cli_install_active {
-            let _ = crate::emit_to_window(
-                &target,
-                "window-close-blocked",
-                "Die Einrichtung des Terminalbefehls läuft noch.",
-            );
-        }
-    }
-    if assessment.has_pending_preparations() {
-        let pending = assessment
-            .windows
-            .iter()
-            .filter(|window| !window.pending_preparations.is_empty())
-            .map(|window| {
-                format!(
-                    "{} ({})",
-                    window.label,
-                    window.pending_preparations.join(", ")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        let _ = crate::emit_to_window(&target,
+    if activity.profile_transaction_active {
+        let _ = crate::emit_to_window(
+            &target,
             "window-close-blocked",
-            format!(
-                "Noch nicht gestartete Vorbereitungen müssen zuerst ausgeführt oder verworfen werden: {pending}."
-            ),
+            "Ein Verbindungsprofil wird gerade sicher gespeichert.",
         );
     }
-    if assessment.can_confirm_exit() {
-        let request = app_commands::issue_exit_confirmation(state, assessment.clone());
-        if crate::emit_to_window(&target, "queue-exit-requested", &request).is_err() {
-            // Ohne zugestellten Dialog existiert auch keine gültige Bestätigung.
-            app_commands::clear_exit_confirmation(state, &request.token);
-        }
-    } else {
-        state.pending_exit_confirmation.lock_recover().take();
+    if activity.cli_install_active {
+        let _ = crate::emit_to_window(
+            &target,
+            "window-close-blocked",
+            "Die Einrichtung des Terminalbefehls läuft noch.",
+        );
     }
-}
-
-fn last_window_must_stay_open(
-    remaining_open_windows: usize,
-    assessment: &app_commands::ExitSnapshot,
-) -> bool {
-    remaining_open_windows == 0 && assessment.must_prevent_exit()
 }
 
 fn remaining_open_windows(app: &tauri::AppHandle, state: &AppState) -> usize {
@@ -463,7 +389,6 @@ macro_rules! with_frontend_commands {
             connection_state_commands::list_active_connections,
             connection_state_commands::disconnect_remote_profile,
             app_commands::app_version,
-            app_commands::quit_after_queue_warning,
             app_commands::record_app_error,
             update_commands::check_for_update,
             update_commands::prepared_update_status,
@@ -574,9 +499,18 @@ fn main() {
             let state = app_state.window(window.label());
             let _barrier = app_state.exit_barrier.lock_recover();
             state.closing.store(true, Ordering::Release);
-            let active = state.has_active_operation();
-            let pending = state.pending_preparation_kinds();
-            if active {
+            if cli_setup::cli_setup_owned_by(&app_state, window.label()) {
+                api.prevent_close();
+                queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
+                let _ = crate::emit_to_window_label(
+                    app,
+                    window.label(),
+                    "window-close-blocked",
+                    "In diesem Fenster läuft noch die CLI-Einrichtung.",
+                );
+                return;
+            }
+            if state.has_active_operation() {
                 api.prevent_close();
                 queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
                 let _ = crate::emit_to_window_label(
@@ -587,64 +521,50 @@ fn main() {
                 );
                 return;
             }
-            let unfinished = match operation_queue(app, &state, window.label()) {
-                Ok(queue) => queue
-                    .snapshot()
-                    .entries
-                    .iter()
-                    .filter(|entry| queue_state_needs_exit_warning(entry.state))
-                    .count(),
-                Err(error) => {
-                    // Der echte Öffnungsfehler bleibt erhalten. Ein erfundener
-                    // „offener Eintrag“ würde die nötige Recoverydiagnose verdecken.
-                    api.prevent_close();
-                    queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
-                    let _ = crate::emit_to_window_label(app, window.label(), "queue-error", error);
-                    return;
-                }
-            };
-            let profile_transaction = profile_transaction_owned_by(&app_state, window.label());
-            if active || profile_transaction || !pending.is_empty() || unfinished > 0 {
+            if profile_transaction_owned_by(&app_state, window.label()) {
                 api.prevent_close();
                 queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
-                let reason = if profile_transaction {
-                    "Dieses Fenster speichert gerade ein Verbindungsprofil."
-                } else if active {
-                    "In diesem Fenster läuft noch eine Dateioperation."
-                } else if !pending.is_empty() {
-                    "Dieses Fenster besitzt noch eine nicht gestartete Vorbereitung."
-                } else {
-                    "Die Queue dieses Fensters enthält noch offene Einträge."
-                };
                 let _ = crate::emit_to_window_label(
                     app,
                     window.label(),
                     "window-close-blocked",
-                    reason,
+                    "Dieses Fenster speichert gerade ein Verbindungsprofil.",
                 );
                 return;
             }
-
-            // Ein fremdes beschädigtes Journal blockiert nicht das Schließen eines
-            // einzelnen sauberen Fensters. Beim letzten lebenden Fenster muss der
-            // appweite Befund aber noch dort sichtbar werden, bevor es verschwände.
-            let assessment = app_commands::assess_app_exit(app, &app_state);
-            // Einmal zählen genügt: Zwischen hier und der zweiten Verwendung unten
-            // läuft nur das Verwerfen der Einmal-IDs dieses Fensters, und das rührt
-            // kein `closing`-Flag an — der Wert kann sich also nicht ändern.
-            let remaining = remaining_open_windows(app, &app_state);
-            if last_window_must_stay_open(remaining, &assessment) {
+            let last_window = remaining_open_windows(app, &app_state) == 0;
+            // Ohne sichtbares Fenster wäre bei appweiter Arbeit keine Rückkehr
+            // zur Fortschrittsanzeige möglich. Das Close-Gate hält neue Starts
+            // dieses Fensters während der Prüfung zurück.
+            if last_window {
+                let activity = app_commands::assess_app_exit(&app_state);
+                if activity.must_prevent_exit() {
+                    api.prevent_close();
+                    queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
+                    report_exit_blockers(app, &activity);
+                    return;
+                }
+            }
+            if let Err(error) = state.discard_journal_preparations() {
                 api.prevent_close();
                 queue_runtime::reopen_window_operation_gate(app, window.label(), &state);
-                report_exit_blockers(app, &app_state, &assessment);
+                let _ = crate::emit_to_window_label(
+                    app,
+                    window.label(),
+                    "window-close-blocked",
+                    format!(
+                        "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
+                        error.message
+                    ),
+                );
                 return;
             }
+            state.discard_ram_preparations();
             // Ein geschlossenes Fenster darf keine von ihm erfasste Einmal-ID im
             // RAM zurücklassen. Noch laufende native Dialoge prüfen den Besitzer
             // zusätzlich unmittelbar vor dem Eintragen.
             sftp_commands::discard_connection_secrets_for_owner(&app_state, window.label());
             app_state.name_searches.cancel_window(window.label());
-            let last_window = remaining == 0;
             // Auf macOS lässt das Schließen des letzten Fensters den Prozess
             // weiterlaufen; dieses Fenster soll aus der nächsten Sitzung
             // verschwinden. Auf Linux beendet derselbe Schritt die App. Ein bereits
@@ -737,21 +657,33 @@ fn main() {
                 api.prevent_exit();
                 return;
             }
-            let assessment = app_commands::assess_app_exit(app, &state);
-            if !assessment.must_prevent_exit() {
-                state.pending_exit_confirmation.lock_recover().take();
-                state.authorized_exit.lock_recover().take();
+            let activity = app_commands::assess_app_exit(&state);
+            if activity.must_prevent_exit() {
+                api.prevent_exit();
+                report_exit_blockers(app, &activity);
+                queue_runtime::reopen_app_operation_gate(app, &state);
                 return;
             }
-            // Auch `app.exit(0)` wird vollständig neu geprüft. Nur der unmittelbar
-            // zuvor autorisierte, unveränderte Snapshot darf den Blocker passieren.
-            if code.is_some() && app_commands::take_matching_exit_authorization(&state, &assessment)
-            {
-                return;
+            for label in state.window_labels() {
+                if let Err(error) = state.window(&label).discard_journal_preparations() {
+                    api.prevent_exit();
+                    queue_runtime::reopen_app_operation_gate(app, &state);
+                    if let Some(target) = app
+                        .get_webview_window(&label)
+                        .or_else(|| exit_message_target(app))
+                    {
+                        let _ = crate::emit_to_window(
+                            &target,
+                            "window-close-blocked",
+                            format!(
+                                "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
+                                error.message
+                            ),
+                        );
+                    }
+                    return;
+                }
             }
-            api.prevent_exit();
-            report_exit_blockers(app, &state, &assessment);
-            queue_runtime::reopen_app_operation_gate(app, &state);
         });
 }
 
@@ -822,23 +754,6 @@ mod sandbox_tests {
             sync_quarantine: None,
             max_delete_entries: MAX_DELETE_ENTRIES,
             max_delete_fraction: MAX_DELETE_FRACTION,
-        }
-    }
-
-    #[test]
-    fn beenden_warnung_zaehlt_jeden_nicht_erledigten_queue_zustand() {
-        for state in [
-            QueueState::Pending,
-            QueueState::Validating,
-            QueueState::Running,
-            QueueState::AwaitingConfirmation,
-            QueueState::Failed,
-            QueueState::Interrupted,
-        ] {
-            assert!(queue_state_needs_exit_warning(state), "Zustand {state:?}");
-        }
-        for state in [QueueState::Completed, QueueState::Cancelled] {
-            assert!(!queue_state_needs_exit_warning(state), "Zustand {state:?}");
         }
     }
 
@@ -926,53 +841,6 @@ mod sandbox_tests {
     }
 
     #[test]
-    fn nativer_exit_verlangt_bei_queue_oeffnungsfehler_eine_bestaetigung() {
-        let labels = vec!["main".to_string(), "window-1".to_string()];
-        let assessment = app_commands::assess_exit(&labels, false, |label| match label {
-            "main" => (false, Ok(Vec::new())),
-            _ => (false, Err(AppError::new("io", "Journal beschädigt"))),
-        });
-
-        assert!(assessment.must_prevent_exit());
-        assert!(assessment.can_confirm_exit());
-        assert_eq!(assessment.open_entries(), 0);
-        let failure = assessment.failures().next().unwrap();
-        assert_eq!(failure.label, "window-1");
-        assert_eq!(failure.code, "io");
-        assert!(labeled_queue_error(failure).message.contains("window-1"));
-    }
-
-    #[test]
-    fn nur_das_letzte_fenster_bleibt_wegen_unsichtbarem_journal_offen() {
-        let assessment = app_commands::assess_exit(&["window-defekt".into()], false, |_| {
-            (false, Err(AppError::new("io", "Journal beschädigt")))
-        });
-
-        assert!(!last_window_must_stay_open(1, &assessment));
-        assert!(last_window_must_stay_open(0, &assessment));
-    }
-
-    #[test]
-    fn pending_in_einem_fenster_blockiert_app_exit_aber_nicht_fremdes_einzelfenster() {
-        let assessment = app_commands::assess_exit_with_pending(
-            &["main".into(), "window-1".into()],
-            false,
-            |label| {
-                let pending = if label == "window-1" {
-                    vec!["bidirectional-real".to_owned()]
-                } else {
-                    Vec::new()
-                };
-                (false, pending, Ok(Vec::new()))
-            },
-        );
-
-        assert!(assessment.must_prevent_exit());
-        assert!(!last_window_must_stay_open(1, &assessment));
-        assert!(last_window_must_stay_open(0, &assessment));
-    }
-
-    #[test]
     fn neue_operation_bleibt_nach_begonnener_exitpruefung_gesperrt() {
         let state = AppState::default();
         let window = state.window("main");
@@ -1018,20 +886,9 @@ mod sandbox_tests {
         let transaction = begin_profile_transaction(&state, "main", &window).unwrap();
         assert!(profile_transaction_owned_by(&state, "main"));
         assert!(!profile_transaction_owned_by(&state, "window-1"));
-        let during = app_commands::assess_exit(
-            &["main".into()],
-            state.profile_transaction_active.load(Ordering::Acquire),
-            |_| (false, Ok(Vec::new())),
-        );
-        assert!(during.must_prevent_exit());
-
+        assert!(app_commands::assess_app_exit(&state).must_prevent_exit());
         drop(transaction);
-        let after = app_commands::assess_exit(
-            &["main".into()],
-            state.profile_transaction_active.load(Ordering::Acquire),
-            |_| (false, Ok(Vec::new())),
-        );
-        assert!(!after.must_prevent_exit());
+        assert!(!app_commands::assess_app_exit(&state).must_prevent_exit());
 
         state.exit_in_progress.store(true, Ordering::Release);
         let error = match begin_profile_transaction(&state, "main", &window) {
@@ -1139,10 +996,6 @@ mod sandbox_tests {
         let state = AppState::default();
         let first = state.window("main");
         let second = state.window("window-1");
-        let assessment = app_commands::assess_exit(&["hidden".into()], false, |_| {
-            (false, Err(AppError::new("io", "Journal beschädigt")))
-        });
-
         {
             let _barrier = state.exit_barrier.lock_recover();
             first.closing.store(true, Ordering::Release);
@@ -1156,7 +1009,6 @@ mod sandbox_tests {
             count_remaining_window_labels(vec!["main".into(), "window-1".into()], &state),
             1
         );
-        assert!(!last_window_must_stay_open(1, &assessment));
 
         {
             let _barrier = state.exit_barrier.lock_recover();
@@ -1166,7 +1018,6 @@ mod sandbox_tests {
             count_remaining_window_labels(vec!["main".into(), "window-1".into()], &state),
             0
         );
-        assert!(last_window_must_stay_open(0, &assessment));
     }
 
     #[test]

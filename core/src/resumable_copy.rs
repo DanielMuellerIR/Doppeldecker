@@ -415,7 +415,7 @@ fn check_target_name_collisions(root: &RootHandle, paths: &[(PathBuf, PathBuf)])
         crate::queue::new_operation_id()?
     ));
     let stage = root.create_private_stage(&path)?;
-    let stage_id = root_identity_beneath(&stage, &path)?;
+    let stage_id = stage.bound_identity();
     let mut created = Vec::with_capacity(paths.len());
     // Das Zielvolume entscheidet über die Gleichheit, etwa für Unicode und APFS.
     // Die Probe verwendet ausschließlich leere Dateien unter einem privaten FD.

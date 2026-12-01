@@ -309,20 +309,80 @@ impl RootHandle {
     }
 
     fn create_empty_child_and_privatize(&self, path: &Path) -> io::Result<Self> {
+        self.create_empty_child_with(path, |child| {
+            crate::acl::write_fd_exact(child.fd(), None)?;
+            fchmod(child.fd(), Mode::from_raw_mode(0o700))?;
+            Ok(())
+        })
+    }
+
+    fn create_empty_child_with(
+        &self,
+        path: &Path,
+        prepare_child: impl FnOnce(&Self) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let (parent, name) = open_parent_from(Some(self), path)?;
         mkdirat(&parent, &name, Mode::from_raw_mode(0o700))?;
-        let child = Self::open_beneath(self, path)?;
-        crate::acl::write_fd_exact(child.fd(), None)?;
-        fchmod(child.fd(), Mode::from_raw_mode(0o700))?;
-        File::from(dup(child.fd())?).sync_all()?;
-        File::from(parent).sync_all()?;
-        if !child.is_private()? || child.mount != self.mount {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Staging konnte nicht privat auf demselben Mount gebunden werden",
-            ));
-        }
-        Ok(child)
+        let mut created_identity = None;
+        let prepared = (|| {
+            let created = statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if !FileType::from_raw_mode(created.st_mode).is_dir()
+                || stat_identity(&created).0 != self.device
+            {
+                return Err(io::Error::other(
+                    "Identität des neuen Arbeitsordners ist unklar",
+                ));
+            }
+            created_identity = Some(stat_identity(&created));
+            let child = Self::open_beneath(self, path)?;
+            if Some(child.identity()) != created_identity || child.mount != self.mount {
+                return Err(io::Error::other(
+                    "Arbeitsordner wurde vor der Bindung ausgetauscht",
+                ));
+            }
+            prepare_child(&child)?;
+            File::from(dup(child.fd())?).sync_all()?;
+            File::from(dup(&parent)?).sync_all()?;
+            if !child.is_private()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Staging konnte nicht privat gebunden werden",
+                ));
+            }
+            Ok(child)
+        })();
+        prepared.map_err(|error| {
+            // Nach mkdir ist auch ein Fehler beim Öffnen eine mögliche Teilwirkung.
+            // Einen inzwischen ausgetauschten Namen niemals zur Bereinigung löschen.
+            let cleanup = (|| -> io::Result<()> {
+                if !self.is_current()? || !self.has_exclusive_namespace()? {
+                    return Err(io::Error::other("Elternordner der Anlage ist nicht mehr gebunden"));
+                }
+                match statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Ok(current)
+                        if FileType::from_raw_mode(current.st_mode).is_dir()
+                            && created_identity == Some(stat_identity(&current)) =>
+                    {
+                        unlinkat(&parent, &name, AtFlags::REMOVEDIR)?;
+                    }
+                    Err(rustix::io::Errno::NOENT) => {}
+                    _ => return Err(io::Error::other("Identität des Arbeitsordners nicht belegt")),
+                }
+                File::from(parent).sync_all()
+            })();
+            match cleanup {
+                Ok(()) => error,
+                Err(cleanup) => crate::error::with_recovery_context(
+                    crate::coded_error(
+                        io::ErrorKind::Other,
+                        crate::ErrorCode::OutcomeUnclear,
+                        format!("Arbeitsordner konnte nicht eingerichtet werden: {error}; Bereinigung fehlgeschlagen: {cleanup}"),
+                    ),
+                    &[&error, &cleanup],
+                    &[path],
+                ),
+            }
+        })
     }
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let path = std::fs::canonicalize(path)?;
@@ -363,6 +423,16 @@ impl RootHandle {
 
     pub(crate) fn identity(&self) -> (u64, u64) {
         (self.device, self.inode)
+    }
+
+    pub(crate) fn bound_identity(&self) -> LocalRootIdentity {
+        LocalRootIdentity {
+            device: self.device,
+            inode: self.inode,
+            is_directory: true,
+            mount: self.mount.clone(),
+            display_path: self.path.clone(),
+        }
     }
 
     /// Auch ein gehaltener Ordner verliert bei einem Mountwechsel seine alte
@@ -2916,8 +2986,7 @@ pub(crate) fn verify_bound_quarantine_run_empty(
     Ok(())
 }
 
-fn stat_matches_proof(stat: &Stat, proof: &ProofListEntry) -> bool {
-    let kind = FileType::from_raw_mode(stat.st_mode);
+fn stat_identity(stat: &Stat) -> (u64, u64) {
     // `rustix::fs::Stat::st_dev` ist unter Linux bereits `u64`, unter macOS aber
     // ein schmalerer Typ. Getrennte Adapter vermeiden sowohl einen verlustbehafteten
     // Vergleich als auch Clippys plattformspezifischen `unnecessary_cast`-Fehler.
@@ -2925,8 +2994,14 @@ fn stat_matches_proof(stat: &Stat, proof: &ProofListEntry) -> bool {
     let device = stat.st_dev as u64;
     #[cfg(target_os = "linux")]
     let device = stat.st_dev;
+    (device, stat.st_ino)
+}
+
+fn stat_matches_proof(stat: &Stat, proof: &ProofListEntry) -> bool {
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    let (device, inode) = stat_identity(stat);
     proof.entry.device == Some(device)
-        && proof.entry.inode == Some(stat.st_ino)
+        && proof.entry.inode == Some(inode)
         && ((proof.entry.is_file && kind.is_file())
             || (proof.entry.is_dir && kind.is_dir())
             || (proof.entry.is_symlink && kind.is_symlink()))
@@ -3031,6 +3106,42 @@ pub(crate) fn hard_link_between(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn incomplete_private_stage_is_removed_or_reported_with_its_exact_path() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().canonicalize().unwrap();
+        let held = RootHandle::open_nofollow(&root).unwrap();
+        let path = root.join("stage");
+        let error = held
+            .create_empty_child_with(&path, |_| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "ACL write failed",
+                ))
+            })
+            .err()
+            .expect("fixture must fail after mkdir");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!path.exists());
+
+        let error = held
+            .create_empty_child_with(&path, |child| {
+                std::fs::write(child.path().join("unconfirmed"), b"preserve")?;
+                Err(io::Error::other("stage initialization failed"))
+            })
+            .err()
+            .expect("fixture must fail after creating a nonempty stage");
+        assert_eq!(crate::error_code(&error), crate::ErrorCode::OutcomeUnclear);
+        assert_eq!(
+            crate::error::recovery_paths(&error),
+            [path.to_string_lossy()]
+        );
+        assert_eq!(
+            std::fs::read(path.join("unconfirmed")).unwrap(),
+            b"preserve"
+        );
+    }
+
     #[test]
     fn copy_mtime_rejects_swaps_symlinks_and_invalid_values_without_external_change() {
         use std::os::unix::fs::symlink;

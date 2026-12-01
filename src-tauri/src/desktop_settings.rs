@@ -82,6 +82,7 @@ pub(crate) struct Preferences {
     pub(crate) byte_units: ByteUnits,
     pub(crate) local_folder_sizes: bool,
     pub(crate) network_discovery: bool,
+    pub(crate) verify_ftp_uploads: bool,
     pub(crate) restore_session: bool,
     pub(crate) diff_tool: DiffTool,
 }
@@ -94,6 +95,7 @@ impl Default for Preferences {
             byte_units: ByteUnits::default(),
             local_folder_sizes: false,
             network_discovery: true,
+            verify_ftp_uploads: false,
             restore_session: false,
             diff_tool: DiffTool::Xcode,
         }
@@ -110,6 +112,7 @@ pub(crate) struct PreferencePatch {
     byte_units: Option<ByteUnits>,
     local_folder_sizes: Option<bool>,
     network_discovery: Option<bool>,
+    verify_ftp_uploads: Option<bool>,
     restore_session: Option<bool>,
     diff_tool: Option<DiffTool>,
 }
@@ -130,6 +133,9 @@ impl Preferences {
         }
         if let Some(v) = patch.network_discovery {
             self.network_discovery = v;
+        }
+        if let Some(v) = patch.verify_ftp_uploads {
+            self.verify_ftp_uploads = v;
         }
         if let Some(v) = patch.restore_session {
             self.restore_session = v;
@@ -1584,6 +1590,7 @@ mod tests {
             ("byteUnits", serde_json::json!("decimal")),
             ("localFolderSizes", serde_json::json!(true)),
             ("networkDiscovery", serde_json::json!(false)),
+            ("verifyFtpUploads", serde_json::json!(true)),
             ("restoreSession", serde_json::json!(true)),
             ("diffTool", serde_json::json!("bbedit")),
         ] {

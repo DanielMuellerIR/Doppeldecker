@@ -2365,13 +2365,18 @@ fn plan_target_only_node(
                 plan.skip_count = plan.skip_count.saturating_add(1);
             }
         } else {
-            let target_tree_hash = if opts.compare == Compare::ContentHash {
-                let (hash, files, hashed_bytes) = hash_tree(dst, &dst_root.join(&node.relative))?;
-                plan.hashed_files = plan.hashed_files.saturating_add(files);
-                plan.bytes_hashed = plan.bytes_hashed.saturating_add(hashed_bytes);
-                Some(hash)
-            } else {
-                None
+            let target_path = dst_root.join(&node.relative);
+            let (target_tree_hash, target_tree_metadata_digest) = match opts.compare {
+                Compare::ContentHash => {
+                    let (hash, files, hashed_bytes) = hash_tree(dst, &target_path)?;
+                    plan.hashed_files = plan.hashed_files.saturating_add(files);
+                    plan.bytes_hashed = plan.bytes_hashed.saturating_add(hashed_bytes);
+                    (Some(hash), None)
+                }
+                Compare::SizeAndTime => (
+                    None,
+                    Some(super::atomic::tree_metadata_digest(dst, &target_path)?),
+                ),
             };
             push_planned_action(
                 plan,
@@ -2381,6 +2386,7 @@ fn plan_target_only_node(
                     bytes: node.bytes,
                     target_proof: super::SyncTargetProof::from_listed(&node.item)?,
                     target_tree_hash,
+                    target_tree_metadata_digest,
                 },
                 None,
                 Some(entry),

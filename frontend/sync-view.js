@@ -72,8 +72,10 @@ export function createSyncView({
 
   function renderExecution() {
     const fast = $("#sync-compare-group [value=SizeAndTime]");
-    fast.disabled = metadata !== "Portable" || mode === "Update";
-    fast.parentElement.title = fast.disabled ? "Update und native Profile benötigen den vollständigen Inhaltsvergleich." : "";
+    fast.disabled = metadata !== "Portable";
+    fast.parentElement.title = fast.disabled
+      ? "Native Profile benötigen den vollständigen Inhaltsvergleich."
+      : "Dateien mit gleicher Größe und Änderungszeit gelten als gleich.";
     const remote = remoteSyncContext();
     const both = direction === "both";
     $("#sync-job-save").disabled = both;
@@ -241,14 +243,13 @@ export function createSyncView({
         applyMetadata();
       }
       if (metadata !== "Portable") ensureContentHash();
-      if (mode === "Update") ensureContentHash();
       renderExecution();
       optionChanged();
     });
 
     $("#sync-compare-group").addEventListener("change", event => {
       compare = event.target.value;
-      if (metadata !== "Portable" || mode === "Update") ensureContentHash();
+      if (metadata !== "Portable") ensureContentHash();
       optionChanged();
     });
 

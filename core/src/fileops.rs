@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use crate::atomic_file::{
     copy_stream, hash_vfs_file, rename_noreplace_with_phase, sync_parent, sync_rename_parents,
-    SyncedRenameFailure,
+    StreamCopyProgress, SyncedRenameFailure,
 };
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
 use crate::progress::{Cancel, Progress};
@@ -4433,8 +4433,13 @@ fn best_effort_replace_file_with_phase(
         )));
     }
 
-    let name_neighbors = match (expected_hash, name_verification) {
-        (Some(_), Some(cancel)) => {
+    let name_neighbors = match (
+        expected_hash.is_some() || !dst.verify_copied_content(),
+        name_verification,
+    ) {
+        (true, Some(cancel)) => {
+            // Auch beim schnellen FTP-Upload kann der Server Namensvarianten
+            // gleichsetzen. Der Beleg betrifft nur kollidierende Nachbareinträge.
             prepare_replace_name_neighbors(dst, parent, &listing, &dst_name, excluded, cancel)
                 .map_err(TempCommitFailure::TempStillOwned)?
         }
@@ -5280,7 +5285,7 @@ pub(crate) fn commit_sync_file(
     temp_path: &Path,
     dst_path: &Path,
     size: u64,
-    hash: [u8; 32],
+    hash: Option<[u8; 32]>,
     replacement: Option<&FileConflictProof>,
 ) -> Result<(), TempCommitFailure> {
     if let Some(expected) = replacement {
@@ -5290,13 +5295,13 @@ pub(crate) fn commit_sync_file(
             dst_path,
             Some(expected),
             Some(size),
-            Some(hash),
+            hash,
             // Dieser versiegelte lokale Syncpfad hat exakte Namen und benötigt
             // keine zusätzlichen, abbrechbaren Remote-Nachbarbelege.
             None,
         )
     } else {
-        commit_new_name(dst, temp_path, dst_path, Some(size), Some(hash)).map(|_| ())
+        commit_new_name(dst, temp_path, dst_path, Some(size), hash).map(|_| ())
     }
 }
 
@@ -6034,10 +6039,26 @@ fn copy_file_stream(
             .as_ref()
             .is_some_and(|source| source.needs_copy()),
     )?;
-    let transfer = copy_stream(reader.as_mut(), writer.as_mut(), cancel, &mut |bytes| {
-        prog.bytes_done = prog.bytes_done.saturating_add(bytes);
+    let phase = prog.phase.clone();
+    let transfer = copy_stream(reader.as_mut(), writer.as_mut(), cancel, &mut |step| {
+        match step {
+            StreamCopyProgress::Bytes(bytes) => {
+                prog.bytes_done = prog.bytes_done.saturating_add(bytes);
+            }
+            StreamCopyProgress::Flushing => {
+                // FTP wartet bereits beim Flush auf die Serverantwort. Die Anzeige
+                // muss vor diesem Aufruf von der Übertragung zum Abschluss wechseln.
+                prog.phase = if phase == "move" {
+                    "move_finalize"
+                } else {
+                    "copy_finalize"
+                }
+                .into();
+            }
+        }
         on_progress(prog);
     });
+    prog.phase = phase;
     drop(writer);
 
     let transfer = match transfer {
@@ -6072,9 +6093,15 @@ fn copy_file_stream(
 
     let transferred_hash = transfer.hash;
     let transferred_bytes = transfer.bytes;
+    let verify_content = dst.verify_copied_content();
     let mut creation_time_omitted = false;
     let mut metadata_report = Default::default();
     let prepare = (|| -> io::Result<()> {
+        if !verify_content && transferred_bytes != source_entry.size {
+            return Err(crate::real_mode::plan_drift(
+                "Die Quellgröße änderte sich während des Kopierens",
+            ));
+        }
         metadata_report =
             apply_copy_metadata(source_metadata.as_ref(), target_metadata.as_ref(), cancel)?;
         let mode_write = dst.supports_mode_write_at(temp_path.parent().ok_or_else(|| {
@@ -6088,7 +6115,7 @@ fn copy_file_stream(
         // gebundene Quellzeit wird deshalb danach und vor chmod gesetzt.
         creation_time_omitted = apply_copy_creation_time(dst, &temp_path, source_created)?;
         dst.sync_file(&temp_path)?;
-        if hash_vfs_file(dst, &temp_path)? != transferred_hash {
+        if verify_content && hash_vfs_file(dst, &temp_path)? != transferred_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Kopierprüfung der temporären Zieldatei ist fehlgeschlagen",
@@ -6170,7 +6197,7 @@ fn copy_file_stream(
             replace_existing,
             expected_replacement,
             expected_size: Some(transferred_bytes),
-            expected_hash: Some(*transferred_hash.as_bytes()),
+            expected_hash: verify_content.then(|| *transferred_hash.as_bytes()),
         },
         Some(cancel),
     );

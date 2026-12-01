@@ -10,8 +10,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::real_mode::{confirmation_mismatch, plan_drift, ListingProof, REAL_PERMIT_LIFETIME};
 use crate::{
-    Cancel, Compare, Progress, ProviderEndpoint, ProviderKind, RootIdentity, Safety, SyncMode,
-    SyncOptions, SyncPlan, SyncStats, Vfs,
+    Cancel, Compare, Progress, ProviderEndpoint, ProviderKind, RootIdentity, Safety, SyncOptions,
+    SyncPlan, SyncStats, Vfs,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -90,6 +90,7 @@ pub struct ContentSyncPermit {
     local_execution: Option<crate::real_mode::LocalSyncExecution>,
     irreversible_replacements: bool,
     metadata_profile: crate::MetadataProfile,
+    compare: Compare,
     real_source: Option<RealContentSource>,
     removal_plans: Vec<crate::RemoteDeletePlan>,
     owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
@@ -268,7 +269,7 @@ impl ContentSyncPermit {
                 .target_endpoint
                 .content_sync_delete_context(cancel, self.owner.clone())?;
             let stats = crate::remote_delete::execute_content_sync_permanent(
-                deletion.as_ref(), plan, cancel, &mut |progress| {
+                deletion.as_ref(), plan, self.compare, cancel, &mut |progress| {
                     let mut cumulative=progress.clone();
                     cumulative.files_total=self.plan.delete_count;
                     cumulative.bytes_total=total_bytes;
@@ -304,6 +305,10 @@ impl ContentSyncPermit {
     }
     pub(crate) fn allows_metadata_omission(&self) -> bool {
         self.metadata_profile != crate::MetadataProfile::NativeStrict
+    }
+
+    pub(crate) fn verify_copy_content(&self) -> bool {
+        self.compare == Compare::ContentHash
     }
 
     pub(crate) fn mtime_omission<'a>(
@@ -390,13 +395,12 @@ impl ContentSyncPermit {
 
 pub fn validate_content_sync_options(options: &SyncOptions) -> io::Result<()> {
     options.validate()?;
-    if (matches!(options.mode, SyncMode::Update | SyncMode::Mirror)
-        || options.metadata != crate::MetadataProfile::Portable)
+    if options.metadata != crate::MetadataProfile::Portable
         && options.compare != Compare::ContentHash
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Update, Mirror und native Metadaten benötigen vollständigen Inhaltsvergleich",
+            "Native Metadaten benötigen vollständigen Inhaltsvergleich",
         ));
     }
     Ok(())
@@ -522,7 +526,8 @@ fn prepare_content_sync_contextual(
     }
     // Identität und Überlappung werden vor jeglicher Temp-/Recoveryanlage geprüft.
     source.shares_runtime_namespace(&target)?;
-    let actual_source_vfs = source.content_sync_context(false, cancel, owner.clone())?;
+    let actual_source_vfs =
+        source.content_sync_context_with_compare(false, cancel, owner.clone(), options.compare)?;
     let source_identity = actual_source_vfs.root_identity(&display_source_root)?;
     let readonly_target = target.content_sync_context(false, cancel, None)?;
     let target_identity = readonly_target.root_identity(&target_root)?;
@@ -586,7 +591,8 @@ fn prepare_content_sync_contextual(
     } else {
         actual_source_vfs
     };
-    let mut target_vfs = target.content_sync_context(true, cancel, owner.clone())?;
+    let mut target_vfs =
+        target.content_sync_context_with_compare(true, cancel, owner.clone(), options.compare)?;
     if options.metadata == crate::metadata::MetadataProfile::NativeBestEffort {
         let source_metadata = source_vfs.metadata_capabilities(&source_root)?;
         if source_metadata.acl_model == crate::metadata::AclModel::WindowsSid {
@@ -657,7 +663,11 @@ fn prepare_content_sync_contextual(
             }
         }
     }
-    limitations.push("Best Effort: frischer Bestandscheck, gebundener Transferhash und Inhaltsreadback. Unklare Mutationen werden nicht wiederholt.".into());
+    limitations.push(if options.compare == Compare::ContentHash {
+        "Best Effort: frischer Bestandscheck, gebundener Transferhash und Inhaltsreadback. Unklare Mutationen werden nicht wiederholt."
+    } else {
+        "Schneller Vergleich nach Größe und Änderungszeit. Gleich große Dateien mit gleicher Änderungszeit können unterschiedliche Inhalte haben."
+    }.into());
     limitations.sort();
     limitations.dedup();
     for row in &plan.comparison.rows {
@@ -865,6 +875,7 @@ fn prepare_content_sync_contextual(
                 deletion.as_ref(),
                 &parent,
                 &selected,
+                options.compare,
                 cancel,
             )?);
         }
@@ -1584,7 +1595,13 @@ impl PreparedContentSync {
             staging,
             profiles: profiles.to_vec(),
         };
-        let actual_source = source.content_sync_context(false, cancel, Some(owner.clone()))?;
+        let compare = self.preview.options.compare;
+        let actual_source = source.content_sync_context_with_compare(
+            false,
+            cancel,
+            Some(owner.clone()),
+            compare,
+        )?;
         if let Some(real) = &mut self.real_source {
             real.vfs = actual_source;
         } else {
@@ -1598,7 +1615,7 @@ impl PreparedContentSync {
                 Some(owner.clone()),
             )?
         } else {
-            target.content_sync_context(true, cancel, Some(owner.clone()))?
+            target.content_sync_context_with_compare(true, cancel, Some(owner.clone()), compare)?
         };
         if let Some(staging) = &mut self.staging {
             staging.endpoints[0].vfs = self
@@ -1928,6 +1945,7 @@ impl ContentSyncRun {
             local_execution: prepared.preview.local_execution.clone(),
             irreversible_replacements: prepared.preview.irreversible_replacements > 0,
             metadata_profile: prepared.preview.options.metadata,
+            compare: prepared.preview.options.compare,
             real_source: prepared.real_source,
             removal_plans: prepared.removal_plans,
             owner: prepared.owner,

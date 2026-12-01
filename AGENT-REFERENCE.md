@@ -53,11 +53,17 @@ Move auch die Quelle darunter liegen.
   Fallback und kein echter Systempapierkorb in Tests.
 - Quarantäne manifestiert Lauf und Intent vor jedem Ziel-Rename. Restore ersetzt nie
   und nutzt exklusiven Rename. 30 Tage sind nur Aufbewahrungsziel, keine Auto-Löschung;
-  endgültiges Leeren verlangt exakten Lauftext.
+  endgültiges Leeren verlangt exakten Lauftext. Der Quarantänestatus `Active`
+  unterscheidet laufende Operationen (`live`) von absturzbedingter Wiederherstellung
+  (`crash_recovery`); eine prozessweite Lease am selben Schlüssel blockiert Restore
+  und Purge während laufender Operationen mit `quarantine_busy`.
 - Operations-Queue je Fenster: eigenes atomisches Journal, Worker, Recovery,
   Pause/Stop-on-error und Driftbestätigung. Alle Journale eines App-Prozesses teilen
   nur den externen Prozesslock. Handles, Secrets und Permits nie persistieren. Nur
-  Pending-Einträge umordnen/entfernen.
+  Pending-Einträge umordnen/entfernen. Entfernungsaufträge für wartende
+  Queue-Einträge zuerst als dauerhaften Intent im Journal speichern und die
+  Dateibereinigung außerhalb des Journal-Mutex ausführen, damit Queue-Abfragen und
+  Schließhinweise während der Datei-I/O bedienbar bleiben.
 - Prozessweit gleich benannte Temp-Dateien nicht beim Start jeder Fensterqueue
   bereinigen. `cleanup_stale_temps()` löschte alle `.operations-queue-*.tmp` im
   Konfigurationsordner, also auch die gerade schreibender Fenster. Eine solche
@@ -102,6 +108,9 @@ erst, und das Listing bleibt mit einem unspezifischen Fehler liegen.
 
 - Secrets nur als Schlüsselbund-/Agent-/geschützte Referenz, nie als Pfadbestandteil,
   CLI-Argument, persistierter Queueeintrag, Audit oder Frontendpayload.
+- Wartet die macOS-CLI beim ersten Provider-Aufruf stumm, zuerst auf eine ausstehende
+  Schlüsselbundfreigabe durch `SecurityAgent` prüfen, statt einen Serverhänger
+  anzunehmen; ein neu gelinkter Release-Build kann diese Freigabe erneut auslösen.
 - Credential-Output nie verbose in Sessionlogs ausgeben. Tests verwenden isolierte
   künstliche Serverroots und Testcredentials, keine Nutzerdaten.
 - Der vendorte `smb2`-Patch setzt gezielt das SMB-3.1.1-Encryption-Capability-Bit.
@@ -188,7 +197,12 @@ erst, und das Listing bleibt mit einem unspezifischen Fehler liegen.
   Größe/Datum schrumpfen zuerst.
 - macOS Overlay-Flächen opak halten; Material-Blur nur klein/stabil. Für GUI-Tests ein
   echtes `.app`-Bundle verwenden; nacktes Cargo-Binary hat keine verlässliche App-
-  Präsenz. Linux-GUI benötigt WebKitGTK-4.1-Dev-Libs, der Core nicht.
+  Präsenz. Für Screenshots der macOS-WKWebView bei GUI-Tests `screencapture -R x,y,w,h`
+  als Bildschirmregion verwenden; der Fenster-ID-Modus `screencapture -l <WinID>`
+  lieferte ein weißes Bild. Linux-GUI benötigt WebKitGTK-4.1-Dev-Libs, der Core nicht.
+- Die beiden Panes im Hauptfenster behalten neutrale Rollen ohne feste Beschriftung
+  als „Quelle“ oder „Ziel“; diese Rollen gehören ausschließlich ins separate
+  Synchronisieren-Fenster.
 - F5/F6 sind zusätzlich über Kontext-/Dateimenü erreichbar, weil Mac-Funktionstasten
   je Systemeinstellung Fn erfordern können.
 - App-Icon: Das Flugzeug diagonal von links oben nach rechts unten zeigen, den Raum
@@ -212,6 +226,10 @@ zwei ergebnislosen Versuchen anders prüfen.
 
 GUI-Schreibtests laufen über `tools/run-test-sandbox.sh`. Für automatisierte
 Läufe [den Testbereich an den gesamten Prüfblock binden](docs/build-output-retention.md#automatisierte-gui-prüfblöcke).
+Für die Abnahme von Titelleiste und Fenster-Ziehflächen ein reguläres
+Tauri-`.app`-Bundle ohne `DOPPELDECKER_SANDBOX` starten, da der Sandbox-Modus
+einen gelben Hinweisstreifen und eine klassische Titelleiste einfügt und damit
+den Fensteraufbau verändert.
 Möglichst ohne Fokuswechsel testen, unter Linux bei Bedarf auf einem privaten
 virtuellen Display. Für native Eingaben am belegten Arbeitsplatz die geltende
 Fokusfreigabe beachten. Während ein Zielsystem fehlt, andere ausführbare Arbeit
@@ -281,9 +299,26 @@ Journalversion migriert. Deshalb gilt:
   Desktop-Konfiguration fahren will, ruft das gebaute Binary direkt auf.
 
 Änderungen an Kern/Provider/Metadaten müssen zusätzlich auf dem Linux-Testhost in einer
-isolierten Kopie unter `/tmp` laufen. Nie zwei Macs im selben Repo-Arbeitsbaum
-committen. Echte Provider-E2Es ausschließlich gegen frische künstliche Roots;
-Nutzerdaten bleiben unberührt.
+isolierten Kopie unter `/tmp` laufen. Beim Linux-Gegenlauf über nicht-interaktive
+SSH-Shells liegt `cargo` trotz installierter Toolchain oft nicht im `PATH`
+(Exit 127); in diesem Fall den absoluten Cargo-Pfad auf dem Linux-Zielsystem
+ermitteln und für Core-Tests sowie Clippy direkt aufrufen. Nie zwei Macs im selben
+Repo-Arbeitsbaum committen. Echte Provider-E2Es ausschließlich gegen frische
+künstliche Roots; Nutzerdaten bleiben unberührt.
+
+Weitere plattform- und umgebungsbezogene Testregeln:
+
+- In einer eingeschränkten macOS-Sandbox können `fchmod`-Sonderbit-Tests
+  (`owner_normale_rechte_und_sonderbits_laufen_in_getrennten_phasen`) durch
+  entfernte `setuid`/`setgid`-Bits sowie `pnpm install` und der lokale
+  UI-Testserver durch DNS- oder `127.0.0.1`-Socket-Sperren fehlschlagen; betroffene
+  Gates vor Produktänderungen mit den nötigen Rechten gegenprüfen.
+- Da Ordnergrößen unter macOS standardmäßig dezimal und unter Linux binär angezeigt
+  werden, müssen UI-Tests mit dezimalen Sollwerten die Dezimaldarstellung
+  ausdrücklich setzen und die Plattformvorgabe getrennt testen.
+- TLS-Testserver für FTPS- und HTTPS-Gegenläufe mit einem gültigen
+  X.509-v3-Testzertifikat betreiben; ein erzeugtes v1-Zertifikat kann unabhängige
+  TLS-Checks bestehen, wird von Doppeldecker aber abgelehnt.
 
 Für die Auswahl der betroffenen Fälle gelten folgende Prüfbereiche:
 

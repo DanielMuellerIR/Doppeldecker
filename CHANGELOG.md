@@ -5,6 +5,29 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-01
+
+- Längere Kopien zeigen das aktuelle Tempo. Die aufklappbaren Transferdetails
+  zeigen Dateizahl, Datenmenge, Durchschnittstempo, Laufzeit, Dauer pro Datei
+  und geschätzte Restzeit ab Beginn der Übertragung. Der Balken erreicht 100 %
+  beim bestätigten Abschluss.
+- FTP-/FTPS-Uploads prüfen im Standard Serverantwort, Dateigröße und Zielnamen.
+  Die vollständige Inhaltsprüfung ist in den Einstellungen zuschaltbar.
+- Einweg-Sync mit dem Profil Portable verwendet standardmäßig Größe und
+  Änderungszeit, auch beim Aktualisieren und Spiegeln. BLAKE3 ist auswählbar.
+- Eine ruhende Verbindung, wartende Queue oder ungestartete Vorschau hält das
+  Schließen und Beenden nicht mehr auf. Ungestartete bidirektionale Vorschauen
+  geben dabei ihr Laufjournal frei. Bei einem Bereinigungsfehler bleibt das
+  Fenster mit einer Meldung offen.
+- Abgebrochene Downloadvorbereitungen räumen leere Zwischenordner auf.
+  Erhaltene Dateien bleiben über ihren Wiederherstellungspfad auffindbar.
+- Beim Entpacken eines entfernten Archivs bleibt die zuerst ausgewählte
+  Zieldateiansicht gebunden. Ein unabhängiger Download lässt sich auch dann
+  abbrechen, wenn eine andere Queue-Abfrage fehlschlägt.
+- Das Spiegeln löscht bei nicht lesbaren Dateinamen keine betroffenen
+  Zielordner. Die CLI-Einrichtung hält das zugehörige Fenster bis zur
+  Statusmeldung offen.
+
 ## [1.0.2] - 2026-11-21
 
 - Andere Fenster bleiben bedienbar, während Doppeldecker einen langsamen lokalen Ordner einliest.

@@ -66,20 +66,26 @@ impl AppError {
 /// gewöhnliche I/O-Fehler werden nach ihrer Fehlerart eingeordnet.
 impl From<std::io::Error> for AppError {
     fn from(error: std::io::Error) -> Self {
-        let stream_report = doppeldecker_core::error::directory_stream_report(&error);
-        let dacl_report = doppeldecker_core::error::directory_dacl_report(&error);
+        Self::from(&error)
+    }
+}
+
+impl From<&std::io::Error> for AppError {
+    fn from(error: &std::io::Error) -> Self {
+        let stream_report = doppeldecker_core::error::directory_stream_report(error);
+        let dacl_report = doppeldecker_core::error::directory_dacl_report(error);
         AppError {
-            code: doppeldecker_core::error_code(&error).as_str().into(),
+            code: doppeldecker_core::error_code(error).as_str().into(),
             message: error.to_string(),
-            recovery_paths: doppeldecker_core::error::recovery_paths(&error),
+            recovery_paths: doppeldecker_core::error::recovery_paths(error),
             directory_stream_report: (!stream_report.is_empty()).then(|| Box::new(stream_report)),
             directory_dacl_report: (!dacl_report.is_empty()).then(|| Box::new(dacl_report)),
             created_directory_dacl_report: {
-                let report = doppeldecker_core::error::created_directory_dacl_report(&error);
+                let report = doppeldecker_core::error::created_directory_dacl_report(error);
                 (!report.is_empty()).then(|| Box::new(report))
             },
             file_dacl_report: {
-                let report = doppeldecker_core::error::file_dacl_report(&error);
+                let report = doppeldecker_core::error::file_dacl_report(error);
                 (!report.is_empty()).then(|| Box::new(report))
             },
         }

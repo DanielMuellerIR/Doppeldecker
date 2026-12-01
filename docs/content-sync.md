@@ -11,12 +11,14 @@ endgültig ersetzen und entfernen, wenn genau diese Wirkung bestätigt wurde.
 
 ## Wirkung und Bestätigung
 
-AddOnly fügt ausschließlich fehlende Inhalte und Ordner hinzu. Update benötigt
-ContentHash und ersetzt nur bei einem abweichenden Inhalt beziehungsweise
-angeforderten nativen Metadaten und einer mindestens gleich neuen Quelle. Eine
-unbekannte Zeitordnung oder ein neueres abweichendes Ziel bleibt ein sichtbarer
-Versionskonflikt. Mirror benötigt ebenfalls ContentHash; sein vollständiger
-Wirkungsplan bindet zusätzliche Zielobjekte schon vor der Bestätigung.
+AddOnly fügt ausschließlich fehlende Inhalte und Ordner hinzu. Update ersetzt
+abweichende Dateien bei einer mindestens gleich neuen Quelle. Eine unbekannte
+Zeitordnung oder ein neueres abweichendes Ziel bleibt ein sichtbarer
+Versionskonflikt. Mirrors vollständiger Wirkungsplan bindet zusätzliche
+Zielobjekte schon vor der Bestätigung. Portable vergleicht standardmäßig Größe
+und Änderungszeit. Gleich große Dateien mit gleicher Änderungszeit können
+unterschiedliche Inhalte haben. Der optionale BLAKE3-Vergleich erkennt solche
+Unterschiede und ist für native Metadatenprofile erforderlich.
 
 Die Vorschau nennt beide Provider- und Rootidentitäten, den konkreten Plan,
 Metadatenauslassungen, technischen Einschränkungen sowie getrennte Zahlen für
@@ -84,8 +86,9 @@ Quellhash entsprechen; vorhandene Zielversionen werden frisch gegen ihren
 bestätigten Hash und Identitätsbeleg geprüft. Ein mutierender Befehl wird nach
 Antwortverlust niemals blind wiederholt.
 
-Neue Dateien werden vollständig in exklusive Temps übertragen und vor dem Commit
-zurückgelesen. Neue Namen und dauerhafte Einzelersetzungen verwenden die
+Neue Dateien werden vollständig in exklusive Temps übertragen. Der Schnellmodus
+prüft Transferabschluss, Typ und Größe, der Inhaltsmodus zusätzlich den Hash.
+Neue Namen und dauerhafte Einzelersetzungen verwenden die
 bestehenden gewöhnlichen Commithelfer mit frischem Elternbestand,
 Kollisionsprüfung, genau einer Mutation und Readback. Remote↔Remote streamt über
 diese Kerne und benötigt keinen lokalen Klartext-Spool.
@@ -112,8 +115,9 @@ Kopien bleiben möglich. Ein fehlerhaftes oder unvollständiges Listing gilt nie
 als leere Quelle.
 
 Dauerhafte Remote-Entfernungen verwenden den vorhandenen `RemoteDelete`-Kern:
-bereits bestätigte Records, frischer Vergleich derselben Objekte, Inhalts- und
-Versionsprüfung je Blatt, genau eine Einzelmutation und Abwesenheitsreadback.
+bereits bestätigte Einträge, frischer Vergleich von Typ, Größe, verfügbarem
+Versionsbeleg und je nach Auswahl Änderungszeit oder Inhalt. Es folgen genau
+eine Einzelmutation und der Abwesenheitsreadback.
 Ordner verschwinden ausschließlich nach ihren bestätigten Kindern und nur leer.
 Frisch entdeckte Zielmitglieder werden nicht nachträglich in die Löschwirkung
 aufgenommen. Mehrere Entfernungsgruppen führen Fortschritt und bestätigte

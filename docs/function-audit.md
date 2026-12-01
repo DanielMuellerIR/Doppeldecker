@@ -168,8 +168,9 @@ Löschphrase. Stat-/Providerfehler beweisen keine Abwesenheit.
 
 Die Tabelle bezeichnet den **Zielprovider**; alle angebotenen Provider können
 Quellen sein. Gewöhnlicher Remote-Inhaltssync verwendet vollständige Listings,
-frische Quellen-/Zielprüfungen, Streaminghash und einen Mutationsversuch als
-Best Effort. Remote↔Remote benötigt keinen lokalen Klartext-Spool.
+frische Quellen- und Zielprüfungen sowie einen Mutationsversuch als Best Effort.
+Portable vergleicht standardmäßig Größe und Änderungszeit. Der optionale
+Inhaltsvergleich verwendet BLAKE3. Remote↔Remote benötigt keinen lokalen Klartext-Spool.
 
 | Zielwirkung | Lokal | SFTP | FTP/FTPS | WebDAV | SMB |
 | --- | --- | --- | --- | --- | --- |
@@ -179,7 +180,7 @@ Best Effort. Remote↔Remote benötigt keinen lokalen Klartext-Spool.
 | Bidirektionale Zielprojektion (GUI) | A / BE | BE | BE | BE | BE |
 
 [Lokaler AddOnly/Update-Sync](local-sync.md) läuft über die Fensterqueue. Additionen
-brauchen keine Laufphrase; Update braucht ContentHash und Wirkungsbestätigung.
+brauchen keine Laufphrase. Update verlangt eine Bestätigung der geplanten Wirkung.
 Starke lokale Ziele behalten Quarantäne. Fehlt sie, nennt die Vorschau dauerhafte
 Ersetzungen und Entfernungen. Mirror lässt bei Konflikten, Symlinks oder
 Auslassungen sämtliche Entfernungen aus. Neustart verlangt frische Vorbereitung.

@@ -4,35 +4,45 @@ import ts from "typescript";
 const unknownType = type => Boolean(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
 const members = type => type.isUnion() ? type.types : [type];
 const desktopPreferenceContract = JSON.parse(readFileSync(new URL("./tests/desktop-preferences-wire.json", import.meta.url)));
-const argumentEnums = new Map([
+function registerUnique(map, key, value) {
+  if (map.has(key)) throw new Error(`Doppelter IPC-Typ: ${key}`);
+  map.set(key, value);
+}
+
+function uniqueInventory(entries) {
+  const result = new Map();
+  for (const [key, value] of entries) registerUnique(result, key, value);
+  return result;
+}
+
+const argumentEnums = uniqueInventory([
   ...Object.entries(desktopPreferenceContract.enums),
   ["FavoriteProvider", JSON.parse(readFileSync(new URL("./tests/favorite-wire.json", import.meta.url))).providers],
 ]);
 
-argumentEnums.set("SftpAuthenticationKind", ["password", "private_key", "ssh_agent"]);
-argumentEnums.set("FtpTransportSecurity", ["plaintext", "explicit_tls"]);
-argumentEnums.set("FtpsCertificatePolicy", ["web_pki", "web_pki_and_pin", "pinned_certificate", "unverified_certificate"]);
+registerUnique(argumentEnums, "SftpAuthenticationKind", ["password", "private_key", "ssh_agent"]);
+registerUnique(argumentEnums, "FtpTransportSecurity", ["plaintext", "explicit_tls"]);
+registerUnique(argumentEnums, "FtpsCertificatePolicy", ["web_pki", "web_pki_and_pin", "pinned_certificate", "unverified_certificate"]);
 
-argumentEnums.set("FinderTagEditKind", ["upsert", "remove", "clear", "clear_legacy"]);
-argumentEnums.set("FileFlagKind", ["locked", "hiddenExtension"]);
+registerUnique(argumentEnums, "FinderTagEditKind", ["upsert", "remove", "clear", "clear_legacy"]);
+registerUnique(argumentEnums, "FileFlagKind", ["locked", "hiddenExtension"]);
 
 const remoteProviders = ["sftp", "ftps", "webdav", "smb"];
-argumentEnums.set("RemoteOpenMode", ["passive", "original", "edit"]);
-argumentEnums.set("SnapshotVerification", ["streaming", "full_readback"]);
+registerUnique(argumentEnums, "RemoteOpenMode", ["passive", "original", "edit"]);
+registerUnique(argumentEnums, "SnapshotVerification", ["streaming", "full_readback"]);
 const endpointFields = { provider: "EndpointProvider", root: "String" };
-argumentEnums.set("EndpointProvider", ["local", ...remoteProviders]);
-argumentEnums.set("ArchivePackCompression", ["stored", "deflate"]);
-argumentEnums.set("BatchRenameNumberPosition", ["before", "after"]);
-argumentEnums.set("RemoteDeleteMode", ["quarantine", "permanent"]);
-argumentEnums.set("RenameExecutionClass", ["assured", "best_effort"]);
-argumentEnums.set("SyncMode", ["AddOnly", "Update", "Mirror"]);
-argumentEnums.set("SyncCompare", ["SizeAndTime", "ContentHash"]);
-argumentEnums.set("MetadataProfile", ["Portable", "NativeStrict", "NativeBestEffort"]);
-argumentEnums.set("doppeldecker_core::DirectoryCreateExecutionClass", ["assured", "best_effort"]);
+registerUnique(argumentEnums, "EndpointProvider", ["local", ...remoteProviders]);
+registerUnique(argumentEnums, "ArchivePackCompression", ["stored", "deflate"]);
+registerUnique(argumentEnums, "BatchRenameNumberPosition", ["before", "after"]);
+registerUnique(argumentEnums, "RemoteDeleteMode", ["quarantine", "permanent"]);
+registerUnique(argumentEnums, "RenameExecutionClass", ["assured", "best_effort"]);
+registerUnique(argumentEnums, "SyncMode", ["AddOnly", "Update", "Mirror"]);
+registerUnique(argumentEnums, "SyncCompare", ["SizeAndTime", "ContentHash"]);
+registerUnique(argumentEnums, "MetadataProfile", ["Portable", "NativeStrict", "NativeBestEffort"]);
+registerUnique(argumentEnums, "doppeldecker_core::DirectoryCreateExecutionClass", ["assured", "best_effort"]);
 
-argumentEnums.set("SftpQueueDirection", ["Upload", "Download"]);
-argumentEnums.set("doppeldecker_core::DirectoryCreateExecutionClass", ["assured", "best_effort"]);
-argumentEnums.set("SyncJobDirection", ["lr", "rl"]);
+registerUnique(argumentEnums, "SftpQueueDirection", ["Upload", "Download"]);
+registerUnique(argumentEnums, "SyncJobDirection", ["lr", "rl"]);
 
 const backendWireTypes = new Map([
   ["ContentSyncPreparationDigest", { name: "ContentSyncPreparationDigestWire", declaration: "/frontend/content-sync-wire.d.ts" }],
@@ -41,9 +51,9 @@ const backendWireTypes = new Map([
   ["LocalSyncPreparationDigest", { name: "LocalSyncPreparationDigestWire", declaration: "/frontend/local-sync-wire.d.ts" }],
   ["RemoteDeletePlan", { name: "RemoteDeletePlanWire", declaration: "/frontend/routine-file-wire.d.ts" }],
 ]);
-argumentEnums.set("BidirectionalRecoveryKind", ["resume", "rollback"]);
-argumentEnums.set("ConflictDecisionTag", ["keep_left", "keep_right", "keep_both", "skip"]);
-argumentEnums.set("EndpointSide", ["left", "right"]);
+registerUnique(argumentEnums, "BidirectionalRecoveryKind", ["resume", "rollback"]);
+registerUnique(argumentEnums, "ConflictDecisionTag", ["keep_left", "keep_right", "keep_both", "skip"]);
+registerUnique(argumentEnums, "EndpointSide", ["left", "right"]);
 const prepareBidirectionalFields = {
   pairId: "PairId",
   pairName: "String",
@@ -53,8 +63,8 @@ const prepareBidirectionalFields = {
   expectedUnresolvedDigest: "Option<[u8;32]>",
 };
 const providerDeleteRequestFields = { endpoint: "BidirectionalEndpointRequest", items: "Vec<String>" };
-argumentEnums.set("FileTransferKind", ["copy", "move"]);
-argumentEnums.set("ProviderFilePolicy", ["skip", "overwrite", "both", "inspect"]);
+registerUnique(argumentEnums, "FileTransferKind", ["copy", "move"]);
+registerUnique(argumentEnums, "ProviderFilePolicy", ["skip", "overwrite", "both", "inspect"]);
 const directorySizeFields = {
   side: "String",
   endpoint: "BidirectionalEndpointRequest",
@@ -82,7 +92,7 @@ const fileIntentFields = {
 };
 const providerFileFields = { ...fileIntentFields, generatedOperationId: "Option<String>" };
 const syncEndpointPair = { source: "BidirectionalEndpointRequest", target: "BidirectionalEndpointRequest", options: "SyncOptions" };
-const knownObjects = new Map([
+const knownObjects = uniqueInventory([
   ["PrepareBidirectionalRequest", () => prepareBidirectionalFields],
   ["ForwardPrepareRequest", () => ({ ...prepareBidirectionalFields, recovery: "Default<bool>" })],
   ["ConflictResolution", () => ({ path: "Vec<Vec<u8>>", decision: "ConflictDecision" })],
@@ -138,27 +148,6 @@ const knownObjects = new Map([
   ["DiffFileRequest", () => ({ endpoint: "BidirectionalEndpointRequest", path: "String", name: "String" })],
   ["CompareFilesRequest", () => ({ left: "DiffFileRequest", right: "DiffFileRequest" })],
   ["RemoteEditRequest", () => ({ id: "String" })],
-  ["PaneStartLocation", () => ({
-    provider: "EndpointProvider", path: "String", profileId: "Option<String>",
-    profileRevision: "Option<u64>", profileName: "Option<String>",
-  })],
-  ["WindowStartState", () => ({ left: "PaneStartLocation", right: "PaneStartLocation" })],
-  ["crate::pane_tabs::WindowTabs", () => ({ left: "PaneTabs", right: "PaneTabs" })],
-  ["PaneTabs", () => ({ activeId: "String", tabs: "Vec<SavedTab>" })],
-  ["SavedTab", () => ({
-    id: "String", location: "PaneStartLocation", history: "Vec<String>", historyIndex: "i64",
-    selectedNames: "Vec<String>", cursorName: "Option<String>", anchorName: "Option<String>",
-    scrollTop: "f64", sort: "TabSort", viewOptions: "TabViewOptions",
-  })],
-  ["TabSort", () => ({ key: "String", dir: "i8" })],
-  ["TabViewOptions", () => ({
-    columns: "Default<TabColumns>", foldersFirst: "Default<bool>", foldersAlphabetical: "Default<bool>",
-    boldFolders: "Default<bool>", zebraRows: "Default<bool>", relativeDates: "Default<bool>",
-    showHidden: "Default<bool>", density: "Default<String>", textSize: "Default<String>",
-  })],
-  ["TabColumns", () => Object.fromEntries(
-    ["size", "kind", "modified", "created", "owner", "group", "permissions"].map(key => [key, "Default<bool>"]),
-  )],
   ["FileIntent", () => fileIntentFields],
   ["ProviderFileRequest", () => providerFileFields],
   ["ProviderFileChoiceRequest", () => ({ id: "String", policy: "ProviderFilePolicy" })],
@@ -168,13 +157,6 @@ const knownObjects = new Map([
     copyNewBestEffortExpected: "Option<bool>", replaceBestEffortExpected: "Option<bool>",
     removeSourceBestEffortExpected: "Option<bool>",
   })],
-  ["OpenRemoteSnapshotRequest", () => ({
-    endpoint: "BidirectionalEndpointRequest", path: "String",
-    mode: "Default<RemoteOpenMode>", verification: "Default<SnapshotVerification>",
-  })],
-  ["DiffFileRequest", () => ({ endpoint: "BidirectionalEndpointRequest", path: "String", name: "String" })],
-  ["CompareFilesRequest", () => ({ left: "DiffFileRequest", right: "DiffFileRequest" })],
-  ["RemoteEditRequest", () => ({ id: "String" })],
   ["SyncOptions", () => ({
     mode: "SyncMode", compare: "SyncCompare", metadata: "Default<MetadataProfile>",
     mtime_tolerance: "i64", exclude: "Default<Vec<String>>",
@@ -248,6 +230,7 @@ const knownObjects = new Map([
     localFolderSizes: "Option<bool>",
     networkDiscovery: "Option<bool>",
     restoreSession: "Option<bool>",
+    verifyFtpUploads: "Option<bool>",
     diffTool: "Option<DiffTool>",
   })],
   ["ArchivePackPrepareRequest", () => ({

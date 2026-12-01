@@ -306,7 +306,7 @@
   const newWindowCalls = [];
   let desktopPreferences = {
     icon: "blue", theme: "auto", byteUnits: "decimal", localFolderSizes: false,
-    networkDiscovery: true, restoreSession: false, diffTool: "xcode",
+    networkDiscovery: true, verifyFtpUploads: false, restoreSession: false, diffTool: "xcode",
   };
   let desktopRevision = 0;
   let desktopInitialized = false;
@@ -2335,12 +2335,6 @@
       if (command === "discover_webdav_certificate") return { sha256: Array(32).fill(5) };
       return { server_guid: Array(16).fill(6), dialect: 785,
         encryption_capable: true, signing_required: true };
-    }
-    if (command === "quit_after_queue_warning") {
-      if (!args.token) throw { code: "confirmation_mismatch", message: "Beenden-Token fehlt" };
-      document.documentElement.dataset.quitAfterQueueWarning = "true";
-      document.documentElement.dataset.quitAfterQueueToken = args.token;
-      return null;
     }
     if (command === "list_operation_queue") return structuredClone(queue);
     if (command === "finish_bidirectional_completion_recovery") {

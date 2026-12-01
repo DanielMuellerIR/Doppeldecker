@@ -15,8 +15,9 @@ gesondert; dessen Fähigkeiten stammen nicht vom äußeren Sandbox-Mount.
 
 AddOnly fügt ausschließlich Fehlendes hinzu. Es benötigt keine Laufphrase, keine
 Quarantäne und keine Schreibrechte im Geschwisterordner des Ziels. Der vorhandene
-Bestand bleibt erhalten. Update verlangt ContentHash; der schnelle Vergleich ist
-in diesem Modus sichtbar deaktiviert. Vor Ersetzungen und Änderungen bestehender
+Bestand bleibt erhalten. Der schnelle Vergleich nach Größe und Änderungszeit
+ist der Standard für Portable. BLAKE3 liest zusätzlich die Inhalte und erkennt
+Unterschiede bei gleichen Metadaten. Vor Ersetzungen und Änderungen bestehender
 Metadaten wird die konkrete Wirkung bestätigt. Bei abgesicherten Zielen gehen alte
 Dateiversionen vor ihrer Ersetzung in die manifestierte Quarantäne. Die begrenzte
 Best-Effort-Klasse erklärt stattdessen jede dauerhafte Ersetzung ausdrücklich.
@@ -78,7 +79,8 @@ anschließendem Syncfehler gilt niemals als mutationsfreie Ablehnung.
 
 Neue Dateien und dauerhafte Ersetzungen verwenden dieselben Commithelfer wie
 interaktive Dateioperationen: vollständiger frischer Elternbestand, konservative
-Case-/Unicode-Kollisionsprüfung, genau ein Rename und Inhalts-/Namens-/Typ-Readback.
+Case-/Unicode-Kollisionsprüfung, genau ein Rename und Namens-, Typ- und Größenprüfung.
+Der Inhaltsmodus prüft zusätzlich die Prüfsumme.
 Der Temp darf dabei einen anderen Elternordner besitzen. Nach verlorener Antwort
 folgt nur Zustandsklärung, kein mutierender Blind-Retry. Das verbleibende Rennen
 zwischen Zielcheck und gewöhnlichem Rename wird vorab erklärt. Eine erkennbare
@@ -88,8 +90,7 @@ Bei einer schwachen Update-Ausführung nennt der Dialog Zahl und Ziele der
 dauerhaften Ersetzungen zuerst. Die Zustimmung erklärt ausdrücklich, dass für
 diese alten Versionen keine Quarantäne oder Wiederherstellung bereitsteht.
 Vorschau und Ergebnis unterscheiden geplante und tatsächlich abgeschlossene
-dauerhafte Ersetzungen. ContentHash bleibt verbindlich; eine feste Grenze von
-100 Ersetzungen besteht nicht. Additionen benötigen auch hier keine Zufallsphrase.
+dauerhafte Ersetzungen. Additionen benötigen auch hier keine Zufallsphrase.
 
 `Portable` bilanziert nicht darstellbare POSIX-Rechte pfadgenau. Die Profilzeile
 nennt die fehlende Rechteübertragung; Vorschau und Abschluss zeigen auch unter
@@ -105,7 +106,8 @@ Additionen bleiben ausführbar.
 ## Grenzen
 
 Mirror verwendet seinen eigenen vorbereiteten Plan mit vollständigem Zweitscan,
-Quarantäne und einer konkreten Wirkungsbestätigung. Hohe Entfernungszahlen und
+Quarantäne und einer konkreten Wirkungsbestätigung. Der schnelle Vergleich bindet
+die vollständigen Metadaten zur Entfernung vorgesehener Teilbäume. Hohe Entfernungszahlen und
 -anteile sowie eine leere Quelle erzeugen sichtbare Warnungen, keine festen
 50-/100-Eintrags- oder 5-/25-Prozent-Sperren. Unvollständige Scans und ausgelassene
 problematische Einträge erteilen weiterhin keine Entfernungsfreigabe.

@@ -33,16 +33,31 @@ pub(crate) fn remove_exact(
     path: &Path,
     outside_registry: &'static str,
 ) -> io::Result<()> {
+    remove_exact_with_sync(config, path, outside_registry, |parent| {
+        crate::local_fs::sync_dir_beneath(parent, parent.path())
+    })
+}
+
+fn remove_exact_with_sync(
+    config: &RootHandle,
+    path: &Path,
+    outside_registry: &'static str,
+    sync: impl FnOnce(&RootHandle) -> io::Result<()>,
+) -> io::Result<()> {
     // Nur zuvor in unserem dauerhaft geschriebenen Commit benannte Metadaten.
     let parent = path
         .parent()
         .filter(|parent| parent.starts_with(config.path()))
         .ok_or_else(|| io::Error::other(outside_registry))?;
-    match crate::local_fs::remove_file_beneath(config, path) {
-        Ok(()) => crate::local_fs::sync_dir_beneath(config, parent),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    let parent = RootHandle::open_beneath(config, parent)?;
+    match crate::local_fs::remove_file_beneath(&parent, path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
+    // Ein früherer unlink kann sichtbar sein, bevor der Verzeichniseintrag
+    // dauerhaft entfernt wurde. Auch die Wiederaufnahme muss denselben FD sichern.
+    sync(&parent)
 }
 
 pub(crate) fn ensure_private_namespace(
@@ -132,4 +147,34 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
         return Err(io::Error::other(record_too_large));
     }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_retry_syncs_the_bound_parent_after_unlink_already_succeeded() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().canonicalize().unwrap();
+        let records = root.join("records");
+        std::fs::create_dir(&records).unwrap();
+        let record = records.join("record.json");
+        std::fs::write(&record, b"fixture").unwrap();
+        let config = RootHandle::open_nofollow(&root).unwrap();
+        let first = remove_exact_with_sync(&config, &record, "outside fixture", |parent| {
+            assert_eq!(parent.path(), records);
+            assert!(!record.exists());
+            Err(io::Error::other("test fsync failure"))
+        });
+        assert!(first.is_err());
+        let mut synced = false;
+        remove_exact_with_sync(&config, &record, "outside fixture", |parent| {
+            assert_eq!(parent.path(), records);
+            synced = true;
+            crate::local_fs::sync_dir_beneath(parent, parent.path())
+        })
+        .unwrap();
+        assert!(synced);
+    }
 }

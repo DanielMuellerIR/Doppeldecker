@@ -29,8 +29,8 @@ const ICONS = [
 ];
 /** @type {[Preferences["diffTool"], string][]} */
 const TOOLS = [["xcode", "Xcode FileMerge"], ["fastra", "Fastra"], ["bbedit", "BBEdit"]];
-/** @type {["localFolderSizes", "networkDiscovery", "restoreSession"]} */
-const CHECKBOX_SETTINGS = ["localFolderSizes", "networkDiscovery", "restoreSession"];
+/** @type {["localFolderSizes", "networkDiscovery", "restoreSession", "verifyFtpUploads"]} */
+const CHECKBOX_SETTINGS = ["localFolderSizes", "networkDiscovery", "restoreSession", "verifyFtpUploads"];
 /** @type {Record<"icon" | "diff-tool", "icon" | "diffTool">} */
 const RADIO_PREFERENCES = { icon: "icon", "diff-tool": "diffTool" };
 
@@ -177,6 +177,8 @@ export function createSettingsUi({
         </select></label>
         <label><input type="checkbox" data-setting="localFolderSizes" ${p.localFolderSizes ? "checked" : ""}> Lokale Ordnergrößen automatisch berechnen</label>
         <label><input type="checkbox" data-setting="networkDiscovery" ${p.networkDiscovery ? "checked" : ""}> Unterstützte Freigaben im LAN suchen</label>
+        <label><input type="checkbox" data-setting="verifyFtpUploads" ${p.verifyFtpUploads ? "checked" : ""}> FTP-/FTPS-Uploads zusätzlich auf Inhalt prüfen</label>
+        <small>Lädt die hochgeladene Datei zur BLAKE3-Prüfung vollständig zurück.</small>
       </fieldset>
       <fieldset><legend>Sitzung</legend>
         <label><input type="checkbox" data-setting="restoreSession" ${p.restoreSession ? "checked" : ""}> Fenster und Pane-Ziele nach einem Neustart wiederherstellen</label>

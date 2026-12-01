@@ -557,7 +557,6 @@ const {
   open: openQueueManager,
   refresh: refreshQueue,
   settleGeneratedSource,
-  warnBeforeExit: warnBeforeQueueExit,
 } = createQueueUi({
   closeModal: closeQuarantineModal,
   queueErrorActive: () => startupQueueErrorActive,
@@ -716,7 +715,6 @@ const eventController = createEventController({
   setRunning: setOperationRunning,
   showDock,
   showError,
-  warnBeforeQueueExit,
 });
 const wireEvents = () => eventController.wire();
 
@@ -907,7 +905,7 @@ const doRemoteSync = remote => realModeUi.runRemote(remote);
 const doRealSync = () => realModeUi.run();
 
 localSyncUi = createLocalSyncUi({ currentSourceTarget, syncOptions,
-  ensureContentHash: syncView.ensureContentHash, showPlan, showDock, showError, dockRevision });
+  showPlan, showDock, showError, dockRevision });
 
 const oneWaySyncUi = createOneWaySyncUi({
   compare: syncView.compare,

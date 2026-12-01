@@ -142,13 +142,18 @@ pub(crate) fn create_neighbor_temp(
     ))
 }
 
+pub(crate) enum StreamCopyProgress {
+    Bytes(u64),
+    Flushing,
+}
+
 /// Pumpt einen regulären Strom, prüft zwischen Blöcken das Abbruchsignal und bildet
 /// den Digest exakt über die tatsächlich geschriebenen Bytes.
 pub(crate) fn copy_stream(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
     cancel: &Cancel,
-    on_bytes: &mut dyn FnMut(u64),
+    on_progress: &mut dyn FnMut(StreamCopyProgress),
 ) -> io::Result<StreamCopy> {
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     let mut hasher = blake3::Hasher::new();
@@ -168,8 +173,9 @@ pub(crate) fn copy_stream(
         writer.write_all(&buffer[..read])?;
         hasher.update(&buffer[..read]);
         bytes = bytes.saturating_add(read as u64);
-        on_bytes(read as u64);
+        on_progress(StreamCopyProgress::Bytes(read as u64));
     }
+    on_progress(StreamCopyProgress::Flushing);
     writer.flush()?;
     Ok(StreamCopy {
         complete: true,

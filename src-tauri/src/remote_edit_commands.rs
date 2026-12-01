@@ -211,8 +211,8 @@ fn refresh_completed(edit: &mut RemoteEdit, queue: &doppeldecker_core::Operation
             if entry.state == QueueState::Completed {
                 edit.original.bytes = pending.bytes;
                 edit.original.blake3 = pending.hash.clone();
-                // Die Queue belegt den geschriebenen Inhalt. Neue Remotezeiten
-                // werden beim nächsten Save frisch gelesen, kein alter Zeitwert erfunden.
+                // Der Hash des gesendeten Inhalts ist die Erwartung für den
+                // nächsten Upload. Inhalt und Zeiten werden dann frisch geprüft.
                 edit.original.mtime = None;
                 edit.original.mode = None;
                 edit.saved_version = pending.local_version.clone();

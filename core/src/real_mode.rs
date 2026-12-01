@@ -1421,6 +1421,14 @@ impl RealRunPermit {
         self.local_execution.as_ref()
     }
 
+    pub(crate) fn verify_copy_content(&self) -> bool {
+        self.options.compare == Compare::ContentHash
+            || !matches!(
+                (&self.source_identity, &self.target_identity),
+                (RootIdentity::Local(_), RootIdentity::Local(_))
+            )
+    }
+
     pub(crate) fn validate_mirror_rescan(
         &self,
         src: &dyn Vfs,
@@ -1921,12 +1929,6 @@ pub(crate) fn validate_real_plan(plan: &SyncPlan, options: &SyncOptions) -> io::
             }
         }
         SyncMode::Update => {
-            if options.compare != Compare::ContentHash {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Real-Update verlangt ContentHash",
-                ));
-            }
             if plan.delete_count > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -1935,12 +1937,6 @@ pub(crate) fn validate_real_plan(plan: &SyncPlan, options: &SyncOptions) -> io::
             }
         }
         SyncMode::Mirror => {
-            if options.compare != Compare::ContentHash {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Real-Mirror verlangt ContentHash",
-                ));
-            }
             // Ein ausgelassener Eintrag macht nur eine Mirror-Entfernung unsicher:
             // Ohne geplante Entfernung dürfen unabhängige Ergänzungen und
             // Aktualisierungen weiterlaufen. Der allgemeine Safety-Validator und
@@ -3137,33 +3133,56 @@ mod tests {
     }
 
     #[test]
-    fn update_verlangt_hash_und_backupbestaetigung() {
+    fn update_mit_und_ohne_inhaltsvergleich_verlangt_wirkungsbestaetigung() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("quelle");
         let target = temp.path().join("ziel");
         std::fs::create_dir_all(&source).unwrap();
         std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(source.join("datei"), b"neu").unwrap();
+        std::fs::write(source.join("datei"), b"neue Version").unwrap();
         std::fs::write(target.join("datei"), b"alt").unwrap();
-        let fast = SyncOptions {
-            mode: SyncMode::Update,
-            compare: Compare::SizeAndTime,
-            ..Default::default()
-        };
-        assert!(prepare_local_real_run(&source, &target, fast).is_err());
+        for compare in [Compare::SizeAndTime, Compare::ContentHash] {
+            let prepared = prepare_local_real_run(
+                &source,
+                &target,
+                SyncOptions {
+                    mode: SyncMode::Update,
+                    compare,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(prepared.preview().impact.replacements, 1);
+            let phrase = prepared.preview().confirmation_phrase.clone();
+            assert!(prepared.confirm(&phrase, false).is_err());
+        }
+    }
 
-        let prepared = prepare_local_real_run(
-            &source,
-            &target,
-            SyncOptions {
-                mode: SyncMode::Update,
-                compare: Compare::ContentHash,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    #[test]
+    fn schneller_mirror_verschiebt_den_bestaetigten_teilbaum_in_quarantaene() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("quelle");
+        let target = temp.path().join("ziel");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir_all(target.join("Alt")).unwrap();
+        std::fs::write(target.join("Alt/bestand"), b"alt").unwrap();
+        let options = SyncOptions {
+            mode: SyncMode::Mirror,
+            ..SyncOptions::default()
+        };
+        let prepared = prepare_local_real_run(&source, &target, options).unwrap();
+        assert_eq!(prepared.preview().plan.hashed_files, 0);
+        assert_eq!(prepared.preview().plan.delete_count, 2);
         let phrase = prepared.preview().confirmation_phrase.clone();
-        assert!(prepared.confirm(&phrase, false).is_err());
+        let stats = prepared
+            .confirm(&phrase, true)
+            .unwrap()
+            .execute(&Cancel::new(), &mut |_| {})
+            .unwrap();
+        assert_eq!(stats.files_deleted, 2);
+        assert!(!target.join("Alt").exists());
+        let backup = PathBuf::from(stats.quarantine.unwrap()).join("Alt/bestand");
+        assert_eq!(std::fs::read(backup).unwrap(), b"alt");
     }
 
     #[test]

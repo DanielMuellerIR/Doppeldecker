@@ -28,6 +28,7 @@ pub(super) struct InteractiveMutations {
     root: PathBuf,
     move_target: Option<PathBuf>,
     sync_metadata: bool,
+    verify_content: bool,
     identity: SftpServerIdentity,
     generation: u64,
     session: Arc<SftpSession>,
@@ -124,9 +125,11 @@ impl SftpVfs {
         root: &Path,
         cancel: &Cancel,
         owner: Option<InteractiveFileOwner>,
+        compare: crate::Compare,
     ) -> io::Result<Arc<dyn Vfs>> {
         let mut context = self.mutation_context(root, cancel, owner)?;
         context.sync_metadata = true;
+        context.verify_content = compare == crate::Compare::ContentHash;
         Ok(Arc::new(context))
     }
 
@@ -207,6 +210,7 @@ impl SftpVfs {
             root,
             move_target: None,
             sync_metadata: false,
+            verify_content: true,
             identity: state.connection.identity.clone(),
             generation: state.generation,
             session: state.connection.sftp.clone(),
@@ -591,7 +595,8 @@ impl InteractiveMutations {
             }
             let expected = { lock(&self.state).completed.get(from).copied() };
             if let Some(expected) = expected {
-                if self.hash(to)? != expected {
+                if current.size != expected.0 || (self.verify_content && self.hash(to)? != expected)
+                {
                     return Err(drift("SFTP-Commitinhalt änderte sich"));
                 }
             }
@@ -655,7 +660,9 @@ impl Vfs for InteractiveMutations {
         true
     }
     fn verify_transferred_source(&self, path: &Path, hash: &blake3::Hash) -> io::Result<()> {
-        if self.hash(path)?.1 != *hash {
+        // Der Reader hält und prüft seine FSTAT-Fakten bis zum EOF. Nur der
+        // Inhaltsmodus liest die gebundene Datei zusätzlich noch einmal.
+        if self.verify_content && self.hash(path)?.1 != *hash {
             return Err(drift(
                 "SFTP-Quellinhalt änderte sich während der Übertragung",
             ));
@@ -903,7 +910,12 @@ impl Vfs for InteractiveMutations {
             .get(path)
             .copied()
             .ok_or_else(|| drift("SFTP-Tempstrom wurde nicht erfolgreich geschlossen"))?;
-        if self.hash(path)? != expected {
+        let current = self.stat(path)?;
+        if !current.is_file
+            || current.is_symlink
+            || current.size != expected.0
+            || (self.verify_content && self.hash(path)? != expected)
+        {
             return Err(drift("SFTP-Tempinhalt stimmt im Readback nicht überein"));
         }
         Ok(())

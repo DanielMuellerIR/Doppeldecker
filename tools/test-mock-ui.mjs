@@ -1101,7 +1101,7 @@ try {
     await page.keyboard.press("Escape");
   });
 
-  await runCase("AP03 Update erklärt Ersetzung und erzwingt ContentHash", "", async page => {
+  await runCase("Lokaler Update-Sync erklärt Ersetzung und verwendet den Schnellvergleich", "", async page => {
     await page.evaluate(() => {
       const original = window.__TAURI__.core.invoke;
       window.__TAURI__.core.invoke = async (command, args) => {
@@ -1117,9 +1117,7 @@ try {
       window.__MOCK_EMIT__("menu", "sync_mode");
     });
     await page.getByLabel("Vorhandenes aktualisieren").check();
-    assert.equal(await page.getByLabel("Inhalt (BLAKE3)").isChecked(), true);
-    assert.equal(await page.getByLabel("Schnell (Größe und Datum)").isDisabled(), true);
-    assert.equal(await page.getByLabel("Inhalt (BLAKE3)").isChecked(), true);
+    assert.equal(await page.getByLabel("Schnell (Größe und Datum)").isChecked(), true);
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: "Lokalen Sync ausführen" });
     await dialog.waitFor();
@@ -1128,7 +1126,7 @@ try {
     assert.equal(await dialog.locator("input").count(), 0);
     await dialog.getByRole("button", { name: "Ersetzungen bestätigen und starten" }).click();
     await page.waitForFunction(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length === 1);
-    assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries[0].operation.options.compare), "ContentHash");
+    assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries[0].operation.options.compare), "SizeAndTime");
   });
 
   await runCase("AP03 reine Metadatenänderung behauptet keine Dateiersetzung", "", async page => {
@@ -2092,9 +2090,13 @@ try {
     assert.equal(await dialog.getByRole("radio", { name: /Fastra/ }).isDisabled(), true);
     await dialog.getByRole("radio", { name: /Sonnenuntergang/ }).check();
     await dialog.getByLabel(/Fenster und Pane-Ziele/).check();
+    const verifyUploads = dialog.getByLabel("FTP-/FTPS-Uploads zusätzlich auf Inhalt prüfen");
+    assert.equal(await verifyUploads.isChecked(), false);
+    await verifyUploads.check();
     await dialog.getByLabel("Darstellung").selectOption("dark");
     await page.waitForFunction(() => window.__MOCK_DESKTOP__().preferences.icon === "sunset"
       && window.__MOCK_DESKTOP__().preferences.restoreSession === true
+      && window.__MOCK_DESKTOP__().preferences.verifyFtpUploads === true
       && document.documentElement.dataset.resolvedTheme === "dark");
     if (process.env.DOPPELDECKER_SCREENSHOT_DIR) {
       await page.screenshot({
@@ -5896,7 +5898,7 @@ try {
           const request = state.calls.find(call => call.command === "prepare_content_sync").args.request;
           assert.equal(request.source.provider, direction === "upload" ? "local" : provider);
           assert.equal(request.target.provider, direction === "upload" ? provider : "local");
-          if (mode === "Update") assert.equal(request.options.compare, "ContentHash");
+          assert.equal(request.options.compare, "SizeAndTime");
           assert.equal(state.calls.filter(call => call.command === "enqueue_content_sync").length, 1);
           if (provider === "sftp" && direction === "upload" && mode === "AddOnly") {
             await page.evaluate(() => {
@@ -8220,6 +8222,17 @@ try {
     await cancel.press("Enter");
     await page.locator("#dock-summary").getByText("Downloadvorbereitung abgebrochen", { exact: true }).waitFor();
     assert.equal(await cancel.count(), 0);
+
+    await page.evaluate(() => { void window.__MOCK_EMIT__("menu", "resumable_copy"); });
+    await cancel.waitFor();
+    await page.evaluate(() => window.__MOCK_EMIT__("fileop-error", { code: "io", message: "Anderer Queueauftrag" }));
+    await page.locator("#dock-summary").getByText("Anderer Queueauftrag").waitFor();
+    assert.equal(await page.locator("#dock #btn-cancel-resume-preparation").count(), 0);
+    assert.ok(await page.locator("#resume-preparation").getByRole("button", { name: "Downloadvorbereitung abbrechen" }).isVisible());
+    await page.locator("#btn-dock-close").click();
+    assert.ok(await cancel.isVisible());
+    await cancel.press("Enter");
+    await page.locator("#resume-preparation").waitFor({ state: "hidden" });
   });
 
   await runCase("Fortsetzbare Kopie zeigt während des SFTP-Laufs den Pauseknopf", "", async page => {
@@ -8763,84 +8776,6 @@ try {
     }, movedId);
   });
 
-  await runCase("Beenden-Hinweis erklärt und erhält die persistente Queue", "?runningSmb=1", async page => {
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-mock-1", openEntries: 1,
-    }));
-    const dialog = page.getByRole("dialog", { name: "Doppeldecker beenden?" });
-    await dialog.waitFor();
-    assert.match(await dialog.innerText(), /persistenten Queue.*gespeichert.*unterbrochen/s);
-    await dialog.getByRole("button", { name: "Hier bleiben" }).click();
-    assert.equal(await dialog.count(), 0);
-
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-mock-2", openEntries: 1,
-    }));
-    await dialog.waitFor();
-    await dialog.getByRole("button", { name: "Trotzdem beenden" }).click();
-    assert.equal(await page.locator("html").getAttribute("data-quit-after-queue-warning"), "true");
-    await page.waitForFunction(() =>
-      document.documentElement.dataset.quitAfterQueueToken === "exit-mock-2");
-  });
-
-  await runCase("Beenden bei unlesbarer Queue erhält das Journal und erfindet keine Einträge", "", async page => {
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-unlesbar", openEntries: 0, unreadableQueues: ["main"],
-    }));
-    const dialog = page.getByRole("dialog", { name: "Doppeldecker beenden?" });
-    await dialog.waitFor();
-    const text = await dialog.innerText();
-    assert.match(text, /nicht gelesen.*main.*Arbeitsstand ist unbekannt.*unverändert erhalten/s);
-    assert.doesNotMatch(text, /[01] offene/);
-    await dialog.getByRole("button", { name: "Hier bleiben" }).click();
-    assert.equal(await page.locator("html").getAttribute("data-quit-after-queue-warning"), null);
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-unlesbar-neu", openEntries: 0, unreadableQueues: ["main"],
-    }));
-    await dialog.waitFor();
-    await dialog.getByRole("button", { name: "Trotzdem beenden" }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.quitAfterQueueToken === "exit-unlesbar-neu");
-  });
-
-  await runCase("Beenden trennt offene Einträge von unlesbaren Fensterqueues", "", async page => {
-    await page.setViewportSize({ width: 520, height: 780 });
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-gemischt", openEntries: 2, unreadableQueues: ["window-<img>"],
-    }));
-    const dialog = page.getByRole("dialog", { name: "Doppeldecker beenden?" });
-    await dialog.waitFor();
-    assert.match(await dialog.innerText(), /2 offene.*nicht gelesen.*window-<img>/s);
-    assert.equal(await dialog.locator("img").count(), 0);
-    await dialog.getByRole("button", { name: "Trotzdem beenden" }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.quitAfterQueueToken === "exit-gemischt");
-  });
-
-  await runCase("Beenden verwendet ausschließlich den neuesten fachlichen Token", "", async page => {
-    await page.evaluate(() => {
-      window.__MOCK_EMIT__("queue-exit-requested", { token: "exit-alt", openEntries: 1 });
-      window.__MOCK_EMIT__("queue-exit-requested", { token: "exit-neu", openEntries: 2 });
-    });
-    const dialog = page.getByRole("dialog", { name: "Doppeldecker beenden?" });
-    await dialog.waitFor();
-    assert.match(await dialog.innerText(), /2 offene/);
-    await dialog.getByRole("button", { name: "Trotzdem beenden" }).click();
-    await page.waitForFunction(() =>
-      document.documentElement.dataset.quitAfterQueueToken === "exit-neu");
-  });
-
-  await runCase("Verspätete Quarantäne-Antwort kann Exit weder verdrängen noch überschreiben", "?quarantineData=1&quarantineOpenDelay=1", async page => {
-    await page.locator("#btn-quarantine").click();
-    await page.evaluate(() => window.__MOCK_EMIT__("queue-exit-requested", {
-      token: "exit-vor-quarantaene", openEntries: 1,
-    }));
-    const exit = page.getByRole("dialog", { name: "Doppeldecker beenden?" });
-    await exit.waitFor();
-    await page.waitForTimeout(190);
-    assert.equal(await page.locator("#modal-title").innerText(), "Doppeldecker beenden?");
-    await exit.getByRole("button", { name: "Hier bleiben" }).click();
-    await page.getByRole("dialog", { name: "Quarantäne" }).waitFor();
-  });
-
   await runCase("Laufender SMB-Queue-Eintrag nutzt Sync-Fortschritt", "?runningSmb=1", async page => {
     await page.locator("#prog-text").filter({ hasText: "Sync-Ausführung startet …" }).waitFor();
     assert.match(await page.locator("#dock-summary").innerText(), /1 kopieren/);
@@ -8864,6 +8799,81 @@ try {
       const expected = `${text} 1/2 · beispiel.txt`;
       await page.waitForFunction(value => document.querySelector("#prog-text")?.textContent === value, expected);
     }
+  });
+
+  await runCase("Kopierfortschritt zeigt Tempo, aufklappbare Details und bestätigten Abschluss", "", async page => {
+    await page.setViewportSize({ width: 760, height: 480 });
+    const clockStart = Date.now();
+    await page.clock.install({ time: clockStart });
+    await page.clock.pauseAt(clockStart + 1000);
+    const start = async operationId => page.evaluate(id => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.entries = [{ operation_id: id, attempts: 1, state: "Running", operation: { type: "File", kind: "Copy" }, progress: {} }];
+      window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+    }, operationId);
+    const emitProgress = async (phase, bytes_done, files_done, files_total = 2, current = "Datei mit längerem Namen") => page.evaluate(progress => {
+      window.__MOCK_EMIT__("fileop-progress", {
+        ...progress, operationId: "copy", attempt: 1, bytes_total: 4096,
+      });
+    }, { phase, bytes_done, files_done, files_total, current });
+    const progress = page.getByRole("progressbar", { name: "Fortschritt des Vorgangs" });
+    const details = page.locator("#transfer-details");
+    await start("copy");
+    await emitProgress("archive_pack", 0, 0);
+    await page.clock.runFor(9500);
+    await emitProgress("copy", 0, 0);
+    assert.equal(await details.isVisible(), false);
+    await page.clock.runFor(600);
+    await emitProgress("copy", 1024, 0);
+    await page.clock.runFor(600);
+    await emitProgress("copy", 2048, 1);
+    const rate = page.locator("#transfer-rate");
+    assert.match(await rate.innerText(), /B\/s$/);
+    assert.equal(await details.getAttribute("open"), null);
+    await details.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await details.locator("[data-transfer=files]").innerText(), "1 von 2");
+    assert.match(await details.locator("[data-transfer=averageRate]").innerText(), /B\/s$/);
+    assert.equal(await details.locator("[data-transfer=averageFile]").innerText(), "1 s");
+    assert.equal(await details.locator("[data-transfer=elapsed]").innerText(), "1 s");
+    assert.match(await details.locator("[data-transfer=remaining]").innerText(), /\d+ s/);
+
+    await page.clock.runFor(10000);
+    const longName = "Sehr-langer-Ordner/".repeat(100) + "Leer.txt";
+    await emitProgress("copy", 4096, 1, 3, longName);
+    const status = page.locator("#prog-text");
+    assert.match(await status.innerText(), /^Kopiere 1\/3/);
+    assert.equal(await rate.innerText(), "205 B/s");
+    assert.equal(await status.getAttribute("title"), `Kopiere 1/3 · ${longName}`);
+    const layout = await status.evaluate(text => ({
+      clipped: text.scrollWidth > text.clientWidth,
+      rateFits: document.querySelector("#transfer-rate").getBoundingClientRect().right
+        <= document.querySelector("#dock").getBoundingClientRect().right,
+    }));
+    assert.deepEqual(layout, { clipped: true, rateFits: true });
+
+    await emitProgress("copy", 4096, 2, 3);
+    assert.match(await page.locator("#prog-text").innerText(), /Prüfe und übernehme/);
+    assert.equal(await page.locator("#transfer-rate").isVisible(), false);
+    await page.clock.runFor(4000);
+    assert.equal(await progress.getAttribute("value"), "99");
+    assert.equal(await details.locator("[data-transfer=elapsed]").innerText(), "15 s");
+    await emitProgress("done", 4096, 3, 3);
+    assert.equal(await progress.getAttribute("value"), "99");
+    await page.evaluate(() => window.__MOCK_EMIT__("fileop-done", {
+      operationId: "copy", attempt: 1, files: 3, bytes: 4096,
+    }));
+    assert.equal(await progress.getAttribute("value"), "100");
+    assert.equal(await details.locator("[data-transfer=files]").innerText(), "3");
+    assert.match(await page.locator("#dock-summary").innerText(), /Fertig/);
+
+    await start("abort");
+    await page.evaluate(() => window.__MOCK_EMIT__("fileop-done", {
+      operationId: "abort", attempt: 1, cancelled: true, files: 0, bytes: 0,
+    }));
+    assert.equal(await progress.isVisible(), false);
+    assert.equal(await page.locator("#bar-fill").getAttribute("value"), "0");
+    assert.equal(await details.isVisible(), false);
   });
 
   await runCase("Quarantäne-Ansicht bleibt explizit und nicht automatisch löschend", "", async page => {

@@ -1,4 +1,5 @@
 import { invoke } from "./tauri-api.js";
+import { createTransferDetails } from "./transfer-details.js";
 import { $, $$, escapeHtml } from "./ui-utils.js";
 
 /** Gemeinsame Dock- und Fortschrittsanzeige für Datei-, Sync- und Queue-Läufe.
@@ -6,6 +7,7 @@ import { $, $$, escapeHtml } from "./ui-utils.js";
 export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoints = () => [] }) {
   const contexts = new Map();
   const completed = new Set();
+  const transferDetails = createTransferDetails();
   let activeContext = null;
   let dockRevision = 0;
 
@@ -39,6 +41,7 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
   });
 
   function showDock(summaryHtml, options = {}) {
+    if (!options.keepTransfer && transferDetails.clearCompleted()) $("#progress").hidden = true;
     dockRevision += 1;
     $("#dock").hidden = false;
     $("#dock-summary").innerHTML = summaryHtml;
@@ -51,12 +54,12 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
 
   function showDownloadPreparation(summaryHtml, cancel) {
     const button = $("#btn-cancel-resume-preparation");
-    const close = $("#btn-dock-close");
-    showDock(summaryHtml);
+    const preparation = $("#resume-preparation");
+    const summary = $("#resume-preparation-summary");
+    summary.innerHTML = summaryHtml;
+    preparation.hidden = false;
     button.textContent = "Downloadvorbereitung abbrechen";
     button.disabled = false;
-    button.hidden = false;
-    close.hidden = true;
     button.onclick = async () => {
       button.disabled = true;
       button.textContent = "Abbruch angefordert …";
@@ -69,8 +72,8 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     };
     return () => {
       button.onclick = null;
-      button.hidden = true;
-      close.hidden = false;
+      preparation.hidden = true;
+      summary.replaceChildren();
     };
   }
 
@@ -112,9 +115,12 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     setLocked(true);
     $("#btn-cancel").textContent = context?.pausable ? "Kopie pausieren" : "Abbrechen";
     $("#btn-cancel").hidden = false;
+    transferDetails.start(context);
     $("#progress").hidden = false;
-    $("#bar-fill").style.width = "0%";
+    $("#progress-status").hidden = false;
+    $("#bar-fill").value = 0;
     $("#prog-text").textContent = phaseText;
+    $("#prog-text").title = phaseText;
   }
 
   function startFile(label, context) {
@@ -129,16 +135,22 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     showDock(`<span class="pill ${context?.simulated ? "none" : "copy"}">${context?.simulated ? "Simulation · keine Dateiänderungen" : bestEffort ? "Best-Effort-Sync-Ausführung" : execution ? "Abgesicherte Sync-Ausführung" : "Echte Sync-Ausführung"}</span>` + planSummaryHtml(plan), { keepList: true });
   }
 
-  function update(progress) {
+  function update(progress, isFileOperation = false) {
     if (!acceptEvent(progress)) return;
-    const percent = progress.bytes_total > 0
-      ? Math.min(100, (progress.bytes_done / progress.bytes_total) * 100)
-      : progress.phase === "done" ? 100 : 0;
-    $("#bar-fill").style.width = percent.toFixed(1) + "%";
+    const ratio = progress.bytes_total > 0 ? progress.bytes_done / progress.bytes_total
+      : progress.files_total > 0 ? progress.files_done / progress.files_total : 0;
+    // Der Fortschritt zählt geschriebene Bytes. Der Erfolg folgt erst mit dem
+    // Abschlussereignis nach Prüfung, Commit und Queue-Journal.
+    $("#bar-fill").value = Math.min(99, ratio * 100);
+    const lastFile = progress.files_done + 1 >= progress.files_total;
+    const progressPhase = progress.phase === "copy" && ratio >= 1 && lastFile ? "copy_finalize" : progress.phase;
+    if (isFileOperation) transferDetails.observe({ ...progress, phase: progressPhase });
     const phase = {
       copy: "Kopiere",
+      copy_finalize: "Prüfe und übernehme",
       resumable_verify: "Prüfe Teilkopie",
       move: "Verschiebe",
+      move_finalize: "Prüfe und übernehme",
       metadata: "Übertrage Metadaten",
       archive_pack: "Erstelle ZIP-Archiv",
       archive_extract_extracting: "Entpacke Archiv",
@@ -151,15 +163,17 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
       generated_cleanup: "Bereinige lokalen Zwischenstand",
       quarantine: "Sichere",
       delete: "Lösche",
-      done: "Fertig",
+      done: "Schließe Vorgang ab",
       cancelled: "Abgebrochen",
-    }[progress.phase] || progress.phase;
+    }[progressPhase] || progressPhase;
     const current = progress.current ? ` · ${progress.current}` : "";
     const count = progress.phase === "archive_upload_ready" ? "" : ` ${progress.files_done}/${progress.files_total}`;
-    $("#prog-text").textContent = `${phase}${count}${current}`;
+    const status = `${phase}${count}${current}`;
+    $("#prog-text").textContent = status;
+    $("#prog-text").title = status;
   }
 
-  function end() {
+  function end(summary) {
     const finished = activeContext;
     activeContext = null;
     if (finished?.operationId) {
@@ -170,6 +184,10 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     setRunning(false);
     setLocked(false);
     $("#btn-cancel").hidden = true;
+    const showCompletedTransfer = transferDetails.finish(summary);
+    if (summary && !summary.cancelled) $("#bar-fill").value = 100;
+    $("#progress-status").hidden = showCompletedTransfer;
+    $("#progress").hidden = !showCompletedTransfer;
     return finished;
   }
 

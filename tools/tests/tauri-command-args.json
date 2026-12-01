@@ -550,9 +550,6 @@
     "runId": "String",
     "target": "String"
   },
-  "quit_after_queue_warning": {
-    "token": "String"
-  },
   "read_file_clipboard": {},
   "record_app_error": {
     "code": "Option<String>",

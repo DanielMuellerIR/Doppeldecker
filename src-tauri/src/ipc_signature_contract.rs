@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use heck::ToLowerCamelCase;
@@ -68,7 +69,12 @@ fn child_module_path(file: &Path, module: &syn::ItemMod) -> PathBuf {
     }
 }
 
-fn registered_function(source: &RustSource, items: &[Item], path: &[&str]) -> CommandSignature {
+fn registered_function(
+    source: &RustSource,
+    items: &[Item],
+    path: &[&str],
+    parsed_sources: &mut BTreeMap<PathBuf, Rc<RustSource>>,
+) -> CommandSignature {
     let (first, rest) = path
         .split_first()
         .expect("Leerer registrierter Kommandopfad");
@@ -81,10 +87,14 @@ fn registered_function(source: &RustSource, items: &[Item], path: &[&str]) -> Co
             })
             .unwrap_or_else(|| panic!("{}: Modul {first} fehlt", source.path.display()));
         if let Some((_, inner)) = &module.content {
-            return registered_function(source, inner, rest);
+            return registered_function(source, inner, rest, parsed_sources);
         }
-        let child = RustSource::read(child_module_path(&source.path, module));
-        return registered_function(&child, &child.items, rest);
+        let child = Rc::clone(
+            parsed_sources
+                .entry(child_module_path(&source.path, module))
+                .or_insert_with_key(|path| Rc::new(RustSource::read(path.clone()))),
+        );
+        return registered_function(&child, &child.items, rest, parsed_sources);
     }
 
     let function = items
@@ -345,11 +355,12 @@ fn argument_case(attribute: &Attribute) -> bool {
 
 pub(crate) fn derive(source: &Path, commands: &[&str]) -> BTreeMap<String, CommandSignature> {
     let root = RustSource::read(source.to_path_buf());
+    let mut parsed_sources = BTreeMap::new();
     let mut signatures = BTreeMap::new();
     for command in commands {
         let path: Vec<_> = command.split("::").map(str::trim).collect();
         let name = path.last().expect("Leerer Kommandopfad").to_string();
-        let signature = registered_function(&root, &root.items, &path);
+        let signature = registered_function(&root, &root.items, &path, &mut parsed_sources);
         assert!(
             signatures.insert(name, signature).is_none(),
             "Doppeltes Kommando {command}"

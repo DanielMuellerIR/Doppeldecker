@@ -9,7 +9,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::atomic_file::{copy_stream, finish_staging_scope, COPY_BUFFER_BYTES};
+use crate::atomic_file::{
+    copy_stream, finish_staging_scope, StreamCopyProgress, COPY_BUFFER_BYTES,
+};
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
 use crate::fileops::{self, CreatedFileopTemp, TargetCommitEffect, TempCommitFailure};
 use crate::remote_rename::{folded_name, names_may_collide};
@@ -760,9 +762,11 @@ impl PreparedArchivePack {
                         .ok_or_else(|| drift("ZIP-Quellbindung fehlt"))?;
                     let mut reader = source.open_read(&item.path)?;
                     let copied =
-                        copy_stream(reader.as_mut(), &mut zip, &self.cancel, &mut |bytes| {
-                            report.source_bytes += bytes;
-                            on_progress(&progress(report, ArchivePackPhase::Packing));
+                        copy_stream(reader.as_mut(), &mut zip, &self.cancel, &mut |step| {
+                            if let StreamCopyProgress::Bytes(bytes) = step {
+                                report.source_bytes += bytes;
+                                on_progress(&progress(report, ArchivePackPhase::Packing));
+                            }
                         })?;
                     if !copied.complete {
                         check_cancel(&self.cancel)?;

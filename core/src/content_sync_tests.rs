@@ -1,6 +1,6 @@
 use super::*;
 use crate::queue::{BidirectionalQueueEndpoint, LocalQueueExecution};
-use crate::{MetadataProfile, OperationQueue, QueueOperation, QueueState};
+use crate::{MetadataProfile, OperationQueue, QueueOperation, QueueState, SyncMode};
 use std::fs;
 thread_local! {
     static PREPARE_FIXTURES: std::cell::RefCell<Vec<(tempfile::TempDir, crate::OperationQueue)>> = const { std::cell::RefCell::new(Vec::new()) };

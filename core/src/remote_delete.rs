@@ -38,6 +38,9 @@ pub struct RemoteDeleteRecord {
     pub size: u64,
     pub provider_token: Option<Vec<u8>>,
     pub content_digest: Option<[u8; 32]>,
+    /// Nur die schnelle Mirror-Ausführung bindet die Zeit statt des Inhalts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
 }
 
 /// Serialisierbarer Beleg des ausgewählten Top-Level-Eintrags. Die einzelnen
@@ -193,6 +196,15 @@ pub fn plan_remote_delete(
     root: &Path,
     selected: &[PathBuf],
 ) -> io::Result<RemoteDeletePlan> {
+    plan_remote_delete_with_proof(vfs, root, selected, false)
+}
+
+fn plan_remote_delete_with_proof(
+    vfs: &dyn Vfs,
+    root: &Path,
+    selected: &[PathBuf],
+    metadata_only: bool,
+) -> io::Result<RemoteDeletePlan> {
     // Diese reine Vorprüfung muss vollständig vor Rootbindung und Listing liegen.
     // Die Tauri-Schicht verwendet denselben Vertrag schon vor Verbindung und
     // mutierender Capability-Probe.
@@ -233,17 +245,23 @@ pub fn plan_remote_delete(
                 )
             })?;
         let mut records = Vec::new();
-        scan_entry(vfs, &path, proof, &mut records, &mut remaining_plan_bytes).map_err(
-            |error| {
-                with_context(
-                    error,
-                    format!(
-                        "Remote-Löschauswahl {} konnte nicht gebunden werden",
-                        path.display()
-                    ),
-                )
-            },
-        )?;
+        scan_entry(
+            vfs,
+            &path,
+            proof,
+            &mut records,
+            &mut remaining_plan_bytes,
+            metadata_only,
+        )
+        .map_err(|error| {
+            with_context(
+                error,
+                format!(
+                    "Remote-Löschauswahl {} konnte nicht gebunden werden",
+                    path.display()
+                ),
+            )
+        })?;
         if matches!(&root_identity, RootIdentity::WebDav(_)) {
             for record in &records {
                 crate::webdav::confirmed_delete_etag(record.provider_token.as_deref()).map_err(
@@ -318,6 +336,7 @@ fn scan_entry(
     proof: &ProofListEntry,
     records: &mut Vec<RemoteDeleteRecord>,
     remaining_plan_bytes: &mut usize,
+    metadata_only: bool,
 ) -> io::Result<()> {
     // Expliziter Stack verhindert einen Prozess-Stacküberlauf bei tiefen Bäumen.
     let mut pending = vec![(path.to_path_buf(), proof.clone())];
@@ -336,8 +355,16 @@ fn scan_entry(
             is_dir: entry.is_dir,
             size: entry.size,
             provider_token: proof.provider_token.clone(),
-            content_digest: if entry.is_file && !vfs.supports_best_effort_permanent_delete() {
+            content_digest: if !metadata_only
+                && entry.is_file
+                && !vfs.supports_best_effort_permanent_delete()
+            {
                 Some(*crate::atomic_file::hash_vfs_file(vfs, &path)?.as_bytes())
+            } else {
+                None
+            },
+            mtime: if metadata_only && entry.is_file {
+                entry.mtime
             } else {
                 None
             },
@@ -456,11 +483,12 @@ pub fn execute_remote_delete(
 
 /// Privater Inhaltssync verwendet denselben Blatt-/Leerordnerkern. Der Parent
 /// darf sich durch eigene vorherige Kopien verändert haben; die bestätigten
-/// Löschobjekte selbst werden vollständig und inhaltsgebunden neu verglichen.
+/// Löschobjekte selbst werden nach der bestätigten Vergleichsart neu geprüft.
 pub(crate) fn plan_content_sync_delete(
     vfs: &dyn Vfs,
     root: &Path,
     selected: &[PathBuf],
+    compare: crate::Compare,
     cancel: &Cancel,
 ) -> io::Result<RemoteDeletePlan> {
     if cancel.is_cancelled() {
@@ -469,6 +497,9 @@ pub(crate) fn plan_content_sync_delete(
             ErrorCode::Interrupted,
             "Mirror-Löschplanung abgebrochen",
         ));
+    }
+    if compare == crate::Compare::SizeAndTime {
+        return plan_remote_delete_with_proof(vfs, root, selected, true);
     }
     let mut plan = plan_remote_delete(vfs, root, selected)?;
     for item in &mut plan.items {
@@ -512,6 +543,7 @@ pub(crate) fn plan_content_sync_delete(
 pub(crate) fn execute_content_sync_permanent(
     vfs: &dyn Vfs,
     expected: &RemoteDeletePlan,
+    compare: crate::Compare,
     cancel: &Cancel,
     on_progress: &mut dyn FnMut(&Progress),
 ) -> io::Result<RemoteDeleteStats> {
@@ -520,7 +552,8 @@ pub(crate) fn execute_content_sync_permanent(
         .iter()
         .map(|item| PathBuf::from(&item.path))
         .collect::<Vec<_>>();
-    let current = plan_content_sync_delete(vfs, Path::new(&expected.root), &selected, cancel)?;
+    let current =
+        plan_content_sync_delete(vfs, Path::new(&expected.root), &selected, compare, cancel)?;
     let same_namespace = match (&expected.root_identity, &current.root_identity) {
         (RootIdentity::WebDav(left), RootIdentity::WebDav(right)) => {
             left.server == right.server
@@ -993,6 +1026,7 @@ fn bind_quarantine_source(
         &current,
         &mut records,
         &mut remaining_plan_bytes,
+        false,
     )?;
     if records != item.records || digest_records(&records)? != item.digest {
         return Err(coded_error(
@@ -1042,7 +1076,14 @@ fn verify_parked_item(vfs: &dyn Vfs, target: &Path, item: &RemoteDeleteItem) -> 
     }
     let mut records = Vec::new();
     let mut remaining_plan_bytes = MAX_DELETE_PLAN_BYTES;
-    scan_entry(vfs, target, &proof, &mut records, &mut remaining_plan_bytes)?;
+    scan_entry(
+        vfs,
+        target,
+        &proof,
+        &mut records,
+        &mut remaining_plan_bytes,
+        false,
+    )?;
     let source = Path::new(&item.path);
     for record in &mut records {
         let moved = Path::new(&record.path);
@@ -1300,7 +1341,12 @@ fn delete_record_matches(
     } else {
         current.is_file && !current.is_dir
     };
-    if !type_matches || (!record.is_dir && current.size != record.size) {
+    if !type_matches
+        || (!record.is_dir && current.size != record.size)
+        || record
+            .mtime
+            .is_some_and(|expected| current.mtime != Some(expected))
+    {
         return Ok(false);
     }
     if record.is_dir {
@@ -2126,6 +2172,7 @@ mod tests {
             size,
             provider_token: None,
             content_digest: None,
+            mtime: None,
         }
     }
 

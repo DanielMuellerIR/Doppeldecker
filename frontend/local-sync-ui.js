@@ -30,8 +30,8 @@ export function confirmLocalSync(preview) {
         `<p><strong>${bestEffort ? "Best-Effort-Ausführung" : "Abgesicherte Ausführung"}</strong></p>` +
         (preview.scope_warnings || []).map(warning => `<p class="real-warning">${escapeHtml(warning)}</p>`).join("") +
         (irreversible ? `<p><strong>${irreversible} vorhandene Dateiversion(en) werden dauerhaft ersetzt. Es gibt keine Doppeldecker-Quarantäne und keine automatische Wiederherstellung. Auch eine gleichzeitige Änderung im kurzen Commitfenster kann verloren gehen.</strong></p>` : "") +
-        (execution?.new_file_commit === "best_effort" ? `<p>Dieses Ziel bietet kein atomar kollisionsfreies Rename. Der vollständige Elternbestand wird direkt vor dem Commit geprüft und der Inhalt danach zurückgelesen. Ein gleichzeitig neu angelegtes Ziel kann im kurzen Fenster dazwischen trotzdem ersetzt werden. Bei unklarem Ausgang wird nicht automatisch wiederholt.</p>` : "") +
-        (execution && !execution.file_flush ? `<p>Das Ziel garantiert keinen dauerhaften Datei-Flush. Die Datei wird zurückgelesen; bei Stromausfall können bereits bestätigte Inhalte verloren gehen.</p>` : "") +
+        (execution?.new_file_commit === "best_effort" ? `<p>Dieses Ziel bietet kein atomar kollisionsfreies Rename. Vor dem Commit wird der Bestand geprüft, danach Zielname und Größe. Ein gleichzeitig neu angelegtes Ziel kann im kurzen Fenster dazwischen trotzdem ersetzt werden. Bei unklarem Ausgang wird nicht automatisch wiederholt.</p>` : "") +
+        (execution && !execution.file_flush ? `<p>Das Ziel garantiert keinen dauerhaften Datei-Flush. Bei Stromausfall können bereits bestätigte Inhalte verloren gehen.</p>` : "") +
         (execution && !execution.directory_flush ? `<p>Das Ziel garantiert keinen dauerhaften Verzeichnis-Flush. Bei Stromausfall können bereits sichtbare neue Namen oder Ersetzungen verloren gehen.</p>` : "") +
         `<div class="real-grid">${root("Quelle", preview.source_identity, preview.source_listing)}${root("Ziel", preview.target_identity, preview.target_listing)}</div>` +
         `<div class="real-card"><strong>${preview.options.mode === "AddOnly" ? "Fehlendes hinzufügen" : "Hinzufügen und aktualisieren"}</strong>` +
@@ -73,13 +73,12 @@ export function confirmLocalSync(preview) {
 /** @param {{
  * currentSourceTarget: () => {source: string, target: string},
  * syncOptions: () => import("./local-sync-wire.js").SyncOptionsWire,
- * ensureContentHash: () => void,
  * showPlan: (plan: import("./local-sync-wire.js").SyncPlanWire) => void,
  * showDock: (message: string, options: {closable?: boolean}) => void,
  * showError: (title: string, error: unknown) => void,
  * dockRevision: () => number,
  * }} dependencies */
-export function createLocalSyncUi({ currentSourceTarget, syncOptions, ensureContentHash,
+export function createLocalSyncUi({ currentSourceTarget, syncOptions,
   showPlan, showDock, showError, dockRevision }) {
   let tail = Promise.resolve();
   const serial = action => {
@@ -96,10 +95,11 @@ export function createLocalSyncUi({ currentSourceTarget, syncOptions, ensureCont
       try {
         await invoke("discard_local_sync");
         if (!current()) return;
-        if (syncOptions().mode === "Update") ensureContentHash();
         const { source, target } = currentSourceTarget();
-        showDock('<span class="pill copy">Sync-Prüfung</span>Roots, vollständige Listings, Inhalt, Platz und Wiederherstellung werden geprüft …', {});
-        const preview = await invoke("prepare_local_sync", { source, target, options: syncOptions() });
+        const options = syncOptions();
+        const compare = options.compare === "ContentHash" ? "BLAKE3" : "Größe und Änderungszeit";
+        showDock(`<span class="pill copy">Sync-Prüfung</span>Vergleich: ${compare}. Prüfe Bestand, Speicher und Wiederherstellung …`, {});
+        const preview = await invoke("prepare_local_sync", { source, target, options });
         if (!current()) return;
         showPlan(preview.plan);
         if (!preview.plan.actions.some(action => action.type !== "Skip")) return;

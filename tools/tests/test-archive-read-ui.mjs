@@ -58,6 +58,10 @@ const mock=`
  };
  const hold=async(kind,args)=>{if(window.__ARCHIVE_CONFIG__['hold'+kind[0].toUpperCase()+kind.slice(1)])await new Promise(resolve=>window.__ARCHIVE_HOLDS__[kind].push({args,resolve}));};
  window.__TAURI__.core.invoke=async(command,args)=>{
+  if(command==='prepare_archive_extract_selection'){
+   window.__ARCHIVE_CALLS__.push({command,args:structuredClone(args)});
+   return {requestId:args.request.requestId,preparationId:'extract-selection'};
+  }
   if(!['open_archive_read','list_archive_directory','preview_archive_entry','cancel_archive_read','close_archive_read'].includes(command))return original(command,args);
   window.__ARCHIVE_CALLS__.push({command,args:structuredClone(args)});
   if(command==='cancel_archive_read'||command==='close_archive_read')return null;
@@ -255,6 +259,27 @@ try {
    assert.deepEqual(request,{endpoint:{provider,profileId:'artificial-profile',profileRevision:17,root:'/artificial/quelle'},path:'/artificial/quelle/Archiv.zip'});
    assert.equal(await page.evaluate(()=>window.__ARCHIVE_EXTRACT_ATTEMPTS__),0);await finish(page,errors);
   }
+ });
+ await test('Automatisches Entpacken bindet das Ziel vor der Remote-Momentaufnahme',async()=>{
+  const {page,errors}=await pageFor({config:{provider:'sftp',holdOpen:true,extractActions:true}});
+  await page.getByRole('listbox',{name:/Linke Dateiliste/}).focus();
+  await page.evaluate(()=>{
+   window.__ARCHIVE_PANES__.left={provider:'ftps',profileId:'target',profileRevision:3,sessionGeneration:1,
+    path:'/artificial/target',navigationRevision:10,tabs:{active:{id:'target-tab'}}};
+   window.__ARCHIVE_UI__.open('l',{extractAll:true});
+  });
+  await page.waitForFunction(()=>window.__ARCHIVE_HOLDS__.open.length===1);
+  await page.evaluate(()=>{
+   Object.assign(window.__ARCHIVE_PANES__.left,{provider:'local',profileId:undefined,path:'/fallback',navigationRevision:11});
+   window.__ARCHIVE_HOLDS__.open.shift().resolve();
+  });
+  await dialog(page).getByText(/Die Zielpane hat sich geändert/).first().waitFor();
+  assert.equal(await page.evaluate(()=>window.__ARCHIVE_CALLS__.some(c=>c.command==='prepare_archive_extract_selection')),false);
+  await dialog(page).getByRole('button',{name:'Ganzes Archiv entpacken …',exact:true}).click();
+  await page.waitForFunction(()=>window.__ARCHIVE_EXTRACT_ATTEMPTS__===1);
+  const preparation=await page.evaluate(()=>window.__ARCHIVE_CALLS__.find(c=>c.command==='prepare_archive_extract_selection'));
+  assert.equal(preparation.args.request.targetDir,'/fallback');
+  await finish(page,errors);
  });
  await test('Remote-Laden lässt sich mit Escape abbrechen; verspätete Antwort verändert neue lokale Sitzung nicht',async()=>{
   const {page,errors}=await pageFor({config:{provider:'sftp',holdOpen:true,extractActions:true}});await open(page);

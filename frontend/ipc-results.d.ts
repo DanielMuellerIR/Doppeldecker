@@ -197,7 +197,6 @@ export interface GeneratedIpcResults {
   purge_quarantine_run: null;
   purge_sftp_quarantine_run: null;
   purge_smb_quarantine_run: null;
-  quit_after_queue_warning: null;
   record_app_error: null;
   register_bidirectional_pair: RegisteredBidirectionalPairWire;
   register_forward_bidirectional_pair: RegisteredBidirectionalPairWire;

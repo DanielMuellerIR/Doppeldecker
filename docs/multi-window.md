@@ -33,9 +33,14 @@ Jedes Fenster besitzt in `queue_runtime::WindowState`:
 Das Hauptfenster behält das bestehende `operations-queue.json`. Nebenfenster mit
 Label `window-…` verwenden `operations-queue-window-….json`; ihre Audits tragen
 denselben Suffix. Ein abgestürztes Nebenfenster-Journal mit unfertigen Einträgen
-öffnet beim nächsten App-Start wieder ein Recovery-Fenster. Ein Fenster mit aktiver
-Operation oder nicht-terminalem Queue-Eintrag kann nicht versehentlich geschlossen
-werden.
+öffnet beim nächsten App-Start wieder ein Recovery-Fenster. Laufende Dateioperationen
+und Bereinigungen einschließlich der Papierkorb-Recovery halten das verursachende
+Fenster offen. Wartende Einträge bleiben im Journal. Beim Schließen oder Beenden
+gibt Doppeldecker die Laufjournale unbestätigter bidirektionaler Vorschauen frei.
+Bei einem Fehler bleibt das Fenster offen und der Vorgang kann erneut versucht
+werden. Queue-Übergänge behalten bis zum Abschluss die Startreservierung,
+vorhandene Recovery-Journale bleiben erhalten.
+Eine ruhende Provider-Verbindung hält weder Fenster noch App offen.
 
 Der Prozess belegt weiterhin genau einmal `operations-queue.lock`. Der Core-Typ
 `OperationQueueProcessLock` kann innerhalb dieses Besitzers an mehrere getrennte

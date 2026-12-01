@@ -134,15 +134,25 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       context.preview.insertBefore(context.fileExtractButton, context.preview.children[1] || null);
     }
   }
-  /** @param {"entry" | "all" | "subtree"} kind */
-  async function prepareSelection(context, kind) {
-    if (!ensureScope(context) || !(kind === "entry" ? context.canExtractFile : context.canExtract) || context.opening || context.listing || context.extract) return;
-    const targetSide = context.side === "left" ? "right" : "left";
+  function captureTarget(side) {
+    const targetSide = side === "left" ? "right" : "left";
     const target = panes[targetSide];
     const endpoint = paneEndpoint(target);
     const targetScope = Object.fromEntries(scopeKeys.map(key => [key, target[key]]));
     const tabId = target.tabs?.active?.id;
     const targetMatches = () => panes[targetSide].tabs?.active?.id === tabId && scopeKeys.every(key => panes[targetSide][key] === targetScope[key]);
+    return { endpoint, targetMatches };
+  }
+
+  /** @param {"entry" | "all" | "subtree"} kind */
+  async function prepareSelection(context, kind, target = captureTarget(context.side)) {
+    if (!ensureScope(context) || !(kind === "entry" ? context.canExtractFile : context.canExtract) || context.opening || context.listing || context.extract) return;
+    const { endpoint, targetMatches } = target;
+    if (!targetMatches()) {
+      context.error = "Die Zielpane hat sich geändert. Bitte das Entpackziel erneut wählen.";
+      renderState(context);
+      return;
+    }
     const work = { requestId: crypto.randomUUID(), targetMatches };
     /** @type {import("./archive-read-wire.js").ArchiveRowWire | null} */
     const selected = context.selected;
@@ -345,6 +355,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     }
     if (current) close(current);
     const pane = panes[side];
+    const initialTarget = extractAll ? captureTarget(side) : undefined;
     const tar = /\.(?:tar(?:\.gz)?|tgz)$/i.test(entries[0].name);
     const context = { side, tar, name: entries[0].name, scope: Object.fromEntries(scopeKeys.map(key => [key, pane[key]])), tabId: pane.tabs?.active?.id,
       uiId: ++dialogSequence, openRequestId: crypto.randomUUID(), sessionId: null, canExtract: false, canExtractFile: false, opening: true, listing: false, closed: false, stale: false,
@@ -432,7 +443,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
           context.opening = false;
           renderState(context);
         }
-        if (extractAll) await prepareSelection(context, "all");
+        if (extractAll) await prepareSelection(context, "all", initialTarget);
       })();
       return { focusTarget: context.closeButton, onEscape: () => close(context) };
     });

@@ -77,6 +77,22 @@ fn load(store: &BaselineStore) -> io::Result<Option<ForwardJournal>> {
 pub(super) fn has_active_forward_journal(store: &BaselineStore) -> io::Result<bool> {
     Ok(load(store)?.is_some_and(|journal| journal.active.is_some()))
 }
+
+fn confirm_saved_journal(store: &BaselineStore, journal: &ForwardJournal) -> io::Result<bool> {
+    if load(store)?.as_ref() != Some(journal) {
+        return Ok(false);
+    }
+    let path = journal_path(store);
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid_input("Forwardjournal braucht einen Elternordner"))?;
+    let (file, _) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?
+        .ok_or_else(|| invalid_data("Forwardjournal verschwand"))?;
+    file.sync_all()?;
+    File::open(parent)?.sync_all()?;
+    Ok(load(store)?.as_ref() == Some(journal))
+}
+
 fn save(store: &BaselineStore, journal: &mut ForwardJournal) -> io::Result<()> {
     journal.refresh()?;
     journal.validate()?;
@@ -112,21 +128,14 @@ fn save(store: &BaselineStore, journal: &mut ForwardJournal) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         // Ein sichtbarer Rename allein genügt nicht. Erst erneute Barrieren und
         // exakter Readback erlauben die nächste Mutation.
-        if load(store)?.as_ref() == Some(journal) {
-            let (file, _) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?
-                .ok_or_else(|| invalid_data("Forwardjournal verschwand"))?;
-            file.sync_all()
-                .and_then(|_| File::open(parent)?.sync_all())
-                .map_err(|barrier| {
-                    crate::coded_error(
-                        io::ErrorKind::Other,
-                        crate::ErrorCode::OutcomeUnclear,
-                        format!("Forwardjournal bleibt undauerhaft: {error}; {barrier}"),
-                    )
-                })?;
-            if load(store)?.as_ref() == Some(journal) {
-                return Ok(());
-            }
+        if confirm_saved_journal(store, journal).map_err(|barrier| {
+            crate::coded_error(
+                io::ErrorKind::Other,
+                crate::ErrorCode::OutcomeUnclear,
+                format!("Forwardjournal bleibt undauerhaft: {error}; {barrier}"),
+            )
+        })? {
+            return Ok(());
         }
         return Err(error);
     }
@@ -1053,17 +1062,17 @@ impl PreparedForwardBidirectional {
 
     /// Verwirft ausschließlich den eigenen noch nicht ausgeführten Auftrag.
     /// Ein bestehender Recoveryfall bleibt unverändert gesperrt.
-    pub fn discard(mut self) -> io::Result<()> {
+    pub fn discard(self) -> io::Result<()> {
+        self.discard_preparation()
+    }
+
+    /// Hält die Paarbindung bei einem I/O-Fehler für einen erneuten Versuch offen.
+    pub fn discard_preparation(&self) -> io::Result<()> {
         if !self.owns_preparation {
             return Ok(());
         }
-        if load(&self.store)?.as_ref().map(|journal| journal.digest) != self.previous_digest {
-            return Err(crate::real_mode::plan_drift(
-                "Forwardjournal änderte sich vor dem Verwerfen",
-            ));
-        }
-        let active = self
-            .journal
+        let mut discarded = self.journal.clone();
+        let active = discarded
             .active
             .take()
             .ok_or_else(|| invalid_data("Vorbereitungsjournal fehlt"))?;
@@ -1078,8 +1087,19 @@ impl PreparedForwardBidirectional {
                 "Bereits ausgeführte Forwardwirkung darf nicht verworfen werden",
             ));
         }
-        self.journal.history.push(active);
-        save(&self.store, &mut self.journal)
+        discarded.history.push(active);
+        if load(&self.store)?.as_ref().map(|journal| journal.digest) == self.previous_digest {
+            return save(&self.store, &mut discarded);
+        }
+        // Ein früherer Versuch kann das Journal bereits umbenannt haben, bevor
+        // das fsync scheiterte. Nur der exakt erwartete Zustand ist wiederholbar.
+        discarded.refresh()?;
+        if confirm_saved_journal(&self.store, &discarded)? {
+            return Ok(());
+        }
+        Err(crate::real_mode::plan_drift(
+            "Forwardjournal änderte sich vor dem Verwerfen",
+        ))
     }
     fn projection(
         &self,
@@ -1634,6 +1654,24 @@ mod tests {
                 .unwrap()
         }
     }
+    #[test]
+    fn forward_discard_bestaetigt_bereits_geschriebenes_journal_erneut() {
+        let fixture = Fixture::new();
+        assert!(fixture.execute().baseline_committed);
+        std::fs::write(fixture.left.join("datei"), b"vorbereitet").unwrap();
+        let prepared = fixture.prepare(false).unwrap();
+        assert!(prepared.journal.active.is_some());
+        let previous_runs = prepared.journal.history.len();
+        prepared.discard_preparation().unwrap();
+        let discarded = load(&prepared.store).unwrap().unwrap();
+        assert!(discarded.active.is_none());
+        assert_eq!(discarded.history.len(), previous_runs + 1);
+        prepared.discard_preparation().unwrap();
+        assert_eq!(load(&prepared.store).unwrap(), Some(discarded));
+        drop(prepared);
+        fixture.prepare(false).unwrap().discard().unwrap();
+    }
+
     #[test]
     fn forward_child_exits_after_first_committed_file() {
         let Some(root) = std::env::var_os("DOPPELDECKER_FORWARD_CRASH_FIXTURE") else {

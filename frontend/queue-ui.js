@@ -1,11 +1,9 @@
 import { archiveExtractFormatLabel, confirmArchiveExtractPreview } from "./archive-extract-ui.js";
 import { confirmArchivePackPreview, bindArchivePackPages, archiveIssuesHtml } from "./archive-pack-ui.js";
 import {
-  cancelOwnedModal,
   choiceModal,
   confirmModal,
   hideModal,
-  showLatestOwnedModal,
   showOwnedModal,
 } from "./modal.js";
 import { invoke } from "./tauri-api.js";
@@ -37,8 +35,6 @@ export function createQueueUi({
   /** @type {Omit<QueueSnapshot, "version">} */
   let snapshot = { revision: 0, paused: false, stop_on_error: false, entries: [] };
   let activeOperationId = null;
-  let exitGeneration = 0;
-  let exitModalToken = null;
 
   function openCount(current = snapshot) {
     return current.entries.filter(entry => Boolean(entry.bidirectional_completion_recovery)
@@ -518,57 +514,6 @@ export function createQueueUi({
     }
   }
 
-  function warnBeforeExit(value) {
-    const generation = ++exitGeneration;
-    const unreadable = Array.isArray(value?.unreadableQueues)
-      ? value.unreadableQueues.filter(label => typeof label === "string") : [];
-    const reported = Number(value?.openEntries);
-    const count = Number.isSafeInteger(reported) && reported >= 0
-      ? reported : Math.max(0, openCount());
-    const confirmationToken = value?.token;
-    if (typeof confirmationToken !== "string" || !confirmationToken) {
-      if (exitModalToken) cancelOwnedModal(exitModalToken);
-      exitModalToken = null;
-      showError("Beenden", { code: "confirmation_mismatch", message: "Der Beenden-Hinweis besitzt keine gültige Backend-Bestätigung." });
-      return;
-    }
-    close({ restoreFocus: false });
-    exitModalToken = showLatestOwnedModal("queue-exit", leaseToken => {
-      $("#modal .modal").classList.remove("quarantine-modal", "real-mode-modal");
-      $("#modal-title").textContent = "Doppeldecker beenden?";
-      $("#modal-body").innerHTML =
-        (count > 0 ? `<p>${count} offene oder zu prüfende Operation(en) liegen in der persistenten Queue.</p>` +
-          "<p>Die Queue bleibt auf diesem Gerät gespeichert. Ein laufender Eintrag wird beim nächsten Start als unterbrochen angezeigt und muss sicher neu geprüft oder wiederhergestellt werden.</p>" : "") +
-        (unreadable.length ? `<p>Die Queue-Journale dieser Fenster konnten nicht gelesen werden: ${unreadable.map(escapeHtml).join(", ")}. Ihr offener Arbeitsstand ist unbekannt. Die Journaldateien bleiben beim Beenden unverändert erhalten.</p>` : "");
-      $("#modal-body").onclick = null;
-      const bar = $("#modal .modal-buttons");
-      bar.innerHTML = "";
-      const stay = document.createElement("button");
-      stay.className = "btn ghost";
-      stay.textContent = "Hier bleiben";
-      const quit = document.createElement("button");
-      quit.className = "btn danger";
-      quit.textContent = "Trotzdem beenden";
-      const closeLatest = () => {
-        if (generation !== exitGeneration || exitModalToken !== leaseToken) return false;
-        const closed = hideModal(leaseToken);
-        if (closed) exitModalToken = null;
-        return closed;
-      };
-      stay.addEventListener("click", closeLatest);
-      quit.addEventListener("click", async () => {
-        if (!closeLatest()) return;
-        try {
-          await invoke("quit_after_queue_warning", { token: confirmationToken });
-        } catch (error) {
-          showError("Beenden", error);
-        }
-      });
-      bar.append(stay, quit);
-      return { focusTarget: stay, onEscape: closeLatest };
-    });
-  }
-
   $("#queue-popover").addEventListener("click", handleRowAction);
   $("#queue-popover-close").addEventListener("click", () => close());
   $("#queue-toggle-pause").addEventListener("click", () => {
@@ -589,5 +534,5 @@ export function createQueueUi({
     close({ restoreFocus: false });
   });
 
-  return { applySnapshot, close, open, refresh, settleGeneratedSource, warnBeforeExit };
+  return { applySnapshot, close, open, refresh, settleGeneratedSource };
 }

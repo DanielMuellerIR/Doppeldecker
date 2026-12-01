@@ -365,6 +365,13 @@
         <div class="queue-popover-list" id="queue-popover-list"></div>
       </section>
 
+      <section class="dock" id="resume-preparation" aria-label="Downloadvorbereitung" hidden>
+        <div class="dock-row">
+          <div class="dock-summary" id="resume-preparation-summary" role="status"></div>
+          <button class="btn ghost small" id="btn-cancel-resume-preparation" type="button">Downloadvorbereitung abbrechen</button>
+        </div>
+      </section>
+
       <!-- Unten: Plan-Vorschau bzw. Fortschritt -->
       <footer class="dock" id="dock" hidden>
         <div class="dock-row">
@@ -372,14 +379,28 @@
           <div class="dock-actions">
             <button class="btn ghost small" id="btn-toggle-list" hidden>Details</button>
             <button class="btn danger small" id="btn-cancel" hidden>Abbrechen</button>
-            <button class="btn ghost small" id="btn-cancel-resume-preparation" hidden>Downloadvorbereitung abbrechen</button>
             <button class="icon-btn" id="btn-dock-close" title="Schließen" aria-label="Schließen">×</button>
           </div>
         </div>
         <div class="progress" id="progress" hidden>
-          <div class="bar"><div class="fill" id="bar-fill"></div></div>
-          <div class="prog-text" id="prog-text"></div>
+          <div class="progress-status" id="progress-status">
+            <div class="prog-text" id="prog-text"></div>
+            <span id="transfer-rate" hidden></span>
+          </div>
+          <progress class="bar" id="bar-fill" aria-label="Fortschritt des Vorgangs" max="100" value="0"></progress>
         </div>
+        <details class="transfer-details" id="transfer-details" hidden>
+          <summary>Transferdetails</summary>
+          <dl>
+            <div><dt>Dateien kopiert</dt><dd data-transfer="files"></dd></div>
+            <div><dt>Daten übertragen</dt><dd data-transfer="bytes"></dd></div>
+            <div><dt>Aktuelles Tempo</dt><dd data-transfer="rate"></dd></div>
+            <div><dt>Durchschnittstempo</dt><dd data-transfer="averageRate"></dd></div>
+            <div><dt>Vergangene Zeit</dt><dd data-transfer="elapsed"></dd></div>
+            <div><dt>Ø Dauer pro Datei</dt><dd data-transfer="averageFile"></dd></div>
+            <div><dt>Geschätzte Restzeit</dt><dd data-transfer="remaining"></dd></div>
+          </dl>
+        </details>
         <ul class="actions-list" id="actions-list" hidden></ul>
       </footer>
     </div>
