@@ -175,6 +175,15 @@ mod tests {
 
     #[test]
     fn resumable_checkpoint_survives_a_crash_without_rewriting_queue_history() {
+        assert_resumable_checkpoint_survives_restart(None);
+    }
+
+    #[test]
+    fn version_46_resume_checkpoint_survives_journal_migration() {
+        assert_resumable_checkpoint_survives_restart(Some(46));
+    }
+
+    fn assert_resumable_checkpoint_survives_restart(previous_version: Option<u32>) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let source = root.join("probe");
@@ -250,8 +259,15 @@ mod tests {
             assert_eq!(queue.snapshot().entries[0].progress.bytes_done, 8 * MIB);
             assert!(!target.exists());
         }
+        if let Some(version) = previous_version {
+            let mut older: QueueSnapshot =
+                serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+            older.version = version;
+            std::fs::write(&journal, serde_json::to_vec(&older).unwrap()).unwrap();
+        }
         let queue = OperationQueue::open(&journal).unwrap();
         let snapshot = queue.snapshot();
+        assert_eq!(snapshot.version, crate::queue::QUEUE_JOURNAL_VERSION);
         assert_eq!(snapshot.entries.len(), 129);
         assert_eq!(snapshot.entries[0].state, QueueState::Interrupted);
         assert_eq!(snapshot.entries[0].progress.bytes_done, 8 * MIB);

@@ -6,6 +6,7 @@ import {
 } from "./desktop-preferences-api.js";
 import { currentTauriWindow, invoke } from "./tauri-api.js";
 import { $, escapeHtml } from "./ui-utils.js";
+import { automaticUpdatesEnabled, linuxUpdatePreferences, setAutomaticUpdates } from "./update-ui.js";
 
 /** @typedef {import("./desktop-preferences-wire.js").DesktopPreferencesWire} Preferences */
 /** @typedef {import("./desktop-preferences-wire.js").PreferencesSnapshotWire} PreferencesSnapshot */
@@ -47,6 +48,10 @@ function patchFromControl(target) {
   }
   if (!(target instanceof HTMLInputElement)) return;
   if (target.type === "checkbox") {
+    if (target.hasAttribute("data-linux-updates")) {
+      setAutomaticUpdates(target.checked);
+      return;
+    }
     const field = CHECKBOX_SETTINGS.find(key => key === target.dataset.setting);
     if (field) return { [field]: target.checked };
   }
@@ -177,6 +182,8 @@ export function createSettingsUi({
         </select></label>
         <label><input type="checkbox" data-setting="localFolderSizes" ${p.localFolderSizes ? "checked" : ""}> Lokale Ordnergrößen automatisch berechnen</label>
         <label><input type="checkbox" data-setting="networkDiscovery" ${p.networkDiscovery ? "checked" : ""}> Unterstützte Freigaben im LAN suchen</label>
+        ${linuxUpdatePreferences() ? `<label><input type="checkbox" data-linux-updates
+          ${automaticUpdatesEnabled() ? "checked" : ""}> Automatisch nach Updates suchen</label>` : ""}
         <label><input type="checkbox" data-setting="verifyFtpUploads" ${p.verifyFtpUploads ? "checked" : ""}> FTP-/FTPS-Uploads zusätzlich auf Inhalt prüfen</label>
         <small>Lädt die hochgeladene Datei zur BLAKE3-Prüfung vollständig zurück.</small>
       </fieldset>

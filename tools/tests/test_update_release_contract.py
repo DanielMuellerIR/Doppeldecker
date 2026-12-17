@@ -345,6 +345,46 @@ class UpdateReleaseContractTests(unittest.TestCase):
             self.assertTrue(url.startswith(base), f"{platform}: {url}")
             self.assertTrue(url.endswith(suffix), f"{platform}: {url}")
 
+    def test_signierter_linux_feed_bindet_beide_linux_nutzlasten(self) -> None:
+        module = load_manifest_module()
+        run = subprocess.run
+
+        def test_signer(command, **kwargs):
+            if list(command[:5]) == ["pnpm", "exec", "tauri", "signer", "sign"]:
+                raw = Path(command[-1])
+                write_signature(raw.with_name(raw.name + ".sig"), raw)
+                return subprocess.CompletedProcess(command, 0)
+            return run(command, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = self.stage_bundle(Path(temporary), "0.1.124")
+            module.BUNDLE_ROOT = bundle
+            macos = next((bundle / "macos").glob("*.app.tar.gz"))
+            macos.unlink()
+            macos.with_name(macos.name + ".sig").unlink()
+            public_key = test_public_key()
+            appimage, deb, _ = module.linux_artifacts("0.1.124", public_key)
+            manifest = {
+                "notes": "Testversion",
+                "platforms": module.linux_platforms(appimage, deb, "0.1.124", public_key),
+            }
+            with unittest.mock.patch.object(module, "updater_public_key", return_value=public_key), \
+                 unittest.mock.patch.object(module.subprocess, "run", side_effect=test_signer), \
+                 unittest.mock.patch.dict(module.os.environ, {
+                     "TAURI_SIGNING_PRIVATE_KEY": "test-key", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "test",
+                 }):
+                module.write_linux_feed("0.1.124", manifest)
+            envelope = json.loads((bundle / "linux-feed.json").read_text())
+            signed_file, signature = bundle / "signed-test.json", bundle / "signed-test.json.sig"
+            signed_file.write_text(envelope["payload"])
+            signature.write_text(envelope["signature"])
+            module.verify_signature(signed_file, signature, public_key)
+            payload = json.loads(envelope["payload"])
+            self.assertEqual(set(payload["packages"]), {"appimage", "deb"})
+            for kind, file in (("appimage", appimage), ("deb", deb)):
+                self.assertEqual(payload["packages"][kind]["size"], file.stat().st_size)
+                self.assertEqual(payload["packages"][kind]["sha256"], hashlib.sha256(file.read_bytes()).hexdigest())
+
     def test_manifest_findet_ein_artefakt_nur_an_seinem_gebundenen_ort(self) -> None:
         """Ein Paket im falschen Bundleordner wird nicht ersatzweise gefunden."""
         module = load_manifest_module()
@@ -502,6 +542,20 @@ class UpdateReleaseContractTests(unittest.TestCase):
                 module.build_manifest(
                     "0.1.124", "2026-08-06T18:00:00Z", public_key=test_public_key()
                 )
+
+    def test_linux_manifest_lehnt_ungepruefte_signatur_ab(self) -> None:
+        module = load_manifest_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = self.stage_bundle(Path(temporary), "0.1.124")
+            module.BUNDLE_ROOT = bundle
+            macos_signature = bundle / "macos/Doppeldecker.app.tar.gz.sig"
+            macos_signature.unlink()
+            options = {"public_key": test_public_key(), "linux_only": True}
+            result = module.build_manifest("0.1.124", "2026-08-06T18:00:00Z", **options)
+            self.assertEqual(set(result["platforms"]), {"linux-x86_64-appimage", "linux-x86_64-deb"})
+            (bundle / "appimage/obsolete.sig").write_text("alte Signatur")
+            with self.assertRaisesRegex(SystemExit, "appimage/obsolete.sig"):
+                module.build_manifest("0.1.124", "2026-08-06T18:00:00Z", **options)
 
     def test_veraltete_signatur_nach_nutzlastaenderung_scheitert(self) -> None:
         module = load_manifest_module()

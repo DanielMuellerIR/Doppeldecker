@@ -103,6 +103,19 @@ pub fn create_working_copy(
     name: &str,
     cancel: &Cancel,
 ) -> io::Result<WorkingCopy> {
+    validate_copy_name(name, cancel)?;
+    crate::remote_snapshot::prepare_cache_root(cache)?;
+    let cache = std::fs::canonicalize(cache)?;
+    let (directory, _) = crate::remote_snapshot::reserve_run_dir(&cache)?;
+    let result = LocalVfs::rooted(&directory)
+        .and_then(|vfs| write_working_copy(source, &directory, &vfs, name, 0o600, cancel));
+    if result.is_err() {
+        let _ = std::fs::remove_dir(&directory);
+    }
+    result
+}
+
+pub(crate) fn validate_copy_name(name: &str, cancel: &Cancel) -> io::Result<()> {
     not_cancelled(cancel)?;
     if name.is_empty() || matches!(name, "." | "..") || name.contains('/') {
         return Err(coded_error(
@@ -111,19 +124,26 @@ pub fn create_working_copy(
             "Originalname ist kein einzelner Dateiname",
         ));
     }
-    crate::remote_snapshot::prepare_cache_root(cache)?;
-    let cache = std::fs::canonicalize(cache)?;
-    let (directory, _) = crate::remote_snapshot::reserve_run_dir(&cache)?;
+    Ok(())
+}
+
+pub(crate) fn write_working_copy(
+    source: &Path,
+    directory: &Path,
+    vfs: &LocalVfs,
+    name: &str,
+    mode: u32,
+    cancel: &Cancel,
+) -> io::Result<WorkingCopy> {
     let target = directory.join(name);
-    let vfs = LocalVfs::rooted(&directory)?;
+    let mut output = vfs.open_write_new(&target)?;
     let result = (|| {
-        let mut output = vfs.open_write_new(&target)?;
         let (bytes, hash) = read_version(source, cancel, |data| output.write_all(data))?;
         output.flush()?;
         drop(output);
-        vfs.set_mode(&target, 0o600)?;
+        vfs.set_mode(&target, mode & 0o777)?;
         vfs.sync_file(&target)?;
-        vfs.sync_dir(&directory)?;
+        vfs.sync_dir(directory)?;
         Ok(WorkingCopy {
             path: target.clone(),
             bytes,
@@ -132,7 +152,6 @@ pub fn create_working_copy(
     })();
     if result.is_err() {
         let _ = vfs.remove_file(&target);
-        let _ = std::fs::remove_dir(&directory);
     }
     result
 }

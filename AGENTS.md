@@ -158,6 +158,9 @@ Vor Build, Installation, Release oder Tests der betroffenen Plattform [Bauen und
 - Nach vollständiger Verifikation committen; macOS-Releasekandidaten dürfen bei
   Bedarf für die lokale Abnahme notarisiert werden. Tags, Releases und öffentliche
   Pakete erfolgen nur auf ausdrücklichen konkreten Auftrag.
+- Für GitHub-Releases den [Releaseablauf](docs/release-plan.md#ablauf-für-github-releases)
+  verwenden. Pakete vor der nativen Abnahme separat sichern und CI-Freigaben an
+  den exakten öffentlichen Kandidaten-Commit binden.
 - Öffentliche Artefakte auf lokale Buildpfade, private Hosts/Kontakte, Secrets und
   interne Formulierungen prüfen.
 

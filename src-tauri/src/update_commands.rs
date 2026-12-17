@@ -33,7 +33,21 @@ struct UpdateStateInner {
 
 struct PreparedUpdate {
     generation: u64,
+    #[cfg(not(target_os = "linux"))]
     update: Update,
+    #[cfg(target_os = "linux")]
+    offer: crate::linux_feed::Offer,
+    #[cfg(target_os = "linux")]
+    deb_update: Option<Update>,
+}
+
+impl PreparedUpdate {
+    fn version(&self) -> &str {
+        #[cfg(not(target_os = "linux"))]
+        return &self.update.version;
+        #[cfg(target_os = "linux")]
+        return &self.offer.version;
+    }
 }
 
 #[derive(Serialize)]
@@ -126,8 +140,86 @@ fn invalidate_installed_update(state: &UpdateState) {
     invalidate_pending(pending, generation);
 }
 
-/// Prüft nur auf ausdrücklichen Menüklick. Es gibt weder einen Start-Hook noch
-/// einen Timer: Doppeldecker fragt den Updatekanal nie ungefragt im Hintergrund ab.
+#[cfg(target_os = "linux")]
+fn update_key(window: &WebviewWindow) -> Result<&str, AppError> {
+    window
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config["pubkey"].as_str())
+        .ok_or_else(|| updater_error("Updatekonfiguration", "Öffentlicher Schlüssel fehlt"))
+}
+
+async fn prepare_update(
+    window: &WebviewWindow,
+    generation: u64,
+) -> Result<Option<PreparedUpdate>, AppError> {
+    let builder = window.updater_builder().timeout(UPDATE_TIMEOUT);
+    #[cfg(target_os = "linux")]
+    let (builder, offer) = {
+        use tauri::utils::{config::BundleType, platform::bundle_type};
+        let package = match bundle_type() {
+            Some(BundleType::AppImage) => "appimage",
+            Some(BundleType::Deb) => "deb",
+            _ => return Ok(None),
+        };
+        let current = window.package_info().version.to_string();
+        let Some(offer) = crate::linux_feed::check(update_key(window)?, &current, package)
+            .await
+            .map_err(|error| {
+                updater_error("Signierter Linux-Feed konnte nicht geprüft werden", error)
+            })?
+        else {
+            return Ok(None);
+        };
+        if package == "appimage" {
+            return Ok(Some(PreparedUpdate {
+                generation,
+                offer,
+                deb_update: None,
+            }));
+        }
+        let endpoint = offer
+            .tauri_feed_url()
+            .parse()
+            .map_err(|error| updater_error("Ungültige Adresse des Release-Manifests", error))?;
+        let builder = builder
+            .target(offer.target)
+            .endpoints(vec![endpoint])
+            .map_err(|error| updater_error("Ungültige Updatekonfiguration", error))?;
+        (builder, offer)
+    };
+    let update = builder
+        .build()
+        .map_err(|error| updater_error("Updatekonfiguration ist unvollständig", error))?
+        .check()
+        .await
+        .map_err(|error| updater_error("Updateprüfung fehlgeschlagen", error))?;
+    #[cfg(target_os = "linux")]
+    if !update.as_ref().is_some_and(|update| {
+        update.version == offer.version
+            && update.download_url.as_str() == offer.url
+            && update.signature == offer.signature
+    }) {
+        return Err(updater_error(
+            "Updateprüfung fehlgeschlagen",
+            "Release stimmt nicht mit dem signierten Linux-Feed überein",
+        ));
+    }
+    Ok(update.map(|update| PreparedUpdate {
+        generation,
+        #[cfg(not(target_os = "linux"))]
+        update,
+        #[cfg(target_os = "linux")]
+        deb_update: Some(update),
+        #[cfg(target_os = "linux")]
+        offer,
+    }))
+}
+
+/// Prüft den Kanal. Vor einem Installationsaufruf bleibt ein bestätigter Fund
+/// an die aktuelle Fenstergeneration gebunden.
 #[tauri::command]
 pub(crate) async fn check_for_update(
     window: WebviewWindow,
@@ -135,37 +227,29 @@ pub(crate) async fn check_for_update(
 ) -> Result<UpdateCheck, AppError> {
     let label = window.label().to_owned();
     let check_generation = begin(&state, &label)?;
-    let result = match window.updater_builder().timeout(UPDATE_TIMEOUT).build() {
-        Ok(updater) => updater
-            .check()
-            .await
-            .map_err(|error| updater_error("Updateprüfung fehlgeschlagen", error)),
-        Err(error) => Err(updater_error(
-            "Updatekonfiguration ist unvollständig",
-            error,
-        )),
-    };
+    let result = prepare_update(&window, check_generation).await;
 
     let current_version = window.app_handle().package_info().version.to_string();
     let mut inner = state.inner.lock_recover();
     inner.busy.remove(&label);
     require_current_generation(inner.generation, check_generation)?;
     match result? {
-        Some(update) => {
+        Some(prepared) => {
+            #[cfg(target_os = "linux")]
+            let notes = Some(prepared.offer.notes.clone());
+            #[cfg(not(target_os = "linux"))]
+            let notes = prepared.update.body.clone();
             let response = UpdateCheck {
                 available: true,
                 current_version,
-                version: Some(update.version.clone()),
-                notes: update.body.clone(),
-                date: update.date.map(|date| date.to_string()),
+                version: Some(prepared.version().to_owned()),
+                notes,
+                #[cfg(not(target_os = "linux"))]
+                date: prepared.update.date.map(|date| date.to_string()),
+                #[cfg(target_os = "linux")]
+                date: None,
             };
-            inner.pending.insert(
-                label,
-                PreparedUpdate {
-                    generation: check_generation,
-                    update,
-                },
-            );
+            inner.pending.insert(label, prepared);
             Ok(response)
         }
         None => {
@@ -196,8 +280,61 @@ pub(crate) fn prepared_update_status(
         .filter(|prepared| prepared.generation == inner.generation);
     PreparedUpdateStatus {
         available: update.is_some(),
-        version: update.map(|prepared| prepared.update.version.clone()),
+        version: update.map(|prepared| prepared.version().to_owned()),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::{self, Write},
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+
+    if !bytes.starts_with(b"\x7fELF") || bytes.get(8..11) != Some(&b"AI\x02"[..]) {
+        return Err(io::Error::other("Die signierte Nutzlast ist kein AppImage"));
+    }
+    let filename = current
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let active = fs::symlink_metadata(current)?;
+    // geteuid liefert die effektive Benutzer-ID ohne Zeiger oder Seiteneffekt.
+    let uid = unsafe { libc::geteuid() };
+    if !current.is_absolute()
+        || filename.ends_with(".previous.AppImage")
+        || !active.is_file()
+        || active.uid() != uid
+    {
+        return Err(io::Error::other(
+            "Die aktive AppImage-Datei gehört keinem aktualisierbaren Benutzerpaket",
+        ));
+    }
+    let directory = current
+        .parent()
+        .ok_or_else(|| io::Error::other("AppImage-Ordner fehlt"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    staged.write_all(bytes)?;
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(active.mode() & 0o777))?;
+    staged.as_file().sync_all()?;
+
+    let previous = current.with_file_name(format!("Doppeldecker-{version}.previous.AppImage"));
+    if let Err(error) = fs::hard_link(current, &previous) {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        let saved = fs::symlink_metadata(&previous)?;
+        if !saved.is_file() || saved.dev() != active.dev() || saved.ino() != active.ino() {
+            return Err(error);
+        }
+    }
+    // Erst wenn die vorige Fassung erreichbar ist, wird der aktive Dateiname
+    // in einem atomaren Schritt auf das fertig geschriebene Paket umgelegt.
+    staged.persist(current).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Lädt und installiert ausschließlich den zuvor in demselben Fenster geprüften
@@ -218,7 +355,7 @@ pub(crate) async fn install_update(
         match inner.pending.get(&label) {
             Some(prepared)
                 if prepared.generation == install_generation
-                    && prepared.update.version == expected_version => {}
+                    && prepared.version() == expected_version => {}
             Some(_) => {
                 drop(inner);
                 finish_install(&state, &label);
@@ -255,9 +392,9 @@ pub(crate) async fn install_update(
         match inner.pending.remove(&label) {
             Some(prepared)
                 if prepared.generation == install_generation
-                    && prepared.update.version == expected_version =>
+                    && prepared.version() == expected_version =>
             {
-                prepared.update
+                prepared
             }
             Some(prepared) => {
                 inner.pending.insert(label.clone(), prepared);
@@ -293,24 +430,74 @@ pub(crate) async fn install_update(
         }
     };
 
-    let progress_window = window.clone();
-    let mut downloaded = 0_u64;
-    let result = update
-        .download_and_install(
-            move |chunk, total| {
-                downloaded = downloaded.saturating_add(chunk as u64);
+    let prepared = update;
+    #[cfg(target_os = "linux")]
+    let result = async {
+        let bytes = prepared
+            .offer
+            .download(update_key(&window)?, |downloaded, total| {
                 let _ = crate::emit_to_window(
-                    &progress_window,
+                    &window,
                     "update-progress",
-                    UpdateProgress { downloaded, total },
+                    UpdateProgress {
+                        downloaded: downloaded as u64,
+                        total: Some(total as u64),
+                    },
                 );
-            },
-            || {},
-        )
-        .await
-        .map_err(|error| {
-            updater_error("Signierter Release konnte nicht installiert werden", error)
-        });
+            })
+            .await
+            .map_err(|error| updater_error("Linux-Paketprüfung fehlgeschlagen", error))?;
+        if prepared.offer.target == "linux-x86_64-appimage" {
+            let active = std::env::var_os("APPIMAGE").ok_or_else(|| {
+                updater_error(
+                    "AppImage konnte nicht installiert werden",
+                    "AppImage-Pfad fehlt",
+                )
+            })?;
+            let current = window.package_info().version.to_string();
+            return tauri::async_runtime::spawn_blocking(move || {
+                replace_appimage(std::path::Path::new(&active), &current, &bytes)
+            })
+            .await
+            .map_err(|error| updater_error("AppImage-Installation unterbrochen", error))?
+            .map_err(|error| updater_error("AppImage konnte nicht atomar ersetzt werden", error));
+        }
+        let update = prepared.deb_update.ok_or_else(|| {
+            updater_error(
+                "DEB konnte nicht installiert werden",
+                "Geprüftes Release fehlt",
+            )
+        })?;
+        tauri::async_runtime::spawn_blocking(move || update.install(bytes))
+            .await
+            .map_err(|error| updater_error("DEB-Installation unterbrochen", error))?
+            .map_err(|error| {
+                updater_error("Signierter Release konnte nicht installiert werden", error)
+            })
+    }
+    .await;
+    #[cfg(not(target_os = "linux"))]
+    let result = {
+        let progress_window = window.clone();
+        let mut downloaded = 0_u64;
+        prepared
+            .update
+            .download_and_install(
+                move |chunk, total| {
+                    downloaded = downloaded.saturating_add(chunk as u64);
+                    let _ = crate::emit_to_window(
+                        &progress_window,
+                        "update-progress",
+                        UpdateProgress { downloaded, total },
+                    );
+                },
+                || {},
+            )
+            .await
+            .map_err(|error| {
+                updater_error("Signierter Release konnte nicht installiert werden", error)
+            })
+    };
 
     finish_operation(window.app_handle(), &label, || match &result {
         Ok(()) => {
@@ -333,6 +520,24 @@ pub(crate) async fn install_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn atomic_appimage_install_retains_original_and_rejects_bad_payloads() {
+        let work = tempfile::tempdir().unwrap();
+        let current = work.path().join("Doppeldecker.AppImage");
+        let previous = work.path().join("Doppeldecker-1.0.3.previous.AppImage");
+        let new = b"\x7fELF\x00\x00\x00\x00AI\x02updated";
+        std::fs::write(&current, b"original").unwrap();
+        assert!(replace_appimage(&current, "1.0.3", b"invalid").is_err());
+        assert_eq!(std::fs::read(&current).unwrap(), b"original");
+        assert!(!previous.exists());
+        replace_appimage(&current, "1.0.3", new).unwrap();
+        assert_eq!(std::fs::read(&previous).unwrap(), b"original");
+        assert_eq!(std::fs::read(&current).unwrap(), new);
+        assert!(replace_appimage(&current, "1.0.3", new).is_err());
+        assert_eq!(std::fs::read(&previous).unwrap(), b"original");
+    }
 
     #[test]
     fn update_responses_and_progress_match_the_browser_wire_fixture() {

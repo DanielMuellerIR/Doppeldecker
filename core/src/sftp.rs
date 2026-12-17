@@ -125,6 +125,30 @@ impl client::Handler for HostKeyDiscovery {
     }
 }
 
+/// Einige ältere SFTP-Server bieten als gemeinsamen MAC nur HMAC-SHA1 an.
+/// Die Reihenfolge wird vom Client bestimmt. Alle Standardverfahren bleiben
+/// vorrangig, Verschlüsselung und Schlüsseltauschverfahren bleiben unverändert. Auch
+/// mit diesem MAC muss der Hostkey vor der Anmeldung exakt zum Profil passen.
+fn ssh_client_config() -> Arc<client::Config> {
+    let mut config = client::Config::default();
+    config.preferred.mac.to_mut().push(russh::mac::HMAC_SHA1);
+    // Ältere Server brechen bei einem Wunsch von 8192 Bit schon vor der
+    // Anmeldung ab. Der Wunsch von 4096 Bit hält die Standardgrenzen ein.
+    config.gex = client::GexParams::new(3072, 4096, 8192).expect("Gültige SSH-Gruppengrößen");
+    Arc::new(config)
+}
+
+impl SftpHostKeyPin {
+    /// Öffentlicher Fingerabdruck im OpenSSH-Format, etwa aus einem anderen Client.
+    pub fn parse_sha256(value: &str) -> io::Result<[u8; 32]> {
+        value
+            .parse::<Fingerprint>()
+            .ok()
+            .and_then(|pin| pin.sha256())
+            .ok_or_else(|| invalid("Öffentlichen SSH-Fingerabdruck als SHA256:… angeben"))
+    }
+}
+
 pub fn discover_sftp_host_key(host: &str, port: u16) -> io::Result<SftpHostKeyPin> {
     validate_host(host)?;
     if port == 0 {
@@ -142,11 +166,7 @@ pub fn discover_sftp_host_key(host: &str, port: u16) -> io::Result<SftpHostKeyPi
     let handle = runtime.block_on(async {
         match tokio::time::timeout(
             CONNECT_TIMEOUT,
-            client::connect(
-                Arc::new(client::Config::default()),
-                (normalized, port),
-                handler,
-            ),
+            client::connect(ssh_client_config(), (normalized, port), handler),
         )
         .await
         {
@@ -924,7 +944,7 @@ async fn connect_once(
     config: &SftpConnectionConfig,
     secrets: &dyn SecretResolver,
 ) -> io::Result<Connection> {
-    let ssh_config = Arc::new(client::Config::default());
+    let ssh_config = ssh_client_config();
     let mut ssh = connect_transport(config, ssh_config).await?;
     authenticate(&mut ssh, config, secrets).await?;
 
@@ -1381,6 +1401,74 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_server_mit_begrenzter_gruppenauswahl_prueft_weiter_den_hostkey() {
+        use russh::kex::dh::groups::{DhGroup, DH_GROUP16};
+        use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
+        struct Peer;
+        impl russh::server::Handler for Peer {
+            type Error = russh::Error;
+
+            async fn lookup_dh_gex_group(
+                &mut self,
+                params: &client::GexParams,
+            ) -> Result<Option<DhGroup>, Self::Error> {
+                Ok((params.preferred_group_size() <= 4096).then_some(DH_GROUP16))
+            }
+        }
+
+        let runtime = RuntimeBuilder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let key = russh::keys::PrivateKey::new(
+            KeypairData::Ed25519(Ed25519Keypair::from_seed(&[0x21; 32])),
+            "SFTP-Test",
+        )
+        .unwrap();
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256);
+        let mut server = russh::server::Config::default();
+        server.keys.push(key);
+        server.preferred.kex = vec![russh::kex::DH_GEX_SHA256].into();
+        server.preferred.cipher = vec![russh::cipher::AES_256_CTR].into();
+        server.preferred.mac = vec![russh::mac::HMAC_SHA1].into();
+        let server = Arc::new(server);
+        runtime.block_on(async {
+            for matches in [true, false] {
+                let (client, peer) = tokio::io::duplex(64 * 1024);
+                let config = server.clone();
+                runtime.spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, peer, Peer).await {
+                        let _ = session.await;
+                    }
+                });
+                let mut expected = SftpHostKeyPin {
+                    algorithm: "ssh-ed25519".into(),
+                    sha256: SftpHostKeyPin::parse_sha256(&fingerprint.to_string()).unwrap(),
+                };
+                if !matches {
+                    expected.sha256[0] ^= 1;
+                }
+                let result = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    client::connect_stream(
+                        ssh_client_config(),
+                        client,
+                        HostKeyVerifier { expected },
+                    ),
+                )
+                .await
+                .unwrap();
+                if matches {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(result, Err(russh::Error::UnknownKey)));
+                }
+            }
+        });
+    }
 
     #[test]
     fn haengender_primaerhost_verhindert_funktionierende_alternative_nicht() {

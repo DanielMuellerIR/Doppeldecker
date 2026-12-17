@@ -45,7 +45,7 @@ interface QueueProgressWire extends QueueMetadataReportsWire {
 interface GeneratedSourceWire {
   id: string;
   manifest_digest: number[];
-  kind: "zip" | "zip_extraction";
+  kind: "zip" | "zip_extraction" | "remote_edit";
   label: string;
   files: number;
   directories: number;

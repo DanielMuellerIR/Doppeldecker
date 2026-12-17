@@ -98,7 +98,7 @@ class GateSelectionTests(unittest.TestCase):
 
         self.assertEqual(
             selected,
-            ["fmt", "test-core", "test-cli", "test-tauri", "clippy", "fuzz-check", "test-fuzz-seeds"],
+            ["fmt", "test-cargo-safety", "test-core", "test-cli", "test-tauri", "clippy", "fuzz-check", "test-fuzz-seeds"],
         )
 
 

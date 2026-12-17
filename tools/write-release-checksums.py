@@ -19,10 +19,13 @@ with (ROOT / "Cargo.toml").open("rb") as handle:
 
 
 def is_release_artifact(path: Path) -> bool:
-    if path.name == "latest.json":
+    if path.name in ("latest.json", "linux-updates.json", "linux-feed.json"):
         try:
-            return json.loads(path.read_text()).get("version") == VERSION
-        except (OSError, json.JSONDecodeError):
+            document = json.loads(path.read_text())
+            if path.name == "linux-feed.json":
+                document = json.loads(document["payload"])
+            return document.get("version") == VERSION
+        except (OSError, ValueError, KeyError, TypeError):
             return False
     if path.name.endswith((".app.tar.gz", ".app.tar.gz.sig")):
         return True

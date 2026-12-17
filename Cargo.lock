@@ -1486,8 +1486,9 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
+ "base64 0.22.1",
  "cc",
  "doppeldecker-core",
  "getrandom 0.3.4",
@@ -1495,14 +1496,18 @@ dependencies = [
  "heck 0.5.0",
  "keyring",
  "libc",
+ "minisign-verify",
  "objc2",
  "objc2-app-kit",
  "objc2-core-services",
  "objc2-foundation",
  "plist",
  "quote",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "syn 2.0.118",
  "tauri",
  "tauri-build",
@@ -1515,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker-cli"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "blake3",
  "cc",
@@ -1535,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "blake3",
  "filetime",

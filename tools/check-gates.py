@@ -78,6 +78,7 @@ GATES: list[tuple[str, list[str]]] = [
             "test_*.py",
         ],
     ),
+    ("test-cargo-safety", ["python3", "tools/test_cargo_safety.py"]),
     ("test-core", ["cargo", "test", "-p", "doppeldecker-core"]),
     ("test-cli", ["cargo", "test", "-p", "doppeldecker-cli"]),
     ("test-tauri", ["cargo", "test", "-p", "doppeldecker"]),

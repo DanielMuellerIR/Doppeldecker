@@ -19,6 +19,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import tempfile
 import tarfile
 import tomllib
 from urllib.parse import quote
@@ -410,37 +411,90 @@ def platform_entry(artifact: Path, version: str, public_key: str) -> dict[str, s
     }
 
 
-def build_manifest(
-    version: str,
-    pub_date: str,
-    *,
-    public_key: str | None = None,
-) -> dict[str, object]:
-    public_key = public_key or updater_public_key()
-    macos = macos_archive(version)
-    linux = linux_artifact("appimage/*.AppImage", ".AppImage", version)
+def linux_artifacts(version: str, public_key: str) -> tuple[Path, Path, Path]:
+    appimage = linux_artifact("appimage/*.AppImage", ".AppImage", version)
     deb = linux_artifact("deb/*.deb", ".deb", version)
-    attestation = verify_appimage(linux, version, public_key)
+    attestation = verify_appimage(appimage, version, public_key)
     verify_deb_metadata(deb, version)
+    return appimage, deb, attestation
+
+
+def linux_platforms(appimage: Path, deb: Path, version: str, public_key: str) -> dict[str, dict[str, str]]:
+    return {
+        "linux-x86_64-appimage": platform_entry(appimage, version, public_key),
+        "linux-x86_64-deb": platform_entry(deb, version, public_key),
+    }
+
+
+def verify_signature_inventory(*artifacts: Path) -> None:
     expected_signatures = {
-        artifact.with_name(artifact.name + ".sig")
-        for artifact in (macos, linux, deb, attestation)
+        artifact.with_name(artifact.name + ".sig") for artifact in artifacts
     }
     actual_signatures = set(BUNDLE_ROOT.rglob("*.sig"))
     unexpected = sorted(actual_signatures - expected_signatures)
     if unexpected:
         names = ", ".join(str(path.relative_to(BUNDLE_ROOT)) for path in unexpected)
         raise SystemExit(f"Unerwartete, ungeprüfte Signaturdatei(en): {names}")
+
+
+def build_manifest(
+    version: str,
+    pub_date: str,
+    *,
+    public_key: str | None = None,
+    linux_only: bool = False,
+) -> dict[str, object]:
+    public_key = public_key or updater_public_key()
+    macos = None if linux_only else macos_archive(version)
+    linux, deb, attestation = linux_artifacts(version, public_key)
+    if macos is None:
+        verify_signature_inventory(linux, deb, attestation)
+        platforms = linux_platforms(linux, deb, version, public_key)
+    else:
+        verify_signature_inventory(macos, linux, deb, attestation)
+        platforms = {
+            "darwin-aarch64-app": platform_entry(macos, version, public_key),
+            **linux_platforms(linux, deb, version, public_key),
+        }
     return {
         "version": version,
         "notes": f"Doppeldecker {version}",
         "pub_date": pub_date,
-        "platforms": {
-            "darwin-aarch64-app": platform_entry(macos, version, public_key),
-            "linux-x86_64-appimage": platform_entry(linux, version, public_key),
-            "linux-x86_64-deb": platform_entry(deb, version, public_key),
-        },
+        "platforms": platforms,
     }
+
+
+def write_linux_feed(version: str, manifest: dict[str, object]) -> None:
+    public_key = updater_public_key()
+    packages = {}
+    for kind, pattern, suffix in (("appimage", "appimage/*.AppImage", ".AppImage"),
+                                   ("deb", "deb/*.deb", ".deb")):
+        artifact = linux_artifact(pattern, suffix, version)
+        with artifact.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        size = artifact.stat().st_size
+        if not 0 < size <= 512 * 1024 * 1024:
+            raise SystemExit(f"{artifact.name} überschreitet die Updategrenze")
+        entry = manifest["platforms"][f"linux-x86_64-{kind}"]
+        if signature_for(artifact, public_key) != entry["signature"]:
+            raise SystemExit(f"{artifact.name} hat sich während der Freigabe geändert")
+        packages[kind] = dict(entry, size=size, sha256=digest)
+    payload = json.dumps({
+        "schema": 1, "product": "doppeldecker", "arch": "x86_64", "version": version,
+        "notes": manifest["notes"], "packages": packages,
+    }, ensure_ascii=False, sort_keys=True) + "\n"
+    if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY") or not os.environ.get("TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+        raise SystemExit("Das Linux-Manifest benötigt den vorhandenen Tauri-Signierschlüssel.")
+    with tempfile.TemporaryDirectory(prefix=".linux-feed-", dir=BUNDLE_ROOT) as directory:
+        raw = Path(directory) / "manifest.json"
+        raw.write_text(payload, encoding="utf-8")
+        subprocess.run(["pnpm", "exec", "tauri", "signer", "sign", str(raw)],
+                       cwd=ROOT, stdin=subprocess.DEVNULL, check=True)
+        signature = signature_for(raw, public_key)
+        envelope = Path(directory) / "linux-feed.json"
+        envelope.write_text(json.dumps({"payload": payload, "signature": signature}) + "\n",
+                            encoding="utf-8")
+        os.replace(envelope, BUNDLE_ROOT / envelope.name)
 
 
 def main() -> None:
@@ -458,6 +512,7 @@ def main() -> None:
             "Alternativ über die Umgebungsvariable DOPPELDECKER_PUB_DATE."
         ),
     )
+    parser.add_argument("--linux-only", action="store_true", help="Linux-Kanal aus geprüften Linux-Paketen allein erzeugen")
     args = parser.parse_args()
     if not args.pub_date:
         parser.error(
@@ -465,14 +520,20 @@ def main() -> None:
         )
     pub_date = canonical_pub_date(args.pub_date)
     version = workspace_version()
-    output = BUNDLE_ROOT / "latest.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(build_manifest(version, pub_date), ensure_ascii=False, indent=2) + "\n"
-    )
-    os.replace(temporary, output)
-    print(f"Update-Manifest geschrieben: {output.relative_to(ROOT)}")
+    BUNDLE_ROOT.mkdir(parents=True, exist_ok=True)
+    manifest = build_manifest(version, pub_date, linux_only=args.linux_only)
+    linux = dict(manifest, platforms={target: entry for target, entry in manifest["platforms"].items()
+                                     if target.startswith("linux-")})
+    write_linux_feed(version, linux)
+    outputs = {"linux-updates.json": linux}
+    if not args.linux_only:
+        outputs["latest.json"] = manifest
+    for name, value in outputs.items():
+        output = BUNDLE_ROOT / name
+        temporary = output.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        os.replace(temporary, output)
+        print(f"Update-Manifest geschrieben: {output.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

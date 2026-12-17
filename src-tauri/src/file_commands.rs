@@ -594,10 +594,14 @@ fn generated_upload_source_label(
 ) -> String {
     let extracted =
         reference.kind == doppeldecker_core::generated_source::GeneratedSourceKind::ZipExtraction;
-    let kind = if extracted {
-        "Entpackte Auswahl"
-    } else {
-        "Erzeugtes ZIP"
+    let kind = match reference.kind {
+        doppeldecker_core::generated_source::GeneratedSourceKind::Zip => "Erzeugtes ZIP",
+        doppeldecker_core::generated_source::GeneratedSourceKind::ZipExtraction => {
+            "Entpackte Auswahl"
+        }
+        doppeldecker_core::generated_source::GeneratedSourceKind::RemoteEdit => {
+            "Bearbeitete Fassung"
+        }
     };
     let label =
         crate::frontend_payload::generated_source_display_label(&reference.label, extracted);

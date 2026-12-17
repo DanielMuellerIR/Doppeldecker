@@ -3865,6 +3865,7 @@ mod tests {
             "retry_queue_entry",
             "discard_queue_confirmation",
             "discard_replan_required_queue_entry",
+            "close_failed_remote_edit_queue_entry",
             "acknowledge_legacy_webdav_delete",
             "acknowledge_unclear_queue_outcome",
             "approve_queue_entry",

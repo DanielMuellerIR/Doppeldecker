@@ -66,6 +66,7 @@ export interface GeneratedIpcResults {
   clear_file_clipboard_if_unchanged: boolean;
   cli_install_status: CliInstallStatusWire;
   close_archive_read: null;
+  close_failed_remote_edit_queue_entry: QueueSnapshotWire;
   close_remote_edit: null;
   compare_files: null;
   confirm_archive_extract: string;

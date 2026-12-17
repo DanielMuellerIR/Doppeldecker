@@ -125,7 +125,11 @@ struct ConnectionsArgs {
 #[derive(Subcommand)]
 enum ConnectionsCommand {
     /// Mehrzeilige Verbindungsdaten von stdin prüfen und sicher importieren.
-    Import,
+    Import {
+        /// Unabhängig geprüfter öffentlicher SHA256:…-Fingerabdruck. Nur SFTP.
+        #[arg(long, value_parser = doppeldecker_core::SftpHostKeyPin::parse_sha256)]
+        sftp_fingerprint: Option<[u8; 32]>,
+    },
 }
 
 #[derive(Args)]
@@ -1579,19 +1583,32 @@ fn connections_command(
     output: &mut Output,
 ) -> io::Result<i32> {
     match args.command {
-        ConnectionsCommand::Import => import_connection(config_dir, output),
+        ConnectionsCommand::Import { sftp_fingerprint } => {
+            import_connection(config_dir, output, sftp_fingerprint)
+        }
     }
 }
 
-fn import_connection(config_dir: &Path, output: &mut Output) -> io::Result<i32> {
+fn import_connection(
+    config_dir: &Path,
+    output: &mut Output,
+    sftp_fingerprint: Option<[u8; 32]>,
+) -> io::Result<i32> {
     let stdin = io::stdin();
     let parsed = connection_import::read_and_parse(stdin.lock())?;
     let mut attempted = Vec::new();
     let mut unavailable = Vec::new();
-    for &protocol in parsed.candidate_protocols() {
+    // Mit vorgegebenem SSH-Schlüssel darf ein fehlgeschlagener Versuch
+    // niemals zur Anmeldung über ein anderes Protokoll führen.
+    let protocols = if sftp_fingerprint.is_some() {
+        &[ImportProtocol::Sftp][..]
+    } else {
+        parsed.candidate_protocols()
+    };
+    for &protocol in protocols {
         attempted.push(protocol);
         let resolved = parsed.resolve(protocol)?;
-        let profile = match probe_import(&resolved) {
+        let profile = match probe_import(&resolved, sftp_fingerprint) {
             Ok(profile) => profile,
             Err(ProbeFailure::Unavailable(stage)) => {
                 unavailable.push(stage);
@@ -1660,20 +1677,33 @@ fn import_connection(config_dir: &Path, output: &mut Output) -> io::Result<i32> 
     Err(io::Error::new(io::ErrorKind::NotConnected, message))
 }
 
-fn probe_import(resolved: &ResolvedConnection) -> Result<ImportProfile, ProbeFailure> {
+fn probe_import(
+    resolved: &ResolvedConnection,
+    sftp_fingerprint: Option<[u8; 32]>,
+) -> Result<ImportProfile, ProbeFailure> {
     match resolved.protocol {
-        ImportProtocol::Sftp => probe_sftp_import(resolved),
+        ImportProtocol::Sftp => probe_sftp_import(resolved, sftp_fingerprint),
         ImportProtocol::Ftp => probe_ftp_import(resolved),
         ImportProtocol::Ftps => probe_ftps_import(resolved),
     }
 }
 
-fn probe_sftp_import(resolved: &ResolvedConnection) -> Result<ImportProfile, ProbeFailure> {
+fn probe_sftp_import(
+    resolved: &ResolvedConnection,
+    expected: Option<[u8; 32]>,
+) -> Result<ImportProfile, ProbeFailure> {
     let pin = std::iter::once(resolved.host.as_str())
         .chain(resolved.alternate_hosts.iter().map(String::as_str))
         .find_map(|host| discover_sftp_host_key(host, resolved.port).ok())
         .ok_or(ProbeFailure::Unavailable(ProbeStage::SftpUnavailable))?;
-    let mut known = false;
+    if expected.is_some_and(|digest| digest != pin.sha256) {
+        return Err(ProbeFailure::Security(
+            "SFTP-Hostkey widerspricht dem angegebenen Fingerabdruck",
+        ));
+    }
+    // Ein expliziter Fingerabdruck ersetzt nur einen fehlenden Eintrag.
+    // Bei Widerspruch zu known_hosts weiterhin vor der Anmeldung abbrechen.
+    let mut known = expected.is_some();
     for host in std::iter::once(resolved.host.as_str())
         .chain(resolved.alternate_hosts.iter().map(String::as_str))
     {

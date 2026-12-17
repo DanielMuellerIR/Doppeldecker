@@ -82,7 +82,8 @@ export function operationLabel(entry) {
   }
   if (entry.generated_source) {
     const { kind, label } = entry.generated_source;
-    return `${kind === "zip" ? "ZIP erstellt" : "Archiv lokal entpackt"} · Upload ${label} → ${endpointLabel(operation.target,true)}`;
+    const action = kind === "remote_edit" ? "Bearbeitete Fassung" : kind === "zip" ? "ZIP erstellt" : "Archiv lokal entpackt";
+    return `${action} · Upload ${label} → ${endpointLabel(operation.target,true)}`;
   }
   if (operation.type === "ArchiveExtract") {
     const preview = (entry.attention?.type === "ArchiveExtractChanged" ? entry.attention.current : operation.expected).preview;
@@ -198,7 +199,8 @@ function entryHtml(entry, { canResumeGeneratedUpload, canShowGeneratedSource }) 
     && ["Bidirectional", "BidirectionalForward"].includes(entry.operation.type)
     && entry.recovery_available === true
     && ["Failed", "Interrupted"].includes(entry.state);
-  const retry = !createdDaclRecovery && !daclRecovery && !fileDaclRecovery && !hasDaclEffects && !completionRecovery
+  const remoteEdit = entry.generated_source?.kind === "remote_edit";
+  const retry = !remoteEdit && !createdDaclRecovery && !daclRecovery && !fileDaclRecovery && !hasDaclEffects && !completionRecovery
     && !recovery
     && !legacyDelete
     && entry.operation.type !== "ArchiveExtract"
@@ -208,18 +210,26 @@ function entryHtml(entry, { canResumeGeneratedUpload, canShowGeneratedSource }) 
     && entry.error_code !== "outcome_unclear"
     && entry.error_code !== "replan_required"
     && ["Failed", "Cancelled", "Interrupted"].includes(entry.state);
-  const replanRequired = !createdDaclRecovery && !daclRecovery && !fileDaclRecovery && !completionRecovery
+  const hasRecoveryPaths = Boolean(entry.temp_recovery_paths?.length || entry.retained_backup_paths?.length);
+  const replanRequired = !remoteEdit && !createdDaclRecovery && !daclRecovery && !fileDaclRecovery && !completionRecovery
     && !recovery
     && entry.error_code === "replan_required"
     && entry.state === "Failed";
+  const closeFailedRemoteEdit = remoteEdit
+    && entry.state === "Failed"
+    && entry.error_code !== "outcome_unclear"
+    && progress.phase !== "generated_cleanup"
+    && !hasRecoveryPaths
+    && !createdDaclRecovery && !daclRecovery && !fileDaclRecovery
+    && !completionRecovery && !recovery;
   const unclearOutcome = !createdDaclRecovery && !daclRecovery && !fileDaclRecovery && !completionRecovery
     && !recovery
     && !legacyDelete
     && entry.operation.type !== "ArchiveExtract"
     && entry.operation.type !== "ArchiveUpload"
     && progress.phase !== "resumable_discard"
-    && entry.error_code === "outcome_unclear"
-    && ["Failed", "Interrupted"].includes(entry.state);
+    && ((entry.error_code === "outcome_unclear" && ["Failed", "Interrupted"].includes(entry.state))
+      || (remoteEdit && entry.state === "Failed" && progress.phase !== "generated_cleanup" && hasRecoveryPaths));
   const approve = entry.state === "AwaitingConfirmation";
   // Eine wartende Remote-Vorbereitung hält Permit und Verbindung im Backend und
   // wird über ihren eigenen Weg abgebaut; alle anderen Rückfragen darf der
@@ -229,15 +239,19 @@ function entryHtml(entry, { canResumeGeneratedUpload, canShowGeneratedSource }) 
   const incompleteNotice = entry.file_incomplete ? `<div class="quarantine-meta queue-attention">Dateiinhalt nicht vollständig übertragen${entry.operation.kind === "Move" ? "; betroffene Quellen erhalten" : ""}.</div>` : "";
   const archive = archiveOperation(entry);
   const generated = Boolean(entry.generated_source);
+  const generatedKindLabel = remoteEdit ? "Bearbeitete Fassung gesichert"
+    : entry.generated_source?.kind === "zip" ? "Lokale ZIP-Erzeugung abgeschlossen" : "Lokale Entpackphase abgeschlossen";
   const parent = entry.operation.type === "ArchiveUpload";
-  const generatedConflict = generated && approve && entry.attention?.type === "ConflictsChanged" && canResumeGeneratedUpload;
+  const conflictsChanged = approve && entry.attention?.type === "ConflictsChanged";
+  const remoteEditConflict = remoteEdit && conflictsChanged;
+  const generatedConflict = generated && !remoteEdit && conflictsChanged && canResumeGeneratedUpload;
   const cycleRecovery = entry.operation.type === "RenameCycleRecovery";
   return `<div class="quarantine-row queue-row${["ArchivePack", "ArchiveExtract", "ArchiveUpload"].includes(entry.operation.type) || generated ? " queue-archive-row" : ""}${cycleRecovery ? " queue-cycle-row" : ""}" data-queue-id="${escapeHtml(entry.operation_id)}">
     <div class="quarantine-main">
       <div class="quarantine-name" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
       <div class="quarantine-meta">${entry.operation.type === "RenameCycleRecovery" && entry.state === "Interrupted" ? "manuell prüfen" : entry.file_incomplete && entry.state === "Completed" ? "mit Auslassungen abgeschlossen" : stateLabel} · Versuch ${entry.attempts}${detail}</div>
-      ${attention}${incompleteNotice}${saved}
-      ${generated ? `<div class="quarantine-meta">Lokale ${entry.generated_source.kind === "zip" ? "ZIP-Erzeugung" : "Entpackphase"} abgeschlossen · ${entry.generated_source.files} Datei(en), ${entry.generated_source.directories} Ordner, ${fmtTransferBytes(entry.generated_source.bytes)}. ${entry.state === "Completed" ? "Upload abgeschlossen." : "Upload noch nicht vollständig abgeschlossen."}</div>` : ""}
+      ${attention}${remoteEditConflict ? '<div class="quarantine-meta queue-attention">Rückupload verwerfen und das aktuelle Original vor einem neuen Upload prüfen.</div>' : ""}${incompleteNotice}${saved}
+      ${generated ? `<div class="quarantine-meta">${generatedKindLabel} · ${entry.generated_source.files} Datei(en), ${entry.generated_source.directories} Ordner, ${fmtTransferBytes(entry.generated_source.bytes)}. ${entry.state === "Completed" ? "Upload abgeschlossen." : "Upload noch nicht vollständig abgeschlossen."}</div>` : ""}
       ${parent ? `<div class="quarantine-meta">Zuerst lokal ${archive.kind === "pack" ? "packen" : "entpacken"}, anschließend denselben Zwischenstand hochladen. Der Upload hat noch nicht begonnen.</div>` : ""}
       ${sourceTreeDetail}
       ${renameCycleRecoveryHtml(entry.operation)}
@@ -266,13 +280,14 @@ function entryHtml(entry, { canResumeGeneratedUpload, canShowGeneratedSource }) 
       ${retry ? `<button class="btn primary small" data-queue-action="retry">${resumable ? "Fortsetzen" : "Neu prüfen"}</button>` : ""}
       ${discardPartial ? '<button class="btn ghost small" data-queue-action="discard-partial">Teilkopie verwerfen …</button>' : ""}
       ${replanRequired ? '<button class="btn danger small" data-queue-action="replan-discard">Altplan verwerfen</button>' : ""}
+      ${closeFailedRemoteEdit ? '<button class="btn ghost small" data-queue-action="remote-edit-close">Rückupload schließen</button>' : ""}
       ${["ArchiveExtract", "ArchiveUpload"].includes(entry.operation.type) && ["Failed", "Interrupted"].includes(entry.state) ? '<button class="btn ghost small" data-queue-action="extract-ack">Bilanz geprüft und schließen</button>' : ""}
       ${unclearOutcome ? '<button class="btn danger small" data-queue-action="unclear-ack">Wirkung geprüft und schließen</button>' : ""}
       ${legacyDelete && entry.state === "Failed" ? '<button class="btn danger small" data-queue-action="legacy-ack">Nicht gestarteten Altplan verwerfen</button>' : ""}
       ${legacyDelete && entry.state === "Interrupted" ? '<button class="btn danger small" data-queue-action="legacy-ack">Wirkung geprüft und schließen</button>' : ""}
       ${recovery ? `<button class="btn danger small" data-queue-action="recovery">${entry.operation.type === "BidirectionalForward" ? "Neu abgleichen" : "Recovery"}</button>` : ""}
       ${completionRecovery ? '<button class="btn primary small" data-queue-action="recovery">Abschluss prüfen</button>' : ""}
-      ${approve && !generatedConflict ? '<button class="btn danger small" data-queue-action="approve">Plan bestätigen</button>' : ""}
+      ${approve && !generatedConflict && !remoteEditConflict ? '<button class="btn danger small" data-queue-action="approve">Plan bestätigen</button>' : ""}
       ${discard ? '<button class="btn ghost small" data-queue-action="discard">Verwerfen</button>' : ""}
     </div>
   </div>`;

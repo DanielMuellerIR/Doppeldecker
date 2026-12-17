@@ -17,6 +17,8 @@ darf keine aktiven Ergebnisse überschreiben. Nach Abschluss auch Teilgate- und
 manuelle Cargo-Caches prüfen, nicht allein auf die Full-Gate-Bereinigung vertrauen.
 Quellen, ungesicherte Änderungen, freigegebene Pakete und benötigte Prüfreferenzen
 bewahren; entbehrliche Compiler-Zwischenprodukte und eigene Testkopien entfernen.
+Für die Dauer einer Release-Abnahme geprüfte Kandidatenpakete mit ihren
+Prüfsummen [außerhalb des GUI-Testordners sichern](release-plan.md#ablauf-für-github-releases).
 
 Der Gate-Helfer hält ausführliche Compilerlogs bereits in Dateien und zeigt bei
 Fehlern einen begrenzten Ausschnitt. Dieses Muster beibehalten: dem Agenten

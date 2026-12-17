@@ -111,13 +111,27 @@ Ein frischer Vergleich mit dem ursprünglichen Serverinhalt verhindert das still
 Überschreiben einer zwischenzeitlich geänderten Remoteversion. Das Backend bindet
 Originalbeleg, Profilrevision, konkrete Ersetzungsklasse und lokale Uploadkopie;
 spätere Editoränderungen verändern keinen bereits bestätigten Rückupload.
+Die separate Uploadkopie wird zusammen mit ihrem Prüfbeleg in der Fensterqueue
+eingetragen. Ein erfolgreicher Upload oder das Entfernen eines wartenden Auftrags
+gibt die Kopie frei. Bei einem Fehler oder unklarem Ausgang bleiben die gebundenen
+Bytes für die Prüfung erhalten. Nach einem harten Prozessabbruch vor dem
+Queue-Eintrag kann eine private Uploadkopie ohne Auftrag zurückbleiben; sie wird
+nicht automatisch übertragen.
 
 Die Bearbeitungsliste gilt bis zum Schließen ihres Fensters oder App-Neustart.
 Lokale Arbeitskopien bleiben im privaten Cache; es gibt keinen automatischen
 Dateiwächter und keinen automatischen Upload bei jeder Editoränderung. Nach einem
 Konflikt bleibt die Arbeitskopie erhalten und der Nutzer kann das neue Original
-öffnen und die Fassungen vergleichen. Ein fehlgeschlagener oder unklarer Upload
-wird nicht blind wiederholt.
+öffnen und die Fassungen vergleichen. Der wartende Rückupload kann verworfen
+werden. Nach einem Fehler oder verworfenen Rückupload beginnt der nächste
+Versuch in der Bearbeitungsübersicht mit einem frischen Originalbeleg. Der
+Rückupload (`RemoteEdit`) kann in der Queue nicht wiederholt werden. Bei einem
+Fehler mit eindeutigem Ausgang lässt sich der Eintrag schließen, sobald keine
+temporären Wiederherstellungspfade offen sind. Bei unklarem Ausgang
+(`OutcomeUnclear`) oder offenen Wiederherstellungspfaden zuerst das Serverziel
+und die angezeigten Pfade prüfen und das Ergebnis bestätigen. Beide Wege
+schließen den Eintrag als `Cancelled`. Die gebundene Bearbeitungsdatei bleibt
+über `generated_source` zur Wiederherstellung verfügbar.
 
 ## Übertragung und Recovery
 

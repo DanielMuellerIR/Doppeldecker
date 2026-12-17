@@ -28,6 +28,8 @@ mod finder_comments_native;
 mod forward_bidirectional_commands;
 mod frontend_payload;
 mod ftps_commands;
+#[cfg(target_os = "linux")]
+mod linux_feed;
 mod local_sync_commands;
 mod menu;
 mod metadata_admin;
@@ -244,6 +246,7 @@ macro_rules! with_frontend_commands {
             queue_commands::discard_resumable_copy,
             queue_commands::retry_queue_entry,
             queue_commands::discard_replan_required_queue_entry,
+            queue_commands::close_failed_remote_edit_queue_entry,
             queue_commands::discard_queue_confirmation,
             queue_commands::acknowledge_legacy_webdav_delete,
             queue_commands::acknowledge_archive_extract_outcome,

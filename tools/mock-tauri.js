@@ -411,6 +411,11 @@
     authentication: { type: "password", secret:
       { service: "Doppeldecker-Test", account: "mock_sftp" } },
   }}];
+  if (mockParams.has("manyConnections")) {
+    for (let index = 1; index <= 4; index++) {
+      sftpProfiles.push({ ...sftpProfiles[0], id: `extra_${index}`, name: `Archiv ${index}` });
+    }
+  }
   let ftpsProfiles = [{ id: "mock_ftps", name: "Mock-FTPS", revision: 21, connection: {
     host: "ftps.mock.test", port: 21, username: "tester", requested_root: "/daten",
     transport_security: "explicit_tls",
@@ -2395,8 +2400,26 @@
     if (command === "discard_replan_required_queue_entry") {
       const index = queue.entries.findIndex(entry => entry.operation_id === args.operationId);
       if (index >= 0 && queue.entries[index].state === "Failed"
-          && queue.entries[index].error_code === "replan_required") {
+          && queue.entries[index].error_code === "replan_required"
+          && !queue.entries[index].generated_source) {
         queue.entries.splice(index, 1);
+      }
+      queueEvent(); return structuredClone(queue);
+    }
+    if (command === "close_failed_remote_edit_queue_entry") {
+      const entry = queue.entries.find(item => item.operation_id === args.operationId);
+      if (entry && entry.generated_source?.kind === "remote_edit"
+          && entry.state === "Failed"
+          && entry.error_code !== "outcome_unclear"
+          && entry.progress?.phase !== "generated_cleanup"
+          && !entry.temp_recovery_paths?.length
+          && !entry.retained_backup_paths?.length) {
+        entry.state = "Cancelled";
+        entry.attention = null;
+        entry.recovery_available = false;
+        entry.error = entry.error
+          ? `${entry.error}; Rückupload wurde ohne Wiederholung geschlossen.`
+          : "Rückupload wurde ohne Wiederholung geschlossen.";
       }
       queueEvent(); return structuredClone(queue);
     }
@@ -2444,7 +2467,11 @@
     }
     if (command === "acknowledge_unclear_queue_outcome") {
       const entry = queue.entries.find(item => item.operation_id === args.operationId);
-      if (entry && args.possibleEffectReviewed && entry.error_code === "outcome_unclear") {
+      const remoteEditWithRecovery = entry?.generated_source?.kind === "remote_edit"
+        && entry.state === "Failed"
+        && entry.progress?.phase !== "generated_cleanup"
+        && Boolean(entry.temp_recovery_paths?.length || entry.retained_backup_paths?.length);
+      if (entry && args.possibleEffectReviewed && (entry.error_code === "outcome_unclear" || remoteEditWithRecovery)) {
         entry.state = "Cancelled";
         entry.progress.phase = "recovery_acknowledged";
         entry.error += "; Zielzustand wurde manuell geprüft und der Eintrag ohne Wiederholung geschlossen.";
@@ -2841,6 +2868,7 @@
     };
   }
   const currentWebview = {
+    label: "main",
     listen: async (name, callback) => {
       listeners.set(name, callback);
       return () => listeners.delete(name);

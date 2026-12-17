@@ -67,8 +67,12 @@ gewähltes Klartext-FTP kann keine kryptografische Routengleichheit behauptet we
 Ein explizites `sftp://` wählt SFTP, `ftps://` explizites FTPS mit `AUTH TLS` und
 privatem Datenkanal und `ftp://` bewusst unverschlüsseltes FTP. Ohne Schema wird
 zuerst SFTP und danach FTPS geprüft; Klartext ist niemals ein stiller Fallback.
-Automatisch erkanntes SFTP wird nur importiert, wenn der entdeckte Schlüssel bereits
-in OpenSSHs `known_hosts` gebunden ist.
+Ohne weitere Option muss der SFTP-Schlüssel in OpenSSHs `known_hosts` stehen.
+Wer den öffentlichen Fingerabdruck bereits unabhängig geprüft hat, kann ihn mit
+`connections import --sftp-fingerprint SHA256:…` angeben. Dann kommt ausschließlich
+SFTP infrage. Ein abweichender Fingerabdruck oder ein widersprechender Eintrag
+für denselben Schlüsseltyp beendet den Import vor der Anmeldung. Die Option
+verändert `known_hosts` nicht.
 
 Vor dem Speichern werden Anmeldung und vollständiges Root-Listing geprüft.
 Öffentlich gültige FTPS-Verbindungen werden ohne dauerhaften Zertifikat-Pin als

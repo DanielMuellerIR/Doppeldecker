@@ -6,9 +6,348 @@ pub struct GeneratedUploadPreparation {
     pub entry: QueueEntry,
     pub source: ResolvedGeneratedSource,
 }
+pub struct PreparedRemoteEditUpload<'a> {
+    queue: &'a OperationQueue,
+    store: GeneratedSourceStore,
+    staged: Option<StagedRemoteEditUpload>,
+}
+
+struct StagedRemoteEditUpload {
+    reference: crate::generated_source::GeneratedSourceReference,
+    copy: crate::remote_edit::WorkingCopy,
+    operation: Option<QueueOperation>,
+    workspace: PathBuf,
+}
+
+impl PreparedRemoteEditUpload<'_> {
+    pub fn enqueue(
+        mut self,
+        profile_bindings: Vec<crate::RemoteProfileBinding>,
+        cancel: &Cancel,
+    ) -> io::Result<(QueueEntry, crate::remote_edit::WorkingCopy)> {
+        match self.try_enqueue(profile_bindings, cancel) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                if let Some((workspace, cleanup)) = self.discard_inner() {
+                    return Err(rollback_unqueued_source(error, cleanup, &workspace));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Schreibt den Queue-Eintrag, ohne im Fehlerfall Dateidaten zu bereinigen.
+    /// Der Aufrufer verwirft den Zwischenstand nach Freigabe seiner Queue-Sperre.
+    pub fn try_enqueue(
+        &mut self,
+        profile_bindings: Vec<crate::RemoteProfileBinding>,
+        cancel: &Cancel,
+    ) -> io::Result<(QueueEntry, crate::remote_edit::WorkingCopy)> {
+        if cancel.is_cancelled() {
+            return Err(crate::coded_error(
+                io::ErrorKind::Interrupted,
+                crate::ErrorCode::Interrupted,
+                "Rückupload abgebrochen",
+            ));
+        }
+        let already_submitted = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Rückupload wurde bereits eingereicht",
+            )
+        };
+        let staged = self.staged.as_mut().ok_or_else(already_submitted)?;
+        let operation = staged.operation.take().ok_or_else(already_submitted)?;
+        let result = self.queue.enqueue_bound_generated_upload(
+            staged.reference.clone(),
+            operation,
+            profile_bindings,
+        );
+        match result {
+            Ok(entry) => Ok((
+                entry,
+                self.staged.take().expect("gebundener Rückupload").copy,
+            )),
+            Err(error) if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear => {
+                //DM 2026-12-07: Nach einem unklaren Journalcommit kann die Queue
+                // auf die Quelle verweisen. Dann bleibt sie bewusst für Recovery.
+                let staged = self.staged.take().expect("gebundener Rückupload");
+                Err(crate::error::with_recovery_paths(
+                    error,
+                    &[staged.workspace.to_string_lossy().into_owned()],
+                ))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Bereinigt nur einen Zwischenstand ohne bestätigten Queue-Eintrag.
+    pub fn discard(mut self) -> io::Result<()> {
+        self.discard_with_context()
+    }
+
+    fn discard_inner(&mut self) -> Option<(PathBuf, io::Result<()>)> {
+        self.staged.take().map(|staged| {
+            let cleanup = self.store.remove_source(&staged.reference);
+            (staged.workspace, cleanup)
+        })
+    }
+
+    fn discard_with_context(&mut self) -> io::Result<()> {
+        match self.discard_inner() {
+            Some((workspace, Err(error))) if crate::error::recovery_paths(&error).is_empty() => {
+                Err(crate::error::with_recovery_paths(
+                    error,
+                    &[workspace.to_string_lossy().into_owned()],
+                ))
+            }
+            Some((_, cleanup)) => cleanup,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PreparedRemoteEditUpload<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.discard_with_context() {
+            eprintln!("Rückupload-Zwischenstand bleibt erhalten: {error}");
+        }
+    }
+}
+
+fn rollback_unqueued_source(error: io::Error, cleanup: io::Result<()>, path: &Path) -> io::Error {
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup) => {
+            let recovery = crate::error::recovery_paths(&cleanup);
+            let path = recovery.first().map(Path::new).unwrap_or(path);
+            crate::error::with_recovery_path(error, path, &cleanup)
+        }
+    }
+}
+
+pub(super) fn remote_edit_conflict() -> io::Error {
+    crate::real_mode::plan_drift(
+        "Original beim Rückupload verändert. Auftrag verwerfen und das aktuelle Original neu prüfen.",
+    )
+}
+
 impl OperationQueue {
-    /// Nur dauerhafter Erfolg gibt Ergebnisdaten frei. Abbruch, Fehler und
-    /// Konfliktpausen behalten dieselben Bytes für ihren ausdrücklichen Retry.
+    /// Übernimmt die genaue Editorfassung zur Vorbereitung. Die
+    /// ursprüngliche Arbeitsdatei gehört weiterhin der externen Anwendung.
+    pub fn prepare_remote_edit_upload(
+        &self,
+        source: &Path,
+        name: &str,
+        mode: u32,
+        cancel: &Cancel,
+        operation: impl FnOnce(&Path) -> QueueOperation,
+    ) -> io::Result<PreparedRemoteEditUpload<'_>> {
+        crate::remote_edit::validate_copy_name(name, cancel)?;
+        let store = GeneratedSourceStore::for_queue(self)?;
+        let work = store.begin()?;
+        let copy = work
+            .stage_remote_edit(source, name, mode, cancel)
+            .map_err(|error| {
+                rollback_unqueued_source(
+                    error,
+                    store.remove_empty_workspace(&work.reference()),
+                    work.workspace_path(),
+                )
+            })?;
+        let reference = work
+            .seal_remote_edit(&copy, name, cancel)
+            .map_err(|error| {
+                rollback_unqueued_source(
+                    error,
+                    work.remove_unsealed_remote_edit(&copy),
+                    work.workspace_path(),
+                )
+            })?;
+        let operation = self
+            .bind_generated_upload_operation(&reference, operation(&copy.path), cancel)
+            .map_err(|error| {
+                rollback_unqueued_source(
+                    error,
+                    store.remove_source(&reference),
+                    work.workspace_path(),
+                )
+            })?;
+        Ok(PreparedRemoteEditUpload {
+            queue: self,
+            store,
+            staged: Some(StagedRemoteEditUpload {
+                reference,
+                copy,
+                operation: Some(operation),
+                workspace: work.workspace_path().to_path_buf(),
+            }),
+        })
+    }
+
+    /// Übergibt genau den versiegelten Ergebnisbaum an den normalen Uploadweg.
+    /// Referenz und Dateiabsicht erreichen gemeinsam ihren ersten Journalcommit.
+    pub fn enqueue_generated_upload(
+        &self,
+        reference: crate::generated_source::GeneratedSourceReference,
+        target: BidirectionalQueueEndpoint,
+        profile_bindings: Vec<crate::RemoteProfileBinding>,
+        cancel: &Cancel,
+    ) -> io::Result<QueueEntry> {
+        target.validate()?;
+        validate_profile_bindings(&profile_bindings)?;
+        if matches!(target, BidirectionalQueueEndpoint::Local { .. }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Die erzeugte Uploadquelle benötigt ein entferntes Ziel",
+            ));
+        }
+        let operation = self.generated_upload_operation(&reference, target, cancel)?;
+        self.enqueue_bound_generated_upload(reference, operation, profile_bindings)
+    }
+
+    fn generated_upload_operation(
+        &self,
+        reference: &crate::generated_source::GeneratedSourceReference,
+        target: BidirectionalQueueEndpoint,
+        cancel: &Cancel,
+    ) -> io::Result<QueueOperation> {
+        let store = crate::generated_source::GeneratedSourceStore::for_queue(self)?;
+        let source = store.resolve(reference, cancel)?;
+        let source_vfs = source.read_vfs(cancel)?;
+        let root = crate::fileops::path_to_utf8(source.path())?;
+        let items = source
+            .items()
+            .iter()
+            .map(|path| crate::fileops::path_to_utf8(path))
+            .collect::<io::Result<Vec<_>>>()?;
+        let destination = target.root().to_string();
+        Ok(QueueOperation::ProviderFile {
+            kind: FileQueueKind::Copy,
+            source: Box::new(BidirectionalQueueEndpoint::Local { root }),
+            target: Box::new(target),
+            items,
+            destination,
+            overwrite: false,
+            expected_conflicts: Vec::new(),
+            source_tree_expected: source_vfs.interactive_source_tree()?.map(Box::new),
+            expected_conflict_proofs: Vec::new(),
+            keep_both_targets: Vec::new(),
+            best_effort_commit_expected: None,
+            local_copy_new_best_effort_expected: None,
+            copy_new_best_effort_expected: Some(true),
+            replace_best_effort_expected: Some(false),
+            remove_source_best_effort_expected: None,
+        })
+    }
+
+    pub(super) fn transition_archive_upload(
+        &self,
+        previous: &QueueEntry,
+        reference: crate::generated_source::GeneratedSourceReference,
+        cancel: &Cancel,
+    ) -> io::Result<QueueEntry> {
+        self.transition_archive_upload_using(previous, reference, cancel, |path, snapshot| {
+            write_snapshot_bound(
+                &self._process_lock.root,
+                path,
+                snapshot,
+                AtomicWriteMode::Replace,
+            )
+        })
+    }
+
+    pub(super) fn transition_archive_upload_using(
+        &self,
+        previous: &QueueEntry,
+        reference: crate::generated_source::GeneratedSourceReference,
+        cancel: &Cancel,
+        write: impl FnOnce(&Path, &QueueSnapshot) -> io::Result<()>,
+    ) -> io::Result<QueueEntry> {
+        let QueueOperation::ArchiveUpload { target, .. } = &previous.operation else {
+            return Err(invalid_transition(previous.state));
+        };
+        let operation = self.generated_upload_operation(&reference, *target.clone(), cancel)?;
+        self.transact_using(
+            |journal| {
+                let entry = find_mut(journal, &previous.operation_id)?;
+                require_state(entry, QueueState::Running)?;
+                if entry.operation != previous.operation {
+                    return Err(crate::real_mode::plan_drift(
+                        "Archivauftrag änderte sich während der Erzeugung",
+                    ));
+                }
+                entry.operation = operation;
+                entry.generated_source = Some(reference);
+                entry.state = QueueState::Validating;
+                entry.progress = Progress::default();
+                entry.attention = None;
+                entry.error = None;
+                entry.error_code = None;
+                entry.temp_recovery_paths.clear();
+                validate_generated_entry(entry, self._process_lock.root.path())?;
+                Ok(entry.clone())
+            },
+            write,
+        )
+    }
+
+    /// Verwendet die normalen Zielkonfliktbelege und Aliasziele einer vorbereiteten
+    /// Dateiaktion. Ausschließlich die Ergebnisquelle kommt aus dem versiegelten Lauf.
+    pub fn enqueue_generated_upload_operation(
+        &self,
+        reference: crate::generated_source::GeneratedSourceReference,
+        operation: QueueOperation,
+        profile_bindings: Vec<crate::RemoteProfileBinding>,
+        cancel: &Cancel,
+    ) -> io::Result<QueueEntry> {
+        validate_profile_bindings(&profile_bindings)?;
+        let operation = self.bind_generated_upload_operation(&reference, operation, cancel)?;
+        self.enqueue_bound_generated_upload(reference, operation, profile_bindings)
+    }
+
+    fn bind_generated_upload_operation(
+        &self,
+        reference: &crate::generated_source::GeneratedSourceReference,
+        mut operation: QueueOperation,
+        cancel: &Cancel,
+    ) -> io::Result<QueueOperation> {
+        validate_enqueue_operation(&operation)?;
+        let (_held, vfs) = resolve_generated_operation_source(self, reference, &operation, cancel)?;
+        let QueueOperation::ProviderFile {
+            source_tree_expected,
+            ..
+        } = &mut operation
+        else {
+            unreachable!()
+        };
+        *source_tree_expected = vfs.interactive_source_tree()?.map(Box::new);
+        Ok(operation)
+    }
+
+    fn enqueue_bound_generated_upload(
+        &self,
+        reference: crate::generated_source::GeneratedSourceReference,
+        operation: QueueOperation,
+        profile_bindings: Vec<crate::RemoteProfileBinding>,
+    ) -> io::Result<QueueEntry> {
+        self.enqueue_reconciled_source_using(
+            operation,
+            profile_bindings,
+            Some(reference),
+            |path, snapshot| {
+                write_snapshot_bound(
+                    &self._process_lock.root,
+                    path,
+                    snapshot,
+                    AtomicWriteMode::Replace,
+                )
+            },
+        )
+    }
+
+    /// Nur dauerhafter Erfolg gibt Ergebnisdaten automatisch frei. Bei Abbruch,
+    /// Fehler oder Konflikt bleiben die gesicherten Bytes bis zur Bereinigung erhalten.
     pub(super) fn cleanup_completed_generated_source(&self, operation_id: &str) {
         let Some(entry) = self.snapshot().entries.into_iter().find(|entry| {
             entry.operation_id == operation_id && entry.state == QueueState::Completed
@@ -143,6 +482,15 @@ impl OperationQueue {
         Ok(())
     }
 
+    fn require_archive_resume(
+        reference: &crate::generated_source::GeneratedSourceReference,
+    ) -> io::Result<()> {
+        if reference.kind == crate::generated_source::GeneratedSourceKind::RemoteEdit {
+            return Err(remote_edit_conflict());
+        }
+        Ok(())
+    }
+
     pub fn prepare_generated_upload(
         &self,
         operation_id: &str,
@@ -172,6 +520,7 @@ impl OperationQueue {
             .generated_source
             .as_ref()
             .ok_or_else(|| crate::real_mode::plan_drift("Keine erzeugte Archivquelle"))?;
+        Self::require_archive_resume(reference)?;
         let (source, _) =
             resolve_generated_operation_source(self, reference, &entry.operation, cancel)?;
         Ok(GeneratedUploadPreparation { entry, source })
@@ -197,6 +546,7 @@ impl OperationQueue {
             .generated_source
             .as_ref()
             .ok_or_else(|| crate::real_mode::plan_drift("Ergebnisbeleg fehlt"))?;
+        Self::require_archive_resume(reference)?;
         validate_enqueue_operation(&operation)?;
         validate_profile_bindings(&profile_bindings)?;
         if profile_bindings != previous.profile_bindings {
@@ -270,7 +620,7 @@ impl OperationQueue {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Archivauftrag gehört nicht zu dieser Fensterqueue",
+                    "Auftrag mit erzeugter Uploadquelle gehört nicht zu dieser Fensterqueue",
                 )
             })?;
         validate_generated_entry(&entry, self._process_lock.root.path())?;

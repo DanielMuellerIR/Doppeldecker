@@ -89,6 +89,61 @@ try {
     }, searchWire);
     assert.deepEqual(started, readResults.nameSearchStarted);
   });
+  await test("Ein Listenerfehler lässt die Suche ohne Doppelregistrierung erneut starten", async page => {
+    await page.evaluate(() => {
+      const webview = window.__TAURI__.webview.getCurrentWebview();
+      const original = webview.listen.bind(webview);
+      window.__SEARCH_LISTENER_CALLS__ = [];
+      webview.listen = async (name, callback) => {
+        window.__SEARCH_LISTENER_CALLS__.push(name);
+        if (name === "name-search-error" && window.__SEARCH_LISTENER_CALLS__.filter(value => value === name).length === 1) {
+          throw new Error("Vorübergehender Listenerfehler");
+        }
+        return original(name, callback);
+      };
+    });
+    const dialog = await open(page);
+    await dialog.getByLabel("Name enthält", { exact: true }).fill("txt");
+    await dialog.getByRole("button", { name: "Suchen", exact: true }).click();
+    await dialog.getByRole("alert").filter({ hasText: "Vorübergehender Listenerfehler" }).waitFor();
+    assert.equal(await page.evaluate(() => window.__SEARCH_CALLS__.length), 0);
+
+    await start(page, dialog);
+    assert.deepEqual(await page.evaluate(() => window.__SEARCH_LISTENER_CALLS__), [
+      "name-search-update", "name-search-error", "name-search-error",
+    ]);
+    await emit(page, 0, update("complete", [hit("wieder-da.txt")]));
+    await dialog.getByRole("button", { name: "Datei · wieder-da.txt", exact: true }).waitFor();
+    assert.equal(await dialog.locator(".name-search-hit").count(), 1);
+  });
+  await test("Eine geänderte Pane startet nach verspäteter Listener-Anmeldung keine Suche", async page => {
+    await page.evaluate(async () => {
+      const { createNameSearchUi } = await import("/name-search-ui.js");
+      const webview = window.__TAURI__.webview.getCurrentWebview();
+      const listen = webview.listen.bind(webview);
+      webview.listen = async (name, callback) => {
+        if (name === "name-search-update") {
+          await new Promise(resolve => { window.__SEARCH_RELEASE_LISTENER__ = resolve; });
+        }
+        return listen(name, callback);
+      };
+      const pane = { path: "/mock/quelle", provider: "local", navigationRevision: 0 };
+      window.__SEARCH_CHANGE_PANE__ = () => { pane.path = "/mock/anders"; pane.navigationRevision += 1; };
+      createNameSearchUi({
+        panes: { left: pane },
+        endpoint: () => ({ type: "Local", root: pane.path }),
+        activate() {},
+        revealHit() {},
+      }).open("left");
+    });
+    const dialog = page.getByRole("dialog", { name: "Namen in Unterordnern suchen" });
+    await dialog.getByLabel("Name enthält", { exact: true }).fill("txt");
+    await dialog.getByRole("button", { name: "Suchen", exact: true }).click();
+    await page.waitForFunction(() => window.__SEARCH_RELEASE_LISTENER__ !== undefined);
+    await page.evaluate(() => { window.__SEARCH_CHANGE_PANE__(); window.__SEARCH_RELEASE_LISTENER__(); });
+    await dialog.getByRole("status").filter({ hasText: "Suche abgebrochen" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__SEARCH_CALLS__), []);
+  });
   for (const method of ["Klick", "Enter"]) {
     await test(`Start per ${method} hält den Dialogfokus und Escape cancelt vor der Lauf-ID`, async page => {
       await page.evaluate(() => { window.__SEARCH_HOLD__ = true; });

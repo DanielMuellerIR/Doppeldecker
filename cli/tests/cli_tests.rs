@@ -2497,6 +2497,43 @@ fn remote_cli_akzeptiert_keine_secrets_und_meldet_fehlendes_profil() {
 }
 
 #[test]
+fn sftp_fingerabdruck_verhindert_fallback_auf_ftp() {
+    let sandbox = CliSandbox::new();
+    for url in ["127.0.0.1:1", "ftp://127.0.0.1:1"] {
+        let mut child = sandbox
+            .cli()
+            .args([
+                "connections",
+                "import",
+                "--sftp-fingerprint",
+                "SHA256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+            ])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "Testwert\nuser: test\nurl: {url}"
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        if url.starts_with("ftp:") {
+            assert!(
+                error.contains("Verbindungsprotokoll passt nicht"),
+                "{error}"
+            );
+        } else {
+            assert!(error.contains("SFTP: Dienst nicht erreichbar"), "{error}");
+            assert!(!error.contains("FTPS"));
+        }
+    }
+}
+
+#[test]
 fn verbindungsimport_leakt_bei_fehler_keine_stdin_werte() {
     let sandbox = CliSandbox::new();
     let mut child = sandbox

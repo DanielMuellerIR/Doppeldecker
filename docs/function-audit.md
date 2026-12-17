@@ -1,10 +1,14 @@
 # Funktionsaudit: Datei- und Sync-Operationen
 
-Stand: 2026-11-18. Diese Matrix beschreibt das implementierte Verhalten;
+Stand: 2026-12-17. Diese Matrix beschreibt das implementierte Verhalten;
 [Roadmap](roadmap.md) und [Backlog](../backlog.md) nennen die offene Arbeit.
 Frühere Prüfberichte gelten für ihren datierten Stand. Grundlage bleiben die
 [Produktprinzipien](product-principles.md) und das
 [Produktaudit](usability-audit-2026-10-20.md#umsetzungsstand).
+
+Die [Seitenleiste](pane-columns-and-sidebar.md#gespeicherte-verbindungen)
+ordnet gespeicherte Ziele unabhängig vom Protokoll. Die erweiterte
+[SFTP-Anmeldung](remote-providers-design.md#sftp) ändert keine Dateirechte.
 
 ## Zweck und Legende
 

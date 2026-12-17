@@ -5,8 +5,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use doppeldecker_core::{
-    Cancel, FileQueueKind, LocalVfs, ProviderEndpoint, QueueOperation, QueueState,
-    RemoteOriginalProof, RemoteProfileBinding, RemoteSnapshot, Vfs,
+    Cancel, FileQueueKind, ProviderEndpoint, QueueOperation, QueueState, RemoteOriginalProof,
+    RemoteProfileBinding, RemoteSnapshot,
 };
 use tauri::{Manager, WebviewWindow};
 
@@ -352,18 +352,10 @@ pub(crate) async fn save_remote_edit(
             if class.is_none() || class != edit.displayed_replace_class { return Err(AppError::new("plan_drift", "Die Ersetzungsklasse hat sich geändert; Bearbeitungsübersicht erneut anzeigen")); }
             let conflicts = vec![edit.source.to_string_lossy().into_owned()];
             let proofs = doppeldecker_core::remote_edit::bind_original_replacement(contexts.target_vfs.as_ref(), &edit.source, &edit.original).map_err(AppError::from)?;
-            let cache = crate::browser_commands::snapshot_cache(&app, "remote-edit-uploads")?;
             let before = edit_file_version(&edit.local);
-            let (staged, bytes, hash) = copy_edit_version(&edit.local, &cache, name, cancel)?;
-            let local_version = before.filter(|version| edit_file_version(&edit.local).as_ref() == Some(version));
-            // Die editierbare Arbeitsdatei bleibt 0600. Nur die separate Queuequelle
-            // erhält die frisch belegten Zielrechte; ihr privater Elternordner
-            // bleibt 0700 und ist nicht für die externe Anwendung bestimmt.
-            if let Some(mode) = proofs[0].mode {
-                LocalVfs::rooted(staged.parent().unwrap()).map_err(AppError::from)?.set_mode(&staged, mode & 0o777).map_err(AppError::from)?;
-            }
-            not_cancelled(cancel)?;
-            let operation = QueueOperation::ProviderFile {
+            // Nur die private Queuequelle erhält die frisch belegten Zielrechte.
+            let mode = proofs[0].mode.unwrap_or(0o600);
+            let mut upload = queue.prepare_remote_edit_upload(&edit.local, name, mode, cancel, |staged| QueueOperation::ProviderFile {
                 kind: FileQueueKind::Copy,
                 source: Box::new(doppeldecker_core::BidirectionalQueueEndpoint::Local { root: staged.parent().unwrap().to_string_lossy().into_owned() }),
                 target: target_queue,
@@ -374,11 +366,29 @@ pub(crate) async fn save_remote_edit(
                 local_copy_new_best_effort_expected: None,
                 copy_new_best_effort_expected: if caps.copy_new { Some(false) } else if caps.copy_new_best_effort { Some(true) } else { None },
                 replace_best_effort_expected: class, remove_source_best_effort_expected: None,
+            }).map_err(AppError::from)?;
+            let queued = crate::with_queue_extension(&state, &window_state, || {
+                crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles)?;
+                upload.try_enqueue(profiles, cancel).map_err(AppError::from)
+            });
+            let (entry, copy) = match queued {
+                Ok(result) => result,
+                Err(mut error) => {
+                    // Die Exit-Barriere schützt nur den Journal-Eintrag. Der
+                    // möglicherweise lange Readback beim Aufräumen folgt danach.
+                    if let Err(cleanup) = upload.discard() {
+                        error.message = format!("{}; Bereinigung fehlgeschlagen: {cleanup}", error.message);
+                        for path in doppeldecker_core::error::recovery_paths(&cleanup) {
+                            if !error.recovery_paths.contains(&path) {
+                                error.recovery_paths.push(path);
+                            }
+                        }
+                    }
+                    return Err(error);
+                }
             };
-            let (queue, entry) = crate::with_queue_extension_access(&state, &window_state, |extension| {
-                extension.enqueue_with_profile_bindings(&app, window.label(), &operation, &profiles)
-            })?;
-            edit.pending = Some(PendingSave { operation_id: entry.operation_id.clone(), bytes, hash, local_version });
+            let local_version = before.filter(|version| edit_file_version(&edit.local).as_ref() == Some(version));
+            edit.pending = Some(PendingSave { operation_id: entry.operation_id.clone(), bytes: copy.bytes, hash: copy.blake3, local_version });
             edit.last_operation_id = Some(entry.operation_id.clone());
             window_state.remote_edits.lock_recover().insert(request.id, edit);
             crate::emit_queue_snapshot(&app, window.label(), &queue);

@@ -15,15 +15,20 @@ export function hideMenu(restoreFocus = false) {
   document.getElementById("context-menu")?.remove();
   const target = returnFocus;
   returnFocus = null;
-  if (restoreFocus && target?.isConnected) target.focus({ preventScroll: true });
+  if (restoreFocus) {
+    const element = typeof target === "function" ? target() : target;
+    if (element?.isConnected) element.focus({ preventScroll: true });
+  }
 }
 
 /** Baut ein Menü aus einer Item-Liste und platziert es vollständig im Fenster.
  * items: Array aus { label, action } oder { separator: true }. Bei keyboard=true
  * bekommt der erste Eintrag direkt den Fokus (Aufruf per Tastatur). */
-export function openMenu({ x, y, items, keyboard = false, ariaLabel = "Aktionen" }) {
+export function openMenu({ x, y, items, keyboard = false, ariaLabel = "Aktionen", focusTarget = null }) {
   hideMenu();
-  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Dynamische Listen können den ursprünglichen Button bei einem Statuswechsel
+  // ersetzen. In diesem Fall das aktuelle Ziel erst beim Schließen ermitteln.
+  returnFocus = focusTarget ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const menu = document.createElement("div");
   menu.className = "context-menu";
   menu.id = "context-menu";

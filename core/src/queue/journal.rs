@@ -105,6 +105,18 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     // Version 23 unterscheidet normale lokale Ausführung ausdrücklich von
     // persistentem Dry-Run; ältere Aufträge werden niemals hochgestuft.
     let source_version = snapshot.version;
+    if source_version < 47
+        && snapshot.entries.iter().any(|entry| {
+            entry.generated_source.as_ref().is_some_and(|source| {
+                source.kind == crate::generated_source::GeneratedSourceKind::RemoteEdit
+            })
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Altes Queuejournal enthält einen dort nicht erlaubten Rückupload",
+        ));
+    }
     if source_version < 39
         && snapshot
             .entries
@@ -581,7 +593,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
         }
         snapshot.version = QUEUE_JOURNAL_VERSION;
         true
-    } else if matches!(source_version, 40..=45) {
+    } else if matches!(source_version, 40..=46) {
         snapshot.version = QUEUE_JOURNAL_VERSION;
         true
     } else {

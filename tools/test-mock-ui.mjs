@@ -74,7 +74,7 @@ function assertShape(value, shape) {
   }
 }
 
-async function runCase(name, query, test) {
+async function runCase(name, query, test, contextOptions = {}) {
   // Ein optionaler Namensausschnitt hält neue Gegenbelege gezielt und schnell
   // ausführbar. Ohne Argument läuft unverändert die vollständige Suite.
   if (requestedCase && !name.includes(requestedCase)) return;
@@ -84,7 +84,7 @@ async function runCase(name, query, test) {
     return;
   }
   if (!browser) await startBrowser();
-  const context = await browser.newContext({ colorScheme: "light" });
+  const context = await browser.newContext({ colorScheme: "light", userAgent: "Mozilla/5.0 (Macintosh)", ...contextOptions });
   const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", error => browserErrors.push(error.message));
@@ -2383,12 +2383,49 @@ try {
     assert.match(await page.locator("#dock-summary").innerText(), /beim nächsten Start/);
   });
 
+  await runCase("Linux bietet ein automatisch gefundenes Update zur Bestätigung an", "?update=available", async page => {
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/Update .* verfügbar/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__MOCK_UPDATES__()), [
+      { command: "check_for_update" },
+    ]);
+    await dialog.getByRole("button", { name: "Später" }).click();
+    assert.deepEqual(await page.evaluate(() => window.__MOCK_UPDATES__()), [
+      { command: "check_for_update" },
+    ]);
+    await page.evaluate(() => { void window.__MOCK_EMIT__("menu", "preferences"); });
+    const automatic = page.getByRole("checkbox", { name: "Automatisch nach Updates suchen" });
+    await automatic.uncheck();
+    assert.equal(await page.evaluate(() => localStorage.getItem("linuxAutomaticUpdates")), "false");
+  }, { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+
   await runCase("Aktueller Stand lädt kein Update", "", async page => {
     await page.evaluate(() => { void window.__MOCK_EMIT__("menu", "check_updates"); });
     await page.getByText(/ist die neueste verfügbare Version/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__MOCK_UPDATES__()), [
       { command: "check_for_update" },
     ]);
+  });
+
+  await runCase("Automatische Updateprüfung wiederholt einen fehlgeschlagenen Abruf", "", async page => {
+    const attempts = await page.evaluate(async () => {
+      const { createUpdateUi } = await import("/update-ui.js");
+      const original = window.__TAURI__.core.invoke;
+      let calls = 0;
+      window.__TAURI__.core.invoke = async (command, args) => {
+        if (command !== "check_for_update") return original(command, args);
+        if (++calls === 1) throw new Error("Vorübergehend offline");
+        return { available: false, current_version: "1.0.3" };
+      };
+      const ui = createUpdateUi({ running: () => false });
+      const tick = async () => {
+        ui.checkAutomatically();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return [calls, localStorage.getItem("linuxLastUpdateCheck") !== null];
+      };
+      return [await tick(), await tick(), await tick()];
+    });
+    assert.deepEqual(attempts, [[1, false], [2, true], [2, true]]);
   });
 
   await runCase("Fehlgeschlagene Installation verlangt einen frisch vorbereiteten Updatefund", "?update=available&installFailsOnce=1", async page => {
@@ -8674,6 +8711,33 @@ try {
     assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
   });
 
+  await runCase("Verworfener Rückupload lässt sich in der Queue nicht wiederholen", "", async page => {
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.entries = [{
+        operation_id: "mock-discarded-remote-edit",
+        operation: {
+          type: "ProviderFile", kind: "Copy", items: ["/mock/content/Seite.html"],
+          source: { provider: "Local", root: "/mock/content" },
+          target: { provider: "WebDav", root: "/documents" },
+        },
+        created_unix_ms: Date.now(),
+        state: "AwaitingConfirmation", attempts: 1, progress: {},
+        attention: { type: "ConflictsChanged", actual: [] },
+        generated_source: { kind: "remote_edit", label: "Seite.html", files: 1, directories: 0, bytes: 42 },
+      }];
+      window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+    });
+    await page.locator("#btn-queue").click();
+    const row = page.getByRole("dialog", { name: "Operations-Queue" }).locator(".queue-row");
+    await row.getByText(/Rückupload verwerfen/).waitFor();
+    assert.equal(await row.getByRole("button", { name: "Plan bestätigen" }).count(), 0);
+    await row.getByRole("button", { name: "Verwerfen" }).click();
+    await page.getByRole("dialog", { name: "Operation verwerfen" }).getByRole("button", { name: "Fortfahren" }).click();
+    await row.getByText(/Operation wurde verworfen/).waitFor();
+    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+  });
+
   await runCase("Migrierter Remote-Altplan lässt sich nur verwerfen", "", async page => {
     await page.evaluate(() => {
       const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
@@ -8700,6 +8764,71 @@ try {
     assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
     await popover.getByRole("button", { name: "Altplan verwerfen" }).click();
     await popover.getByText("Die Operations-Queue ist leer.").waitFor();
+  });
+
+  await runCase("Fehlgeschlagener Remote-Edit-Rückupload lässt sich ohne Altplan-Löschung schließen", "", async page => {
+    for (const errorCode of ["io", "replan_required"]) {
+      await page.evaluate(code => {
+        const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+        queue.revision = (queue.revision || 0) + 1;
+        queue.entries = [{
+          operation_id: `mock-failed-remote-edit-${code}`,
+          operation: {
+            type: "ProviderFile", kind: "Copy", items: ["/mock/content/Seite.html"],
+            source: { provider: "Local", root: "/mock/content" },
+            target: { provider: "WebDav", root: "/documents" },
+          },
+          created_unix_ms: Date.now(),
+          state: "Failed", attempts: 1, progress: {},
+          attention: null,
+          error: "Rückupload nicht gestartet",
+          error_code: code,
+          generated_source: { kind: "remote_edit", label: "Seite.html", files: 1, directories: 0, bytes: 42 },
+          generated_source_recovery: false,
+        }];
+        window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+      }, errorCode);
+      assert.equal(await page.locator("#queue-count").textContent(), "1");
+      const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+      if (!(await popover.isVisible())) await page.locator("#btn-queue").click();
+      const row = popover.locator(".queue-row");
+      assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+      assert.equal(await row.getByRole("button", { name: "Altplan verwerfen" }).count(), 0);
+      assert.equal(await row.getByRole("button", { name: "Zwischenstand zeigen" }).count(), 1);
+      await row.getByRole("button", { name: "Rückupload schließen" }).click();
+      await row.getByText(/Rückupload wurde ohne Wiederholung geschlossen/).waitFor();
+      assert.equal(await page.locator("#queue-count").textContent(), "0");
+      assert.equal(await row.getByRole("button", { name: "Rückupload schließen" }).count(), 0);
+      assert.equal(await row.getByRole("button", { name: "Zwischenstand zeigen" }).count(), 1);
+    }
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.revision = (queue.revision || 0) + 1;
+      queue.entries = [{
+        operation_id: "mock-failed-remote-edit-temp",
+        operation: {
+          type: "ProviderFile", kind: "Copy", items: ["/mock/content/Seite.html"],
+          source: { provider: "Local", root: "/mock/content" },
+          target: { provider: "WebDav", root: "/documents" },
+        },
+        created_unix_ms: Date.now(),
+        state: "Failed", attempts: 1, progress: {},
+        attention: null,
+        error: "Übertragung abgebrochen",
+        error_code: "io",
+        temp_recovery_paths: ["/documents/.doppeldecker-tmp-seite"],
+        generated_source: { kind: "remote_edit", label: "Seite.html", files: 1, directories: 0, bytes: 42 },
+        generated_source_recovery: false,
+      }];
+      window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+    });
+    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const row = popover.locator(".queue-row");
+    assert.equal(await row.getByRole("button", { name: "Rückupload schließen" }).count(), 0);
+    await row.getByRole("button", { name: "Wirkung geprüft und schließen" }).click();
+    await page.getByRole("dialog", { name: "Unklaren Ausgang schließen" }).getByRole("button", { name: "Fortfahren" }).click();
+    await row.getByText(/Zielzustand wurde manuell geprüft/).waitFor();
+    assert.equal(await page.locator("#queue-count").textContent(), "0");
   });
 
   await runCase("Wartende Remote-Vorbereitung bietet kein direktes Verwerfen", "", async page => {
@@ -9719,6 +9848,47 @@ try {
     }
   });
 
+  await runCase("Verbindungsliste behält Reihenfolge, Pins und sichtbare Sitzungen", "?manyConnections", async page => {
+    const list = page.locator("#connection-list");
+    const more = list.locator(".connections-more");
+    const rows = list.locator(".connection-item");
+    const ids = () => rows.evaluateAll(items => items.map(row => row.dataset.id));
+    const smb = list.locator('[data-protocol="smb"] .connection-open');
+    assert.equal(await rows.count(), 5);
+    assert.equal(await more.innerText(), "3 weitere anzeigen");
+    await more.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await rows.count(), 8);
+    assert.ok(await list.locator('[data-protocol="ftps"] .connection-open').evaluate(el => el === document.activeElement));
+    await smb.focus();
+    await page.keyboard.press("Shift+F10");
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "doppeldecker-connection-order" })));
+    await page.keyboard.press("Escape");
+    assert.ok(await smb.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Shift+F10");
+    await page.getByRole("menuitem", { name: "Oben anheften" }).click();
+    assert.equal((await ids())[0], "mock_smb");
+    assert.ok(await smb.evaluate(el => el === document.activeElement));
+    await list.locator('[data-id="extra_1"] .connection-open').focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    assert.deepEqual((await ids()).slice(0, 3), ["mock_smb", "extra_1", "mock_sftp"]);
+    await rows.nth(3).dragTo(rows.nth(1), { targetPosition: { x: 10, y: 2 } });
+    assert.equal((await ids())[1], "extra_2");
+    await page.reload({ waitUntil: "networkidle" });
+    assert.deepEqual((await ids()).slice(0, 3), ["mock_smb", "extra_2", "extra_1"]);
+    assert.equal(await rows.count(), 6);
+    await more.click();
+    await list.locator('[data-protocol="webdav"] .connection-open').click();
+    await list.locator('[data-protocol="webdav"] [data-eject]').waitFor();
+    await more.click();
+    assert.equal(await rows.count(), 7);
+    assert.equal(await more.innerText(), "1 weitere anzeigen");
+    await smb.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Loslösen" }).click();
+    assert.equal((await ids()).at(-1), "mock_smb");
+    assert.ok(await smb.evaluate(el => el === document.activeElement));
+  });
+
   await runCase("Verbindungs-Rechtsklick bietet Öffnen, Bearbeiten und Entfernen", "", async page => {
     const id = "mock_sftp";
     const row = page.locator(`#connection-list [data-protocol="sftp"][data-id="${id}"]`);
@@ -9728,6 +9898,8 @@ try {
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
       "In aktiver Pane öffnen",
       "Auf der anderen Seite öffnen",
+      "Oben anheften",
+      "Nach unten",
       "Bearbeiten",
       "Profil entfernen …",
     ]);
@@ -9754,6 +9926,8 @@ try {
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
       "In aktiver Pane öffnen",
       "Auf der anderen Seite öffnen",
+      "Oben anheften",
+      "Nach unten",
       "Bearbeiten",
       "Verbindung trennen",
       "Profil entfernen …",

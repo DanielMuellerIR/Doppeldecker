@@ -16,19 +16,19 @@ local and remote files. The interface is currently German-only.
 
 ## Download
 
-**Current release: 1.0.3.**
+**Current release: 1.0.4.**
 
 | System | Package |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_amd64.AppImage) |
+| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_amd64.AppImage) |
 
 On macOS, drag the app from the DMG to Applications. Other distributions and Intel
 Macs are not yet verified. **Doppeldecker → Nach Updates suchen …** checks on
 request; downloading and installing require a separate confirmation.
 
-[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.3).
-[Release notes (German)](docs/release-notes-1.0.3.md).
+[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.4).
+[Release notes (German)](docs/release-notes-1.0.4.md).
 
 ## Features
 
@@ -37,6 +37,7 @@ request; downloading and installing require a separate confirmation.
   start directly; conflicts receive the appropriate choices.
 - **Remote panes:** SFTP, FTP/FTPS, WebDAV and SMB, including opening files and
   external editing with explicit save-back. Passwords remain in the system keychain.
+- **Saved connections** can be reordered by dragging or pressing Alt and the arrow keys. Use the context menu to pin frequent destinations at the top.
 - **Navigation:** multiple windows with separate queues, independent pane tabs,
   favorites, quick filters, recursive name search and manual folder sizes.
   Navigation remains available during transfers.

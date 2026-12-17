@@ -1,3 +1,4 @@
+import { createConnectionOrder } from "./connection-order.js";
 import { confirmModal } from "./modal.js";
 import { openMenu } from "./context-menu.js";
 import {
@@ -69,6 +70,7 @@ export function createConnectionsUi({
   updateProfileName,
 }) {
   const profiles = { sftp: [], ftps: [], webdav: [], smb: [] };
+  const order = createConnectionOrder({ list: $("#connection-list"), redraw: render });
   let openProfileEditor = null;
   // Während ein Profilereignis den aktuellen Backendstand nachliest, darf weder
   // die alte Seitenleistenzeile noch ein Favorit dessen überholte Revision öffnen.
@@ -254,20 +256,24 @@ export function createConnectionsUi({
     if (!list) return;
     const focused = document.activeElement?.closest(".connection-item button");
     const focusRow = focused?.closest(".connection-item");
-    const rows = PROTOCOLS.flatMap(
+    const toggleFocused = document.activeElement?.matches(".connections-more");
+    const entries = PROTOCOLS.flatMap(
       protocol => profiles[protocol]
         .filter(profile => !pendingProfileReads.has(`${protocol}:${profile.id}`))
-        .map(profile => profileRow(protocol, profile)),
+        .map(profile => ({ protocol, profile, key: `${protocol}:${profile.id}` })),
     );
+    const { rows, pinned, toggle } = order.view(entries, key =>
+      activeConnections.has(key) || [panes.left, panes.right].some(pane => `${pane.provider}:${pane.profileId}` === key));
     list.innerHTML = rows.length
-      ? rows.join("")
+      ? rows.map(({ protocol, profile, key }) => profileRow(protocol, profile, pinned.has(key))).join("") + toggle
       : `<li class="connection-empty">Noch keine Verbindung. „+" wählt das Protokoll; Geheimnisse bleiben im System-Schlüsselbund.</li>`;
+    if (toggleFocused) (list.querySelector(".connections-more") || list.querySelector(".connection-open") || $("#conn-add")).focus();
     if (focusRow) {
       const replacement = [...list.children].find(row => row.dataset.protocol === focusRow.dataset.protocol
         && row.dataset.id === focusRow.dataset.id);
       const selector = ["[data-eject]", "[data-edit]", "[data-remove]"].find(item => focused.matches(item));
       const action = selector && replacement?.querySelector(selector);
-      (action || replacement?.querySelector(".connection-open"))?.focus({ preventScroll: true });
+      (action || replacement?.querySelector(".connection-open") || list.querySelector(".connections-more") || $("#conn-add")).focus({ preventScroll: true });
     }
     // Fire-and-forget: Der Sitzungsstatus zieht asynchron nach und rendert nur
     // bei tatsächlicher Änderung erneut (Schlüsselvergleich verhindert Schleifen).
@@ -278,7 +284,7 @@ export function createConnectionsUi({
     ($("#connection-list .connection-open") || $("#conn-add")).focus();
   }
 
-  function profileRow(protocol, profile) {
+  function profileRow(protocol, profile, pinned) {
     const active = [panes.left, panes.right].some(
       pane => pane.provider === protocol && pane.profileId === profile.id,
     );
@@ -296,10 +302,10 @@ export function createConnectionsUi({
         ? `${CONFIG[protocol].label} · ${connection.username}@${connection.host}/${connection.share}`
         : `${protocolLabel} · ${connection.username}@${connection.host}:${connection.port}`;
     const connected = activeConnections.has(`${protocol}:${profile.id}`);
-    return `<li class="connection-item${active ? " active" : ""}${ftp?.warning ? " security-warning" : ""}" data-protocol="${protocol}" data-id="${escapeHtml(profile.id)}" title="${escapeHtml(title)}">
-      <button class="connection-open" type="button" aria-label="${escapeHtml(profile.name)} öffnen">
+    return `<li draggable="true" class="connection-item${active ? " active" : ""}${ftp?.warning ? " security-warning" : ""}" data-protocol="${protocol}" data-id="${escapeHtml(profile.id)}" title="${escapeHtml(title)} · Ziehen oder mit Alt + ↑/↓ verschieben · Rechtsklick für weitere Aktionen">
+      <button class="connection-open" type="button" aria-label="${escapeHtml(profile.name)} öffnen${pinned ? ", angeheftet" : ""}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Shift+F10">
         <span class="side-icon ${protocol}" aria-hidden="true"></span>
-        <span class="connection-name">${escapeHtml(profile.name)}<small class="connection-host">${escapeHtml(protocolLabel)}${ftp ? ` · ${escapeHtml(ftp.detail)}` : ""} · ${escapeHtml(host)}</small></span>
+        <span class="connection-name">${pinned ? '<span class="connection-pin" aria-hidden="true">★</span> ' : ""}${escapeHtml(profile.name)}<small class="connection-host">${escapeHtml(protocolLabel)}${ftp ? ` · ${escapeHtml(ftp.detail)}` : ""} · ${escapeHtml(host)}</small></span>
       </button>
       ${connected ? `<button class="conn-eject icon-btn" data-eject="${escapeHtml(profile.id)}" title="Verbindung trennen">⏏</button>` : ""}
       <button class="conn-edit icon-btn" data-edit="${escapeHtml(profile.id)}" title="Profil bearbeiten" aria-label="Profil bearbeiten">✎</button>
@@ -312,6 +318,7 @@ export function createConnectionsUi({
     $("#conn-add").addEventListener("click", openPicker);
     $("#connection-list").addEventListener("click", handleClick);
     $("#connection-list").addEventListener("contextmenu", handleContextMenu);
+    order.wire(handleContextMenu);
     $("#btn-quarantine").addEventListener("click", openQuarantine);
     $("#btn-queue").addEventListener("click", openQueue);
   }
@@ -467,7 +474,7 @@ export function createConnectionsUi({
     }
   }
 
-  function handleContextMenu(event) {
+  function handleContextMenu(event, keyboard = false) {
     const item = event.target.closest(".connection-item");
     if (!item) return;
     event.preventDefault();
@@ -487,6 +494,8 @@ export function createConnectionsUi({
         action: () => openProfile(protocol, profile, otherSide),
       },
       { separator: true },
+      ...order.actions(`${protocol}:${profile.id}`),
+      { separator: true },
       { label: "Bearbeiten", action: () => editProfile(protocol, profile) },
     ];
     if (connected) {
@@ -500,9 +509,15 @@ export function createConnectionsUi({
       action: () => removeProfile(protocol, profile),
     });
     openMenu({
-      x: event.clientX,
-      y: event.clientY,
+      keyboard,
+      x: keyboard ? item.getBoundingClientRect().left : event.clientX,
+      y: keyboard ? item.getBoundingClientRect().bottom : event.clientY,
       ariaLabel: "Verbindung",
+      focusTarget: keyboard ? () => {
+        const list = $("#connection-list");
+        const row = [...list.children].find(entry => entry.dataset.protocol === protocol && entry.dataset.id === profile.id);
+        return row?.querySelector(".connection-open") || list.querySelector(".connections-more") || $("#conn-add");
+      } : null,
       items,
     });
   }

@@ -2,6 +2,16 @@
 
 Dieser Vertrag beschreibt Spalten, Darstellungsoptionen und die Geräte-Seitenleiste.
 
+## Gespeicherte Verbindungen
+
+Häufige Ziele lassen sich im Kontextmenü oben anheften und wieder loslösen.
+Die Seitenleiste zeigt zusätzlich fünf weitere Verbindungen sowie alle offenen
+Sitzungen. „Weitere anzeigen“ klappt die restlichen Profile im jeweiligen Fenster
+auf. Innerhalb der beiden Gruppen funktioniert das Sortieren per Ziehen,
+über das Kontextmenü oder mit Alt und Pfeil nach oben oder unten.
+Umschalt+F10 öffnet das Menü. Die Reihenfolge und die angehefteten Ziele
+bleiben auf diesem Gerät gespeichert. Profil und Anmeldedaten bleiben unverändert.
+
 ## Verbindliche Gestaltungsregeln
 
 - Beim Verschmälern von Spalten wird ausschließlich der Name ellipsiert; der

@@ -500,6 +500,12 @@ Irreversibilität sichtbar Teil von Vorschau und Bestätigung sein.
 
 ### SFTP
 
+Bei der SSH-Aushandlung stehen die modernen Integritätsverfahren zuerst.
+Für ältere Server bietet der Client als letzte Möglichkeit HMAC-SHA1 an.
+Beim Gruppenaustausch mit SHA-256 fordert er bevorzugt 4096 Bit an.
+Die Grenzen bleiben bei 3072 und 8192 Bit. Vor jeder Anmeldung müssen
+Schlüsseltyp und SHA-256-Fingerabdruck zum gespeicherten Profil passen.
+
 Der erste implementierte Provider besitzt eine klare Hostkey-Identität. Aktuell
 sind interaktives Best-Effort-Listing und Streaminginhalte freigegeben. Die
 Inhaltsklasse hält Datei-Handles und prüft BLAKE3, behauptet aber keine atomare

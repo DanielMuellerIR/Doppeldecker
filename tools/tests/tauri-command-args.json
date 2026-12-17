@@ -146,6 +146,9 @@
     "openRequestId": "String",
     "sessionId": "Option<String>"
   },
+  "close_failed_remote_edit_queue_entry": {
+    "operationId": "String"
+  },
   "close_remote_edit": {
     "request": "RemoteEditRequest"
   },

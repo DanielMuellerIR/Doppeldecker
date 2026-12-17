@@ -2,9 +2,12 @@ import { choiceModal, isModalOpen } from "./modal.js";
 import { invoke, listen } from "./tauri-api.js";
 import { escapeHtml } from "./ui-utils.js";
 
-/** Manuelle, zweistufige Update-Bedienung. Das Modul startet keine Prüfung selbst:
- * Nur der native Menüeintrag ruft `check` auf, und erst ein zweiter ausdrücklicher
- * Klick darf den im Backend gebundenen Release installieren. */
+const AUTOMATIC_UPDATE_KEY = "linuxAutomaticUpdates";
+export const linuxUpdatePreferences = () => navigator.userAgent.includes("Linux");
+export const automaticUpdatesEnabled = () => localStorage.getItem(AUTOMATIC_UPDATE_KEY) !== "false";
+export const setAutomaticUpdates = enabled => localStorage.setItem(AUTOMATIC_UPDATE_KEY, String(enabled));
+
+// Suche und bestätigte Installation bleiben getrennte Aktionen.
 export function createUpdateUi({ beginActivity, running, showDock, showError }) {
   let busy = false;
   /** @type {import("./update-wire.js").UpdateCheckWire | null} */
@@ -71,13 +74,14 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
     return true;
   }
 
-  async function check() {
+  async function check({ automatic = false } = {}) {
     if (busy) return;
     // Die native Menüaktion kann jederzeit kommen, auch während ein Rename-,
     // Konflikt- oder Realmodus-Dialog offen ist. Beide Dialoge teilen sich das
     // eine `#modal`: Ein Update-Dialog würde den offenen ersetzen und dessen
     // wartende Dateioperation dauerhaft hängen lassen.
     if (isModalOpen()) {
+      if (automatic) return;
       showDock(
         "<span class=\"pill none\">Updateprüfung verschoben</span>Zuerst den offenen Dialog entscheiden, dann erneut prüfen.",
         { closable: true },
@@ -85,15 +89,18 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
       return;
     }
     busy = true;
-    if (!pendingResult) {
+    let installing = false;
+    if (!pendingResult && !automatic) {
       showDock("<span class=\"pill update\">Updateprüfung</span>Signierter Releasekanal wird abgefragt …", {});
     }
     try {
       // Ein bereits vom Backend vorbereiteter Updatefund bleibt lokal gebunden,
       // falls zwischen Prüfung und Installationsklick eine Dateioperation beginnt.
       const result = pendingResult || await invoke("check_for_update");
+      if (automatic) localStorage.setItem("linuxLastUpdateCheck", String(Date.now()));
       if (!result.available) {
         pendingResult = null;
+        if (automatic) return;
         showDock(
           `<span class="pill ok">Aktuell</span>Version ${escapeHtml(result.current_version)} ist die neueste verfügbare Version.`,
           { closable: true },
@@ -132,6 +139,7 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
         ],
       );
       if (choice === "install") {
+        installing = true;
         const installed = await install(version);
         if (installed) pendingResult = null;
       } else {
@@ -139,11 +147,18 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
         showDock("<span class=\"pill none\">Update verschoben</span>Es wurde nichts geladen oder installiert.", { closable: true });
       }
     } catch (error) {
-      showError("Update", error);
+      if (!automatic || installing) showError("Update", error);
     } finally {
       busy = false;
     }
   }
 
-  return { check };
+  function checkAutomatically() {
+    if (!automaticUpdatesEnabled() || busy || pendingResult || running() || isModalOpen()) return;
+    const previous = Number(localStorage.getItem("linuxLastUpdateCheck")) || 0;
+    if (Date.now() - previous < 86_400_000) return;
+    void check({ automatic: true });
+  }
+
+  return { check, checkAutomatically };
 }

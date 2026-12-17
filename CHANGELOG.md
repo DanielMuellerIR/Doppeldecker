@@ -5,6 +5,15 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-17
+
+- SFTP unterstützt ältere Server mit HMAC-SHA1 und begrenzter Gruppenauswahl. Der CLI-Import akzeptiert einen unabhängig geprüften SSH-Fingerabdruck.
+- Gespeicherte Verbindungen lassen sich anheften und mit Maus oder Tastatur sortieren. Lange Listen zeigen offene Sitzungen und häufig genutzte Ziele direkt.
+- Linux prüft täglich einen eigenen signierten Updatekanal. AppImage und DEB werden vor der bestätigten Installation anhand ihrer Signatur, Größe und SHA-256-Prüfsumme verifiziert.
+- Eine fehlgeschlagene automatische Updateprüfung wird beim nächsten Termin wiederholt. Die DEB-Installation blockiert den Hintergrunddienst der App nicht.
+- Die Namenssuche kann nach einem vorübergehenden Fehler beim Anmelden ihrer Ereignisse erneut gestartet werden.
+- Rückuploads verwenden eine geprüfte Kopie aus der Fensterqueue. Nach einem Abbruch oder Fehler startet ein neuer Rückupload aus der Remote-Bearbeitung; unterbrochene oder fehlgeschlagene Rückuploads blockieren die Queue nicht mehr dauerhaft und lassen sich unter Erhalt der gesicherten Kopie bzw. nach manueller Prüfung offener Reste schließen.
+
 ## [1.0.3] - 2026-12-01
 
 - Längere Kopien zeigen das aktuelle Tempo. Die aufklappbaren Transferdetails

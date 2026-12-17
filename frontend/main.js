@@ -41,7 +41,7 @@ import { initSplitter } from "./splitter.js";
 import { createSyncView } from "./sync-view.js";
 import { createSyncJobsUi } from "./sync-jobs-ui.js";
 import { createSettingsUi } from "./settings-ui.js";
-import { createUpdateUi } from "./update-ui.js";
+import { createUpdateUi, linuxUpdatePreferences } from "./update-ui.js";
 import { localFolderSizesEnabled } from "./view-options.js";
 import {
   $,
@@ -1075,6 +1075,10 @@ async function init() {
     // Die optionale Einrichtung darf den App-Start nicht blockieren. Sie läuft
     // erst, nachdem Panes, Queue und Profile bereits vollständig bedienbar sind.
     void offerCliInstall();
+    if (linuxUpdatePreferences() && window.__TAURI__.webview.getCurrentWebview().label === "main") {
+      setTimeout(updateUi.checkAutomatically, 3000);
+      setInterval(updateUi.checkAutomatically, 3_600_000);
+    }
   } catch (e) {
     showError("Start-Fehler", e);
   } finally {

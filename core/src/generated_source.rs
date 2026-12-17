@@ -27,6 +27,7 @@ pub(crate) fn is_store_path(config: &Path, path: &Path) -> bool {
 pub enum GeneratedSourceKind {
     Zip,
     ZipExtraction,
+    RemoteEdit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -167,7 +168,7 @@ pub struct ResolvedGeneratedSource {
 
 fn drift() -> io::Error {
     crate::coded_error(io::ErrorKind::InvalidData, ErrorCode::PlanDrift,
-        "Die erzeugte Quelle fehlt oder hat sich geändert. Kein Upload; ZIP beziehungsweise Entpackauswahl bewusst erneut vorbereiten.")
+        "Die erzeugte Uploadquelle fehlt oder hat sich geändert. Den Vorgang aus der Ausgangsansicht erneut vorbereiten.")
 }
 fn stopped() -> io::Error {
     crate::coded_error(
@@ -706,6 +707,68 @@ impl GeneratedWorkspace {
     pub fn path(&self) -> &Path {
         self.content.path()
     }
+
+    pub(crate) fn workspace_path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    pub(crate) fn stage_remote_edit(
+        &self,
+        source: &Path,
+        name: &str,
+        mode: u32,
+        cancel: &Cancel,
+    ) -> io::Result<crate::remote_edit::WorkingCopy> {
+        let vfs = LocalVfs::rooted(self.path())?;
+        if vfs.anchored_identity() != Some(self.content.identity()) {
+            return Err(drift());
+        }
+        crate::remote_edit::write_working_copy(source, self.path(), &vfs, name, mode, cancel)
+    }
+
+    pub(crate) fn seal_remote_edit(
+        &self,
+        copy: &crate::remote_edit::WorkingCopy,
+        name: &str,
+        cancel: &Cancel,
+    ) -> io::Result<GeneratedSourceReference> {
+        let hash = blake3::Hash::from_hex(&copy.blake3).map_err(|_| drift())?;
+        self.seal(
+            GeneratedSourceKind::RemoteEdit,
+            name.to_owned(),
+            Vec::new(),
+            &BTreeMap::from([(
+                copy.path.clone(),
+                GeneratedContentProof::File {
+                    bytes: copy.bytes,
+                    blake3: *hash.as_bytes(),
+                },
+            )]),
+            cancel,
+        )
+    }
+
+    pub(crate) fn remove_unsealed_remote_edit(
+        &self,
+        copy: &crate::remote_edit::WorkingCopy,
+    ) -> io::Result<()> {
+        match local_fs::stat_beneath(&self.directory, &self.directory.path().join(MANIFEST)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Err(drift()),
+        }
+        let (_, entries) = collect(&self.content, &Cancel::new())?;
+        let name = copy.path.file_name().ok_or_else(drift)?;
+        let proof = entries.get(Path::new(name)).map(|entry| &entry.proof);
+        if entries.len() != 1
+            || !matches!(proof, Some(StoredProof::File { bytes, blake3 })
+                if *bytes == copy.bytes && ::blake3::Hash::from_bytes(*blake3).to_hex().as_str() == copy.blake3)
+        {
+            return Err(drift());
+        }
+        local_fs::remove_file_beneath(&self.content, &copy.path)?;
+        self.store.remove_empty_workspace(&self.reference())
+    }
     pub fn seal_archive(
         self,
         generated: GeneratedArchive<crate::archive_pack::ArchivePackReport>,
@@ -781,13 +844,14 @@ impl GeneratedWorkspace {
         )
     }
     fn seal(
-        self,
+        &self,
         kind: GeneratedSourceKind,
         label: String,
         issues: Vec<GeneratedSourceIssue>,
         receipt: &GeneratedReceipt,
         cancel: &Cancel,
     ) -> io::Result<GeneratedSourceReference> {
+        let remote_edit = kind == GeneratedSourceKind::RemoteEdit;
         let result = (|| {
             let (content_version, entries) = collect(&self.content, cancel)?;
             if receipt.len() != entries.len() {
@@ -846,9 +910,18 @@ impl GeneratedWorkspace {
                 crate::atomic_write::AtomicWriteMode::Create,
                 Some(0o600),
             )?;
-            self.store.resolve(&result, cancel)?;
+            //DM 2026-12-07: Nach dem Versiegeln braucht der Rückupload den
+            // Beleg zur Bereinigung. Seine Bindung prüft die Quelle danach erneut.
+            if manifest.kind != GeneratedSourceKind::RemoteEdit {
+                self.store.resolve(&result, cancel)?;
+            }
             Ok(result)
         })();
+        // Der Rückupload prüft nach einem Fehler noch die Bereinigung seines
+        // Arbeitsordners. Erst ihr Ergebnis bestimmt, ob ein Rest vorliegt.
+        if remote_edit {
+            return result;
+        }
         result.map_err(|error| {
             crate::error::with_recovery_paths(
                 error,
@@ -1191,6 +1264,26 @@ mod tests {
         assert!(path.join("result.zip").is_file());
         store.remove_source(&reference).unwrap();
         assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn cancelled_remote_edit_before_manifest_can_remove_its_unsealed_copy() {
+        let (_area, _queue, store, source) = fixture();
+        let workspace = store.begin().unwrap();
+        let original = source.join("original.txt");
+        let cancel = Cancel::new();
+        let copy = workspace
+            .stage_remote_edit(&original, "edited.txt", 0o600, &cancel)
+            .unwrap();
+        cancel.cancel();
+        let error = workspace
+            .seal_remote_edit(&copy, "edited.txt", &cancel)
+            .unwrap_err();
+        assert_eq!(crate::error_code(&error), crate::ErrorCode::Interrupted);
+        assert!(crate::error::recovery_paths(&error).is_empty());
+        workspace.remove_unsealed_remote_edit(&copy).unwrap();
+        assert!(!workspace.path().parent().unwrap().exists());
+        assert_eq!(fs::read(original).unwrap(), b"Originale Archivquelle\n");
     }
 
     #[test]

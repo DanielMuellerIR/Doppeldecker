@@ -1,4 +1,4 @@
-# Manueller, signierter Updatekanal
+# Signierte Updatekanäle
 
 Stand: 2026-11-07. „Auto-Update“ bezeichnet die technische Aktualisierung der
 installierten App. Vor Version 1.0 prüft und installiert Doppeldecker ausschließlich
@@ -6,12 +6,14 @@ auf ausdrücklichen Auftrag über das Menü.
 
 ## Bedienvertrag
 
-1. Nur **Doppeldecker → Nach Updates suchen …** startet einen HTTPS-Abruf. Es gibt
-   keinen Start-Hook, Timer oder Hintergrundabruf.
+1. **Doppeldecker → Nach Updates suchen …** startet überall einen HTTPS-Abruf.
+   Linux prüft zusätzlich beim Start und höchstens täglich im Hintergrund.
+   Die automatische Prüfung lässt sich in den Einstellungen abschalten.
 2. Ein gefundener Release wird mit Version und Hinweisen gezeigt. „Später“ lädt nichts.
-3. Erst **Herunterladen und installieren** startet den Download. `tauri-plugin-updater`
-   prüft die Nutzlast zwingend mit dem in der App eingebauten öffentlichen Schlüssel;
-   die Signaturprüfung lässt sich nicht abschalten.
+3. Erst **Herunterladen und installieren** startet den Download. Unter Linux
+   prüft die App Paketidentität, Größe, SHA-256 und Minisign-Signatur gegen
+   den zuvor signierten Feed. macOS verwendet die Tauri-Paketsignaturprüfung.
+   DEB-Installationen laufen über den System-Paketmanager.
 4. macOS und Linux verwenden die neue Version beim nächsten Start. Doppeldecker beendet
    oder startet sich nicht ungefragt neu.
 
@@ -85,11 +87,17 @@ Hauptbinaries. Ein liegengebliebenes Paket einer älteren Version kann deshalb n
 unter der aktuellen Versionsnummer veröffentlicht werden. Die Veröffentlichungszeit
 wird vollständig als RFC-3339-UTC-Wert geparst und kanonisch geschrieben.
 
-Der npm-Schritt `release:update-manifest` ist die gemeinsame Finalisierung: Er
-schreibt zuerst das Manifest und erzeugt danach `SHA256SUMS` neu. Nur in dieser
-Reihenfolge enthält die ausgelieferte Prüfsummendatei das tatsächlich veröffentlichte
-`latest.json`; `tools/write-release-checksums.py` nimmt Nutzlast, Signatur und
-Manifest gemeinsam auf.
+Der npm-Schritt `release:update-manifest` erstellt auch das separat signierte
+`linux-feed.json`. Es bindet beide Linux-Pakete an ihre Version, Zielart, Größe,
+SHA-256 und Signatur. Nach Veröffentlichung des Versionsreleases mit
+`linux-updates.json` und allen verlinkten Dateien `linux-feed.json` im separaten
+GitHub-Release `linux-stable` bereitstellen. Für einen reinen Linux-Paketbau
+kann `tools/write-update-manifest.py --linux-only` dieselben Linux-Manifeste
+ohne macOS-Archiv erzeugen. Dieses Kanal-Release ohne den
+Marker „Latest“ führen. Bereits ausgelieferte Clients brauchen bis zur
+Migration ein kombiniertes Versionsrelease mit vollständigem `latest.json` als
+GitHubs „Latest“. Ein separates Linux-Release kann ohne diesen Marker erscheinen.
+`tools/write-release-checksums.py` nimmt beide Manifeste auf.
 
 Die Veröffentlichungszeit kommt dabei über die Umgebung, nicht über ein Argument:
 
@@ -103,9 +111,11 @@ und das Manifestskript nie. Beim direkten Aufruf von `tools/write-update-manifes
 funktioniert `--pub-date` weiterhin. Fehlt beides, bricht der Lauf ab; die Zeit wird
 nie geraten.
 
-Der private Schlüssel ist nicht wiederherstellbar: Sein Verlust verhindert weitere
-Updates bereits installierter Versionen. Rotation verlangt deshalb einen gesonderten,
-vorher ausgelieferten Vertrauensübergang und gehört nicht in einen normalen Release.
+Schlüssel und Passwort verschlüsselt sichern. Eine Wiederherstellung durch
+eine Testsignatur gegen den öffentlichen Schlüssel einer bereits verteilten
+Version belegen. Eine Rotation verlangt einen mit dem bisherigen Schlüssel
+verifizierten Vertrauensübergang. Bei dauerhaftem Verlust benötigen bisherige
+Clients eine authentisierte manuelle Neuinstallation.
 
 Der Kanal verwendet bewusst Tauri statt Sparkle. Dadurch bleiben Prüfung, Zielauswahl
 und Installation für die macOS-App, das Linux-AppImage und das DEB in derselben

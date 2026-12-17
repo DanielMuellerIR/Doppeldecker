@@ -16,7 +16,21 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
   // Ein Webview-Neuladen darf alte Backendereignisse nicht mit erneut bei 1
   // beginnenden Clienttokens an einen frischen Suchdialog binden.
   let sequence = Date.now() * 1000;
-  let listenersReady = null;
+  const listenerRegistrations = new Map();
+
+  function ensureListener(name, failed = false) {
+    if (!listenerRegistrations.has(name)) {
+      // Ein Fehler darf nur diese Registrierung zum Wiederholen freigeben.
+      // Der andere fenstergebundene Listener bleibt für die Webview-Laufzeit gültig.
+      const registration = Promise.resolve().then(() => listen(name, event => receive(event.payload, failed)))
+        .catch(error => {
+          listenerRegistrations.delete(name);
+          throw error;
+        });
+      listenerRegistrations.set(name, registration);
+    }
+    return listenerRegistrations.get(name);
+  }
 
   function scopeMatches(context) {
     const pane = panes[context.side];
@@ -154,12 +168,11 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
     renderStatus(context);
     renderResults(context);
     try {
-      listenersReady ||= Promise.all([
-        listen("name-search-update", event => receive(event.payload)),
-        listen("name-search-error", event => receive(event.payload, true)),
+      await Promise.all([
+        ensureListener("name-search-update"),
+        ensureListener("name-search-error", true),
       ]);
-      await listenersReady;
-      if (current !== context || context.cancelling) {
+      if (current !== context || context.cancelling || !scopeMatches(context)) {
         context.running = false;
         context.status = "cancelled";
         renderStatus(context);

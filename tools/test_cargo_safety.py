@@ -2,16 +2,14 @@
 
 from pathlib import Path
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(shutil.which("cargo"), "Cargo ist nicht installiert")
 class CargoUserPathSafetyTests(unittest.TestCase):
     def test_parent_environment_cannot_disable_test_user_path_guard(self):
         with tempfile.TemporaryDirectory(prefix="doppeldecker-cargo-safety-") as temp:

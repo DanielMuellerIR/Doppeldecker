@@ -1,7 +1,7 @@
 # Release- und Plattformplan
 
-Stand: 2026-12-01. Die aktuelle Version ist
-[1.0.3](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.3).
+Stand: 2026-12-17. Die aktuelle Version ist
+[1.0.4](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.4).
 Künftige Änderungen bleiben unter `Unreleased`.
 
 ## Unterstützte Ziele
@@ -35,6 +35,55 @@ Historische erfolgreiche Gegenläufe ersetzen keinen aktuellen Kandidatenlauf.
 Versionswechsel nur für ausdrücklich benannte Meilensteine/Kandidaten; keine
 Versionsbumps für gewöhnliche Entwicklungs- oder Dokumentationscommits.
 Veröffentlichung, Tags und öffentliche Pakete brauchen einen konkreten Auftrag.
+
+## Ablauf für GitHub-Releases
+
+1. **Einen Kandidaten festlegen.** Aus einem sauberen festen Quellstand bauen.
+   Bei getrenntem Entwicklungs- und Veröffentlichungsverlauf die Dateibäume
+   vergleichen. Den öffentlichen Kandidaten-Commit auf einem Testbranch prüfen
+   lassen. Den macOS- und den Linux-Paketbau parallel zur CI starten.
+2. **Pakete vor der nativen Abnahme sichern.** DMG, Updaterarchiv, DEB und
+   AppImage nach dem Paketbau in einen privaten Ordner für den laufenden
+   Kandidaten übernehmen. Je Plattform Commit, Architektur, Build-Befehl,
+   Toolchain, Artefaktnamen und SHA-256 festhalten. Paketprüfungen an diese
+   Prüfsummen binden. GUI-Sandbox, Paketextraktion und AppImage-Mounts gehören in einen
+   getrennten Testordner. Die Testbereinigung räumt ausschließlich ihre
+   Prozesse, Mounts und Dateien auf.
+3. **Beim offenen Schritt fortsetzen.** Nach einem Test-, Mount- oder
+   Uploadfehler zuerst den betreffenden Schritt mit denselben Paketen
+   wiederholen. Vor der Wiederverwendung Commit, Build-Parameter und
+   Prüfsummen abgleichen. Ein fehlendes oder abweichendes Paket auf der
+   betroffenen Plattform neu bauen. Quellkorrekturen beginnen einen neuen
+   Kandidaten. Nach Abschluss oder Verwerfen die privaten Zwischenstände
+   aufräumen.
+4. **CI-Ergebnis an den Commit binden.** Für die Freigabe müssen im selben
+   erfolgreichen Kandidatenlauf die Rust- und Browser-Jobs für macOS und
+   Ubuntu erfolgreich sein. Der Lauf muss zum exakten Commit des geplanten
+   Tags gehören. Nach dessen Übernahme auf den Hauptbranch bleibt die reguläre
+   Branch-CI aktiv. Tags lösen den Headless-Workflow nicht erneut aus.
+5. **Geprüfte Dateien veröffentlichen.** Vorbereiten, signieren und prüfen
+   gemäß den Plattformverträgen. Nach der nativen Abnahme mit
+   `tools/write-update-manifest.py` die Update-Nutzlasten und ihre Signaturen
+   gegen den eingebauten Schlüssel prüfen. Für den GitHub-Entwurf eine flache
+   `SHA256SUMS` mit allen hochzuladenden Paketen, Signaturen, Attestation und
+   `latest.json` erzeugen. Namen, Größen und SHA-256 der Uploads mit dem
+   Staging vergleichen. Nach der Veröffentlichung das öffentlich erreichbare
+   Update-Manifest und die Prüfsummen mit dem Staging vergleichen.
+
+Die [CI](../.github/workflows/ci.yml) startet Rust und Browser pro Plattform
+unabhängig. Core, CLI, Tauri, Clippy und Fuzz bleiben im selben Rust-Job und
+nutzen dessen Buildverzeichnisse. Die CI speichert Cargo-Downloads und den
+pnpm-Store mit Schlüsseln aus Plattform, Architektur, Toolversion und Lockfiles.
+Bei geändertem Cargo-Lockfile kann Cargo vorhandene Downloads derselben
+Plattform und Toolchain wiederverwenden.
+Das Release- und Signierumfeld verwendet eigene Build-Verzeichnisse und
+vertrauenswürdige lokale Caches. Signiermaterial gehört in seine vorgesehene
+Schlüsselablage.
+
+Bei Ablaufänderungen CI-Laufzeiten je Job, Paketbau, Notarisierung und native
+Abnahme messen. Die Laufzeit bis zur Freigabe hängt vom zuletzt abgeschlossenen
+Pfad ab. Erst anhand kalter und warmer Läufe entscheiden, ob ein Cache für
+Compiler-Ergebnisse oder eine Aufteilung der Browsersuite zusätzliche Zeit spart.
 
 ## Wiederanlaufprüfung für 1.0.1
 
@@ -248,6 +297,10 @@ Argumenten oder eingecheckten Dateien. Technische Prüfungen und Buildverträge
 stehen in den vorhandenen `tools/`-Skripten und [Projektregeln](../AGENTS.md).
 
 ## Installation, Updates und Persistenz
+
+Der [Ablauf für signierte Updatekanäle](update-design.md#schlüssel-und-release-artefakte)
+beschreibt die getrennte Veröffentlichung des Linux-Feeds und die
+Kompatibilität mit bereits installierten Versionen.
 
 Der [manuelle Updatekanal](update-design.md) fragt nur auf Menüklick und installiert
 nach getrennter Bestätigung. App-, AppImage- und DEB-Nutzlasten bleiben getrennt;

@@ -84,10 +84,14 @@ ein Wechsel zurück von Hell oder Dunkel übernimmt wieder diesen Systemmodus.
 
 ## GitHub-Updates
 
-**Nach Updates suchen …** ruft den gemeinsamen GitHub-Releasekanal ab. Nach der
+**Nach Updates suchen …** ruft den signierten Linux-Kanal ab. Dieselbe Prüfung
+läuft täglich im Hintergrund und lässt sich in den Einstellungen abschalten. Nach der
 getrennten Bestätigung lädt und installiert die App das passende signierte
 AppImage beziehungsweise DEB. Linux-Paketarten bleiben getrennt; eine ungültige
 Signatur wird abgelehnt. Der nächste reguläre Start verwendet die neue Version.
+Vor dem Wechsel bleibt das ausgeführte AppImage als
+`Doppeldecker-VERSION.previous.AppImage` neben der aktiven Datei erhalten. Es
+lässt sich im Fehlerfall direkt starten. DEB-Installationen verwaltet der Paketmanager.
 Vor 1.0 bleiben Prüfung und Installation ausdrücklich ausgelöste Menüaktionen,
 ohne Hintergrundabruf oder erzwungenen Neustart. [Updatevertrag](update-design.md).
 

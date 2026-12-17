@@ -65,6 +65,19 @@ fn target(server: &server::Server) -> BidirectionalQueueEndpoint {
         root: "/pane".into(),
     }
 }
+fn inactive_target() -> BidirectionalQueueEndpoint {
+    BidirectionalQueueEndpoint::WebDav {
+        connection: Box::new(doppeldecker_core::WebDavConnectionConfig {
+            origin: "https://fixture.invalid".into(),
+            username: "fixture".into(),
+            requested_root: "/pane".into(),
+            certificate: doppeldecker_core::FtpsCertificatePin { sha256: [4; 32] },
+            certificate_policy: doppeldecker_core::FtpsCertificatePolicy::WebPkiAndPin,
+            password_reference: KeychainSecretReference::new("fixture", "fixture").unwrap(),
+        }),
+        root: "/pane".into(),
+    }
+}
 fn execute(queue: &OperationQueue, calls: &Arc<AtomicUsize>) -> io::Result<QueueExecutionResult> {
     doppeldecker_core::execute_provider_file_queue_entry(
         queue,
@@ -80,6 +93,498 @@ fn execute(queue: &OperationQueue, calls: &Arc<AtomicUsize>) -> io::Result<Queue
         &mut |_| {},
     )
 }
+
+fn remote_edit_operation(
+    staged: &std::path::Path,
+    target: BidirectionalQueueEndpoint,
+) -> doppeldecker_core::QueueOperation {
+    doppeldecker_core::QueueOperation::ProviderFile {
+        kind: doppeldecker_core::FileQueueKind::Copy,
+        source: Box::new(BidirectionalQueueEndpoint::Local {
+            root: staged.parent().unwrap().to_string_lossy().into_owned(),
+        }),
+        destination: target.root().to_owned(),
+        target: Box::new(target),
+        items: vec![staged.to_string_lossy().into_owned()],
+        overwrite: false,
+        expected_conflicts: Vec::new(),
+        expected_conflict_proofs: Vec::new(),
+        source_tree_expected: None,
+        keep_both_targets: Vec::new(),
+        best_effort_commit_expected: None,
+        local_copy_new_best_effort_expected: None,
+        copy_new_best_effort_expected: Some(true),
+        replace_best_effort_expected: Some(false),
+        remove_source_best_effort_expected: None,
+    }
+}
+
+#[test]
+fn remote_edit_upload_keeps_prepared_bytes_across_restart_and_cleans_on_success() {
+    let server = server::Server::new();
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    let journal = root.join("config/queue.json");
+    fs::write(&edit, b"Bestaetigte Fassung").unwrap();
+    let queue = OperationQueue::open(&journal).unwrap();
+    let cancel = Cancel::new();
+    let upload = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o644, &cancel, |path| {
+            remote_edit_operation(path, target(&server))
+        })
+        .unwrap();
+    assert!(queue.snapshot().entries.is_empty());
+    let (entry, copy) = upload.enqueue(Vec::new(), &cancel).unwrap();
+    assert_eq!(
+        copy.path.metadata().unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert_eq!(
+        entry.generated_source.unwrap().kind,
+        doppeldecker_core::generated_source::GeneratedSourceKind::RemoteEdit
+    );
+    fs::write(&edit, b"Spaeterer Editorstand").unwrap();
+    drop(queue);
+
+    let queue = OperationQueue::open(&journal).unwrap();
+    assert_eq!(queue.snapshot().entries[0].operation_id, entry.operation_id);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pending = execute(&queue, &calls).unwrap();
+    assert!(
+        matches!(pending, QueueExecutionResult::AwaitingConfirmation { .. }),
+        "{pending:?}"
+    );
+    let attention = queue.snapshot().entries[0].attention.clone().unwrap();
+    assert!(matches!(
+        attention,
+        doppeldecker_core::QueueAttention::BestEffortCommitDowngrade { .. }
+    ));
+    queue
+        .approve_attention_effects(&entry.operation_id, &attention, true)
+        .unwrap();
+    let result = execute(&queue, &calls).unwrap();
+    assert!(
+        matches!(result, QueueExecutionResult::File(_)),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::read(server.root.path().join("pane/Seite.html")).unwrap(),
+        b"Bestaetigte Fassung"
+    );
+    assert_eq!(fs::read(&edit).unwrap(), b"Spaeterer Editorstand");
+    assert!(!copy.path.exists());
+}
+
+#[test]
+fn remote_edit_conflict_cannot_replace_the_changed_original() {
+    let server = server::Server::new();
+    server.state.lock().unwrap().allow_file_overwrite = true;
+    let original = server.root.path().join("pane/Seite.html");
+    fs::write(&original, b"Vor der Bearbeitung").unwrap();
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    fs::write(&edit, b"Bearbeitete Fassung").unwrap();
+    let queue = OperationQueue::open(root.join("config/queue.json")).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let remote = doppeldecker_core::webdav::WebDavVfs::connect(
+        server.config.clone(),
+        Arc::new(CountingSecrets(calls.clone())),
+    )
+    .unwrap();
+    let conflicts = vec!["/pane/Seite.html".to_owned()];
+    let proofs =
+        doppeldecker_core::fileops::capture_file_conflict_proofs(&remote, &conflicts).unwrap();
+    let cancel = Cancel::new();
+    let upload = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+            let mut operation = remote_edit_operation(path, target(&server));
+            let doppeldecker_core::QueueOperation::ProviderFile {
+                overwrite,
+                expected_conflicts,
+                expected_conflict_proofs,
+                replace_best_effort_expected,
+                ..
+            } = &mut operation
+            else {
+                unreachable!()
+            };
+            *overwrite = true;
+            *expected_conflicts = conflicts;
+            *expected_conflict_proofs = proofs;
+            *replace_best_effort_expected = Some(true);
+            operation
+        })
+        .unwrap();
+    let (entry, copy) = upload.enqueue(Vec::new(), &cancel).unwrap();
+    fs::write(&original, b"Fremde spaetere Fassung").unwrap();
+
+    let result = execute(&queue, &calls).unwrap();
+    assert!(matches!(
+        result,
+        QueueExecutionResult::AwaitingConfirmation { .. }
+    ));
+    let waiting = queue.snapshot().entries.remove(0);
+    let attention = waiting.attention.as_ref().unwrap();
+    assert!(matches!(
+        attention,
+        doppeldecker_core::QueueAttention::ConflictsChanged { .. }
+    ));
+    assert!(queue
+        .prepare_generated_upload(&entry.operation_id, &cancel)
+        .is_err());
+    assert!(queue
+        .resume_generated_upload(&waiting, waiting.operation.clone(), Vec::new(), &cancel)
+        .is_err());
+    assert!(queue
+        .approve_attention_effects(&entry.operation_id, attention, true)
+        .is_err());
+    assert_eq!(queue.snapshot().entries[0], waiting);
+    assert_eq!(fs::read(&original).unwrap(), b"Fremde spaetere Fassung");
+    assert_eq!(fs::read(&copy.path).unwrap(), b"Bearbeitete Fassung");
+    queue.discard_attention(&entry.operation_id).unwrap();
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Cancelled);
+}
+
+#[test]
+fn remote_edit_upload_cleans_abandoned_and_cancelled_preparations() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    fs::write(&edit, b"Editorstand").unwrap();
+    let queue = OperationQueue::open(root.join("config/queue.json")).unwrap();
+    for action in [
+        "discard",
+        "drop",
+        "before_stage",
+        "after_seal",
+        "cancel",
+        "remove",
+        "invalid_intent",
+    ] {
+        let cancel = Cancel::new();
+        if action == "before_stage" {
+            cancel.cancel();
+        }
+        let upload =
+            queue.prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+                let mut operation = remote_edit_operation(path, inactive_target());
+                if action == "after_seal" {
+                    cancel.cancel();
+                }
+                if action == "invalid_intent" {
+                    if let doppeldecker_core::QueueOperation::ProviderFile { kind, .. } =
+                        &mut operation
+                    {
+                        *kind = doppeldecker_core::FileQueueKind::Move;
+                    }
+                }
+                operation
+            });
+        match action {
+            "discard" => upload.unwrap().discard().unwrap(),
+            "drop" => drop(upload.unwrap()),
+            "cancel" => {
+                cancel.cancel();
+                let error = upload.unwrap().enqueue(Vec::new(), &cancel).err().unwrap();
+                assert_eq!(
+                    doppeldecker_core::error_code(&error),
+                    ErrorCode::Interrupted
+                );
+                assert!(doppeldecker_core::error::recovery_paths(&error).is_empty());
+            }
+            "remove" => {
+                let (entry, _) = upload.unwrap().enqueue(Vec::new(), &cancel).unwrap();
+                queue.remove_pending(&entry.operation_id).unwrap();
+            }
+            "before_stage" | "after_seal" => {
+                let error = upload.err().expect("Vorbereitung wurde abgebrochen");
+                assert_eq!(
+                    doppeldecker_core::error_code(&error),
+                    ErrorCode::Interrupted
+                );
+                assert!(doppeldecker_core::error::recovery_paths(&error).is_empty());
+            }
+            "invalid_intent" => assert!(upload.is_err()),
+            _ => unreachable!(),
+        }
+        assert!(queue.snapshot().entries.is_empty());
+        assert_eq!(
+            fs::read_dir(root.join("config/generated-sources"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(fs::read(&edit).unwrap(), b"Editorstand");
+    }
+}
+
+#[test]
+fn remote_edit_cancel_reports_the_workspace_when_cleanup_cannot_prove_ownership() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    fs::write(&edit, b"Editorstand").unwrap();
+    let queue = OperationQueue::open(root.join("config/queue.json")).unwrap();
+    let cancel = Cancel::new();
+    let mut staged = PathBuf::new();
+    let upload = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+            staged = path.to_path_buf();
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap();
+    fs::write(&staged, b"andere Fassung").unwrap();
+    cancel.cancel();
+
+    let error = upload.enqueue(Vec::new(), &cancel).err().unwrap();
+    let workspace = staged.parent().unwrap().parent().unwrap();
+    assert_eq!(
+        doppeldecker_core::error_code(&error),
+        ErrorCode::Interrupted
+    );
+    assert_eq!(
+        doppeldecker_core::error::recovery_paths(&error),
+        vec![workspace.to_string_lossy().into_owned()]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"andere Fassung");
+    assert!(queue.snapshot().entries.is_empty());
+}
+
+#[test]
+fn remote_edit_requires_current_journal_and_cannot_be_retried_after_cancel() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    let journal = root.join("config/queue.json");
+    fs::write(&edit, b"Editorstand").unwrap();
+    let queue = OperationQueue::open(&journal).unwrap();
+    let cancel = Cancel::new();
+    let (entry, _) = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    let claimed = queue.claim_next().unwrap().unwrap();
+    assert_eq!(claimed.operation_id, entry.operation_id);
+    queue.mark_running(&entry.operation_id).unwrap();
+    queue
+        .cancel(&entry.operation_id, Default::default())
+        .unwrap();
+    let error = queue.retry(&entry.operation_id).unwrap_err();
+    assert_eq!(
+        doppeldecker_core::error_code(&error),
+        ErrorCode::ReplanRequired
+    );
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Cancelled);
+    assert_eq!(queue.snapshot().version, 47);
+    drop(queue);
+    drop(OperationQueue::open(&journal).unwrap());
+
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    old["version"] = serde_json::json!(46);
+    fs::write(&journal, serde_json::to_vec(&old).unwrap()).unwrap();
+    let error = OperationQueue::open(&journal).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn remote_edit_running_and_legacy_interrupted_recover_to_outcome_unclear_and_unblock_queue() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    let journal = root.join("config/queue.json");
+    fs::write(&edit, b"Editorstand").unwrap();
+    let cancel = Cancel::new();
+
+    // 1. Prozessende während `Running` mit `overwrite: true` (ohne `!overwrite`-Zweig).
+    let queue = OperationQueue::open(&journal).unwrap();
+    let (entry, copy) = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+            let mut operation = remote_edit_operation(path, inactive_target());
+            if let doppeldecker_core::QueueOperation::ProviderFile { overwrite, .. } =
+                &mut operation
+            {
+                *overwrite = true;
+            }
+            operation
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    let (second, _) = queue
+        .prepare_remote_edit_upload(&edit, "Zweite.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    let claimed = queue.claim_next().unwrap().unwrap();
+    assert_eq!(claimed.operation_id, entry.operation_id);
+    queue.mark_running(&entry.operation_id).unwrap();
+    drop(queue);
+
+    let queue = OperationQueue::open(&journal).unwrap();
+    let recovered = &queue.snapshot().entries[0];
+    assert_eq!(recovered.state, QueueState::Interrupted);
+    assert_eq!(recovered.error_code, Some(ErrorCode::OutcomeUnclear));
+    assert!(queue.claim_next().unwrap().is_none());
+    assert_eq!(
+        doppeldecker_core::error_code(&queue.retry(&entry.operation_id).unwrap_err()),
+        ErrorCode::OutcomeUnclear
+    );
+    assert!(queue.close_failed_remote_edit(&entry.operation_id).is_err());
+    assert!(queue.discard_replan_required(&entry.operation_id).is_err());
+    queue
+        .acknowledge_unclear_outcome(&entry.operation_id, true)
+        .unwrap();
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Cancelled);
+    assert_eq!(fs::read(&copy.path).unwrap(), b"Editorstand");
+    let next = queue.claim_next().unwrap().unwrap();
+    assert_eq!(next.operation_id, second.operation_id);
+    drop(queue);
+
+    // 2. Bereits persistierter Altstand (`Interrupted` + `ErrorCode::Interrupted`) wird beim Öffnen
+    // konservativ auf `OutcomeUnclear` gehoben und damit manuell schließbar.
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    raw["entries"][0]["state"] = serde_json::json!("Interrupted");
+    raw["entries"][0]["error_code"] = serde_json::json!("interrupted");
+    fs::write(&journal, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let queue = OperationQueue::open(&journal).unwrap();
+    let recovered = &queue.snapshot().entries[0];
+    assert_eq!(recovered.state, QueueState::Interrupted);
+    assert_eq!(recovered.error_code, Some(ErrorCode::OutcomeUnclear));
+    queue
+        .acknowledge_unclear_outcome(&entry.operation_id, true)
+        .unwrap();
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Cancelled);
+}
+
+#[test]
+fn remote_edit_validating_interrupt_and_failed_close_without_blocking_or_losing_copy() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let edit = root.join("Editor.html");
+    let journal = root.join("config/queue.json");
+    fs::write(&edit, b"Editorstand").unwrap();
+    let cancel = Cancel::new();
+
+    // 1. Prozessende während `Validating` (vor `mark_running`): keine Mutation, Queue bleibt frei.
+    let queue = OperationQueue::open(&journal).unwrap();
+    let (entry, copy) = queue
+        .prepare_remote_edit_upload(&edit, "Seite.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    let (second, second_copy) = queue
+        .prepare_remote_edit_upload(&edit, "Zweite.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    assert_eq!(
+        queue.claim_next().unwrap().unwrap().operation_id,
+        entry.operation_id
+    );
+    drop(queue);
+
+    let queue = OperationQueue::open(&journal).unwrap();
+    let recovered = &queue.snapshot().entries[0];
+    assert_eq!(recovered.state, QueueState::Failed);
+    assert_eq!(recovered.error_code, Some(ErrorCode::ReplanRequired));
+    assert!(queue.discard_replan_required(&entry.operation_id).is_err());
+
+    // Nachfolgender Eintrag ist sofort claimbar.
+    let claimed_second = queue.claim_next().unwrap().unwrap();
+    assert_eq!(claimed_second.operation_id, second.operation_id);
+
+    queue.close_failed_remote_edit(&entry.operation_id).unwrap();
+    let closed = &queue.snapshot().entries[0];
+    assert_eq!(closed.state, QueueState::Cancelled);
+    assert!(closed
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("ohne Wiederholung geschlossen"));
+    assert_eq!(fs::read(&copy.path).unwrap(), b"Editorstand");
+
+    // 2. Regulär fehlgeschlagener RemoteEdit (`Failed` ohne `OutcomeUnclear`) lässt sich schließen.
+    let io_error = io::Error::new(io::ErrorKind::ConnectionReset, "Verbindung getrennt");
+    queue
+        .fail_coded(&second.operation_id, Default::default(), &io_error)
+        .unwrap();
+    queue
+        .close_failed_remote_edit(&second.operation_id)
+        .unwrap();
+    assert_eq!(queue.snapshot().entries[1].state, QueueState::Cancelled);
+    assert_eq!(fs::read(&second_copy.path).unwrap(), b"Editorstand");
+
+    // 3. `Failed` mit `OutcomeUnclear` bleibt für `close_failed_remote_edit` gesperrt.
+    let (third, _) = queue
+        .prepare_remote_edit_upload(&edit, "Dritte.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    assert_eq!(
+        queue.claim_next().unwrap().unwrap().operation_id,
+        third.operation_id
+    );
+    let unclear = doppeldecker_core::coded_error(
+        io::ErrorKind::Other,
+        ErrorCode::OutcomeUnclear,
+        "Unklarer Ausgang",
+    );
+    queue
+        .fail_coded(&third.operation_id, Default::default(), &unclear)
+        .unwrap();
+    assert!(queue.close_failed_remote_edit(&third.operation_id).is_err());
+    queue
+        .acknowledge_unclear_outcome(&third.operation_id, true)
+        .unwrap();
+    assert_eq!(queue.snapshot().entries[2].state, QueueState::Cancelled);
+
+    // 4. `Failed` mit offenen `temp_recovery_paths` (auch ohne `OutcomeUnclear`) verlangt
+    // manuelle Prüfbestätigung statt einfachem Schließen.
+    let (fourth, _) = queue
+        .prepare_remote_edit_upload(&edit, "Vierte.html", 0o600, &cancel, |path| {
+            remote_edit_operation(path, inactive_target())
+        })
+        .unwrap()
+        .enqueue(Vec::new(), &cancel)
+        .unwrap();
+    assert_eq!(
+        queue.claim_next().unwrap().unwrap().operation_id,
+        fourth.operation_id
+    );
+    queue
+        .fail_file_coded(
+            &fourth.operation_id,
+            Default::default(),
+            &io_error,
+            &["/documents/.doppeldecker-tmp-vierte".to_owned()],
+        )
+        .unwrap();
+    assert!(queue
+        .close_failed_remote_edit(&fourth.operation_id)
+        .is_err());
+    assert!(queue
+        .acknowledge_unclear_outcome(&fourth.operation_id, false)
+        .is_err());
+    queue
+        .acknowledge_unclear_outcome(&fourth.operation_id, true)
+        .unwrap();
+    assert_eq!(queue.snapshot().entries[3].state, QueueState::Cancelled);
+}
+
 #[test]
 fn generated_cleanup_restart_keeps_exact_claim_visible_and_blocks_retry() {
     for completed in [false, true] {

@@ -270,6 +270,20 @@ pub(crate) fn discard_replan_required_queue_entry(
 }
 
 #[tauri::command]
+pub(crate) fn close_failed_remote_edit_queue_entry(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<AppState>,
+    operation_id: String,
+) -> Result<FrontendQueueSnapshot, AppError> {
+    resume_queue(app, &window, &state, |queue| {
+        queue
+            .close_failed_remote_edit(&operation_id)
+            .map_err(AppError::from)
+    })
+}
+
+#[tauri::command]
 pub(crate) fn acknowledge_legacy_webdav_delete(
     app: tauri::AppHandle,
     window: WebviewWindow,

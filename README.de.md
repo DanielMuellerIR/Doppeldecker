@@ -16,19 +16,19 @@ kopieren, verschieben, durchsuchen und synchronisieren. Die Oberfläche ist deut
 
 ## Download
 
-**Aktuelle Version: 1.0.3.**
+**Aktuelle Version: 1.0.4.**
 
 | System | Paket |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.3/Doppeldecker_1.0.3_amd64.AppImage) |
+| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.4/Doppeldecker_1.0.4_amd64.AppImage) |
 
 Unter macOS die App aus dem DMG nach Programme ziehen. Andere Distributionen und
 Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen …** prüft
 nur auf Wunsch; Download und Installation benötigen eine eigene Bestätigung.
 
-[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.3).
-[Änderungen in 1.0.3](docs/release-notes-1.0.3.md).
+[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.4).
+[Änderungen in 1.0.4](docs/release-notes-1.0.4.md).
 
 ## Funktionen
 
@@ -37,6 +37,7 @@ nur auf Wunsch; Download und Installation benötigen eine eigene Bestätigung.
   Gewöhnliche Aktionen starten direkt; Kollisionen erhalten passende Entscheidungen.
 - **Remote-Panes:** SFTP, FTP/FTPS, WebDAV und SMB, auch zum Öffnen und externen
   Bearbeiten mit ausdrücklichem Zurückspeichern. Passwörter bleiben im Schlüsselbund.
+- **Gespeicherte Verbindungen** lassen sich ziehen oder mit Alt und den Pfeiltasten verschieben. Im Kontextmenü kannst du häufige Ziele oben anheften.
 - **Navigation:** mehrere Fenster mit eigener Queue, unabhängige Pane-Tabs,
   Favoriten, Schnellfilter, rekursive Namenssuche und manuelle Ordnergrößen.
   Während Übertragungen bleibt die Navigation bedienbar.

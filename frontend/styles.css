@@ -447,6 +447,18 @@ input:focus-visible,
   color: var(--text-dim);
   cursor: pointer;
 }
+.connection-pin { color: var(--accent); }
+.connections-more {
+  margin: 3px 0 0 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.connections-more:hover { background: var(--row-hover); }
 .connection-item:hover { background: var(--row-hover); color: var(--text); }
 .connection-item.active { background: var(--selection); color: var(--text); }
 .connection-open {
@@ -828,6 +840,7 @@ input:focus-visible,
 }
 .fav-item:hover { background: var(--row-hover); }
 /* Rückmeldung beim Umsortieren und beim Hineinziehen aus einer Pane. */
+.connection-item.dragging,
 .fav-item.dragging { opacity: 0.45; }
 /* Ganze Liste als Ziel: nur beim Hineinziehen eines neuen Ordners aus einer Pane. */
 .fav-list.drop-target {
@@ -838,9 +851,13 @@ input:focus-visible,
 /* Finder-artige Einfügelinie beim Umsortieren: eine dünne Linie an genau der Kante,
    an der der Favorit landen würde. Als Pseudo-Element, damit die Zeilen nicht
    verrutschen (pointer-events: none, sonst stört sie die Drop-Zielerkennung). */
+.connection-item.drop-before,
 .fav-item.drop-before,
+.connection-item.drop-after,
 .fav-item.drop-after { position: relative; }
+.connection-item.drop-before::before,
 .fav-item.drop-before::before,
+.connection-item.drop-after::after,
 .fav-item.drop-after::after {
   content: "";
   position: absolute;
@@ -851,7 +868,9 @@ input:focus-visible,
   background: var(--accent);
   pointer-events: none;
 }
+.connection-item.drop-before::before,
 .fav-item.drop-before::before { top: -1px; }
+.connection-item.drop-after::after,
 .fav-item.drop-after::after { bottom: -1px; }
 .fav-name {
   flex: 1;

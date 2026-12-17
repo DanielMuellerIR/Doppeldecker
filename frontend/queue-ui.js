@@ -287,6 +287,8 @@ export function createQueueUi({
       return;
     } else if (selectedAction === "replan-discard") {
       succeeded = await action(() => invoke("discard_replan_required_queue_entry", { operationId }));
+    } else if (selectedAction === "remote-edit-close") {
+      succeeded = await action(() => invoke("close_failed_remote_edit_queue_entry", { operationId }));
     } else if (selectedAction === "created-dacl-recovery") {
       const confirmed = await confirmModal("Rechte neuer Ordner prüfen und abschließen", "Es werden nur Identität und aktueller Rechtezustand geprüft. Der Eintrag kann nur bei einem bekannten Vorher- oder Nachherzustand geschlossen werden. Doppeldecker setzt keine Rechte erneut, stellt keinen früheren Zustand wieder her und setzt keine Kinderarbeit fort.");
       if (confirmed) await action(() => invoke("acknowledge_created_directory_dacl_outcome", { operationId, possibleEffectReviewed: true }));
