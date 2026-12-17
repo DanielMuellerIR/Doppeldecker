@@ -300,7 +300,7 @@ fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> s
         .and_then(|name| name.to_str())
         .unwrap_or("");
     let active = fs::symlink_metadata(current)?;
-    // geteuid liefert die effektive Benutzer-ID ohne Zeiger oder Seiteneffekt.
+    // SAFETY: geteuid liest die effektive Benutzer-ID ohne Argumente oder Zeiger.
     let uid = unsafe { libc::geteuid() };
     if !current.is_absolute()
         || filename.ends_with(".previous.AppImage")
