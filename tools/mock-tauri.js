@@ -302,7 +302,7 @@
     calls: discoveryCalls,
     services: structuredClone(discoveredServices),
   });
-  const queue = { version: 46, revision: 0, paused: false, stop_on_error: false, entries: [] };
+  const queue = { version: 47, revision: 0, paused: false, stop_on_error: false, entries: [] };
   const newWindowCalls = [];
   let desktopPreferences = {
     icon: "blue", theme: "auto", byteUnits: "decimal", localFolderSizes: false,
