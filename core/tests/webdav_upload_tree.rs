@@ -1198,6 +1198,7 @@ fn content_sync_webdav_baum_und_update_ohne_strikte_quarantaene() {
             options,
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         };
         queue.enqueue(operation).unwrap();
         let entry = queue.claim_next().unwrap().unwrap();
@@ -1278,6 +1279,7 @@ fn content_sync_webdav_mirror_uebertraegt_und_entfernt_dauerhaft_nur_geplantes()
             options,
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         })
         .unwrap();
     let entry = queue.claim_next().unwrap().unwrap();
@@ -1364,6 +1366,7 @@ fn content_sync_webdav_zeitproperty_exakt_geschuetzt_und_ignoriert() {
                 options,
                 expected_plan: Box::new(prepared.preview().plan.clone()),
                 binding_digest: prepared.preview().digest,
+                skip_local_backup: false,
             })
             .unwrap();
         let entry = queue.claim_next().unwrap().unwrap();
@@ -1452,6 +1455,7 @@ fn content_sync_webdav_zeitantwortverlust_und_movezeitdrift_werden_nicht_wiederh
                 options,
                 expected_plan: Box::new(prepared.preview().plan.clone()),
                 binding_digest: prepared.preview().digest,
+                skip_local_backup: false,
             })
             .unwrap();
         let entry = queue.claim_next().unwrap().unwrap();
@@ -1573,6 +1577,7 @@ fn xoc_sync_job(
             options,
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         })
         .unwrap();
     let entry = queue.claim_next().unwrap().unwrap();

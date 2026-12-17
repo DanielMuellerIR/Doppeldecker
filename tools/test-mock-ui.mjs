@@ -455,7 +455,7 @@ try {
       const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
       await dialog.locator("summary").click();
       assert.match(await dialog.innerText(), /Belege<&>🌍/);
-      assert.match(await dialog.innerText(), /dauerhaft, ohne Quarantäne/);
+      assert.match(await dialog.innerText(), /dauerhaft.*sichert.*nicht/);
       assert.match(await dialog.innerText(), /Eigentümer, Gruppe, Ordner und ihre Inhalte bleiben erhalten/);
       assert.equal(await dialog.locator("img").count(), 0);
       const start = dialog.getByRole("button", { name: "Dauerhafte Änderungen bestätigen" });
@@ -540,7 +540,7 @@ try {
       assert.match(text, kind === "replace" ? /0 → 19 Bytes/ : kind === "remove" ? /0 Bytes/ : /19 Bytes/);
       const button = dialog.getByRole("button", { name: kind === "add" ? "Sync bestätigen und starten" : "Dauerhafte Änderungen bestätigen" });
       assert.equal(await button.getAttribute("class"), kind === "add" ? "btn primary" : "btn danger");
-      if (kind !== "add") assert.match(text, /dauerhaft, ohne Quarantäne/);
+      if (kind !== "add") assert.match(text, /dauerhaft.*sichert.*nicht/);
       if (kind === "replace") assert.match(text, /keinen atomaren Versionsvergleich gegen parallele Änderungen/);
       await page.keyboard.press("Escape");
     });
@@ -718,7 +718,7 @@ try {
       assert.equal(await page.evaluate(() => window.__LAST_REMOTE_OPEN_MODE__), "edit");
       await page.locator("#btn-remote-edits").click();
       const dialog = page.getByRole("dialog");
-      await dialog.getByText(/dauerhaft ohne Quarantäne/).waitFor();
+      await dialog.getByText(/dauerhaft und ohne Sicherung/).waitFor();
       assert.deepEqual(await page.evaluate(() => window.__FILE_OPENING_EDIT_LIST__), [fileOpeningWire.edit]);
       await dialog.getByRole("button", { name: "Zurückspeichern", exact: true }).click();
       if (drift) {
@@ -1122,7 +1122,7 @@ try {
     const dialog = page.getByRole("dialog", { name: "Lokalen Sync ausführen" });
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /alte-Version.txt/);
-    assert.match(await dialog.innerText(), /vor dem Ersetzen.*Quarantäne/s);
+    assert.match(await dialog.innerText(), /vor dem Ersetzen.*Frühere Versionen/s);
     assert.equal(await dialog.locator("input").count(), 0);
     await dialog.getByRole("button", { name: "Ersetzungen bestätigen und starten" }).click();
     await page.waitForFunction(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length === 1);
@@ -1147,7 +1147,7 @@ try {
     const dialog = page.getByRole("dialog", { name: "Lokalen Sync ausführen" });
     await dialog.getByRole("button", { name: "Metadatenänderungen bestätigen" }).waitFor();
     assert.doesNotMatch(await dialog.innerText(), /alten Dateiversionen/);
-    assert.match(await dialog.innerText(), /0 Ersetzungen · 1 Metadatenänderungen/);
+    assert.match(await dialog.innerText(), /0 ersetzen · 1 mit geänderten Metadaten/);
     await page.keyboard.press("Escape");
   });
 
@@ -4985,8 +4985,8 @@ try {
     // Richtungswechsel tauscht die Rollen und plant erneut.
     await page.getByLabel("Von rechts nach links").check();
     assert.match(await page.locator("#sync-source-path").innerText(), /ziel/);
-    // „Verwaiste in Quarantäne verschieben" schließt Aktualisieren sichtbar ein.
-    await page.getByLabel("Verwaiste in Quarantäne verschieben").check();
+    // „Zusätzliche Zieldateien entfernen" schließt Aktualisieren sichtbar ein.
+    await page.getByLabel("Zusätzliche Zieldateien entfernen").check();
     assert.equal(await page.getByLabel("Vorhandenes aktualisieren").isChecked(), true);
     assert.equal(await page.getByLabel("Vorhandenes aktualisieren").isDisabled(), true);
     await page.keyboard.press("Escape");
@@ -5120,7 +5120,7 @@ try {
     });
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
     await page.waitForFunction(() => typeof window.__RELEASE_PLAN__ === "function");
-    await page.getByLabel("Verwaiste in Quarantäne verschieben").check();
+    await page.getByLabel("Zusätzliche Zieldateien entfernen").check();
     await page.locator("#sync-summary").getByText("222 kopieren", { exact: true }).waitFor();
     await page.evaluate(async () => {
       window.__RELEASE_PLAN__();
@@ -5313,7 +5313,7 @@ try {
     await list.getByRole("option").first().waitFor();
     assert.equal(await list.getByRole("option").count(), 5);
     assert.match(await page.locator("#sync-comparison-categories").innerText(),
-      /2 hinzufügen · 1 aktualisieren · 1 Quarantäne · 1 ausgelassen/);
+      /2 hinzufügen · 1 aktualisieren · 1 sichern · 1 ausgelassen/);
 
     const added = list.getByRole("option", { name: /Fotos\/neu\.jpg/ });
     assert.match(await added.locator('[data-side="source"]').innerText(), /Fotos[\s\S]*neu\.jpg/);
@@ -5326,7 +5326,7 @@ try {
 
     const removed = list.getByRole("option", { name: /alt\.txt/ });
     assert.match(await removed.locator('[data-side="source"]').innerText(), /Nicht vorhanden/);
-    assert.match(await removed.locator('[data-side="target"]').innerText(), /Quarantäne/);
+    assert.match(await removed.locator('[data-side="target"]').innerText(), /sichern/);
 
     await list.focus();
     assert.notEqual(await list.evaluate(element => getComputedStyle(element).boxShadow), "none",
@@ -5580,11 +5580,11 @@ try {
   });
   await runCase("ContentSync SFTP-Navigation meldet gewöhnlichen Sync verfügbar", "", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
-    await page.locator("#dock-summary").filter({ hasText: "Gewöhnlicher Dateisync ist verfügbar" }).waitFor();
-    const text = await page.locator("#dock-summary").innerText();
-    assert.match(text, /Bidirektionaler Dateisync ist als Best Effort ebenfalls verfügbar/);
-    assert.match(text, /Strikter Sync mit atomarer Rootbindung.*strikter bidirektionaler Sync.*Providerquarantäne/s);
-    assert.doesNotMatch(text, /Sync und Providerquarantäne bleiben gesperrt/);
+    const notice = page.locator("#dock-summary");
+    await notice.getByText("Details", { exact: true }).click();
+    assert.match(await notice.innerText(), /eine andere Datei treffen.*Einweg- und Zwei-Wege-Sync.*nicht über Doppeldecker wiederherstellen/s);
+    await notice.locator("summary").click();
+    assert.equal(await notice.locator("details").getAttribute("open"), null);
   });
   for (const effect of ["permanent", "quarantine", "source_best_effort", "zero"]) {
     await runCase(`ContentSync Abschluss meldet tatsächliche Absicherung und Entfernung: ${effect}`, "", async page => {
@@ -5602,7 +5602,7 @@ try {
       await page.locator("#dock-summary").filter({ hasText: "Sync ausgeführt" }).waitFor();
       const text = await page.locator("#dock-summary").innerText();
       if (effect === "permanent") { assert.match(text, /1 dauerhaft entfernt/); assert.doesNotMatch(text, /in Quarantäne|Wiederherstellung/); }
-      if (effect === "quarantine") { assert.match(text, /Abgesicherter Sync ausgeführt.*1 in Quarantäne.*Wiederherstellung:.*run-1/s); assert.doesNotMatch(text, /dauerhaft entfernt/); }
+      if (effect === "quarantine") { assert.match(text, /Abgesicherter Sync ausgeführt.*1 entfernt und gesichert.*Frühere Versionen gesichert.*Wiederherstellen/s); assert.doesNotMatch(text, /dauerhaft entfernt/); }
       if (effect === "source_best_effort") { assert.match(text, /Best-Effort-Sync ausgeführt/); assert.doesNotMatch(text, /Abgesicherter Sync/); }
       if (effect === "zero") { assert.match(text, /0 entfernt/); assert.doesNotMatch(text, /in Quarantäne|dauerhaft entfernt/); }
     });
@@ -5634,16 +5634,76 @@ try {
     }
   }
   for (const mode of ["Update", "Mirror"]) {
+    for (const remote of [false, true]) {
+      await runCase(`Ohne Sicherung · ${mode} von ${remote ? "SFTP" : "lokal"} gilt nur einmal`, "?contentQuarantine=1", async page => {
+        if (remote) await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
+        const open = () => page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+        await open();
+        const skip = page.getByLabel("Ohne Sicherung synchronisieren");
+        assert.equal(await skip.isVisible(), false);
+        await page.locator(mode === "Update" ? "#sync-update" : "#sync-mirror").check();
+        assert.equal(await skip.isChecked(), false);
+        await skip.focus();
+        await page.keyboard.press("Space");
+        assert.match(await page.locator("#sync-backup-help").innerText(), /endgültig/);
+        // Auch beim lokalen Mirror ist das jetzt ein echter Inhaltssync.
+        // Ein als Simulation beschrifteter Start darf nie auf diesem Weg landen.
+        assert.equal(await page.locator("#btn-sync").innerText(), "Sync-Ausführung vorbereiten");
+        assert.equal(await page.locator("#btn-sync-simulate").isVisible(), false);
+        assert.equal(await page.locator("#btn-real").isVisible(), false);
+        await page.locator("#btn-sync").click();
+        const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
+        await dialog.waitFor();
+        assert.match(await dialog.innerText(), /Nur dieser Durchlauf erfolgt ohne Sicherung/);
+        assert.match(await dialog.innerText(), /Prüfen Sie die Richtung/);
+        const detail = dialog.getByText("Schneller Vergleich nach Größe und Änderungszeit.", { exact: true });
+        assert.equal(await detail.isVisible(), false);
+        await dialog.getByText("Details zu Vergleich und Übertragung").click();
+        await detail.waitFor();
+        assert.match(await dialog.innerText(), mode === "Update" ? /dauerhaft ersetzt/ : /dauerhaft entfernt/);
+        await page.keyboard.press("Escape");
+        assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length), 0);
+        await page.locator("#btn-sync").click();
+        await dialog.getByRole("button", { name: "Dauerhafte Änderungen bestätigen" }).click();
+        await page.locator("#sync-view").waitFor({ state: "hidden" });
+        const calls = await page.evaluate(() => window.__MOCK_CONTENT_SYNC_STATE__().calls);
+        const requests = calls.filter(call => call.command === "prepare_content_sync");
+        assert.ok(requests.length >= 2 && requests.every(call => call.args.request.skipLocalBackup === true));
+        assert.ok(requests.every(call => !("skipLocalBackup" in call.args.request.options)));
+        assert.equal(calls.filter(call => call.command === "enqueue_content_sync").length, 1);
+        await open();
+        assert.equal(await skip.isChecked(), false);
+      });
+    }
+  }
+  await runCase("Ohne Sicherung · Richtungswechsel verwirft den vorbereiteten Verzicht", "?contentQuarantine=1", async page => {
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.locator("#sync-update").check();
+    const skip = page.locator("#sync-skip-backup");
+    await skip.check();
+    await page.locator("#sync-preview-remote").click();
+    await page.waitForFunction(() => window.__MOCK_CONTENT_SYNC_STATE__().pending);
+    await page.getByLabel("Von rechts nach links").check();
+    assert.equal(await skip.isChecked(), false);
+    await page.waitForFunction(() => !window.__MOCK_CONTENT_SYNC_STATE__().pending);
+    await page.locator("#btn-sync").click();
+    await page.getByRole("dialog", { name: "Lokalen Sync ausführen" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("In beide Richtungen").check();
+    assert.equal(await skip.isVisible(), false);
+  });
+
+  for (const mode of ["Update", "Mirror"]) {
     await runCase(`ContentSync lokales Ziel erhält Quarantäne: ${mode}`, "?contentQuarantine=1", async page => {
       await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
       await page.locator(mode === "Update" ? "#sync-update" : "#sync-mirror").check();
       await page.locator("#btn-sync").click();
       const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" }); await dialog.waitFor();
-      assert.match(await dialog.innerText(), /Doppeldecker-Quarantäne.*gesichert.*wiederherstellbar.*run-mock-geprüft/s);
+      assert.match(await dialog.innerText(), /Frühere Versionen.*gesichert.*wiederherstellbar/s);
       assert.doesNotMatch(await dialog.innerText(), /dauerhaft ersetzt|dauerhaft entfernt|Keine Doppeldecker-Quarantäne|keine automatische Wiederherstellung/);
       assert.equal(await dialog.locator("input").count(), 0);
-      await dialog.getByRole("button", { name: "Änderungen mit Quarantäne bestätigen" }).click();
+      await dialog.getByRole("button", { name: "Änderungen mit Sicherung bestätigen" }).click();
       await page.waitForFunction(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length === 1);
     });
   }
@@ -5765,7 +5825,7 @@ try {
       }
       await page.locator("#btn-sync").click();
       const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
-      assert.match(await dialog.innerText(), /Einträge.*dauerhaft entfernt.*Keine Doppeldecker-Quarantäne/s);
+      assert.match(await dialog.innerText(), /Einträge.*dauerhaft entfernt.*nicht rückgängig machen/s);
       const start = dialog.getByRole("button", { name: "Dauerhafte Änderungen bestätigen" });
       if (large) {
         const phrase = dialog.getByRole("textbox", { name: "Exakten Entfernungstext eingeben" });
@@ -5928,7 +5988,7 @@ try {
           await dialog.waitFor();
           assert.match(await dialog.innerText(), /Quelle.*Ziel.*Best Effort/s);
           assert.equal(await dialog.locator("input").count(), 0);
-          if (mode === "Update") assert.match(await dialog.innerText(), /dauerhaft ersetzt.*Keine Doppeldecker-Quarantäne.*keine automatische Wiederherstellung/s);
+          if (mode === "Update") assert.match(await dialog.innerText(), /dauerhaft ersetzt.*nicht rückgängig machen/s);
           await dialog.getByRole("button", { name: mode === "Update" ? "Dauerhafte Änderungen bestätigen" : "Sync bestätigen und starten" }).click();
           await page.waitForFunction(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.some(entry => entry.operation.type === "ContentSync"));
           const state = await page.evaluate(() => window.__MOCK_CONTENT_SYNC_STATE__());
@@ -6820,11 +6880,11 @@ try {
 
     const dialog = page.getByRole("dialog", { name: "Konflikte beim Kopieren" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Zieldateien werden ohne Quarantäne unwiederbringlich verworfen/);
+    assert.match(await dialog.innerText(), /Zieldateien werden endgültig ersetzt.*nicht wiederherstellen/);
     assert.match(await dialog.innerText(), /unklarer Ausgang.*nicht/);
     await dialog.getByRole("button", { name: "Dauerhaft ersetzen" }).click();
     await page.locator("#queue-count").filter({ hasText: "1" }).waitFor();
-    assert.match(await page.locator("#dock-summary").innerText(), /Altversion ohne Quarantäne dauerhaft ersetzt/);
+    assert.match(await page.locator("#dock-summary").innerText(), /Alte Fassung dauerhaft ersetzt und nicht gesichert/);
     const operation = await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.at(-1).operation);
     assert.equal(operation.overwrite, true);
     assert.deepEqual(operation.expected_conflicts, ["Beispiel.txt"]);
@@ -6846,7 +6906,7 @@ try {
     await page.locator("#queue-count").filter({ hasText: "1" }).waitFor();
     const summary = await page.locator("#dock-summary").innerText();
     assert.match(summary, /Neue Dateien laufen als Best-Effort-Commit/);
-    assert.match(summary, /Altversion ohne Quarantäne dauerhaft ersetzt/);
+    assert.match(summary, /Alte Fassung dauerhaft ersetzt und nicht gesichert/);
     assert.match(summary, /Quelle wird nach frischem Readback einzeln entfernt/);
   });
 
@@ -7272,10 +7332,10 @@ try {
     await list.getByRole("option", { name: /remote\.txt/ }).click();
     await list.focus();
     await page.keyboard.press("Control+Backspace");
-    const quarantine = page.getByRole("dialog", { name: "In Doppeldecker-Quarantäne verschieben" });
+    const quarantine = page.getByRole("dialog", { name: "Entfernen und sichern" });
     await quarantine.waitFor();
-    assert.match(await quarantine.innerText(), /nicht der lokale Systempapierkorb/);
-    await quarantine.getByRole("button", { name: "In Quarantäne verschieben" }).click();
+    assert.match(await quarantine.innerText(), /Frühere Versionen wiederherstellen.*lokale Papierkorb/);
+    await quarantine.getByRole("button", { name: "Entfernen und sichern" }).click();
     await page.locator("#queue-count").filter({ hasText: "1" }).waitFor();
     let operation = await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.at(-1).operation);
     assert.equal(operation.type, "ProviderDelete");
@@ -7283,10 +7343,10 @@ try {
     assert.equal(operation.mode, "quarantine");
 
     // Regression: Die Queue-Ansicht muss den wiederherstellbaren Lauf als
-    // „Doppeldecker-Quarantäne" ausweisen — ein PascalCase-Vergleich hatte ihn
+    // „Entfernen und sichern" ausweisen — ein PascalCase-Vergleich hatte ihn
     // fälschlich als „Dauerhaft löschen" beschriftet.
     await page.locator("#btn-queue").click();
-    await page.getByText(/Doppeldecker-Quarantäne · /).waitFor();
+    await page.getByText(/Entfernen und sichern · /).waitFor();
     assert.equal(await page.locator(".queue-row", { hasText: "Dauerhaft löschen" }).count(), 0);
     await page.locator("#queue-popover-close").click();
 
@@ -7656,7 +7716,7 @@ try {
     assert.match(pathTitle || "", /SFTP-Pane-Listing · pfadbasiertes Best Effort/);
     assert.match(
       await page.locator("#dock-summary").innerText(),
-      /Dateiaktionen.*Upload.*Verschieben.*Ersetzen.*Dauerlöschen.*verfügbar.*umgeleitete Elternpfade/s,
+      /Serveränderungen können Dateien umleiten.*Details/s,
     );
 
     const status = await page.evaluate(() => window.__TAURI__.core.invoke(
@@ -7670,8 +7730,8 @@ try {
     });
     const quarantine = page.locator("#btn-quarantine");
     assert.equal(await quarantine.isDisabled(), true);
-    assert.match(await quarantine.getAttribute("title") || "", /keine Providerquarantäne.*Dauerhaftes Löschen/s);
-    await quarantine.click({ force: true });
+    assert.equal(await quarantine.isVisible(), false);
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
     const quarantineCalls = await page.evaluate(() => window.__MOCK_QUARANTINE_CALLS__());
     assert.equal(
       quarantineCalls.some(call => call.command.startsWith("list_provider_quarantine")),
@@ -8187,13 +8247,13 @@ try {
 
   await runCase("Mirror bestätigt die sichtbare Richtung und Quarantänewirkung einmal", "?realEnabled=1&mirrorDelete=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("Verwaiste in Quarantäne verschieben").check();
+    await page.getByLabel("Zusätzliche Zieldateien entfernen").check();
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: "Sync ausführen" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Quelle.*\/mock\/quelle.*Ziel.*\/mock\/ziel.*quarantänisieren/s);
+    assert.match(await dialog.innerText(), /Quelle.*\/mock\/quelle.*Ziel.*\/mock\/ziel.*entfernen und sichern/s);
     assert.equal(await dialog.locator("input").count(), 0);
-    await dialog.getByRole("button", { name: "Verschieben in Quarantäne bestätigen und starten" }).click();
+    await dialog.getByRole("button", { name: "Entfernen und Sichern bestätigen" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.realConfirmation === "true");
   });
 
@@ -9005,116 +9065,132 @@ try {
     assert.equal(await details.isVisible(), false);
   });
 
-  await runCase("Quarantäne-Ansicht bleibt explizit und nicht automatisch löschend", "", async page => {
+  await runCase("Quarantäne zeigt nur große Sicherungen in der Seitenleiste", "?quarantineData=1&largeBackup=1", async page => {
     await page.locator("#btn-quarantine").click();
-    const dialog = page.getByRole("dialog", { name: "Quarantäne" });
+    const dialog = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
+    assert.match(await dialog.innerText(), /gesichert.*Es wird nichts automatisch gelöscht/s);
+    assert.match(await dialog.innerText(), /Speicher freizugeben/);
+  });
+  await runCase("Quarantäne öffnet die aktuelle Sicherung aus dem Ergebnis", "?quarantineData=1", async page => {
+    await page.evaluate(() => window.__MOCK_EMIT__("sync-done", {
+      files_copied: 1, files_deleted: 0, bytes_copied: 12, metadata_updated: 0,
+      dry_run: false, cancelled: false, quarantine: "/mock/.doppeldecker-quarantine/run-1",
+    }));
+    assert.equal(await page.locator("#btn-quarantine").isVisible(), false);
+    await page.locator("#dock-summary [data-saved-run]").click();
+    await page.getByRole("dialog", { name: /^Sicherung vom / }).getByText("alt.txt").waitFor();
+  });
+
+  await runCase("Quarantäne-Ansicht bleibt explizit und nicht automatisch löschend", "", async page => {
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    const dialog = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Es wird nichts automatisch gelöscht/);
-    assert.match(await dialog.innerText(), /Keine manifestierten Quarantäneläufe/);
+    assert.equal(await page.locator("#btn-quarantine").isVisible(), false);
+    assert.match(await dialog.innerText(), /noch keine Sicherungen/);
     await dialog.getByRole("button", { name: "Schließen" }).click();
   });
 
   for (const [status, label] of [
-    ["live", /laufender Lauf/],
-    ["purged", /Recovery-Tombstone bleibt sichtbar/],
-    ["zukuenftig", /unbekannter Laufstatus · Wirkungen gesperrt/],
+    ["live", /wird gerade erstellt/],
+    ["purged", /Protokoll erhalten/],
+    ["zukuenftig", /unbekannter Zustand · nur Anzeige/],
   ]) {
     await runCase(`Quarantäne sperrt Wirkungen für Laufstatus ${status}`,
       `?quarantineData=1&quarantineStatus=${status}`, async page => {
-        await page.locator("#btn-quarantine").click();
-        const overview = page.getByRole("dialog", { name: "Quarantäne" });
+        await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+        const overview = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
         assert.match(await overview.innerText(), label);
         await overview.getByRole("button", { name: "Anzeigen" }).click();
-        const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+        const run = page.getByRole("dialog", { name: /^Sicherung vom / });
         await run.waitFor();
         assert.equal(await run.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
-        assert.equal(await run.getByRole("button", { name: "Lauf endgültig leeren" }).isDisabled(), true);
+        assert.equal(await run.getByRole("button", { name: "Sicherung endgültig löschen" }).isDisabled(), true);
         await run.getByRole("button", { name: "Schließen" }).click();
       });
   }
 
   await runCase("Quarantäne-Purge-Recovery erlaubt nur erneutes Leeren",
     "?quarantineData=1&quarantineStatus=purge_recovery", async page => {
-      await page.locator("#btn-quarantine").click();
-      const overview = page.getByRole("dialog", { name: "Quarantäne" });
-      assert.match(await overview.innerText(), /Recovery nach begonnenem Leeren/);
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      const overview = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
+      assert.match(await overview.innerText(), /Löschen der Sicherung unvollständig/);
       await overview.getByRole("button", { name: "Anzeigen" }).click();
-      const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+      const run = page.getByRole("dialog", { name: /^Sicherung vom / });
       await run.waitFor();
       assert.equal(await run.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
-      assert.equal(await run.getByRole("button", { name: "Lauf endgültig leeren" }).isDisabled(), false);
+      assert.equal(await run.getByRole("button", { name: "Sicherung endgültig löschen" }).isDisabled(), false);
       await run.getByRole("button", { name: "Schließen" }).click();
     });
 
   await runCase("Quarantäne-Version 2 bleibt sichtbar, aber nur manuell rettbar",
     "?quarantineData=1&quarantineManualRecovery=1", async page => {
-      await page.waitForFunction(() => document.querySelector("#quarantine-count")?.textContent === "0");
-      assert.match(await page.locator("#btn-quarantine").getAttribute("title"), /0 automatisch .*1 nur manuell rettbar/);
-      await page.locator("#btn-quarantine").click();
-      const overview = page.getByRole("dialog", { name: "Quarantäne" });
+      await page.waitForFunction(() => document.querySelector("#quarantine-count")?.textContent === "1");
+      assert.match(await page.locator("#btn-quarantine").getAttribute("title"), /1 nur manuell rettbar/);
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      const overview = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
       assert.match(await overview.innerText(), /1 nur manuell rettbar/);
       await overview.getByRole("button", { name: "Anzeigen" }).click();
-      const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+      const run = page.getByRole("dialog", { name: /^Sicherung vom / });
       await run.waitFor();
-      assert.match(await run.innerText(), /nur manuelle Recovery möglich/);
+      assert.match(await run.innerText(), /nur manuell wiederherstellbar/);
       assert.equal(await run.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
     });
 
   await runCase("Fehlgeschlagener Purge lädt Recovery frisch und sperrt Restore",
     "?quarantineData=1&quarantinePurgeError=1", async page => {
-      await page.locator("#btn-quarantine").click();
-      await page.getByRole("dialog", { name: "Quarantäne" })
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
         .getByRole("button", { name: "Anzeigen" }).click();
-      let run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
-      await run.getByRole("button", { name: "Lauf endgültig leeren" }).click();
+      let run = page.getByRole("dialog", { name: /^Sicherung vom / });
+      await run.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
       await page.locator("#modal-input").fill("LEEREN run-1");
       await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
 
-      run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+      run = page.getByRole("dialog", { name: /^Sicherung vom / });
       await page.waitForFunction(() => Array.from(document.querySelectorAll("#modal button"))
         .some(button => button.textContent === "Wiederherstellen" && button.disabled));
       assert.equal(await run.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
-      assert.equal(await run.getByRole("button", { name: "Lauf endgültig leeren" }).isDisabled(), false);
+      assert.equal(await run.getByRole("button", { name: "Sicherung endgültig löschen" }).isDisabled(), false);
     });
 
   await runCase("Purge- und Refresh-Fehler schließen die veraltete Laufansicht",
     "?quarantineData=1&quarantinePurgeError=1&quarantineListErrorAfterPurge=1", async page => {
-      await page.locator("#btn-quarantine").click();
-      await page.getByRole("dialog", { name: "Quarantäne" })
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
         .getByRole("button", { name: "Anzeigen" }).click();
-      const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
-      await run.getByRole("button", { name: "Lauf endgültig leeren" }).click();
+      const run = page.getByRole("dialog", { name: /^Sicherung vom / });
+      await run.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
       await page.locator("#modal-input").fill("LEEREN run-1");
       await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
       await run.waitFor({ state: "hidden" });
       await page.locator("#dock-summary")
-        .filter({ hasText: /Quarantäne-Status konnte nicht neu geladen werden/ }).waitFor();
+        .filter({ hasText: /Sicherungen konnten nicht aktualisiert werden/ }).waitFor();
     });
 
   await runCase("Erfolgreicher Purge schließt die alte Laufansicht vor einem Refresh-Fehler",
     "?quarantineData=1&quarantineListErrorAfterPurge=1", async page => {
-      await page.locator("#btn-quarantine").click();
-      await page.getByRole("dialog", { name: "Quarantäne" })
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
         .getByRole("button", { name: "Anzeigen" }).click();
-      const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
-      await run.getByRole("button", { name: "Lauf endgültig leeren" }).click();
+      const run = page.getByRole("dialog", { name: /^Sicherung vom / });
+      await run.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
       await page.locator("#modal-input").fill("LEEREN run-1");
       await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
       await run.waitFor({ state: "hidden" });
       await page.locator("#dock-summary")
         .filter({ hasText: /Mock-Refresh nach Purge fehlgeschlagen/ }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Wiederherstellen" }).count(), 0);
-      assert.equal(await page.getByRole("button", { name: "Lauf endgültig leeren" }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Sicherung endgültig löschen" }).count(), 0);
     });
 
   await runCase("Quarantäne kann einen ausgeführten Restore nach Manifestfehler abschließen",
     "?quarantineData=1&quarantineRecoveryPending=1", async page => {
-      await page.locator("#btn-quarantine").click();
-      await page.getByRole("dialog", { name: "Quarantäne" })
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
         .getByRole("button", { name: "Anzeigen" }).click();
-      const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+      const run = page.getByRole("dialog", { name: /^Sicherung vom / });
       await run.waitFor();
-      assert.match(await run.innerText(), /Restore-Abschluss muss geprüft werden/);
+      assert.match(await run.innerText(), /Wiederherstellung prüfen/);
       const reconcile = run.getByRole("button", { name: "Abschluss prüfen" });
       assert.equal(await reconcile.isDisabled(), false);
       await reconcile.click();
@@ -9128,12 +9204,12 @@ try {
 
   await runCase("Quarantäne akzeptiert keinen unbekannten Restore-Ausgang als Erfolg",
     "?quarantineData=1&quarantineInvalidRestoreResponse=1", async page => {
-      await page.locator("#btn-quarantine").click();
-      await page.getByRole("dialog", { name: "Quarantäne" })
+      await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+      await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
         .getByRole("button", { name: "Anzeigen" }).click();
-      await page.getByRole("dialog", { name: "Quarantäne · run-1" })
+      await page.getByRole("dialog", { name: /^Sicherung vom / })
         .getByRole("button", { name: "Wiederherstellen" }).click();
-      await page.getByRole("dialog", { name: "Aus Quarantäne wiederherstellen" })
+      await page.getByRole("dialog", { name: "Frühere Version wiederherstellen" })
         .getByRole("button", { name: "Fortfahren" }).click();
       await page.locator("#dock-summary")
         .filter({ hasText: "Wiederherstellung fehlgeschlagen" }).waitFor();
@@ -9144,29 +9220,29 @@ try {
   await runCase("Quarantäne pausiert für Restore und Purge ihre eigene Elternansicht", "?quarantineData=1", async page => {
     const wire = JSON.parse(await readFile(new URL("./tests/quarantine-wire.json", import.meta.url)));
     await observeQuarantineWire(page);
-    await page.locator("#btn-quarantine").click();
-    let dialog = page.getByRole("dialog", { name: "Quarantäne" });
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    let dialog = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
     await dialog.getByRole("button", { name: "Anzeigen" }).click();
-    dialog = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+    dialog = page.getByRole("dialog", { name: /^Sicherung vom / });
     await dialog.waitFor();
     await dialog.getByRole("button", { name: "Wiederherstellen" }).click();
-    const restore = page.getByRole("dialog", { name: "Aus Quarantäne wiederherstellen" });
+    const restore = page.getByRole("dialog", { name: "Frühere Version wiederherstellen" });
     await restore.waitFor();
     await restore.getByRole("button", { name: "Fortfahren" }).click();
     await page.getByText(/Wiederhergestellt/).waitFor();
-    dialog = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+    dialog = page.getByRole("dialog", { name: /^Sicherung vom / });
     await dialog.waitFor();
     assert.equal(await dialog.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
 
-    await dialog.getByRole("button", { name: "Lauf endgültig leeren" }).click();
+    await dialog.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
     const phrase = page.locator("#modal-input");
     await phrase.waitFor();
-    assert.match(await page.locator("#modal-title").innerText(), /Endgültig leeren/);
+    assert.match(await page.locator("#modal-title").innerText(), /Sicherungsdaten endgültig löschen/);
     await phrase.fill("LEEREN run-1");
     await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
-    dialog = page.getByRole("dialog", { name: "Quarantäne" });
+    dialog = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Recovery-Tombstone bleibt sichtbar/);
+    assert.match(await dialog.innerText(), /Protokoll erhalten/);
     assert.deepEqual(await page.evaluate(() => window.__MOCK_QUARANTINE_ACTIONS__()), [
       { command: "restore_quarantine_entry", runId: "run-1", relativePath: "alt.txt" },
       { command: "purge_quarantine_run", runId: "run-1", confirmation: "LEEREN run-1" },
@@ -9190,12 +9266,12 @@ try {
   });
 
   await runCase("Später Quarantäne-Restore bleibt nach geschlossenem Dialog sichtbar", "?quarantineData=1&quarantineMutationDelay=140", async page => {
-    await page.locator("#btn-quarantine").click();
-    await page.getByRole("dialog", { name: "Quarantäne" })
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
       .getByRole("button", { name: "Anzeigen" }).click();
-    const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+    const run = page.getByRole("dialog", { name: /^Sicherung vom / });
     await run.getByRole("button", { name: "Wiederherstellen" }).click();
-    await page.getByRole("dialog", { name: "Aus Quarantäne wiederherstellen" })
+    await page.getByRole("dialog", { name: "Frühere Version wiederherstellen" })
       .getByRole("button", { name: "Fortfahren" }).click();
     await page.keyboard.press("Escape");
 
@@ -9260,18 +9336,18 @@ try {
   });
 
   await runCase("Nur die neueste langsame Quarantäne-Navigation darf rendern", "?quarantineRace=1", async page => {
-    await page.locator("#btn-quarantine").click();
-    const root = page.getByRole("dialog", { name: "Quarantäne" });
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    const root = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
     await root.waitFor();
     const buttons = root.getByRole("button", { name: "Anzeigen" });
     await buttons.nth(0).click();
     await page.waitForFunction(() => window.__MOCK_REQUEST_PHASES__().quarantineRace?.phase === "pending");
     await buttons.nth(1).click();
-    const latest = page.getByRole("dialog", { name: "Quarantäne · run-schnell" });
+    const latest = page.getByRole("dialog", { name: /^Sicherung vom / });
     await latest.waitFor();
     await page.evaluate(() => window.__MOCK_RELEASE_REQUEST__("quarantineRace"));
     await page.waitForFunction(() => window.__MOCK_REQUEST_PHASES__().quarantineRace?.phase === "returned");
-    assert.equal(await page.locator("#modal-title").innerText(), "Quarantäne · run-schnell");
+    assert.match(await page.locator("#modal-title").innerText(), /^Sicherung vom /);
     assert.match(await latest.innerText(), /run-schnell\.txt/);
     assert.doesNotMatch(await latest.innerText(), /run-langsam\.txt/);
     await latest.getByRole("button", { name: "Schließen" }).click();
@@ -9279,12 +9355,12 @@ try {
 
   await runCase("Quarantäne führt nach Pane-Wechsel keine alte Wirkung aus", "?quarantineData=1", async page => {
     await page.getByRole("listbox", { name: /Rechte Dateiliste/ }).click();
-    await page.locator("#btn-quarantine").click();
-    await page.getByRole("dialog", { name: "Quarantäne" })
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
       .getByRole("button", { name: "Anzeigen" }).click();
-    const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+    const run = page.getByRole("dialog", { name: /^Sicherung vom / });
     await run.getByRole("button", { name: "Wiederherstellen" }).click();
-    const confirm = page.getByRole("dialog", { name: "Aus Quarantäne wiederherstellen" });
+    const confirm = page.getByRole("dialog", { name: "Frühere Version wiederherstellen" });
     await confirm.waitFor();
     await page.evaluate(() => {
       document.querySelector('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
@@ -9295,7 +9371,7 @@ try {
   });
 
   await runCase("Verspätete Quarantäneliste öffnet in einem neuen Scope weder Badge noch Modal", "?quarantineData=1&quarantineOpenDelay=1", async page => {
-    await page.locator("#btn-quarantine").click();
+    await page.evaluate(() => { void window.__MOCK_EMIT__("menu", "quarantine"); });
     await page.getByRole("listbox", { name: /Rechte Dateiliste/ }).click();
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.waitForTimeout(220);
@@ -9307,8 +9383,8 @@ try {
   });
 
   await runCase("Verspätete Badge-Antwort ersetzt nicht die sichtbare Laufliste", "?quarantineData=1&quarantineBadgeRace=1", async page => {
-    await page.locator("#btn-quarantine").click();
-    const root = page.getByRole("dialog", { name: "Quarantäne" });
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    const root = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
     await root.waitFor();
     await page.evaluate(() => window.__MOCK_ARM_QUARANTINE_BADGE_RACE__());
     const completed = {
@@ -9323,39 +9399,39 @@ try {
     assert.equal(await page.locator("#quarantine-count").innerText(), "1",
       "Eine ältere Badge-Antwort darf den neueren Zähler nicht überschreiben.");
     await root.getByRole("button", { name: "Anzeigen" }).click();
-    const run = page.getByRole("dialog", { name: "Quarantäne · run-1" });
+    const run = page.getByRole("dialog", { name: /^Sicherung vom / });
     await run.waitFor();
     assert.doesNotMatch(await run.innerText(), /badge-run/);
     await run.getByRole("button", { name: "Schließen" }).click();
   });
 
-  await runCase("Belegte Fensterqueue setzt das Quarantäne-Badge nicht auf Fehler", "?quarantineData=1", async page => {
+  await runCase("Belegte Fensterqueue setzt das Quarantäne-Badge nicht auf Fehler", "?quarantineData=1&largeBackup=1", async page => {
     const completed = {
       files_copied: 0, files_deleted: 0, metadata_updated: 0, bytes_copied: 0,
       cancelled: false, dry_run: false, quarantine: null,
       metadata_report: { classes: [] },
     };
     await page.evaluate(result => window.__MOCK_EMIT__("sync-done", result), completed);
-    await page.locator("#quarantine-count").filter({ hasText: "1" }).waitFor();
+    await page.locator("#quarantine-count").filter({ hasText: /Gi?B/ }).waitFor();
 
     // Ab hier antwortet das Backend mit `busy` — das ist kein Quarantänefehler,
     // sondern die Aussage „gerade läuft eine Datei- oder Sync-Operation".
     await page.evaluate(() => window.__MOCK_ARM_QUARANTINE_BUSY__());
     await page.evaluate(result => window.__MOCK_EMIT__("sync-done", result), completed);
     await page.waitForTimeout(120);
-    assert.equal(await page.locator("#quarantine-count").innerText(), "1",
+    assert.match(await page.locator("#quarantine-count").innerText(), /Gi?B/,
       "Eine belegte Fensterqueue ist kein Quarantänefehler; der Zähler behält seinen Stand.");
   });
 
-  await runCase("Endpunktwechsel neutralisiert das Quarantäne-Badge auch bei Listingfehler", "?quarantineData=1&remoteScanError=1", async page => {
+  await runCase("Endpunktwechsel neutralisiert das Quarantäne-Badge auch bei Listingfehler", "?quarantineData=1&largeBackup=1&remoteScanError=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("sync-done", {
       files_copied: 0, files_deleted: 0, metadata_updated: 0, bytes_copied: 0,
       cancelled: false, dry_run: false, quarantine: null,
       metadata_report: { classes: [] },
     }));
-    await page.locator("#quarantine-count").filter({ hasText: "1" }).waitFor();
+    await page.locator("#quarantine-count").filter({ hasText: /Gi?B/ }).waitFor();
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
-    await page.locator("#quarantine-count").filter({ hasText: "–" }).waitFor();
+    await page.locator("#btn-quarantine").waitFor({ state: "hidden" });
     await page.getByText(/Mock-Remote-Scanfehler/).waitFor();
     assert.equal(await page.locator("#quarantine-count").innerText(), "–");
   });
@@ -9416,8 +9492,8 @@ try {
     await right.click();
     await page.locator('#connection-list [data-protocol="smb"][data-id="mock_smb"]').click();
     assert.equal(await page.locator("#btn-quarantine").isDisabled(), false);
-    await page.locator("#btn-quarantine").click();
-    const dialog = page.getByRole("dialog", { name: "Quarantäne" });
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    const dialog = page.getByRole("dialog");
     await dialog.waitFor();
     await dialog.getByRole("button", { name: "Anzeigen" }).click();
     assert.equal(
@@ -9425,7 +9501,7 @@ try {
       true,
     );
     assert.equal(
-      await dialog.getByRole("button", { name: "Lauf endgültig leeren" }).isDisabled(),
+      await dialog.getByRole("button", { name: "Sicherung endgültig löschen" }).isDisabled(),
       true,
     );
 

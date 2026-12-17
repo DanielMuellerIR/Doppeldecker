@@ -380,7 +380,10 @@ fn remote_edit_requires_current_journal_and_cannot_be_retried_after_cancel() {
         ErrorCode::ReplanRequired
     );
     assert_eq!(queue.snapshot().entries[0].state, QueueState::Cancelled);
-    assert_eq!(queue.snapshot().version, 47);
+    assert_eq!(
+        queue.snapshot().version,
+        doppeldecker_core::QUEUE_JOURNAL_VERSION
+    );
     drop(queue);
     drop(OperationQueue::open(&journal).unwrap());
 

@@ -105,6 +105,24 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     // Version 23 unterscheidet normale lokale Ausführung ausdrücklich von
     // persistentem Dry-Run; ältere Aufträge werden niemals hochgestuft.
     let source_version = snapshot.version;
+    // Bis Version 47 konnte kein Auftrag die Sicherung bewusst abwählen.
+    // Ein solcher Eintrag darf beim Einlesen nicht als Nutzerwahl gelten.
+    if source_version < 48
+        && snapshot.entries.iter().any(|entry| {
+            matches!(
+                entry.operation,
+                QueueOperation::ContentSync {
+                    skip_local_backup: true,
+                    ..
+                }
+            )
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Altes Queuejournal enthält einen dort nicht erlaubten Sicherungsverzicht",
+        ));
+    }
     if source_version < 47
         && snapshot.entries.iter().any(|entry| {
             entry.generated_source.as_ref().is_some_and(|source| {
@@ -593,7 +611,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
         }
         snapshot.version = QUEUE_JOURNAL_VERSION;
         true
-    } else if matches!(source_version, 40..=46) {
+    } else if matches!(source_version, 40..=47) {
         snapshot.version = QUEUE_JOURNAL_VERSION;
         true
     } else {

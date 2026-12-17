@@ -62,7 +62,7 @@ use validation::{
     validate_profile_bindings, validate_resumable_copy_profiles, LegacyUnboundWebDavDelete,
 };
 
-pub const QUEUE_JOURNAL_VERSION: u32 = 47;
+pub const QUEUE_JOURNAL_VERSION: u32 = 48;
 const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 const LEGACY_UNBOUND_WEBDAV_ETAG: &str = "__doppeldecker_legacy_unbound__";
 const LEGACY_WEBDAV_REPLAN_ERROR: &str = "Dieser ältere WebDAV-Löschplan besitzt keine eindeutig gebundene Server- oder Root-Identität. Er wurde nicht ausgeführt und darf nicht wiederholt werden; Zielzustand neu laden und die Auswahl neu bestätigen.";
@@ -369,6 +369,10 @@ pub enum QueueOperation {
         options: SyncOptions,
         expected_plan: Box<SyncPlan>,
         binding_digest: [u8; 32],
+        /// Nur die gewählte Wirkung bleibt erhalten. Nach einem Neustart
+        /// braucht auch dieser Auftrag eine neue Vorschau und Bestätigung.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_local_backup: bool,
     },
     BidirectionalForward {
         pair_id: PairId,
@@ -1064,7 +1068,7 @@ impl OperationQueue {
         };
         let source_version = snapshot.version;
         let migrated = journal::migrate_snapshot(&mut snapshot)?;
-        // Version 46 verwendet denselben separaten Teilkopiebeleg wie 47.
+        // Seit Version 46 bleibt der separate Teilkopiebeleg unverändert.
         // Die Migration des Rückupload-Tags ändert diesen Beleg nicht.
         let mut recovered = source_version >= 46
             && snapshot.entries.iter().any(|entry| {
@@ -4708,7 +4712,7 @@ impl OperationQueue {
     }
 }
 
-fn require_content_sync_binding(
+pub(crate) fn require_content_sync_binding(
     operation: &QueueOperation,
     prepared: &crate::PreparedContentSync,
     check_plan: bool,
@@ -4719,6 +4723,7 @@ fn require_content_sync_binding(
         options,
         expected_plan,
         binding_digest,
+        skip_local_backup,
     } = operation
     else {
         return Err(io::Error::new(
@@ -4731,6 +4736,7 @@ fn require_content_sync_binding(
         || source.root() != preview.source_root
         || target.root() != preview.target_root
         || options != &preview.options
+        || *skip_local_backup != preview.skip_local_backup
         || (check_plan
             && (expected_plan.as_ref() != &preview.plan || binding_digest != &preview.digest))
     {
@@ -4752,6 +4758,7 @@ pub fn prepare_content_sync_queue_entry(
         source,
         target,
         options,
+        skip_local_backup,
         ..
     } = &entry.operation
     else {
@@ -4792,6 +4799,7 @@ pub fn prepare_content_sync_queue_entry(
             },
             profiles: entry.profile_bindings.clone(),
         }),
+        *skip_local_backup,
     )?;
     queue.require_confirmation(
         &entry.operation_id,

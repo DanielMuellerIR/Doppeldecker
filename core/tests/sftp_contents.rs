@@ -6280,6 +6280,7 @@ fn content_sync_sftp_zu_webdav_streamt_ohne_lokalen_klartextspool() {
         options,
         expected_plan: Box::new(prepared.preview().plan.clone()),
         binding_digest: prepared.preview().digest,
+        skip_local_backup: false,
     };
     queue.enqueue(operation).unwrap();
     let entry = queue.claim_next().unwrap().unwrap();
@@ -6494,6 +6495,7 @@ fn content_sync_mirror_mehrgruppenfehler_erhaelt_teilwirkung_in_queue_audit_und_
             options,
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         })
         .unwrap();
     let entry = queue.claim_next().unwrap().unwrap();
@@ -6574,6 +6576,7 @@ fn content_sync_sftp_unklare_mutation_bleibt_in_queue_und_wird_nicht_wiederholt(
             options,
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         })
         .unwrap();
     let entry = queue.claim_next().unwrap().unwrap();

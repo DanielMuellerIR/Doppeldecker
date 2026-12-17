@@ -38,6 +38,8 @@ pub(crate) struct PrepareContentSyncRequest {
     source: BidirectionalEndpointRequest,
     target: BidirectionalEndpointRequest,
     options: SyncOptions,
+    #[serde(default)]
+    skip_local_backup: bool,
 }
 fn audit_path(app: &tauri::AppHandle, label: &str) -> Result<PathBuf, AppError> {
     Ok(
@@ -99,12 +101,13 @@ pub(crate) async fn prepare_content_sync(
                 .expect("reserviert")
                 .clone();
             let test_binding = crate::content_sync_sandbox::Binding::prepare(sandbox.as_deref(), &target, &cancel)?;
-            let prepared = doppeldecker_core::prepare_content_sync_for_queue(
+            let prepared = doppeldecker_core::prepare_content_sync_with_backup_choice(
                 &queue,
                 source,
                 target,
                 request.options.clone(),
                 &cancel,
+                request.skip_local_backup,
             )
             .map_err(AppError::from)?;
             let preview = prepared.preview().clone();
@@ -114,6 +117,7 @@ pub(crate) async fn prepare_content_sync(
                 options: request.options,
                 expected_plan: Box::new(preview.plan.clone()),
                 binding_digest: preview.digest,
+                skip_local_backup: preview.skip_local_backup,
             };
             let _profiles = state.profile_secret_guard.lock_recover();
             crate::queue_runtime::ensure_profile_bindings_current(&app, &bindings)?;
@@ -458,6 +462,7 @@ mod tests {
         assert_eq!(request.source.provider_kind(), ProviderKind::Sftp);
         assert_eq!(request.target.provider_kind(), ProviderKind::Local);
         assert_eq!(request.options, SyncOptions::default());
+        assert!(!request.skip_local_backup);
         let plan: SyncPlan = serde_json::from_value(local["plan"].clone()).unwrap();
         let target_identity: RootIdentity =
             serde_json::from_value(local["preview"]["target_identity"].clone()).unwrap();
@@ -489,6 +494,7 @@ mod tests {
             digest,
             expires_unix_ms: 4_102_444_800_000,
             limitations: vec!["Künstlicher Hinweis für den gebundenen Dateisync.".into()],
+            skip_local_backup: false,
             quarantined_replacements: 0,
             quarantined_removals: 0,
             quarantine_run: None,
@@ -540,6 +546,18 @@ mod tests {
             local_execution: None,
         };
         assert_eq!(serde_json::to_value(legacy).unwrap(), expected_legacy);
+    }
+
+    #[test]
+    fn einmaliger_sicherungsverzicht_gehoert_nur_zur_inhaltssync_vorbereitung() {
+        let request: PrepareContentSyncRequest = serde_json::from_value(serde_json::json!({
+            "source": { "provider": "local", "root": "/tmp/quelle" },
+            "target": { "provider": "local", "root": "/tmp/ziel" },
+            "options": { "mode": "Mirror", "compare": "SizeAndTime", "metadata": "Portable", "mtime_tolerance": 2 },
+            "skipLocalBackup": true
+        })).unwrap();
+        assert!(request.skip_local_backup);
+        assert_eq!(request.options.mode, doppeldecker_core::SyncMode::Mirror);
     }
 
     #[test]

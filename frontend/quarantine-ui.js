@@ -37,17 +37,10 @@ export function createQuarantineUi({
   let navigationSequence = 0;
   let badgeSequence = 0;
 
-  const sftpQuarantineLimitation = "Für SFTP ist keine Providerquarantäne verfügbar. Dauerhaftes Löschen ist über das Dateimenü möglich.";
-  // Der Grund oben gehört zu SFTP v3. Das Backend meldet `listing: false` aber auch
-  // für FTPS und WebDAV, und dort sind Dateidownload und Sync gerade nicht gesperrt.
-  // Welche Provider betroffen sind, weiss allein der Core; das Frontend nennt
-  // deshalb nur die Wirkung, die es tatsächlich sieht.
-  const genericQuarantineLimitation = "Quarantäneverwaltung für diese Verbindung gesperrt: Der Provider bindet sein Listing nicht atomar an den gewählten Pane-Root.";
-
   function quarantineLimitation(scope) {
-    return scope?.endpoint?.provider === "sftp"
-      ? sftpQuarantineLimitation
-      : genericQuarantineLimitation;
+    return scope.endpoint.provider === "sftp"
+      ? "Auf diesem SFTP-Server kann Doppeldecker keine früheren Versionen sichern."
+      : "Für dieses Ziel unterstützt Doppeldecker keine Sicherungen.";
   }
 
   /** @param {QuarantinePane} pane */
@@ -120,7 +113,24 @@ export function createQuarantineUi({
   function invalidateBadge() {
     badgeSequence += 1;
     $("#quarantine-count").textContent = "–";
-    $("#btn-quarantine").title = "Quarantäne wird für den neuen Pane-Endpunkt neu geprüft";
+    $("#btn-quarantine").hidden = true;
+  }
+
+  // Kleine, abgeschlossene Sicherungen bleiben über das Menü erreichbar.
+  // Ab 1 GiB Nutzdaten bieten wir die Bereinigung an. Der Wert beschreibt
+  // die Dateigrößen, nicht den belegten Platz auf komprimierenden Volumes.
+  function presentRuns(runs) {
+    const counts = recoveryCounts(runs);
+    const bytes = runs.reduce((sum, run) => sum + (run.bytes_available || 0), 0);
+    const review = counts.manual || runs.some(run => run.items_recovery_pending
+      || ["crash_recovery", "purge_recovery"].includes(run.status));
+    const button = $("#btn-quarantine");
+    button.hidden = !review && bytes < 1024 ** 3;
+    $("#quarantine-label").textContent = review ? "Sicherung prüfen" : "Sicherungen";
+    $("#quarantine-count").textContent = review || button.hidden ? String(counts.automatic + counts.manual) : fmtTransferBytes(bytes);
+    button.title = [fmtTransferBytes(bytes) + " gesichert", counts.manual ? counts.manual + " nur manuell rettbar" : "",
+      "Frühere Versionen anzeigen oder Speicher freigeben"].filter(Boolean).join(" · ");
+    return bytes;
   }
 
   /** @param {QuarantineRun[]} runs */
@@ -138,6 +148,7 @@ export function createQuarantineUi({
     const boundScope = currentScope();
     if (boundScope.remote && !boundScope.capabilities.listing) {
       $("#quarantine-count").textContent = "–";
+      $("#btn-quarantine").hidden = true;
       $("#btn-quarantine").disabled = true;
       $("#btn-quarantine").title = quarantineLimitation(boundScope);
       return;
@@ -146,9 +157,7 @@ export function createQuarantineUi({
     try {
       const badgeRuns = await listRuns(boundScope);
       if (request !== badgeSequence || !sameScope(boundScope, currentScope())) return;
-      const counts = recoveryCounts(badgeRuns);
-      $("#quarantine-count").textContent = String(counts.automatic);
-      $("#btn-quarantine").title = `${badgeRuns.length} Lauf/Läufe · ${counts.automatic} automatisch wiederherstellbare oder prüfbare Einträge · ${counts.manual} nur manuell rettbar`;
+      presentRuns(badgeRuns);
     } catch (error) {
       if (request !== badgeSequence || !sameScope(boundScope, currentScope())) return;
       // `busy` ist kein Quarantänefehler, sondern die Aussage „während einer Datei-
@@ -156,6 +165,7 @@ export function createQuarantineUi({
       // danach stehen, bis zufällig ein Sync endet — der Abschluss einer
       // Dateioperation räumt es nicht weg. Der Zähler behält deshalb seinen Stand.
       if (errCode(error) === "busy") return;
+      $("#btn-quarantine").hidden = true;
       $("#quarantine-count").textContent = "!";
     }
   }
@@ -218,13 +228,13 @@ export function createQuarantineUi({
     return stillOwnsNavigation(request) && sameScope(boundScope, currentScope());
   }
 
-  async function open(expectedToken = null, inheritedScope = null) {
+  async function open(expectedToken = null, inheritedScope = null, savedRun = null) {
     if (running()) return;
     // Eine geöffnete Ansicht gehört unveränderlich zu genau dem Ziel, für das ihre
     // Liste geladen wurde. „Zurück" bleibt deshalb ebenfalls in diesem Scope.
     const boundScope = inheritedScope || currentScope();
     if (boundScope.remote && !boundScope.capabilities.listing) {
-      showDock(`<span class="pill none">Quarantäne nicht verfügbar</span>${quarantineLimitation(boundScope)}`, { closable: true });
+      showDock(`<span class="pill none">Keine Sicherung</span>${quarantineLimitation(boundScope)}`, { closable: true });
       return;
     }
     const request = beginNavigation(expectedToken);
@@ -233,25 +243,33 @@ export function createQuarantineUi({
       nextRuns = await listRuns(boundScope);
     } catch (error) {
       if (!stillOwnsScope(request, boundScope)) return;
+      $("#btn-quarantine").hidden = true;
       $("#quarantine-count").textContent = "!";
-      return showError("Quarantäne-Fehler", error);
+      return showError("Sicherungen konnten nicht geladen werden", error);
     }
     if (!stillOwnsScope(request, boundScope)) return;
-    const visibleRuns = nextRuns;
-    const counts = recoveryCounts(visibleRuns);
-    $("#quarantine-count").textContent = String(counts.automatic);
-    const rows = visibleRuns.length
-      ? visibleRuns.map((run, index) => runRow(run, index)).join("")
-      : `<div class="quarantine-empty">Keine manifestierten Quarantäneläufe vorhanden.</div>`;
-
+    // Eine spätere Badge-Antwort darf den neueren Dialogstand nicht verdrängen.
+    badgeSequence += 1;
+    const bytes = presentRuns(nextRuns);
+    if (savedRun) {
+      const match = nextRuns.find(run => run.id === savedRun);
+      if (match) return openRun(match, null, boundScope);
+      return showDock("Diese Sicherung ist am aktuellen Ziel nicht verfügbar. Öffnen Sie den ursprünglichen Zielordner und wählen Sie „Gehe zu → Frühere Versionen wiederherstellen“.", { closable: true });
+    }
+    const rows = nextRuns.length
+      ? nextRuns.map((run, index) => runRow(run, index)).join("")
+      : '<div class="quarantine-empty">Für diesen Zielordner gibt es noch keine Sicherungen.</div>';
+    const target = boundScope.remote ? boundScope.endpoint.root : boundScope.target;
     showSpecialModal(
-      "Quarantäne",
-      `<div class="quarantine-note">Aufbewahrungsziel: ${retentionDays} Tage. Es wird nichts automatisch gelöscht; endgültiges Leeren bleibt immer separat bestätigt.</div><div class="quarantine-list">${rows}</div>`,
+      "Frühere Versionen wiederherstellen",
+      `<div class="quarantine-note">Hier finden Sie frühere Fassungen ersetzter oder entfernter Dateien im Zielordner <code>${escapeHtml(target || "")}</code>. Vorhandene Dateien bleiben beim Wiederherstellen erhalten.</div>` +
+      (nextRuns.length ? `<div class="quarantine-note"><strong>${fmtTransferBytes(bytes)} gesichert</strong> · Empfohlene Aufbewahrung ${retentionDays} Tage. Es wird nichts automatisch gelöscht. Öffnen Sie eine Sicherung, um Speicher freizugeben.</div>` : "") +
+      `<div class="quarantine-list">${rows}</div>`,
       [{ label: "Schließen", cls: "ghost", action: token => closeSpecialModal(token) }],
       (event, token) => {
         const button = event.target.closest("[data-open-run]");
         if (!button) return;
-        const run = visibleRuns[Number(button.dataset.openRun)];
+        const run = nextRuns[Number(button.dataset.openRun)];
         if (run) void openRun(run, token, boundScope);
       },
     );
@@ -261,12 +279,12 @@ export function createQuarantineUi({
   function runRow(run, index) {
     const state = runStatusLabel(run.status);
     const expiry = Date.now() >= run.expires_unix_ms
-      ? "Aufbewahrungsziel erreicht"
-      : `Aufbewahrung bis ${fmtDate(run.expires_unix_ms / 1000)}`;
+      ? "Empfohlene Aufbewahrungszeit erreicht"
+      : `Aufbewahrung empfohlen bis ${fmtDate(run.expires_unix_ms / 1000)}`;
     return `<div class="quarantine-row">
       <div class="quarantine-main">
-        <div class="quarantine-name">${escapeHtml(run.id)}</div>
-        <div class="quarantine-meta">${fmtDate(run.created_unix_ms / 1000)} · ${state} · ${run.items_available}/${run.items_total} physisch vorhanden${run.items_manual_recovery ? ` · ${run.items_manual_recovery} nur manuell rettbar` : ""}${run.items_recovery_pending ? ` · ${run.items_recovery_pending} Abschlussprüfung` : ""} · ${fmtTransferBytes(run.bytes_available)}</div>
+        <div class="quarantine-name" title="${escapeHtml(run.id)}">${fmtDate(run.created_unix_ms / 1000)}</div>
+        <div class="quarantine-meta">${state} · ${run.items_available} von ${run.items_total} verfügbar${run.items_manual_recovery ? ` · ${run.items_manual_recovery} nur manuell rettbar` : ""}${run.items_recovery_pending ? ` · ${run.items_recovery_pending} Abschlussprüfung` : ""} · ${fmtTransferBytes(run.bytes_available)}</div>
         <div class="quarantine-meta" title="${escapeHtml(run.target_root)}">Ziel: ${escapeHtml(run.target_root)} · ${expiry}</div>
       </div>
       <div class="quarantine-actions"><button class="btn ghost small" data-open-run="${index}">Anzeigen</button></div>
@@ -275,12 +293,12 @@ export function createQuarantineUi({
 
   function runStatusLabel(status) {
     switch (status) {
-      case "live": return "laufender Lauf";
-      case "crash_recovery": return "Recovery nach unvollständigem Lauf";
-      case "purge_recovery": return "Recovery nach begonnenem Leeren";
+      case "live": return "wird gerade erstellt";
+      case "crash_recovery": return "unterbrochene Sicherung prüfen";
+      case "purge_recovery": return "Löschen der Sicherung unvollständig";
       case "complete": return "abgeschlossen";
-      case "purged": return "Inhalte geleert · Recovery-Tombstone bleibt sichtbar";
-      default: return "unbekannter Laufstatus · Wirkungen gesperrt";
+      case "purged": return "Sicherung gelöscht · Protokoll erhalten";
+      default: return "unbekannter Zustand · nur Anzeige";
     }
   }
 
@@ -305,7 +323,7 @@ export function createQuarantineUi({
       );
     } catch (error) {
       if (!stillOwnsScope(request, boundScope)) return;
-      showError("Quarantäne-Fehler", error);
+      showError("Sicherungen konnten nicht geladen werden", error);
       return open(expectedToken, boundScope);
     }
     if (!stillOwnsScope(request, boundScope)) return;
@@ -317,14 +335,14 @@ export function createQuarantineUi({
         index,
         restoreAllowed && (!boundScope.remote || boundScope.capabilities.restore),
       )).join("")
-      : `<div class="quarantine-empty">Dieser Lauf enthält keine manifestierten Pfade.</div>`;
+      : `<div class="quarantine-empty">Diese Sicherung enthält keine Dateien.</div>`;
     showSpecialModal(
-      `Quarantäne · ${run.id}`,
-      `<div class="quarantine-note">Ursprüngliches Ziel: <code>${escapeHtml(run.target_root)}</code>. Wiederherstellen ersetzt niemals einen inzwischen vorhandenen Namen.</div><div class="quarantine-list">${rows}</div>`,
+      `Sicherung vom ${fmtDate(run.created_unix_ms / 1000)}`,
+      `<div class="quarantine-note">Ursprüngliches Ziel: <code>${escapeHtml(run.target_root)}</code>. Zum Wiederherstellen einer älteren Fassung benennen Sie die aktuelle Datei zuerst um. Bereits vorhandene Dateien werden nie überschrieben.</div><div class="quarantine-list">${rows}</div>`,
       [
         { label: "Zurück", cls: "ghost", action: token => open(token, boundScope) },
         {
-          label: "Lauf endgültig leeren",
+          label: "Sicherung endgültig löschen",
           cls: "danger",
           disabled: !purgeAllowed || (boundScope.remote && !boundScope.capabilities.purge),
           action: token => purge(run, token, boundScope),
@@ -340,13 +358,13 @@ export function createQuarantineUi({
     const status = entry.restored
       ? "wiederhergestellt"
       : entry.manual_recovery_required
-        ? "physisch vorhanden · nur manuelle Recovery möglich"
+        ? "nur manuell wiederherstellbar"
       : entry.recovery_pending && !entry.available
-        ? "Restore-Abschluss muss geprüft werden"
+        ? "Wiederherstellung prüfen"
       : entry.available
-        ? `${entry.entries} Einträge · ${fmtTransferBytes(entry.bytes)}`
-        : "Intent ohne vorhandenen Quarantäneeintrag";
-    const reason = entry.reason === "replaced" ? "ersetzte Version" : "Mirror-Entfernung";
+        ? `${entry.entries} ${entry.entries === 1 ? "Eintrag" : "Einträge"} · ${fmtTransferBytes(entry.bytes)}`
+        : "keine gesicherte Datei vorhanden";
+    const reason = entry.reason === "replaced" ? "ersetzte Version" : entry.reason === "user_delete" ? "gelöscht" : "beim Spiegeln entfernt";
     const canRestore = entry.automatic_restore_available ?? (entry.available || entry.recovery_pending);
     const disabled = !restoreAllowed || !canRestore || entry.restored ? " disabled" : "";
     const action = entry.recovery_pending && !entry.available
@@ -368,14 +386,14 @@ export function createQuarantineUi({
     const request = beginNavigation(parentToken);
     const expected = `LEEREN ${run.id}`;
     const typed = await promptModal(
-      `Endgültig leeren: exakt „${expected}“ eingeben`,
+      `${fmtTransferBytes(run.bytes_available)} Sicherungsdaten endgültig löschen? Zur Bestätigung „${expected}“ eingeben`,
       "",
       { parentToken },
     );
     if (!stillOwnsNavigation(request)) return;
     if (typed !== expected) return openRun(run, parentToken, boundScope);
     if (!sameScope(boundScope, currentScope())) {
-      showDock(`<span class="pill none">Ziel gewechselt</span>Die Quarantäne wurde für ein anderes Pane geöffnet. Bitte die Quarantäne neu öffnen.`, { closable: true });
+      showDock(`<span class="pill none">Ziel gewechselt</span>Bitte öffnen Sie die Sicherungen für das neue Ziel erneut.`, { closable: true });
       return closeSpecialModal(parentToken);
     }
     try {
@@ -385,7 +403,7 @@ export function createQuarantineUi({
         args => invoke("purge_quarantine_run", args),
         args => invoke("purge_provider_quarantine_run", args),
       );
-      showDock(`<span class="pill ok">Quarantäne</span>Inhalte von Lauf ${escapeHtml(run.id)} geleert; der Recovery-Tombstone bleibt sichtbar`, { closable: true });
+      showDock(`<span class="pill ok">Sicherung gelöscht</span>Das Protokoll bleibt erhalten.`, { closable: true });
       if (!stillOwnsScope(request, boundScope)) return undefined;
       // Der vom Prompt wieder eingesetzte Dialog beschreibt den Zustand vor der
       // endgültigen Mutation. Er muss verschwinden, bevor irgendein Reload
@@ -414,7 +432,7 @@ export function createQuarantineUi({
           // Purge. Wenn auch der zwingende Reload scheitert, darf daraus keine
           // Restore- oder erneute Purge-Wirkung mehr angeboten werden.
           closeSpecialModal(parentToken);
-          showError("Quarantäne-Status konnte nicht neu geladen werden", refreshError);
+          showError("Sicherungen konnten nicht aktualisiert werden", refreshError);
         }
         return undefined;
       }
@@ -438,7 +456,7 @@ export function createQuarantineUi({
     const request = beginNavigation(parentToken);
     const reconciliationOnly = entry.recovery_pending && !entry.available;
     const confirmed = await confirmModal(
-      reconciliationOnly ? "Restore-Abschluss prüfen" : "Aus Quarantäne wiederherstellen",
+      reconciliationOnly ? "Restore-Abschluss prüfen" : "Frühere Version wiederherstellen",
       reconciliationOnly
         ? `Doppeldecker prüft, ob <code>${escapeHtml(entry.relative_path)}</code> bereits identitätsgleich unter <code>${escapeHtml(run.target_root)}</code> liegt, und schließt dann ausschließlich das Manifest ab.<br><br>Ein fremder oder fehlender Zielname bleibt unangetastet.`
         : `<code>${escapeHtml(entry.relative_path)}</code> wird nach <code>${escapeHtml(run.target_root)}</code> zurückgelegt.<br><br>Ein vorhandener Zielname wird nicht ersetzt.`,
@@ -447,7 +465,7 @@ export function createQuarantineUi({
     if (!stillOwnsNavigation(request)) return;
     if (!confirmed) return openRun(run, parentToken, boundScope);
     if (!sameScope(boundScope, currentScope())) {
-      showDock(`<span class="pill none">Ziel gewechselt</span>Die Quarantäne wurde für ein anderes Pane geöffnet. Bitte die Quarantäne neu öffnen.`, { closable: true });
+      showDock(`<span class="pill none">Ziel gewechselt</span>Bitte öffnen Sie die Sicherungen für das neue Ziel erneut.`, { closable: true });
       return closeSpecialModal(parentToken);
     }
     try {
@@ -481,7 +499,7 @@ export function createQuarantineUi({
     const scope = currentScope();
     const target = scope.remote ? `${scope.targetName} · ${scope.endpoint.root}` : scope.target;
     if (scope.remote && !scope.capabilities.listing) {
-      return { target, message: "Für dieses Ziel ist keine Quarantäne verfügbar." };
+      return { target, message: "Für dieses Ziel sind keine Sicherungen verfügbar." };
     }
     if (!target) return { message: "Kein Zielordner geöffnet." };
     const runs = await listRuns(scope);
@@ -510,6 +528,7 @@ export function createQuarantineUi({
     closeModal: closeSpecialModal,
     inspection,
     open,
+    openSavedRun: id => open(null, null, id),
     invalidateBadge,
     refreshBadge,
     setRetentionDays,

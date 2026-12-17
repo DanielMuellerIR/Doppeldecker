@@ -142,8 +142,8 @@ pub use connections::{
     RemoteProfileProtocol, SftpProfile, SmbProfile, VersionedProfile, WebDavProfile,
 };
 pub use content_sync::{
-    prepare_content_sync, prepare_content_sync_for_queue, validate_content_sync_options,
-    ContentSyncPreview, ContentSyncRun, PreparedContentSync,
+    prepare_content_sync, prepare_content_sync_for_queue, prepare_content_sync_with_backup_choice,
+    validate_content_sync_options, ContentSyncPreview, ContentSyncRun, PreparedContentSync,
 };
 pub use directory_size::{
     DirectorySizeIssue, DirectorySizeIssueKind, DirectorySizeMode, DirectorySizeResult,

@@ -8023,6 +8023,7 @@ fn content_sync_ftp_und_ftps_addonly_update_mirror_ohne_starke_flags() {
                     options,
                     expected_plan: Box::new(prepared.preview().plan.clone()),
                     binding_digest: prepared.preview().digest,
+                    skip_local_backup: false,
                 })
                 .unwrap();
             let entry = queue.claim_next().unwrap().unwrap();
@@ -8329,6 +8330,7 @@ fn content_sync_ftp_und_ftps_aktualisiert_und_spiegelt_ohne_retr() {
                     options,
                     expected_plan: Box::new(preview.plan.clone()),
                     binding_digest: preview.digest,
+                    skip_local_backup: false,
                 })
                 .unwrap();
             let entry = queue.claim_next().unwrap().unwrap();

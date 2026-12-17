@@ -28,6 +28,10 @@ pub struct ContentSyncPreview {
     pub digest: [u8; 32],
     pub expires_unix_ms: u64,
     pub limitations: Vec<String>,
+    /// Bewusster Verzicht für genau diesen Lauf, getrennt von einer technisch
+    /// fehlenden Sicherungsmöglichkeit. Keine Zustimmung zur Ausführung.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_local_backup: bool,
     pub quarantined_replacements: u64,
     pub quarantined_removals: u64,
     pub quarantine_run: Option<String>,
@@ -412,7 +416,7 @@ pub fn prepare_content_sync(
     options: SyncOptions,
     cancel: &Cancel,
 ) -> io::Result<PreparedContentSync> {
-    prepare_content_sync_owned(source, target, options, cancel, None)
+    prepare_content_sync_owned(source, target, options, cancel, None, false)
 }
 
 /// Vorschau im privaten Stagingbereich der verursachenden Fensterqueue.
@@ -424,7 +428,25 @@ pub fn prepare_content_sync_for_queue(
     options: SyncOptions,
     cancel: &Cancel,
 ) -> io::Result<PreparedContentSync> {
+    prepare_content_sync_with_backup_choice(queue, source, target, options, cancel, false)
+}
+
+/// Ausschließlich der normale Einweg-Sync bietet den Verzicht auf lokale
+/// Sicherungen an. Strikte und bidirektionale Aufträge behalten ihren Vertrag.
+pub fn prepare_content_sync_with_backup_choice(
+    queue: &crate::OperationQueue,
+    source: ProviderEndpoint,
+    target: ProviderEndpoint,
+    options: SyncOptions,
+    cancel: &Cancel,
+    skip_local_backup: bool,
+) -> io::Result<PreparedContentSync> {
     validate_content_sync_options(&options)?;
+    validate_backup_choice(
+        skip_local_backup,
+        target.kind() == ProviderKind::Local,
+        options.mode,
+    )?;
     let registry = crate::staging_guard::KnownStagingRegistry::for_queue(queue)?;
     let (staging, _, _) = queue.ftps_owner(None)?;
     let source = queue.bind_provider_preparation_with_cancel(&source, cancel)?;
@@ -440,6 +462,7 @@ pub fn prepare_content_sync_for_queue(
         }),
         None,
         Some(registry),
+        skip_local_backup,
     )?;
     prepared.queue_execution_bound = false;
     Ok(prepared)
@@ -451,12 +474,22 @@ pub(crate) fn prepare_content_sync_owned(
     options: SyncOptions,
     cancel: &Cancel,
     owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
+    skip_local_backup: bool,
 ) -> io::Result<PreparedContentSync> {
     let registry = owner
         .as_ref()
         .map(|owner| crate::staging_guard::KnownStagingRegistry::for_owner(&owner.staging))
         .transpose()?;
-    prepare_content_sync_contextual(source, target, options, cancel, owner, None, registry)
+    prepare_content_sync_contextual(
+        source,
+        target,
+        options,
+        cancel,
+        owner,
+        None,
+        registry,
+        skip_local_backup,
+    )
 }
 
 pub(crate) fn prepare_projected_content_sync(
@@ -489,9 +522,24 @@ pub(crate) fn prepare_projected_content_sync_owned(
         owner,
         Some(projection),
         registry,
+        false,
     )
 }
 
+pub(crate) fn validate_backup_choice(
+    skip: bool,
+    local_target: bool,
+    mode: crate::SyncMode,
+) -> io::Result<()> {
+    if skip && (!local_target || !matches!(mode, crate::SyncMode::Update | crate::SyncMode::Mirror))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            "Nur bei Aktualisieren oder Spiegeln mit lokalem Ziel können Sie auf die Sicherung verzichten."));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_content_sync_contextual(
     source: ProviderEndpoint,
     target: ProviderEndpoint,
@@ -500,8 +548,14 @@ fn prepare_content_sync_contextual(
     owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
     projection: Option<Arc<dyn Vfs>>,
     registry: Option<crate::staging_guard::KnownStagingRegistry>,
+    skip_local_backup: bool,
 ) -> io::Result<PreparedContentSync> {
     validate_content_sync_options(&options)?;
+    validate_backup_choice(
+        skip_local_backup,
+        target.kind() == ProviderKind::Local,
+        options.mode,
+    )?;
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -791,7 +845,12 @@ fn prepare_content_sync_contextual(
     };
     let mut quarantine = None;
     if let Some(execution) = &mut local_execution {
-        if (plan.update_count > 0 || plan.delete_count > 0) && !execution.is_best_effort() {
+        // Ohne Sicherung weder ein Verzeichnis reservieren noch die Restore-Probe
+        // ausführen. Die Zielbelege und die Prüfung vor jedem Commit bleiben aktiv.
+        if !skip_local_backup
+            && (plan.update_count > 0 || plan.delete_count > 0)
+            && !execution.is_best_effort()
+        {
             let attempt = (|| -> io::Result<(Arc<dyn Vfs>, LocalContentQuarantine)> {
                 let context = target.content_sync_local_context(
                     &plan,
@@ -841,7 +900,24 @@ fn prepare_content_sync_contextual(
                     },
                 ))
             })();
-            match attempt {Ok((context,binding))=>{target_vfs=context;quarantine=Some(binding);},Err(error) if crate::error_code(&error)!=crate::ErrorCode::OutcomeUnclear && matches!(error.kind(),io::ErrorKind::Unsupported|io::ErrorKind::PermissionDenied|io::ErrorKind::CrossesDevices)=>limitations.push(format!("Lokale Quarantäne ist für diese Wirkung technisch nicht verfügbar: {error}. Bestätigte Ersetzungen und Entfernungen erfolgen dauerhaft.")),Err(error)=>return Err(error)}
+            match attempt {
+                Ok((context, binding)) => {
+                    target_vfs = context;
+                    quarantine = Some(binding);
+                }
+                Err(error)
+                    if crate::error_code(&error) != crate::ErrorCode::OutcomeUnclear
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::Unsupported
+                                | io::ErrorKind::PermissionDenied
+                                | io::ErrorKind::CrossesDevices
+                        ) =>
+                {
+                    limitations.push(format!("Eine lokale Sicherung ist für dieses Ziel nicht möglich. {error} Bestätigte Ersetzungen und Entfernungen sind endgültig."));
+                }
+                Err(error) => return Err(error),
+            }
         }
         if quarantine.is_none() {
             execution.irreversible_replacements = plan.update_count;
@@ -905,11 +981,29 @@ fn prepare_content_sync_contextual(
     } else {
         0
     };
-    if irreversible_replacements > 0 || irreversible_removals > 0 {
-        limitations.push(format!("{irreversible_replacements} vorhandene Dateiversionen werden dauerhaft ersetzt, {irreversible_removals} Zieleinträge dauerhaft entfernt; für diese Wirkungen gibt es keine Quarantäne oder Wiederherstellung."));
+    if skip_local_backup {
+        if irreversible_replacements > 100 {
+            limitations.push(format!("{irreversible_replacements} Dateien werden endgültig ersetzt. Prüfen Sie vor dem Start die Richtung."));
+        }
+        if irreversible_removals > 0 && plan.source_count == 0 {
+            limitations.push("Die Quelle enthält nach dem Vergleich keine berücksichtigten Einträge. Alle zur Entfernung angezeigten Ziele werden endgültig gelöscht.".into());
+        }
+        if irreversible_removals > 50
+            || u128::from(irreversible_removals) * 100 > u128::from(plan.target_count) * 5
+        {
+            limitations.push(format!(
+                "Das Spiegeln löscht {irreversible_removals} von {} berücksichtigten Zieleinträgen endgültig.",
+                plan.target_count
+            ));
+        }
+    } else if irreversible_replacements > 0 || irreversible_removals > 0 {
+        limitations.push(format!("{irreversible_replacements} vorhandene Dateiversionen werden dauerhaft ersetzt, {irreversible_removals} Zieleinträge dauerhaft entfernt. Doppeldecker kann die bisherigen Fassungen nicht wiederherstellen."));
     }
-    let removal_confirmation = (irreversible_removals > 1000
-        || irreversible_removal_bytes > 10 * 1024 * 1024 * 1024)
+    // Beim bewussten lokalen Verzicht sind Auswahl und konkrete Löschwirkung
+    // zwei getrennte Entscheidungen. Dort genügt auch bei großen Läufen die
+    // Bestätigung der Vorschau. Die übrigen Provider behalten ihre Laufphrase.
+    let removal_confirmation = (!skip_local_backup
+        && (irreversible_removals > 1000 || irreversible_removal_bytes > 10 * 1024 * 1024 * 1024))
         .then(|| {
             format!("DAUERHAFT ENTFERNEN {irreversible_removals} {irreversible_removal_bytes}")
         });
@@ -942,7 +1036,7 @@ fn prepare_content_sync_contextual(
         })
         .collect::<Vec<_>>();
     if !directory_stream_effects.is_empty() {
-        limitations.push("Benannte Verzeichnisströme werden als einzeln bestätigte Wirkungen übertragen. Ersetzungen und Entfernungen sind dauerhaft, ohne Quarantäne. Zwischen vollständiger Zielprüfung und einzelnem Rename bleibt ein Best-Effort-Fenster für parallele Änderungen; ein atomarer Versionsvergleich ist nicht verfügbar. Teilwirkungen bleiben nach Fehlern sichtbar.".into());
+        limitations.push("Benannte Verzeichnisströme werden als einzeln bestätigte Wirkungen übertragen. Ersetzungen und Entfernungen sind endgültig und erfolgen ohne Sicherung. Zwischen vollständiger Zielprüfung und einzelnem Rename bleibt ein Best-Effort-Fenster für parallele Änderungen; ein atomarer Versionsvergleich ist nicht verfügbar. Teilwirkungen bleiben nach Fehlern sichtbar.".into());
     }
     let file_dacl_effects = plan
         .actions
@@ -1049,6 +1143,7 @@ fn prepare_content_sync_contextual(
             .min(u128::from(u64::MAX)) as u64
             + REAL_PERMIT_LIFETIME.as_millis() as u64,
         limitations,
+        skip_local_backup,
         quarantined_replacements,
         quarantined_removals,
         quarantine_run: quarantine
@@ -1343,6 +1438,27 @@ fn same_listing(left: &ListingProof, right: &ListingProof) -> bool {
         && left.listing_digest == right.listing_digest
         && left.provider_token == right.provider_token
 }
+/// Beim Ersetzen ohne Sicherung liegt immer nur eine neue Datei neben ihrer
+/// alten Fassung. Neue Dateien, Wachstum und zusätzliche Datenströme bleiben
+/// vollständig eingerechnet. Spätere Mirror-Löschungen geben vorab keinen
+/// Platz frei. Snapshots und Hardlinks können Platz länger belegen; echte
+/// Schreibfehler bleiben auch nach dieser Schätzung verbindlich.
+fn unprotected_space_estimate(plan: &SyncPlan) -> u64 {
+    let mut remaining = plan.bytes_to_transfer;
+    let mut largest_overlap = 0;
+    for action in &plan.actions {
+        if let crate::Action::UpdateFile {
+            size, target_size, ..
+        } = action
+        {
+            let overlap = (*size).min(*target_size);
+            remaining = remaining.saturating_sub(overlap);
+            largest_overlap = largest_overlap.max(overlap);
+        }
+    }
+    remaining.saturating_add(largest_overlap)
+}
+
 fn binding_digest(
     preview: &ContentSyncPreview,
     source: &ListingProof,
@@ -1362,6 +1478,7 @@ fn binding_digest(
         ),
         (
             &preview.limitations,
+            preview.skip_local_backup,
             preview.irreversible_replacements,
             preview.irreversible_removals,
             preview.irreversible_removal_bytes,
@@ -1521,6 +1638,7 @@ impl PreparedContentSync {
             options: self.preview.options.clone(),
             expected_plan: Box::new(self.preview.plan.clone()),
             binding_digest: self.preview.digest,
+            skip_local_backup: self.preview.skip_local_backup,
         }
     }
 
@@ -1813,8 +1931,11 @@ impl PreparedContentSync {
                     "Lokale Inhaltssync-Zielfähigkeiten änderten sich",
                 ));
             }
-            let required =
-                crate::real_mode::impact_for_plan(&self.preview.plan).required_available_bytes;
+            let required = if self.preview.skip_local_backup {
+                unprotected_space_estimate(&self.preview.plan)
+            } else {
+                crate::real_mode::impact_for_plan(&self.preview.plan).required_available_bytes
+            };
             if self.target.available_bytes(target_root)? < required {
                 return Err(io::Error::new(
                     io::ErrorKind::StorageFull,
@@ -2163,7 +2284,7 @@ pub(crate) fn append_audit(
     std::fs::create_dir_all(parent)?;
     let mut safe_progress = progress.clone();
     safe_progress.current.clear();
-    let record = serde_json::json!({"version":1,"operation":"content_sync","operation_id":operation,"unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_millis(),"status":status,"plan_digest":preview.digest,"source_provider":preview.source_provider,"target_provider":preview.target_provider,"execution_class":"best_effort","created_directory_dacl_effects_planned":preview.created_directory_dacl_effects,"created_directory_before_children_effects_planned":preview.created_directory_before_children_effects,"created_directory_dacl_report":stats.map(|stats|stats.created_directory_dacl_report.as_ref().clone()).unwrap_or_else(||error.map(crate::error::created_directory_dacl_report).unwrap_or_else(||progress.created_directory_dacl_report.clone())),"file_dacl_effects_planned":preview.file_dacl_effects,"file_dacl_report":stats.map(|stats|stats.file_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::file_dacl_report).unwrap_or_else(||progress.file_dacl_report.clone())),"directory_dacl_effects_planned":preview.directory_dacl_effects,"directory_dacl_report":stats.map(|stats|stats.directory_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::directory_dacl_report).unwrap_or_else(||progress.directory_dacl_report.clone())),"directory_stream_effects_planned":preview.directory_stream_effects,"directory_stream_report":stats.map(|stats|stats.directory_stream_report.clone()).unwrap_or_else(||error.map(crate::error::directory_stream_report).unwrap_or_else(||progress.directory_stream_report.clone())),"irreversible_replacements_planned":preview.irreversible_replacements,"irreversible_removals_planned":preview.irreversible_removals,"blocked_removals":preview.blocked_removals,"quarantined_replacements_planned":preview.quarantined_replacements,"quarantined_removals_planned":preview.quarantined_removals,"restore_probe_ok":preview.restore_probe_ok,"progress":safe_progress,"metadata_report":stats.map(|stats|&stats.metadata_report),"files_copied":stats.map(|stats|stats.files_copied),"files_deleted":stats.map_or(known_deleted,|stats|stats.files_deleted),"irreversible_replacements_actual":stats.map(|stats|stats.irreversible_replacements),"error_code":error.map(crate::error_code)});
+    let record = serde_json::json!({"version":1,"operation":"content_sync","operation_id":operation,"unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_millis(),"status":status,"plan_digest":preview.digest,"source_provider":preview.source_provider,"target_provider":preview.target_provider,"execution_class":"best_effort","created_directory_dacl_effects_planned":preview.created_directory_dacl_effects,"created_directory_before_children_effects_planned":preview.created_directory_before_children_effects,"created_directory_dacl_report":stats.map(|stats|stats.created_directory_dacl_report.as_ref().clone()).unwrap_or_else(||error.map(crate::error::created_directory_dacl_report).unwrap_or_else(||progress.created_directory_dacl_report.clone())),"file_dacl_effects_planned":preview.file_dacl_effects,"file_dacl_report":stats.map(|stats|stats.file_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::file_dacl_report).unwrap_or_else(||progress.file_dacl_report.clone())),"directory_dacl_effects_planned":preview.directory_dacl_effects,"directory_dacl_report":stats.map(|stats|stats.directory_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::directory_dacl_report).unwrap_or_else(||progress.directory_dacl_report.clone())),"directory_stream_effects_planned":preview.directory_stream_effects,"directory_stream_report":stats.map(|stats|stats.directory_stream_report.clone()).unwrap_or_else(||error.map(crate::error::directory_stream_report).unwrap_or_else(||progress.directory_stream_report.clone())),"skip_local_backup":preview.skip_local_backup,"irreversible_replacements_planned":preview.irreversible_replacements,"irreversible_removals_planned":preview.irreversible_removals,"blocked_removals":preview.blocked_removals,"quarantined_replacements_planned":preview.quarantined_replacements,"quarantined_removals_planned":preview.quarantined_removals,"restore_probe_ok":preview.restore_probe_ok,"progress":safe_progress,"metadata_report":stats.map(|stats|&stats.metadata_report),"files_copied":stats.map(|stats|stats.files_copied),"files_deleted":stats.map_or(known_deleted,|stats|stats.files_deleted),"irreversible_replacements_actual":stats.map(|stats|stats.irreversible_replacements),"error_code":error.map(crate::error_code)});
     let (mut file, created) = crate::real_mode::open_audit_append(path)?;
     serde_json::to_writer(&mut file, &record).map_err(io::Error::other)?;
     file.write_all(b"\n")?;

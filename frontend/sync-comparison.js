@@ -45,7 +45,7 @@ function actionLabel(action, permanentRemovals = false) {
   return {
     Add: "＋",
     Update: "⟳",
-    Quarantine: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "Quarantäne",
+    Quarantine: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern",
     Skip: "ausgelassen",
   }[action] || action;
 }
@@ -54,7 +54,7 @@ function actionAriaLabel(action, permanentRemovals = false) {
   return {
     Add: "Hinzufügen",
     Update: "Aktualisieren",
-    Quarantine: permanentRemovals === null ? "Entfernen" : permanentRemovals ? "Dauerhaft entfernen" : "In Quarantäne verschieben",
+    Quarantine: permanentRemovals === null ? "Entfernen" : permanentRemovals ? "Dauerhaft entfernen" : "Entfernen und sichern",
     Skip: "Sicher auslassen",
   }[action] || action;
 }
@@ -190,7 +190,7 @@ export function createSyncComparisonView({ root, list, categorySummary, metadata
     categorySummary.textContent = [
       `${counts.additions || 0} hinzufügen`,
       `${counts.updates || 0} aktualisieren`,
-      `${counts.quarantines || 0} ${permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "Quarantäne"}`,
+      `${counts.quarantines || 0} ${permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern"}`,
       `${counts.skipped || 0} ausgelassen`,
     ].join(" · ");
     root.hidden = rows.length === 0;

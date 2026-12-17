@@ -21,7 +21,7 @@ function providerConflictChoices(value) {
   return [
     { label: "Überspringen", value: "skip", explanation: "Vorhandene Ziele und übersprungene Move-Quellen bleiben erhalten. Nur übrige Einträge werden übertragen." },
     ...(canReplace ? [{ label: bestEffort ? "Dauerhaft ersetzen" : "Ersetzen", value: "overwrite", danger: true,
-      explanation: bestEffort ? "Die angezeigten Zieldateien werden ohne Quarantäne dauerhaft ersetzt (Best Effort). Ein unklarer Ausgang wird nicht automatisch wiederholt."
+      explanation: bestEffort ? "Die angezeigten Zieldateien werden dauerhaft ersetzt. Doppeldecker sichert die alten Fassungen nicht. Ein unklarer Ausgang wird nicht automatisch wiederholt."
         : "Zieldateien durch die Quelle ersetzen. Ordner werden zusammengeführt; zusätzliche Zielinhalte bleiben erhalten." }] : []),
     { label: "Beide behalten", value: "both", wide: true, disabled: !value.keepBothPreparationId,
       explanation: value.keepBothPreparationId ? `Neue Namen: ${value.keepBothNames.join("; ")}` : value.keepBothBlocker || "Für diese Auswahl nicht verfügbar." },
@@ -235,7 +235,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
             { label: "Überspringen", value: "skip", explanation: "Vorhandene Ziele bleiben unverändert. Nur die übrigen Einträge werden übertragen; übersprungene Move-Quellen bleiben erhalten." },
             ...(canReplace ? [{ label: bestEffortReplace ? "Dauerhaft ersetzen" : "Ersetzen", value: "overwrite", danger: true,
               explanation: bestEffortReplace
-                ? "Die angezeigten Zieldateien werden ohne Quarantäne unwiederbringlich verworfen (Best Effort). Ein unklarer Ausgang wird nicht automatisch wiederholt."
+                ? "Die angezeigten Zieldateien werden endgültig ersetzt. Doppeldecker kann die alten Fassungen nicht wiederherstellen. Ein unklarer Ausgang wird nicht automatisch wiederholt."
                 : "Die angezeigten Zieldateien durch die Quelle ersetzen. Ordner werden zusammengeführt; zusätzliche Zielinhalte bleiben erhalten." }] : []),
             { label: "Beide behalten", value: "both", wide: true, disabled: !preview.keepBothPreparationId,
               explanation: preview.keepBothPreparationId
@@ -257,7 +257,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           overwrite = choice === "overwrite";
           if (choice === "both") keepBothPreparationId = preview.keepBothPreparationId;
           replaceBestEffortExpected = overwrite && bestEffortReplace;
-          if (overwrite && bestEffortReplace) addBestEffortNotes([], "Altversion ohne Quarantäne dauerhaft ersetzt");
+          if (overwrite && bestEffortReplace) addBestEffortNotes([], "Alte Fassung dauerhaft ersetzt und nicht gesichert");
         }
         break;
       }

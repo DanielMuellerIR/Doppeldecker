@@ -5,6 +5,12 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-17
+
+- Beim Aktualisieren oder Spiegeln auf ein lokales Ziel lässt sich die Sicherung früherer Versionen für einen Durchlauf ausschalten. Die Vorschau zeigt, was dauerhaft ersetzt oder entfernt wird. Bereits vorhandene Sicherungen bleiben erhalten.
+- Unter „Gehe zu → Frühere Versionen wiederherstellen“ lassen sich Sicherungen einsehen, wiederherstellen und löschen. Nach dem Sichern führt das Ergebnis direkt zum passenden Lauf. Die Seitenleiste meldet nur noch größere Sicherungen oder offenen Prüfbedarf.
+- Der SFTP-Hinweis lässt sich für technische Einzelheiten aufklappen.
+
 ## [1.0.4] - 2026-12-17
 
 - SFTP unterstützt ältere Server mit HMAC-SHA1 und begrenzter Gruppenauswahl. Der CLI-Import akzeptiert einen unabhängig geprüften SSH-Fingerabdruck.

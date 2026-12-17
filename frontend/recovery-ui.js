@@ -51,11 +51,11 @@ function trashRows(trash) {
 
 function quarantineRows(overview) {
   if (overview.message) return note(overview.message);
-  if (!overview.runs.length) return note("Keine offenen Quarantänebefunde für dieses Ziel.");
+  if (!overview.runs.length) return note("Für dieses Ziel sind keine Sicherungen zu prüfen.");
   return overview.runs.map(run => {
     const { automatic, manual } = run.available;
     return row(run.id, `${run.label} · ${automatic} wiederherstellbar oder prüfbar · ${manual} nur manuell rettbar`);
-  }).join("") + `<button class="btn ghost small" id="recovery-quarantine" type="button">Quarantäne öffnen</button>`;
+  }).join("") + `<button class="btn ghost small" id="recovery-quarantine" type="button">Sicherungen öffnen</button>`;
 }
 
 export function createRecoveryUi({ openQueue, inspectQuarantine }) {
@@ -74,7 +74,7 @@ export function createRecoveryUi({ openQueue, inspectQuarantine }) {
             <h3>Operations-Queue dieses Fensters</h3>${queueRows(data.queue)}
           </section>
           <section class="recovery-section">
-            <h3>Quarantäne am aktuellen Ziel</h3>
+            <h3>Frühere Versionen am aktuellen Ziel</h3>
             ${quarantine.target ? note(quarantine.target) : ""}
             ${quarantineRows(quarantine)}
           </section>

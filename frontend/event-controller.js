@@ -178,7 +178,7 @@ export function createEventController(actions) {
     const context = actions.endProgress(summary);
     const removed = summary.files_deleted || 0;
     const removalText = removed > 0
-      ? `${removed} ${summary.quarantine != null ? "in Quarantäne" : "dauerhaft entfernt"}`
+      ? `${removed} ${summary.quarantine != null ? "entfernt und gesichert" : "dauerhaft entfernt"}`
       : "0 entfernt";
     let message;
     if (summary.dry_run) {
@@ -191,9 +191,10 @@ export function createEventController(actions) {
       const execution = summary.local_execution;
       const bestEffort = summary.execution_class === "best_effort" || execution && (execution.new_file_commit === "best_effort" || !execution.file_flush || !execution.directory_flush);
       message = `<span class="pill ok">${bestEffort ? "Best-Effort-Sync ausgeführt" : execution ? "Abgesicherter Sync ausgeführt" : "Sync ausgeführt"}</span>${actions.metadataReportHtml(summary.metadata_report)}${summary.files_copied} kopiert · ${summary.metadata_updated} Metadaten angepasst · ${removalText} · ${fmtTransferBytes(summary.bytes_copied)}`;
-      if (summary.quarantine != null) {
-        message += ` · Wiederherstellung: <code>${escapeHtml(summary.quarantine)}</code>`;
-      }
+    }
+    if (!summary.dry_run && summary.quarantine) {
+      const run = summary.quarantine.split("/").filter(Boolean).pop();
+      message += ` · Frühere Versionen gesichert. <button type="button" class="dock-action" data-saved-run="${escapeHtml(run)}">Wiederherstellen…</button>`;
     }
     if (summary.irreversible_replacements) message += ` · ${summary.irreversible_replacements} dauerhaft ersetzt, ohne Wiederherstellungsweg`;
     if (Array.isArray(summary.temp_recovery_paths) && summary.temp_recovery_paths.length) {

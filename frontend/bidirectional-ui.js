@@ -73,7 +73,7 @@ function impactOf(preview) {
 function impactHtml(preview) {
   const impact = impactOf(preview);
   return `<p><b>${impact.copies}</b> additive Pfade · <b>${impact.replacements}</b> Ersetzungen/Typwechsel · ` +
-    `<b>${impact.deletes}</b> Löschpropagierungen in Quarantäne · <b>${impact.conflictCopies}</b> Konfliktkopien.</p>`;
+    `<b>${impact.deletes}</b> Entfernungen mit Sicherung · <b>${impact.conflictCopies}</b> Konfliktkopien.</p>`;
 }
 
 function warningsHtml(preview) {
@@ -472,7 +472,7 @@ export function createBidirectionalUi({
       `Bidirektional · ${pair.pairName}`,
       `<div class="sync-bound-roots"><b>Links:</b> <code>${escapeHtml(left.root)}</code><br>` +
         `<b>Rechts:</b> <code>${escapeHtml(right.root)}</code></div>` + impactHtml(preview) + warningsHtml(preview) +
-        "<p>Bestehende Fassungen und entfernte Einträge werden in Quarantäne gesichert. Beide Bäume und die Baseline werden vor der Ausführung erneut geprüft.</p>",
+        "<p>Doppeldecker sichert frühere Fassungen und entfernte Dateien. Beide Bäume und die Baseline werden vor der Ausführung erneut geprüft.</p>",
       [{ label: "Abbrechen", value: false, cls: "ghost" },
         { label: "Sync starten", value: true, cls: "danger" }],
     );

@@ -2116,6 +2116,7 @@ fn content_sync_smb_addonly_update_mirror_ohne_quarantaeneversprechen() {
                 options,
                 expected_plan: Box::new(prepared.preview().plan.clone()),
                 binding_digest: prepared.preview().digest,
+                skip_local_backup: false,
             })
             .unwrap();
         let entry = queue.claim_next().unwrap().unwrap();

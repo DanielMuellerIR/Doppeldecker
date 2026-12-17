@@ -82,8 +82,12 @@ Gewöhnlicher Inhaltssync über Remote-Endpunkte besitzt den getrennten Vertrag 
 Wirkungsbestätigung vorhandene Fassungen endgültig ersetzen und zusätzliche
 Zielinhalte endgültig entfernen (Produktentscheidung 2026-10-28). Fehlende
 Wiederherstellung und tatsächliche Teilwirkungen müssen sichtbar bleiben;
-Quarantäne darf nicht vorgetäuscht werden. Starke lokale Ziele behalten ihre echte
-Quarantäne. Die folgenden Quarantänegates beschreiben den getrennten strikten
+Quarantäne darf nicht vorgetäuscht werden. Starke lokale Ziele behalten
+standardmäßig ihre echte Quarantäne. Beim gewöhnlichen Einweg-Inhaltssync auf ein lokales Ziel darf
+ein ausdrücklich für diesen Lauf gewählter Sicherungsverzicht nach konkreter
+Wirkungsbestätigung dauerhaft ersetzen und im Mirror endgültig entfernen.
+Vorhandene Sicherungen bleiben erhalten. Die Wahl gehört nicht in Vorlagen.
+Die folgenden Quarantänegates beschreiben den getrennten strikten
 Syncvertrag und werden nicht als pauschale Remote-Sync-Sperre wiederverwendet.
 
 `plan()` verändert nichts; `execute()` führt nur den exakt bestätigten, frisch

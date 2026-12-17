@@ -332,15 +332,15 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         let confirmation = null;
         if (preview.mode === "quarantine") {
           const choice = await choiceModal(
-            "In Doppeldecker-Quarantäne verschieben",
+            "Entfernen und sichern",
             `<b>${preview.plan.items.length}</b> ausgewählte Einträge mit insgesamt ` +
               `<b>${preview.plan.entries}</b> Objekten und <b>${preview.plan.bytes}</b> Byte werden ` +
               `unter ${escapeHtml(scope.provider.toUpperCase())} · ${escapeHtml(scope.profileId)} · ` +
-              `<code>${escapeHtml(scope.path)}</code> wiederherstellbar geparkt.` +
-              "<br><br>Dies ist nicht der lokale Systempapierkorb.",
+              `<code>${escapeHtml(scope.path)}</code> entfernt und gesichert.` +
+              "<br><br>Sie finden die Sicherung unter „Gehe zu → Frühere Versionen wiederherstellen“. Der lokale Papierkorb bleibt unverändert.",
             [
               { label: "Abbrechen", value: "cancel", cls: "ghost" },
-              { label: "In Quarantäne verschieben", value: "quarantine", cls: "danger" },
+              { label: "Entfernen und sichern", value: "quarantine", cls: "danger" },
             ],
           );
           if (!actionIsCurrent(action)) return;
@@ -373,7 +373,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         await invoke("enqueue_provider_delete", { request });
         if (!actionIsCurrent(action)) return;
         const label = preview.mode === "quarantine"
-          ? "Doppeldecker-Quarantäne"
+          ? "Entfernen und sichern"
           : "Dauerhaft löschen";
         showDock(
           `<span class="pill delete">${label}</span>${items.length} Eintrag/Einträge sicher in die persistente Queue eingereiht`,

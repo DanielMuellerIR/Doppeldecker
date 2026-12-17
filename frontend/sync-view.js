@@ -29,6 +29,23 @@ export function createSyncView({
   // ---------------------------------------------------------------------
   // Sichtbare Auswahl <-> interner Zustand
   // ---------------------------------------------------------------------
+  // Eine bewusste Ausnahme gilt nur für die gewählte Richtung und diese
+  // beiden Ordner. Sie ist kein Teil der speicherbaren Auftragsoptionen.
+  let unprotectedPair = null;
+  function pairKey() {
+    const { sourcePane, targetPane } = endpoints();
+    return JSON.stringify([direction, mode, ...[sourcePane, targetPane].map(pane =>
+      [pane.provider, pane.profileId, pane.profileRevision, pane.path, pane.loadSeq])]);
+  }
+  function skipLocalBackup() {
+    return unprotectedPair !== null && unprotectedPair === pairKey()
+      && direction !== "both" && mode !== "AddOnly" && endpoints().targetPane.provider === "local";
+  }
+  function resetBackup() {
+    unprotectedPair = null;
+    $("#sync-skip-backup").checked = false;
+  }
+
   function readEffects() {
     const mirror = $("#sync-mirror").checked;
     const update = $("#sync-update").checked;
@@ -76,21 +93,29 @@ export function createSyncView({
     fast.parentElement.title = fast.disabled
       ? "Native Profile benötigen den vollständigen Inhaltsvergleich."
       : "Dateien mit gleicher Größe und Änderungszeit gelten als gleich.";
+    if (!skipLocalBackup()) resetBackup();
     const remote = remoteSyncContext();
     const both = direction === "both";
     $("#sync-job-save").disabled = both;
     $("#sync-metadata-group").title = remote?.protocol === "content" ? "Portable überträgt Inhalte und am Ziel darstellbare Metadaten. Die Vorschau bilanziert nicht darstellbare Merkmale mit konkretem Grund." : "Portable überträgt Daten, mtime und normale Rechte. Native Profile prüfen zusätzlich alle unterstützten Metadatenklassen.";
-    $("#sync-mirror").nextElementSibling.textContent = remote?.protocol === "content" ? "Zusätzliche Zieldateien entfernen" : "Verwaiste in Quarantäne verschieben";
-    $("#sync-effects-group").title = remote?.protocol === "content" ? "Ergänzen verändert vorhandene Dateien nicht. Aktualisieren und Mirror können vorhandene Versionen dauerhaft ersetzen oder entfernen; die konkrete Wirkung folgt in der Vorschau." : "Ergänzen verändert Vorhandenes nie; Aktualisieren ersetzt ältere Dateien; Verwaiste werden in die Quarantäne verschoben.";
+    const canChoose = !both && mode !== "AddOnly" && endpoints().targetPane.provider === "local";
+    $("#sync-backup-choice").hidden = !canChoose;
+    $("#sync-backup-help").hidden = !canChoose;
+    $("#sync-backup-help").textContent = skipLocalBackup()
+      ? (mode === "Mirror" ? "Ersetzte und entfernte Dateien gehen endgültig verloren." : "Die bisherigen Dateiversionen gehen endgültig verloren.")
+      : "Spart Platz bei großen Datenmengen. Gilt nur für diesen Durchlauf.";
     // Der bidirektionale Request besitzt keine Einwegoptionen. Seine festen
     // Inhalts-/Metadatenbelege dürfen keine hier wirkungslose Auswahl vortäuschen.
     for (const id of ["sync-effects-group", "sync-compare-group", "sync-metadata-group", "sync-exclude-group", "sync-metadata-note-title", "btn-real"]) {
       $(`#${id}`).hidden = both;
     }
+    if (skipLocalBackup()) $("#btn-real").hidden = true;
     const normalLocal = !both && !remote && mode !== "Mirror";
     $("#btn-sync-simulate").hidden = both || Boolean(remote) || (mode === "Mirror" && !realTestEnabled);
     $("#btn-sync").textContent = both ? "Bidirektionalen Sync vorbereiten" : remote || normalLocal ? "Sync-Ausführung vorbereiten" : realTestEnabled ? "Test-Sync ausführen" : "Mirror-Testlauf simulieren";
-    $("#sync-execution-note").textContent = both || remote || normalLocal
+    $("#sync-execution-note").textContent = skipLocalBackup()
+      ? "Ohne Sicherung · Prüfen Sie die Änderungen vor dem Start."
+      : both || remote || normalLocal
       ? "Vorschau und Bestätigung folgen vor der echten Ausführung."
       : realTestEnabled ? "Echte Schreibwirkung ausschließlich in der markierten Testsandbox."
       : "Vorschau: nur vergleichen. Testlauf: simuliert den Plan, ohne Dateien zu verändern.";
@@ -156,9 +181,9 @@ export function createSyncView({
       const remote = remoteSyncContext();
       if (remote) {
         showHint(
-          "Mindestens ein Endpunkt ist ein Server. Die Vorschau verbindet sich, bindet " +
-            "Identität und vollständige Listings und erzeugt ein einmaliges, kurzlebiges Permit — " +
-            "deshalb startet sie hier bewusst per Knopf.",
+          skipLocalBackup()
+            ? "Vorschau laden, um die Änderungen ohne Sicherung zu prüfen. Erst nach Ihrer Bestätigung wird synchronisiert."
+            : "Für die Vorschau verbindet sich Doppeldecker mit dem Server und vergleicht beide Ordner.",
           { remoteButton: true },
         );
         return;
@@ -194,6 +219,7 @@ export function createSyncView({
     if (!isOpen()) return;
     revision += 1;
     clearTimeout(previewTimer);
+    resetBackup();
     view().hidden = true;
     $("#app").classList.remove("sync-mode");
     discardPreparation();
@@ -201,6 +227,7 @@ export function createSyncView({
   }
 
   function reopenForJob(job) {
+    resetBackup();
     direction = job.direction;
     ({ mode, compare, metadata, mtime_tolerance: mtimeTolerance, exclude = [] } = job.options);
     $(`#sync-direction-group [value=${direction}]`).checked = true;
@@ -225,14 +252,20 @@ export function createSyncView({
     };
 
     $("#sync-direction-group").addEventListener("change", event => {
+      resetBackup();
       direction = event.target.value;
       onDirectionChanged();
       renderChips();
       optionChanged();
     });
 
-    $("#sync-effects-group").addEventListener("change", () => {
-      readEffects();
+    $("#sync-effects-group").addEventListener("change", event => {
+      if (event.target.id === "sync-skip-backup") {
+        unprotectedPair = event.target.checked ? pairKey() : null;
+      } else {
+        resetBackup();
+        readEffects();
+      }
       // Dieselben zwei Kerninvarianten wie im Metadaten-Handler, nur in der anderen
       // Richtung. Der strikte lokale Mirror sperrt `NativeBestEffort`, und
       // native Profile verlangen den vollständigen Inhaltsvergleich. Ohne diese
@@ -295,6 +328,7 @@ export function createSyncView({
 
   return {
     close,
+    skipLocalBackup,
     setSafetyInfo: info => { realTestEnabled = Boolean(info.real_enabled); renderExecution(); },
     compare: () => compare,
     direction: () => direction,

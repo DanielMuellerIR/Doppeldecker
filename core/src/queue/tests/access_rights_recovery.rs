@@ -382,6 +382,7 @@
                     options,
                     expected_plan,
                     binding_digest: [1; 32],
+                    skip_local_backup: false,
                 },
                 "PlanChanged" => {
                     entry.state = QueueState::AwaitingConfirmation;
@@ -530,6 +531,7 @@
             digest: [7; 32],
             expires_unix_ms: 1_900_000_000_000,
             limitations: vec![],
+            skip_local_backup: false,
             quarantined_replacements: 0,
             quarantined_removals: 0,
             quarantine_run: None,

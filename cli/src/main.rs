@@ -1260,6 +1260,7 @@ fn content_sync_command(
         options,
         expected_plan: Box::new(preview.plan.clone()),
         binding_digest: preview.digest,
+        skip_local_backup: false,
     };
     let entry = queue.enqueue_claimed(operation)?;
     let mut last = Instant::now() - Duration::from_secs(1);

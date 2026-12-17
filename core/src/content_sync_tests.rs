@@ -27,6 +27,7 @@ fn prepare_content_sync(
             staging,
             profiles: Vec::new(),
         }),
+        false,
     )?;
     PREPARE_FIXTURES.with(|fixtures| fixtures.borrow_mut().push((fixture, queue)));
     Ok(prepared)
@@ -266,6 +267,7 @@ fn content_sync_queue_reopen_braucht_frische_bestaetigung() {
             options: options(SyncMode::AddOnly),
             expected_plan: Box::new(prepared.preview().plan.clone()),
             binding_digest: prepared.preview().digest,
+            skip_local_backup: false,
         })
         .unwrap();
     drop(queue);
@@ -484,6 +486,7 @@ fn local_queue_operation(
         options: prepared.preview().options.clone(),
         expected_plan: Box::new(prepared.preview().plan.clone()),
         binding_digest: prepared.preview().digest,
+        skip_local_backup: false,
     }
 }
 #[test]
@@ -531,14 +534,217 @@ fn content_sync_altes_journal_erfindet_keine_neue_klasse_und_running_bleibt_unkl
         }
     }
 }
+struct NoSecrets;
+impl crate::SecretResolver for NoSecrets {
+    fn resolve(&self, _: &crate::KeychainSecretReference) -> io::Result<crate::SecretString> {
+        panic!("Lokaler Reopen benötigt keine Secrets")
+    }
+}
+
+#[test]
+fn content_sync_ohne_sicherung_ersetzt_und_entfernt_erst_nach_frischer_bestaetigung() {
+    for mode in [SyncMode::Update, SyncMode::Mirror] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = root.join("quelle");
+        let target = root.join("ziel");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(target.join("alt/unter")).unwrap();
+        fs::write(target.join("datei"), b"alt").unwrap();
+        fs::write(source.join("datei"), b"neue Version").unwrap();
+        fs::write(target.join("alt/unter/extra"), b"extra").unwrap();
+        let saved = target.join("weiterer-ordner/.doppeldecker-quarantine/vorher");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, b"erhalten").unwrap();
+        let journal = root.join("state/operations-queue.json");
+        private_queue_parent(&journal);
+        let queue = OperationQueue::open(&journal).unwrap();
+        let cancel = Cancel::new();
+        let prepare = |mode| {
+            prepare_content_sync_with_backup_choice(
+                &queue,
+                ProviderEndpoint::local(&source).unwrap(),
+                ProviderEndpoint::local(&target).unwrap(),
+                SyncOptions {
+                    mode,
+                    exclude: (0..128).map(|i| format!("ausnahme-{i}")).collect(),
+                    ..SyncOptions::default()
+                },
+                &cancel,
+                true,
+            )
+        };
+        assert!(prepare(SyncMode::AddOnly).is_err());
+        let prepared = prepare(mode).unwrap();
+        let preview = prepared.preview();
+        assert!(preview.skip_local_backup);
+        assert!(!preview.restore_probe_ok);
+        assert!(preview.quarantine_run.is_none());
+        assert_eq!(preview.irreversible_replacements, 1);
+        assert_eq!(
+            preview.irreversible_removals,
+            if mode == SyncMode::Mirror { 3 } else { 0 }
+        );
+        let mut operation = prepared.queue_operation();
+        if let QueueOperation::ContentSync {
+            skip_local_backup, ..
+        } = &mut operation
+        {
+            *skip_local_backup = false;
+        }
+        assert!(crate::queue::require_content_sync_binding(&operation, &prepared, true).is_err());
+        queue.enqueue(prepared.queue_operation()).unwrap();
+        let mut old = queue.snapshot();
+        old.version = 47;
+        drop(prepared);
+        drop(queue);
+        let original = fs::read(&journal).unwrap();
+        fs::write(&journal, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(OperationQueue::open(&journal).is_err());
+        fs::write(&journal, original).unwrap();
+        let queue = OperationQueue::open(&journal).unwrap();
+        let entry = queue.claim_next().unwrap().unwrap();
+        let fresh =
+            crate::prepare_content_sync_queue_entry(&queue, &entry, Arc::new(NoSecrets), &cancel)
+                .unwrap();
+        assert!(fresh.preview().skip_local_backup);
+        assert_eq!(
+            queue.snapshot().entries[0].state,
+            QueueState::AwaitingConfirmation
+        );
+        assert_eq!(fs::read(target.join("datei")).unwrap(), b"alt");
+        assert!(target.join("alt/unter/extra").exists());
+        queue
+            .confirm_content_sync_preparation(&entry.operation_id, &fresh)
+            .unwrap();
+        let entry = queue.claim_next().unwrap().unwrap();
+        crate::execute_prepared_content_sync_queue_entry(
+            &queue,
+            &entry,
+            fresh,
+            true,
+            &root.join("audit.jsonl"),
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(target.join("datei")).unwrap(), b"neue Version");
+        assert_eq!(fs::read(&saved).unwrap(), b"erhalten");
+        assert_eq!(target.join("alt").exists(), mode == SyncMode::Update);
+        assert!(!root.join(".doppeldecker-quarantine").exists());
+    }
+}
+
+#[test]
+fn content_sync_bewusster_verzicht_bestaetigt_grosse_loeschung_ohne_laufphrase() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let source = root.join("quelle");
+    let target = root.join("ziel");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    // Eine große logische Datei genügt. Die Vorschau liest beim
+    // Schnellvergleich nur ihre Metadaten.
+    fs::File::create(target.join("extra"))
+        .unwrap()
+        .set_len(11 * 1024 * 1024 * 1024)
+        .unwrap();
+    let journal = root.join("state/operations-queue.json");
+    private_queue_parent(&journal);
+    let queue = OperationQueue::open(&journal).unwrap();
+    let prepare = |target: &std::path::Path| {
+        prepare_content_sync_with_backup_choice(
+            &queue,
+            ProviderEndpoint::local(&source).unwrap(),
+            ProviderEndpoint::local(target).unwrap(),
+            SyncOptions {
+                mode: SyncMode::Mirror,
+                ..SyncOptions::default()
+            },
+            &Cancel::new(),
+            true,
+        )
+    };
+    let prepared = prepare(&target).unwrap();
+    assert_eq!(
+        prepared.preview().irreversible_removal_bytes,
+        11 * 1024 * 1024 * 1024
+    );
+    assert!(prepared.preview().removal_confirmation.is_none());
+    assert!(prepared
+        .preview()
+        .limitations
+        .iter()
+        .any(|text| text.contains("Die Quelle enthält")));
+    assert!(target.join("extra").exists());
+    let saved = target.join(".doppeldecker-quarantine/lauf");
+    fs::create_dir_all(&saved).unwrap();
+    assert!(prepare(&saved).is_err());
+}
+
+#[test]
+fn content_sync_ohne_sicherung_braucht_nur_eine_zusaetzliche_dateifassung() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("quelle");
+    let target = root.join("ziel");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&target).unwrap();
+    for file in ["a", "b", "c"] {
+        fs::write(target.join(file), b"alt").unwrap();
+        fs::write(source.join(file), b"neu").unwrap();
+    }
+    fs::write(source.join("neu"), b"mehr").unwrap();
+    fs::write(target.join("extra"), [0; 100]).unwrap();
+    let journal = root.join("state/operations-queue.json");
+    private_queue_parent(&journal);
+    let queue = OperationQueue::open(&journal).unwrap();
+    let cancel = Cancel::new();
+    let prepare = || {
+        prepare_content_sync_with_backup_choice(
+            &queue,
+            ProviderEndpoint::local(&source).unwrap(),
+            ProviderEndpoint::local(&target).unwrap(),
+            options(SyncMode::Mirror),
+            &cancel,
+            true,
+        )
+        .unwrap()
+    };
+    let prepared = prepare();
+    assert_eq!(unprotected_space_estimate(&prepared.preview().plan), 7);
+    let digest = prepared.preview().digest;
+    queue.enqueue(prepared.queue_operation()).unwrap();
+    let entry = queue.claim_next().unwrap().unwrap();
+    let prepared =
+        crate::queue::bind_prepared_content_sync_queue_entry(&queue, &entry, prepared, &cancel)
+            .unwrap();
+    assert!(prepared.confirm_effects(digest, false).is_err());
+    let prepared = prepare();
+    let prepared =
+        crate::queue::bind_prepared_content_sync_queue_entry(&queue, &entry, prepared, &cancel)
+            .unwrap();
+    fs::write(target.join("a"), "fremde Änderung".as_bytes()).unwrap();
+    let result = crate::execute_prepared_content_sync_queue_entry(
+        &queue,
+        &entry,
+        prepared,
+        true,
+        &root.join("audit.jsonl"),
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read(target.join("a")).unwrap(),
+        "fremde Änderung".as_bytes()
+    );
+    assert!(target.join("extra").exists());
+    assert!(!target.join("neu").exists());
+}
+
 #[test]
 fn content_sync_reopen_zeigt_auch_bei_gleichem_plan_neue_wirkungsbestaetigung() {
-    struct NoSecrets;
-    impl crate::SecretResolver for NoSecrets {
-        fn resolve(&self, _: &crate::KeychainSecretReference) -> io::Result<crate::SecretString> {
-            panic!("Lokaler Reopen benötigt keine Secrets")
-        }
-    }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let source = root.join("quelle");
@@ -755,7 +961,7 @@ fn content_sync_geschuetzter_ziel_elternordner_sperrt_additionen_und_bewusste_da
                     .preview()
                     .limitations
                     .iter()
-                    .any(|reason| reason.contains("Quarantäne ist")));
+                    .any(|reason| reason.contains("lokale Sicherung ist")));
             }
             let digest = prepared.preview().digest;
             prepared

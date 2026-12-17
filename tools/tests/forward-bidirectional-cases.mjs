@@ -29,7 +29,7 @@ export async function runForwardBidirectionalCases(runCase) {
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
       await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
       const dialog = page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }); await dialog.waitFor();
-      assert.match(await dialog.innerText(), /lokalen Quarantäne gesichert/); assert.match(await dialog.innerText(), /dauerhaft ersetzt/);
+      assert.match(await dialog.innerText(), /lokal gesichert/); assert.match(await dialog.innerText(), /dauerhaft ersetzt/);
       assert.match(await dialog.innerText(), /kein universelles automatisches Rollback/);
       const start = dialog.getByRole("button", { name: "Wirkung beider Seiten bestätigen" }); await start.scrollIntoViewIfNeeded();
       const bounds = await start.boundingBox(); assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= 480);

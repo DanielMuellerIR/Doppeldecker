@@ -115,7 +115,9 @@ export function createOneWaySyncUi({
     // besitzt weiterhin genau diese Backendvorbereitung. `runRemote` vergleicht sie
     // mit dem aktuellen Endpunkt und verwirft sie nur bei einer echten Abweichung.
     // Lokale Läufe können eine solche Remotevorbereitung dagegen nicht verwenden.
-    if (remote) return runRemote(remote);
+    // Eine Simulation darf selbst bei einem zwischenzeitlichen Wechsel auf
+    // den Inhaltssync niemals den echten Startweg erreichen.
+    if (remote) return simulate ? false : runRemote(remote);
     if (!simulate) return options.mode === "Mirror" ? runMirror() : runLocal(current);
     await discardPreparation();
     if (!current()) return;

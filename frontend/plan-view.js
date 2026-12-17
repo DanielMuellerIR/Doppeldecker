@@ -49,7 +49,7 @@ export function createPlanView({ metadataClassLabels, metadataReportHtml, update
   function renderActionList(actions, report = null, list = $("#actions-list"), { permanentRemovals = false } = {}) {
     const label = {
       CopyFile: "kopieren", UpdateFile: "aktual.", CreateHardlink: "Hardlink",
-      DeleteFile: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "Quarantäne", DeleteDir: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "Quarantäne", CreateDir: "Ordner+",
+      DeleteFile: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern", DeleteDir: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern", CreateDir: "Ordner+",
       SetMode: "Rechte", SetDirectoryMetadata: "Metadaten", SetFileDacl: "Objektweite Dateirechte",
       SkipSymlink: "Symlink ausgelassen", SkipConflict: "Konflikt ausgelassen",
       SkipUnsupported: "Spezialdatei ausgelassen",

@@ -302,7 +302,7 @@
     calls: discoveryCalls,
     services: structuredClone(discoveredServices),
   });
-  const queue = { version: 47, revision: 0, paused: false, stop_on_error: false, entries: [] };
+  const queue = { version: 48, revision: 0, paused: false, stop_on_error: false, entries: [] };
   const newWindowCalls = [];
   let desktopPreferences = {
     icon: "blue", theme: "auto", byteUnits: "decimal", localFolderSizes: false,
@@ -389,7 +389,7 @@
       items_recovery_pending: quarantineRecoveryPending ? 1 : 0,
       items_total: 1, items_restored: 0,
       entries_available: quarantineRecoveryPending ? 0 : 1,
-      bytes_available: quarantineRecoveryPending ? 0 : 8,
+      bytes_available: quarantineRecoveryPending ? 0 : mockParams.has("largeBackup") ? 2 ** 30 : 8,
     }] : [];
   let quarantineEntries = quarantineData ? [{
     relative_path: "alt.txt", is_dir: false, reason: "replaced", available: !quarantineRecoveryPending,
@@ -1965,15 +1965,19 @@
         limitations: ["Best Effort: Der Zielbestand wird vor dem Commit geprüft und der Inhalt danach zurückgelesen. Kein automatischer Wiederholversuch bei unklarem Ausgang."],
         irreversible_replacements: replacing ? 1 : 0, irreversible_removals: removing ? currentPlan.delete_count : 0,
         irreversible_removal_bytes: removing ? 24 : 0, blocked_removals: 0,
-        removal_confirmation: removing && mockParams.has("contentLargeRemove") ? "ENTFERNEN 1001 MOCK" : null };
-      if (mockParams.has("contentQuarantine") && request.target.provider === "local") {
+        removal_confirmation: removing && !request.skipLocalBackup && mockParams.has("contentLargeRemove") ? "ENTFERNEN 1001 MOCK" : null };
+      if (request.skipLocalBackup) {
+        preview.skip_local_backup = true;
+        preview.limitations = ["Schneller Vergleich nach Größe und Änderungszeit.", "Prüfen Sie die Richtung."];
+      }
+      if (!request.skipLocalBackup && mockParams.has("contentQuarantine") && request.target.provider === "local") {
         preview.quarantined_replacements = preview.irreversible_replacements;
         preview.quarantined_removals = preview.irreversible_removals;
         preview.irreversible_replacements = 0; preview.irreversible_removals = 0;
         preview.irreversible_removal_bytes = 0; preview.removal_confirmation = null;
         preview.quarantine_run = "run-mock-geprüft";
         preview.local_execution = { new_file_commit: "assured", file_flush: true, directory_flush: true, irreversible_replacements: 0 };
-        preview.limitations = ["Die alte Zielversion wird vor dem Ersetzen in der geprüften lokalen Quarantäne gesichert."];
+        preview.limitations = ["Die alte Zielversion wird vor dem Ersetzen lokal gesichert."];
       }
       const preparedPreview = window.__MOCK_REAL_MODE_WIRE__?.content ?? preview;
       pendingContentSync = { request: structuredClone(request), preview: preparedPreview };

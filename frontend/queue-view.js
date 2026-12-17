@@ -114,7 +114,7 @@ export function operationLabel(entry) {
   if (operation.type === "ProviderDelete") {
     // `RemoteDeleteMode` serialisiert snake_case ("quarantine"/"permanent").
     const mode = operation.mode === "quarantine"
-      ? "Doppeldecker-Quarantäne"
+      ? "Entfernen und sichern"
       : "Dauerhaft löschen";
     return `${mode} · ${operation.expected_plan.items.length} Auswahl(en) · ` +
       `${operation.expected_plan.entries} Objekte · ${endpointLabel(operation.endpoint)}`;
@@ -123,7 +123,7 @@ export function operationLabel(entry) {
     return `Bidirektional${operation.type === "BidirectionalForward" ? " · Best Effort" : ""} · ${operation.pair_name} · ${endpointLabel(operation.left)} ↔ ${endpointLabel(operation.right)}`;
   }
   if (["ProviderSync", "ContentSync"].includes(operation.type)) {
-    return `${operation.type === "ContentSync" ? "Dateisync" : "Provider"} ${operation.options.mode} · ${endpointLabel(operation.source)} → ${endpointLabel(operation.target)}`;
+    return `${operation.type === "ContentSync" ? "Dateisync" : "Provider"} ${operation.options.mode}${operation.skip_local_backup ? " · ohne Sicherung" : ""} · ${endpointLabel(operation.source)} → ${endpointLabel(operation.target)}`;
   }
   const plan = operation.expected_plan;
   let provider = {
@@ -139,12 +139,12 @@ export function operationLabel(entry) {
     const arrow = operation.direction === "Upload"
       ? `${operation.local_root} → ${provider} ${operation.remote_root}`
       : `${provider} ${operation.remote_root} → ${operation.local_root}`;
-    return `${provider} ${operation.options.mode} · ${plan.copy_count} neu · ${plan.update_count} ersetzen · ${plan.delete_count} Quarantäne · ${arrow}`;
+    return `${provider} ${operation.options.mode} · ${plan.copy_count} neu · ${plan.update_count} ersetzen · ${plan.delete_count} sichern · ${arrow}`;
   }
   const profile = operation.execution_hint;
   const bestEffort = profile && (profile.new_file_commit === "best_effort" || !profile.file_flush || !profile.directory_flush);
   const execution = operation.type === "LocalSync" ? `Lokaler Sync · ${profile ? bestEffort ? "Best Effort" : "abgesichert" : "erneut prüfen"}` : operation.sandbox ? "Test-Sync" : "Simulierter Testlauf";
-  return `${execution} ${operation.options.mode} · ${plan.copy_count} neu · ${plan.update_count} ersetzen · ${plan.delete_count} Quarantäne → ${operation.target}`;
+  return `${execution} ${operation.options.mode} · ${plan.copy_count} neu · ${plan.update_count} ersetzen · ${plan.delete_count} sichern → ${operation.target}`;
 }
 
 function entryHtml(entry, { canResumeGeneratedUpload, canShowGeneratedSource }) {

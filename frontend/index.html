@@ -99,9 +99,9 @@
           <span>Remote-Bearbeitung</span>
           <span class="quarantine-count" id="remote-edit-count">0</span>
         </button>
-        <button class="quarantine-shortcut" id="btn-quarantine" title="Quarantäneläufe anzeigen und wiederherstellen">
+        <button class="quarantine-shortcut" id="btn-quarantine" hidden>
           <span class="quarantine-icon" aria-hidden="true"></span>
-          <span>Quarantäne</span>
+          <span id="quarantine-label">Sicherungen prüfen</span>
           <span class="quarantine-count" id="quarantine-count">0</span>
         </button>
       </aside>
@@ -299,11 +299,13 @@
             <label><input type="radio" name="sync-direction" value="rl" /><span>Von rechts nach links</span></label>
             <label><input type="radio" name="sync-direction" value="both" /><span>In beide Richtungen</span></label>
           </fieldset>
-          <fieldset class="sync-group" id="sync-effects-group" title="Ergänzen verändert Vorhandenes nie; Aktualisieren ersetzt ältere Dateien; Verwaiste wandern nie direkt in den Müll, sondern wiederherstellbar in die Quarantäne.">
+          <fieldset class="sync-group" id="sync-effects-group" title="Die Vorschau zeigt, was sich im Zielordner ändert.">
             <legend>Wirkung</legend>
             <label><input type="checkbox" id="sync-add" checked disabled /><span>Fehlendes hinzufügen</span></label>
             <label><input type="checkbox" id="sync-update" /><span>Vorhandenes aktualisieren</span></label>
-            <label><input type="checkbox" id="sync-mirror" /><span>Verwaiste in Quarantäne verschieben</span></label>
+            <label><input type="checkbox" id="sync-mirror" /><span>Zusätzliche Zieldateien entfernen</span></label>
+            <label id="sync-backup-choice" hidden><input type="checkbox" id="sync-skip-backup" aria-describedby="sync-backup-help" /><span>Ohne Sicherung synchronisieren</span></label>
+            <small id="sync-backup-help" hidden></small>
           </fieldset>
           <fieldset class="sync-group" id="sync-compare-group" title="Schnell vergleicht Größe und Datum; Inhalt liest beide Dateien vollständig per BLAKE3.">
             <legend>Vergleich</legend>

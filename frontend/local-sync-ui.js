@@ -23,24 +23,24 @@ export function confirmLocalSync(preview) {
       const changesExisting = impact.replacements > 0 || impact.metadata_changes > 0;
       const root = (role, identity, listing) => `<div class="real-card"><strong>${role}</strong>` +
         `<code>${escapeHtml(identity.identity.display_path)}</code>` +
-        `<small>${listing.entries_seen} Einträge vollständig · ${escapeHtml(identity.identity.mount?.fs_type || "lokales Dateisystem")}</small></div>`;
+        `<small>${listing.entries_seen} ${listing.entries_seen === 1 ? 'Eintrag' : 'Einträge'} geprüft · ${escapeHtml(identity.identity.mount?.fs_type || "lokales Dateisystem")}</small></div>`;
       const changes = preview.plan.actions.filter(action => ["UpdateFile", "SetMode", "SetDirectoryMetadata"].includes(action.type)
         || (action.type === "CreateHardlink" && action.target_size != null));
-      const content = `<p>Dieser Lauf verändert Dateien. Die gebundenen Wurzeln und der Plan werden unmittelbar vor dem Start erneut geprüft.</p>` +
+      const content = `<p>Vor dem Start prüft Doppeldecker beide Ordner und die geplanten Änderungen erneut.</p>` +
         `<p><strong>${bestEffort ? "Best-Effort-Ausführung" : "Abgesicherte Ausführung"}</strong></p>` +
         (preview.scope_warnings || []).map(warning => `<p class="real-warning">${escapeHtml(warning)}</p>`).join("") +
-        (irreversible ? `<p><strong>${irreversible} vorhandene Dateiversion(en) werden dauerhaft ersetzt. Es gibt keine Doppeldecker-Quarantäne und keine automatische Wiederherstellung. Auch eine gleichzeitige Änderung im kurzen Commitfenster kann verloren gehen.</strong></p>` : "") +
+        (irreversible ? `<p><strong>${irreversible} vorhandene ${irreversible === 1 ? 'Dateiversion wird' : 'Dateiversionen werden'} dauerhaft ersetzt. Doppeldecker kann die bisherigen Versionen nicht wiederherstellen. Auch eine gleichzeitige Änderung im kurzen Commitfenster kann verloren gehen.</strong></p>` : "") +
         (execution?.new_file_commit === "best_effort" ? `<p>Dieses Ziel bietet kein atomar kollisionsfreies Rename. Vor dem Commit wird der Bestand geprüft, danach Zielname und Größe. Ein gleichzeitig neu angelegtes Ziel kann im kurzen Fenster dazwischen trotzdem ersetzt werden. Bei unklarem Ausgang wird nicht automatisch wiederholt.</p>` : "") +
         (execution && !execution.file_flush ? `<p>Das Ziel garantiert keinen dauerhaften Datei-Flush. Bei Stromausfall können bereits bestätigte Inhalte verloren gehen.</p>` : "") +
         (execution && !execution.directory_flush ? `<p>Das Ziel garantiert keinen dauerhaften Verzeichnis-Flush. Bei Stromausfall können bereits sichtbare neue Namen oder Ersetzungen verloren gehen.</p>` : "") +
         `<div class="real-grid">${root("Quelle", preview.source_identity, preview.source_listing)}${root("Ziel", preview.target_identity, preview.target_listing)}</div>` +
         `<div class="real-card"><strong>${preview.options.mode === "AddOnly" ? "Fehlendes hinzufügen" : "Hinzufügen und aktualisieren"}</strong>` +
-        `<small>${impact.new_files} neue Dateien (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} Ersetzungen · ${impact.metadata_changes} Metadatenänderungen. Keine Mirror-Entfernung.</small></div>` +
+        `<small>${impact.new_files} neu (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} ersetzen · ${impact.metadata_changes} mit geänderten Metadaten. Zusätzliche Dateien bleiben am Ziel.</small></div>` +
         syncExclusionReportHtml(preview.plan) +
-        (!irreversible && impact.replacements > 0 ? `<p>Die alten Dateiversionen werden vor dem Ersetzen in der Doppeldecker-Quarantäne gesichert.</p>` : "") +
+        (!irreversible && impact.replacements > 0 ? `<p>Doppeldecker sichert die bisherigen Dateiversionen vor dem Ersetzen. Sie finden sie unter „Gehe zu → Frühere Versionen wiederherstellen“.</p>` : "") +
         (impact.metadata_changes > 0 ? `<p>Bestehende Metadaten werden wie in der Vorschau angepasst.</p>` : "") +
         (changes.length ? `<ul>${changes.map(action => `<li><code>${escapeHtml(action.path)}</code></li>`).join("")}</ul>` : "") +
-        `<p>Platz: ${fmtTransferBytes(impact.required_available_bytes)} benötigt · ${fmtTransferBytes(impact.available_bytes)} verfügbar. ${preview.restore_probe_ok ? "Restore-Probe bestanden." : irreversible ? "Kein Wiederherstellungsweg für die Ersetzungen." : "Keine Dateiersetzung: keine Restore-Probe erforderlich."}</p>` +
+        `<p>Platz: ${fmtTransferBytes(impact.required_available_bytes)} benötigt · ${fmtTransferBytes(impact.available_bytes)} verfügbar.</p>` +
         (preview.plan.skip_count ? `<p>${preview.plan.skip_count} Einträge werden ausgelassen; die Gründe stehen in der Vorschau.</p>` : "") +
         ((preview.plan.metadata_report?.issues || []).length ? `<p>${preview.plan.metadata_report.issues.length} nicht darstellbare Metadatenmerkmale werden gemäß dem gewählten Profil ausgelassen und im Ergebnis bilanziert.</p>` : "");
       $("#modal-body").innerHTML = `<section class="local-sync-content" tabindex="0" aria-label="Wirkung und gebundene Wurzeln">${content}</section>`;

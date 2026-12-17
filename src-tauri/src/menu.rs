@@ -154,7 +154,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             shortcut_label("Gespeicherte Verbindungen", "⌘K", "Strg+K"),
         )
         .separator()
-        .text("quarantine", "Quarantäne…")
+        .text("quarantine", "Frühere Versionen wiederherstellen…")
         .text("recovery", "Wiederherstellung …")
         .build()?;
 

@@ -56,6 +56,9 @@ export function isStrictWebDavSource(remote) {
  */
 function remotePreparationRequest(remote, options) {
   const { protocol } = remote;
+  if (protocol === "content" && remote.skipLocalBackup) {
+    return { protocol, request: { source: remote.source, target: remote.target, options, skipLocalBackup: true } };
+  }
   if (protocol === "content" || protocol === "provider") {
     return { protocol, request: { source: remote.source, target: remote.target, options } };
   }
@@ -356,7 +359,7 @@ export function createRealModeUi({
           `AddOnly ${capabilities.add_only ? "verfügbar" : "gesperrt"} · ` +
           `Update ${capabilities.update ? "verfügbar" : "gesperrt"} · ` +
           `Mirror ${capabilities.mirror ? "verfügbar" : "gesperrt"} · ` +
-          `Quarantäne ${capabilities.quarantine_verified ? "geprüft" : "nicht geprüft"} · ` +
+          `Sicherung ${capabilities.quarantine_verified ? "geprüft" : "nicht geprüft"} · ` +
           `Verzeichnis-Dauerhaftigkeit ${capabilities.durable_directory_flush ? "geprüft" : "nicht belegt"}` +
           `</small></div>`
         : "";
@@ -366,7 +369,7 @@ export function createRealModeUi({
         <div class="real-grid">
           <div class="real-card"><strong>Quelle</strong><code title="${escapeHtml(identityDisplay(preview.source_identity))}">${escapeHtml(identityDisplay(preview.source_identity))}</code><small>${escapeHtml(mountSummary(source))} · ${preview.source_listing.entries_seen} Einträge vollständig</small></div>
           <div class="real-card"><strong>Ziel</strong><code title="${escapeHtml(identityDisplay(preview.target_identity))}">${escapeHtml(identityDisplay(preview.target_identity))}</code><small>${escapeHtml(mountSummary(target))} · ${preview.target_listing.entries_seen} Einträge vollständig</small></div>
-          <div class="real-card"><strong>Wirkung</strong><small>${impact.new_files} neu (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} ersetzen (${fmtTransferBytes(impact.replacement_old_bytes)} gesichert) · ${impact.quarantine_entries} quarantänisieren (${fmtTransferBytes(impact.quarantine_bytes)})</small></div>
+          <div class="real-card"><strong>Wirkung</strong><small>${impact.new_files} neu (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} ersetzen (${fmtTransferBytes(impact.replacement_old_bytes)} gesichert) · ${impact.quarantine_entries} entfernen und sichern (${fmtTransferBytes(impact.quarantine_bytes)})</small></div>
           <div class="real-card"><strong>Schutzprüfungen</strong><small>Listing Quelle/Ziel vollständig · Restore-Probe ${restoreText} · Platz ${spaceText}</small></div>
           ${capabilityHtml}
         </div>
@@ -381,7 +384,7 @@ export function createRealModeUi({
       cancel.textContent = "Vorbereitung verwerfen";
       const start = document.createElement("button");
       start.className = "btn danger";
-      start.textContent = preview.plan.delete_count > 0 ? "Verschieben in Quarantäne bestätigen und starten"
+      start.textContent = preview.plan.delete_count > 0 ? "Entfernen und Sichern bestätigen"
         : impact.replacements > 0 ? "Ersetzungen bestätigen und starten" : "Sync starten";
       bar.append(cancel, start);
       let finished = false;

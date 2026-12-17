@@ -18,13 +18,13 @@ interface LegacyRemoteEndpoints {
 
 export type RemoteSyncContext = { error?: string } & (
   | (ProviderPair & { protocol: "provider" })
-  | (ProviderPair & { protocol: "content" })
+  | (ProviderPair & { protocol: "content"; skipLocalBackup?: boolean })
   | (LegacyRemoteEndpoints & { protocol: RemoteProvider; source?: never; target?: never })
 );
 
 export type RemoteSyncPreparationRequest =
   | { protocol: "provider"; request: ProviderPair & { options: SyncOptionsWire } }
-  | { protocol: "content"; request: ProviderPair & { options: SyncOptionsWire } }
+  | { protocol: "content"; request: ProviderPair & { options: SyncOptionsWire; skipLocalBackup?: boolean } }
   | { protocol: RemoteProvider; request: LegacyRemoteEndpoints & { options: SyncOptionsWire } };
 
 type ProviderIdentityTag = "Local" | "Sftp" | "Ftps" | "WebDav" | "Smb";
@@ -117,6 +117,7 @@ export interface ContentSyncPreviewWire extends SyncPreviewWire {
   irreversible_removals: number;
   irreversible_removal_bytes: number;
   blocked_removals: number;
+  skip_local_backup?: boolean;
   quarantined_replacements: number;
   quarantined_removals: number;
   quarantine_run: string | null;

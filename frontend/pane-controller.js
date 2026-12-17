@@ -591,7 +591,7 @@ export function createPaneController({
           && pane.securityNoticeKey !== sftpNoticeKey) {
         pane.securityNoticeKey = sftpNoticeKey;
         showDock(
-          `<span class="pill update">SFTP · pfadbasiertes Best Effort</span>Dateiaktionen einschließlich Upload, Verschieben, Ersetzen und Dauerlöschen sind verfügbar. Gleichzeitig auf dem Server umgeleitete Elternpfade können eine andere Datei treffen; frische Pfad- und Ergebnisprüfungen begrenzen dieses Risiko. Gewöhnlicher Dateisync ist verfügbar. Bidirektionaler Dateisync ist als Best Effort ebenfalls verfügbar. Strikter Sync mit atomarer Rootbindung, strikter bidirektionaler Sync und Providerquarantäne bleiben für diese pfadbasierte Klasse gesperrt.`,
+          `<span class="pill update">SFTP</span>Serveränderungen können Dateien umleiten. <details class="sftp-details"><summary>Details</summary>Wenn jemand gleichzeitig einen Ordner auf dem Server umleitet, kann eine Aktion eine andere Datei treffen. Doppeldecker prüft den Pfad vor und das Ergebnis nach der Aktion. Einweg- und Zwei-Wege-Sync sind verfügbar. Ersetzte und gelöschte Dateien lassen sich auf diesem Server nicht über Doppeldecker wiederherstellen.</details>`,
           { closable: true },
         );
       } else if (pane.provider === "ftps"

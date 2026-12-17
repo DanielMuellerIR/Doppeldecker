@@ -711,8 +711,16 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
         } => {
             validate_bidirectional_endpoint(source)?;
             validate_bidirectional_endpoint(target)?;
-            if matches!(operation, QueueOperation::ContentSync { .. }) {
+            if let QueueOperation::ContentSync {
+                skip_local_backup, ..
+            } = operation
+            {
                 crate::validate_content_sync_options(options)?;
+                crate::content_sync::validate_backup_choice(
+                    *skip_local_backup,
+                    matches!(target.as_ref(), BidirectionalQueueEndpoint::Local { .. }),
+                    options.mode,
+                )?;
             } else {
                 options.validate()?;
             }

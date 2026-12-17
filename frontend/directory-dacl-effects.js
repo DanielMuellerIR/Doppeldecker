@@ -7,7 +7,7 @@ function directoryHtml(outcome) {
 export function directoryDaclEffectsHtml(effects = []) {
   if (!effects.length) return "";
   return `<div class="real-card"><strong>Zugriffsrechte bestehender Ordner · ${effects.length} Änderung(en)</strong>` +
-    `<p class="real-warning">Die Zielordner übernehmen die expliziten Zugriffsrechte der Quelle. Diese Änderung ist dauerhaft, ohne Quarantäne oder automatische Wiederherstellung.</p>` +
+    `<p class="real-warning">Die Zielordner übernehmen die expliziten Zugriffsrechte der Quelle. Diese Änderung ist dauerhaft. Doppeldecker sichert die bisherigen Rechte nicht.</p>` +
     `<p>Die Rechte werden nach allen Inhalten und übrigen Metadaten gesetzt. Eigentümer, Gruppe, Ordner und ihre Inhalte bleiben erhalten.</p>` +
     `<details class="operation-error-details"><summary>Alle Rechteänderungen anzeigen (${effects.length})</summary><ul>${effects.map(directoryHtml).join("")}</ul></details></div>`;
 }

@@ -99,7 +99,7 @@ export function createQueueUi({
         } else if (active.operation.type === "ProviderDelete") {
           // `RemoteDeleteMode` serialisiert snake_case ("quarantine"/"permanent").
           startFileProgress(active.operation.mode === "quarantine"
-            ? "Verschiebe in Doppeldecker-Quarantäne …"
+            ? "Entferne und sichere frühere Versionen …"
             : "Lösche Remote-Auswahl dauerhaft …", context);
         } else {
           startFileProgress(active.operation.kind === "Copy"
@@ -312,7 +312,7 @@ export function createQueueUi({
       if (possibleEffectReviewed) {
         const confirmed = await confirmModal(
           "Alten WebDAV-Löschlauf schließen",
-          "Dieser migrierte Lauf kann bereits eine Teilwirkung gehabt haben. Bestätigen Sie nur, wenn Ziel und Quarantäne manuell geprüft wurden. Der alte Plan wird niemals wiederholt.",
+          "Dieser migrierte Lauf kann bereits eine Teilwirkung gehabt haben. Bestätigen Sie nur, wenn Sie Ziel und Sicherungen geprüft haben. Der alte Plan wird niemals wiederholt.",
         );
         if (!confirmed) return;
       }

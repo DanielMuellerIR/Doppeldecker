@@ -102,7 +102,7 @@ const knownObjects = uniqueInventory([
       && properties.get("decision").type.value === "keep_both"
       ? { primary: "EndpointSide", conflict_path: "Vec<Vec<u8>>" } : {}),
   })],
-  ["PrepareContentSyncRequest", () => syncEndpointPair],
+  ["PrepareContentSyncRequest", () => ({ ...syncEndpointPair, skipLocalBackup: "Default<bool>" })],
   ["PrepareProviderSyncRequest", () => syncEndpointPair],
   ["RemoteSyncRequest", () => ({
     profileId: "String", profileRevision: "Option<u64>", direction: "SftpQueueDirection",

@@ -1261,6 +1261,7 @@
                 ..Default::default()
             }),
             binding_digest: [4; 32],
+            skip_local_backup: false,
         };
         let entry = queue.enqueue_claimed(operation).unwrap();
         queue.mark_running(&entry.operation_id).unwrap();

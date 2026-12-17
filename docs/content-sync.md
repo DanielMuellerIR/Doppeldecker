@@ -1,6 +1,6 @@
 # Gewöhnlicher Inhaltssync
 
-Stand: 2026-10-30. `ContentSync` ist die eigene Ausführungsklasse für AddOnly,
+Stand: 2026-12-17. `ContentSync` ist die eigene Ausführungsklasse für AddOnly,
 Update und Mirror über lokale, SFTP-, FTP/FTPS-, WebDAV- und SMB-Endpunkte. Sie
 verwendet denselben Planer, Datei-Transferkern, Metadatenbericht und die privaten
 gewöhnlichen Provideroperationen. Sie erteilt weder globale strikte
@@ -28,7 +28,9 @@ bleibt als lokales Ganzbaumziel gesperrt. Der Digest bindet diese Wirkung und ih
 konkrete Ausführungsklasse. Die Zustimmung gilt ausschließlich für die gehaltene
 Vorbereitung und höchstens zehn Minuten. Über 1.000 dauerhaft entfernte Einträge
 oder 10 GiB endgültiger Entfernung benötigen zusätzlich die angezeigte exakte
-Phrase. Große Quarantäneverschiebungen sind davon getrennt.
+Phrase. Beim ausdrücklich gewählten lokalen Verzicht auf Sicherungen genügt
+auch hier die Bestätigung der konkret angezeigten Wirkung. Große
+Quarantäneverschiebungen sind davon getrennt.
 
 ### Ausschlüsse im Assistenten
 
@@ -93,7 +95,7 @@ bestehenden gewöhnlichen Commithelfer mit frischem Elternbestand,
 Kollisionsprüfung, genau einer Mutation und Readback. Remote↔Remote streamt über
 diese Kerne und benötigt keinen lokalen Klartext-Spool.
 
-Ein tatsächlich starkes lokales Ziel behält auch bei einer SFTP-Quelle den
+Ein starkes lokales Ziel verwendet standardmäßig auch bei einer SFTP-Quelle den
 vorhandenen Quarantäneweg: gehaltene Eltern, konkrete Mount- und Flushzusagen,
 Restore-Probe, manifestierter Lauf und identitätsgebundener Claim. Die Vorschau
 weist diese gesicherten Versionen ausdrücklich aus. AddOnly fordert weder
@@ -103,6 +105,22 @@ belegt, darf die exakt benannte Wirkung nach sichtbarer Zustimmung dauerhaft
 laufen. Ein möglicherweise wirksamer oder unklar aufgeräumter Probenfehler ist
 keine solche Freigabe. Quarantäne- und Mountaustausch sowie fehlender Platz stoppen
 vor weiterer Wirkung.
+
+### Einmalig ohne Sicherung
+
+Für Update und Mirror auf ein lokales Ziel kann der Nutzer die Sicherung
+[für einen Durchlauf abwählen](local-sync.md#frühere-versionen-und-große-datenmengen).
+`skip_local_backup` ist Teil von Vorschau, Planbindung, Queueauftrag und
+Audit. Es ist keine Ausführungsfreigabe. Journalversion 48 speichert diese Wahl.
+Aufträge älterer Versionen übernehmen den Standard mit Sicherung. Die Bestätigung bindet die konkret betroffenen dauerhaften Ersetzungen
+und Entfernungen. Probe und Anlage einer neuen Quarantäne entfallen.
+Der Planer schützt schon vorhandene Sicherungsordner auch beim Spiegeln
+eines übergeordneten Zielordners.
+
+Die Platzprüfung berücksichtigt neue Dateien, Wachstum und den größten
+vorübergehenden Platzbedarf beim einzelnen Ersetzen. Sie rechnet spätere
+Löschungen nicht vorab an. Hardlinks und Snapshots können die Freigabe
+von Speicher verzögern. Schreibfehler bleiben sichtbar.
 
 ## Mirror
 
@@ -122,7 +140,7 @@ Ordner verschwinden ausschließlich nach ihren bestätigten Kindern und nur leer
 Frisch entdeckte Zielmitglieder werden nicht nachträglich in die Löschwirkung
 aufgenommen. Mehrere Entfernungsgruppen führen Fortschritt und bestätigte
 Teilwirkungen kumulativ; ein späterer Fehler erhält deren Queue- und Auditbilanz.
-Starke lokale Ziele verschieben die bestätigten zusätzlichen Objekte stattdessen
+Starke lokale Ziele verschieben die bestätigten zusätzlichen Objekte standardmäßig
 in die laufbezogene Quarantäne. Endgültige Ordnerzeiten folgen nach dem letzten
 Kindcommit beziehungsweise der letzten geplanten Entfernung.
 

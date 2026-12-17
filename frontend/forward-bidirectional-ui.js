@@ -55,7 +55,7 @@ export function confirmForwardBidirectional(preview, { pairName = "", left, righ
       effect.irreversible_replacements > 0 ? `${effect.irreversible_replacements} Dateiversion(en) werden dauerhaft ersetzt` : "",
       effect.irreversible_removals > 0 ? `${effect.irreversible_removals} Einträge werden dauerhaft entfernt` : "",
     ].filter(Boolean).join(" · ");
-    const quarantineText = effect => `${effect.quarantined_replacements || 0} alte Dateiversion(en) und ${effect.quarantined_removals || 0} zusätzliche Einträge werden in der lokalen Quarantäne gesichert.`;
+    const quarantineText = effect => `${effect.quarantined_replacements || 0} alte Dateiversion(en) und ${effect.quarantined_removals || 0} zusätzliche Einträge werden lokal gesichert.`;
     const metadataHtml = effect => {
       const issues = effect.plan.metadata_report?.issues || [];
       return issues.length ? `<strong>Metadatenhinweise (${issues.length})</strong><ul>${issues.map(issue => `<li><code>${escapeHtml(displayPath(issue.path))}</code>: ${escapeHtml(metadataLabels[issue.class] || issue.class)} · ${escapeHtml(issue.reason)}</li>`).join("")}</ul>` : "";
@@ -63,20 +63,20 @@ export function confirmForwardBidirectional(preview, { pairName = "", left, righ
     const effectHtml = effect => `<div class="real-card"><strong>Ziel: ${escapeHtml(effect.target_identity ? identityDisplay(effect.target_identity) : effect.target_root)}</strong>` +
       `<p>${effect.plan.copy_count} hinzufügen · ${effect.plan.update_count} ersetzen · ${effect.plan.delete_count} Entfernungsaktionen · ${fmtTransferBytes(effect.plan.bytes_to_transfer || 0)}</p>` +
       (effect.quarantined_replacements || effect.quarantined_removals ? `<p>${quarantineText(effect)}${effect.quarantine_run ? ` Lauf: <code>${escapeHtml(effect.quarantine_run)}</code>` : ""}</p>` : "") +
-      (effect.irreversible_replacements || effect.irreversible_removals ? `<p class="real-warning"><strong>${irreversibleText(effect)}. Dafür gibt es keine Doppeldecker-Quarantäne und keine automatische Wiederherstellung.</strong></p>` : "") +
+      (effect.irreversible_replacements || effect.irreversible_removals ? `<p class="real-warning"><strong>${irreversibleText(effect)}. Doppeldecker kann diese Änderungen nicht rückgängig machen.</strong></p>` : "") +
       (effect.blocked_removals ? `<p>${effect.blocked_removals} Entfernungen bleiben gesperrt.</p>` : "") +
       (effect.limitations || []).map(text => `<p>${escapeHtml(text)}</p>`).join("") + metadataHtml(effect) + `</div>`;
     $("#modal-body").innerHTML = `<section class="local-sync-content" tabindex="0" aria-label="Wirkung beider Seiten und Wiederherstellung">` +
       `<p><strong>${escapeHtml(pairName)}</strong></p><div class="real-grid"><div class="real-card"><strong>${queued ? "Paarseite links" : "Links"}</strong><code>${escapeHtml(rootDisplay("left", left))}</code></div><div class="real-card"><strong>${queued ? "Paarseite rechts" : "Rechts"}</strong><code>${escapeHtml(rootDisplay("right", right))}</code></div></div>` +
-      `<p>Dieser bidirektionale Sync führt die unten gezeigten Änderungen als Best Effort aus. Frische Bestandsprüfungen und Ergebnisprüfungen begrenzen die Wirkung. Es gibt kein universelles automatisches Rollback; bereits ausgeführte Änderungen können bei einem Fehler erhalten bleiben. Verfügbare lokale Quarantäne ist unten ausdrücklich ausgewiesen.</p>` +
+      `<p>Dieser bidirektionale Sync führt die unten gezeigten Änderungen als Best Effort aus. Frische Bestandsprüfungen und Ergebnisprüfungen begrenzen die Wirkung. Es gibt kein universelles automatisches Rollback; bereits ausgeführte Änderungen können bei einem Fehler erhalten bleiben. Unten sehen Sie, was lokal gesichert wird.</p>` +
       (preview.recovery ? `<p class="real-warning">${escapeHtml(preview.recovery.warning || "Der vorherige Lauf wurde unterbrochen.")} Neuer Abgleich gegen die letzte gemeinsame Baseline; alte Konfliktentscheidungen wurden verworfen. Dieser neue Plan muss vollständig bestätigt werden.</p>` : "") +
       (preview.scope_warnings || []).map(text => `<p class="real-warning">${escapeHtml(text)}</p>`).join("") +
       (preview.limitations || []).map(text => `<p>${escapeHtml(text)}</p>`).join("") +
       `<div class="real-card"><strong>Gesamtwirkung aller ${effects.length} Teilwirkungen</strong>` +
       `<p>${planTotals.copy_count} hinzufügen · ${planTotals.update_count} ersetzen · ${planTotals.delete_count} Entfernungsaktionen · ${fmtTransferBytes(planTotals.bytes_to_transfer)} übertragen.</p>` +
-      `<p>${totals.quarantined_replacements || 0} alte Dateiversion(en) und ${totals.quarantined_removals || 0} zusätzliche Einträge werden in der lokalen Quarantäne gesichert.</p>` +
+      `<p>${totals.quarantined_replacements || 0} alte Dateiversion(en) und ${totals.quarantined_removals || 0} zusätzliche Einträge werden lokal gesichert.</p>` +
       `<p>${totals.blocked_removals} Entfernungen bleiben gesperrt. ${metadataCount} Metadatenhinweise; Pfade, Merkmale und Gründe stehen bei den Teilwirkungen.</p></div>` +
-      (totals.irreversible_replacements || totals.irreversible_removals ? `<p class="real-warning"><strong>${irreversibleText(totals)}. Dafür gibt es keine Doppeldecker-Quarantäne und keine automatische Wiederherstellung.</strong></p>` : `<p>Keine dauerhaften Ersetzungen oder Entfernungen.</p>`) +
+      (totals.irreversible_replacements || totals.irreversible_removals ? `<p class="real-warning"><strong>${irreversibleText(totals)}. Doppeldecker kann diese Änderungen nicht rückgängig machen.</strong></p>` : `<p>Keine dauerhaften Ersetzungen oder Entfernungen.</p>`) +
       (effects.length ? `<details class="forward-sync-details"${effects.length <= 20 ? " open" : ""}><summary>Alle ${effects.length} Teilwirkungen</summary>${effects.map(effectHtml).join("")}</details>` : "") +
       (actions.length ? `<details class="forward-sync-details"${actions.length <= 50 ? " open" : ""}><summary>Alle ${actions.length} Planaktionen und Pfade</summary><ul>${actions.map(actionHtml).join("")}</ul></details>` : "") + `</section>`;
     $("#modal-body").onclick = null;

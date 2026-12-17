@@ -84,7 +84,22 @@ fn plan_with_class(
             "Arbeitsordner einer fortsetzbaren Kopie sind keine Sync-Endpunkte.",
         ));
     }
-    let exclusions = ExcludeMatcher::new(&opts.exclude)?;
+    let mut exclusions = ExcludeMatcher::new(&opts.exclude)?;
+    if ordinary_content && dst.is_local() {
+        // Beim Spiegeln eines übergeordneten Ordners dürfen frühere Sicherungen
+        // auch nicht über eine rekursive Entfernung ihres Elternordners verloren
+        // gehen. Der reguläre Ausschluss schützt beide Ebenen.
+        if dst_root
+            .iter()
+            .any(|name| name == ".doppeldecker-quarantine")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Der Ordner für frühere Versionen ist kein Synchronisierungsziel.",
+            ));
+        }
+        exclusions.protect_backup_directory();
+    }
     let metadata = MetadataPlanPolicy::for_roots(
         src,
         src_root,

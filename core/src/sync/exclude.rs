@@ -42,6 +42,12 @@ impl ExcludeMatcher {
         Ok(Self { patterns })
     }
 
+    /// Reservierte Verzeichnisse zählen nicht zum Kontingent der Nutzermuster.
+    pub(super) fn protect_backup_directory(&mut self) {
+        self.patterns
+            .push(ExcludePattern::Basename(".doppeldecker-quarantine".into()));
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.patterns.is_empty()
     }

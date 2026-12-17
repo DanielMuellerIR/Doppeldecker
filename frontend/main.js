@@ -586,6 +586,8 @@ $("#queue-recovery").addEventListener("click", () => {
 // Handler überlebt nur, solange dieselbe Fehleranzeige ihn neu setzt — rendert
 // eine andere Stelle das Dock neu, bliebe ein sichtbarer, aber toter Knopf übrig.
 $("#dock-summary").addEventListener("click", event => {
+  const saved = event.target.closest("[data-saved-run]");
+  if (saved) return void quarantineUi.openSavedRun(saved.dataset.savedRun);
   const queueButton = event.target.closest("[data-dock-action=\"open-queue\"]");
   if (queueButton) {
     void openQueueManager(queueButton.dataset.operationId || null);
@@ -731,6 +733,10 @@ function currentSourceTarget() {
 function remoteSyncContext() {
   const current = currentSourceTarget();
   const remoteCount = [current.sourcePane, current.targetPane].filter((pane) => pane.provider !== "local").length;
+  // Auch zwei lokale Ordner können den Inhaltssync nutzen. Nur seine
+  // Vorschau kann dauerhafte Ersetzungen und Entfernungen gemeinsam binden.
+  if (syncView.skipLocalBackup()) return { protocol: "content", skipLocalBackup: true,
+    source: paneEndpoint(current.sourcePane), target: paneEndpoint(current.targetPane) };
   if (remoteCount === 0) return null;
   return { protocol: "content", source: paneEndpoint(current.sourcePane), target: paneEndpoint(current.targetPane) };
 }
@@ -823,6 +829,7 @@ const syncJobsUi = createSyncJobsUi({
 function syncScope() {
   return JSON.stringify({
     revision: syncView.revision(),
+    skipLocalBackup: syncView.skipLocalBackup(),
     options: syncOptions(),
     panes: [panes.left, panes.right].map(pane => ({
       provider: pane.provider, profileId: pane.profileId,

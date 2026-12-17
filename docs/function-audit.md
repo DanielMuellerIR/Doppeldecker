@@ -185,8 +185,9 @@ Inhaltsvergleich verwendet BLAKE3. Remote↔Remote benötigt keinen lokalen Klar
 
 [Lokaler AddOnly/Update-Sync](local-sync.md) läuft über die Fensterqueue. Additionen
 brauchen keine Laufphrase. Update verlangt eine Bestätigung der geplanten Wirkung.
-Starke lokale Ziele behalten Quarantäne. Fehlt sie, nennt die Vorschau dauerhafte
-Ersetzungen und Entfernungen. Mirror lässt bei Konflikten, Symlinks oder
+Starke lokale Ziele sichern frühere Versionen. Beim Aktualisieren und Spiegeln
+auf lokale Ziele ist diese Sicherung pro Lauf abwählbar. Bei einem Verzicht
+oder fehlender Sicherungsmöglichkeit nennt die Vorschau die dauerhaften Folgen. Mirror lässt bei Konflikten, Symlinks oder
 Auslassungen sämtliche Entfernungen aus. Neustart verlangt frische Vorbereitung.
 Verträge: [Inhaltssync](content-sync.md), [bidirektionaler Alltagssync](bidirectional-forward.md).
 

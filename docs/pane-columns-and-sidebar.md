@@ -176,8 +176,8 @@ bleiben gesperrt.
 Teil 2 ist seit 2026-08-05 umgesetzt und im vollständigen headless UI-Lauf
 verifiziert. Lokale Volumes stehen unter „Geräte“, gemountete Netzwerkziele
 unter „Freigaben“. „Favoriten“ umfasst die Ordnerliste und als klar beschriftete
-Untergruppe die gespeicherten Verbindungen. Queue und Quarantäne folgen als
-unveränderte Schnellzugriffe. Jeder der drei Hauptabschnitte besitzt bereits eine
+Untergruppe die gespeicherten Verbindungen. Die Queue ist im Fensterkopf erreichbar. Hinweise auf
+[frühere Versionen](local-sync.md#frühere-versionen-und-große-datenmengen) erscheinen nur bei Bedarf. Jeder der drei Hauptabschnitte besitzt bereits eine
 stabile Abschnitts-ID als Grundlage für die Reihenfolge aus Teil 3.
 
 Teil 3 ist seit 2026-08-05 umgesetzt und im vollständigen headless UI-Lauf
@@ -204,8 +204,8 @@ ohne sichtbare Netzwerkfreigaben oder normale Volumes unter `/Volumes` zu filter
    Linux `gio mount -u` am konkret gewählten Mountpfad, fail-closed mit
    Fehlermeldung).
 2. Struktur: Geräte → Freigaben → Favoriten (Ordner und gespeicherte
-   Verbindungen); Queue über den Fensterkopf, Quarantäne über ihren eigenen
-   Bedienweg.
+   Verbindungen); Queue über den Fensterkopf, Sicherungen über
+   „Gehe zu → Frühere Versionen wiederherstellen“.
 3. Kategorien-Reihenfolge per Drag umsortierbar und lokal persistiert
    (Mechanik analog zum bestehenden Favoriten-Drag).
 

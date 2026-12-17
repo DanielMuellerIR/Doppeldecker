@@ -1285,8 +1285,8 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
 
     if safety.content_sync_permit().is_some() || safety.local_execution().is_some() {
         // Der Sync behält seinen bestätigten Quellhash und Zielvorzustand. Nur
-        // der versiegelte normale Einstieg darf den gemeinsamen schwächeren
-        // Commit nutzen; stärkere Ersetzungen behalten die Quarantäne.
+        // der gebundene normale Einstieg darf endgültig ersetzen, wenn die
+        // konkrete Vorschau diese Wirkung angekündigt und bestätigt hat.
         if !replacing || safety.irreversible_replacements() {
             let replacement = if replacing {
                 let proof = expected_target_proof.ok_or_else(|| {
