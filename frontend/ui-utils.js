@@ -59,7 +59,7 @@ export function fmtEntrySize(bytes) {
     value /= base;
     index += 1;
   }
-  if (index === 0) return `${Math.round(value)} ${units[0]}`;
+  if (index === 0) return tn("pane.bytes", Math.round(value));
   let rounded = Number(value.toFixed(2));
   // Das Aufrunden der zweiten Nachkommastelle kann erneut vier Vorkommastellen
   // erzeugen (999,995 KB würde „1000,00“); dann gilt die nächstgrößere Einheit.

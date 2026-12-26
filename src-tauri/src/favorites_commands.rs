@@ -52,22 +52,44 @@ async fn update_favorites(
 }
 
 fn display_favorites(favorites: Vec<Favorite>) -> Vec<Favorite> {
-    #[cfg(target_os = "macos")]
-    let favorites = favorites
+    let home = doppeldecker_core::path::home_dir_from_env().map(PathBuf::from);
+    favorites
         .into_iter()
         .map(|mut favorite| {
+            if favorite.provider != FavoriteProvider::Local {
+                return favorite;
+            }
             let path = std::path::Path::new(&favorite.path);
-            if favorite.provider == FavoriteProvider::Local
-                && path.file_name().and_then(|name| name.to_str()) == Some(favorite.name.as_str())
+            // Nur die Vorgaben übersetzen. Gespeicherte Namen und Pfade bleiben
+            // unverändert, auch nach einem Sprachwechsel des ganzen Programms.
+            if Some(path) == home.as_deref()
+                && matches!(favorite.name.as_str(), "Home" | "Benutzerordner")
             {
-                if let Some(name) = crate::file_icons::folder_name(path) {
+                favorite.name = tr("Benutzerordner", "Home").into();
+            }
+            #[cfg(target_os = "macos")]
+            if path.file_name().and_then(|name| name.to_str()) == Some(favorite.name.as_str()) {
+                // Finder liefert die Systemübersetzung auch bei ausdrücklich
+                // englischer App. Die Standardfavoriten folgen der App-Sprache.
+                if path.parent() == home.as_deref()
+                    && matches!(
+                        favorite.name.as_str(),
+                        "Desktop" | "Documents" | "Downloads"
+                    )
+                {
+                    favorite.name = match favorite.name.as_str() {
+                        "Desktop" => tr("Schreibtisch", "Desktop"),
+                        "Documents" => tr("Dokumente", "Documents"),
+                        _ => "Downloads",
+                    }
+                    .into();
+                } else if let Some(name) = crate::file_icons::folder_name(path) {
                     favorite.name = name;
                 }
             }
             favorite
         })
-        .collect();
-    favorites
+        .collect()
 }
 
 /// Beim ersten Start den Benutzerordner und vorhandene Standardordner anbieten.
@@ -413,6 +435,32 @@ mod tests {
             assert!(remove.await.unwrap().is_empty());
         });
         assert!(load(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_home_name_follows_language_without_overwriting_custom_names() {
+        use doppeldecker_core::i18n::{with_language, UiLang};
+        let Some(home) = doppeldecker_core::path::home_dir_from_env().map(PathBuf::from) else {
+            return;
+        };
+        let favorite = |name: &str| Favorite::local(name, home.to_string_lossy().into_owned());
+        let shown = with_language(UiLang::En, || {
+            display_favorites(vec![
+                favorite("Benutzerordner"),
+                favorite("Persönlich"),
+                Favorite::local(
+                    "Documents",
+                    home.join("Documents").to_string_lossy().into_owned(),
+                ),
+            ])
+        });
+        assert_eq!(shown[0].name, "Home");
+        assert_eq!(shown[1].name, "Persönlich");
+        assert_eq!(shown[2].name, "Documents");
+        let german = with_language(UiLang::De, || display_favorites(shown));
+        assert_eq!(german[0].name, "Benutzerordner");
+        #[cfg(target_os = "macos")]
+        assert_eq!(german[2].name, "Dokumente");
     }
 
     #[test]

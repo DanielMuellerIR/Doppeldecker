@@ -101,8 +101,12 @@ try {
   await runCase("Gemischter Modus: EN-Oberfläche mit deutschem Regionalformat (de-DE)", "?lang=en&regional=de-DE", async page => {
     assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
     assert.equal(await page.locator("#btn-sync-mode").textContent(), "Synchronize");
+    assert.deepEqual(await page.evaluate(async () => {
+      const { fmtEntrySize } = await import("/ui-utils.js");
+      return [1, 19].map(size => fmtEntrySize(size));
+    }), ["1 byte", "19 bytes"]);
     const sizes = await page.locator('.pane[data-side="left"] .r-size').allTextContents();
-    assert.ok(sizes.some(text => /,/.test(text) || /Byte/.test(text)), `Unerwartete Größen: ${sizes.join(", ")}`);
+    assert.ok(sizes.some(text => /,/.test(text) || /bytes?/.test(text)), `Unerwartete Größen: ${sizes.join(", ")}`);
   });
 
   for (const [width, height] of [[760, 480], [1180, 760]]) {

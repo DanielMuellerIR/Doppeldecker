@@ -1578,7 +1578,7 @@ try {
   await runCase("Hintergrundqueue refresh erhält neue Auswahl und vorbereiteten Auftrag", "?keyboard=1", async page => {
     const left = page.locator('.pane[data-side="left"]');
     await left.getByRole("option", { name: /Alpha\.txt/ }).click();
-    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["Meta"] });
+    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
     await page.evaluate(() => {
       const original = window.__TAURI__.core.invoke;
       window.__TAURI__.core.invoke = async (command, args) => {
@@ -1648,7 +1648,7 @@ try {
     await left.getByRole("option", { name: /Alpha\.txt/ }).click();
     await page.keyboard.press("Control+C");
     await page.waitForFunction(() => !!window.__AP01_RELEASE_OLD_COPY__);
-    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["Meta"] });
+    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
     await page.keyboard.press("Control+C");
     await page.waitForFunction(() => window.__MOCK_CLIPBOARD__().paths.length === 2);
     await page.evaluate(() => window.__AP01_RELEASE_OLD_COPY__());
@@ -1733,7 +1733,7 @@ try {
   await runCase("Datei-Zwischenablage kopiert Mehrfachauswahl und lässt Textfelder nativ", "?keyboard=1", async page => {
     const left = page.locator('.pane[data-side="left"]');
     await left.getByRole("option", { name: /Alpha\.txt/ }).click();
-    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["Meta"] });
+    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
     await page.keyboard.press("Control+C");
     await page.waitForFunction(() => window.__MOCK_CLIPBOARD__().paths.length === 2);
     const contract = JSON.parse(await readFile(new URL("./tests/file-clipboard-wire.json", import.meta.url)));
@@ -3166,8 +3166,8 @@ try {
     // Meta-Klick auf den unsicheren Eintrag gestellt und dieser sofort wieder
     // abgewählt — die Auswahl enthält dann nur den sicheren Eintrag. Das
     // Umbenennen muss trotzdem gesperrt bleiben (kein Umbenennen-Dialog).
-    await unsafeRow.click({ modifiers: ["Meta"] });
-    await unsafeRow.click({ modifiers: ["Meta"] });
+    await unsafeRow.click({ modifiers: ["ControlOrMeta"] });
+    await unsafeRow.click({ modifiers: ["ControlOrMeta"] });
     await list.focus();
     await page.keyboard.press("F2");
     await page.getByText(/Umbenennen ist für Namen ohne eindeutige UTF-8-Abbildung gesperrt/).waitFor();
@@ -3634,8 +3634,11 @@ try {
     // mittig zwischen den gemessenen Stufenbreiten, damit der Test nicht von den
     // Schriftmaßen einer bestimmten Plattform abhängt.
     const stageWidths = await page.evaluate(async () => {
-      const module = await import("./column-layout.js");
-      return module.DATE_STAGE_WIDTHS();
+      // Die Pane kann eine andere Schrift als der Dokumentkörper verwenden.
+      const { measureText } = await import("./column-layout.js");
+      const { entryDateSamples } = await import("./i18n.js");
+      const pane = document.querySelector('.pane[data-side="left"]');
+      return entryDateSamples().map(sample => measureText(sample, pane));
     });
     const target = Math.round((stageWidths[1] + stageWidths[2]) / 2);
     const box = await handle.boundingBox();
@@ -4175,7 +4178,7 @@ try {
     await pane.locator('.row.dir', { hasText: "Bilder" }).locator(".folder-size-loading").waitFor();
     await pane.getByRole("button", { name: "Darstellungsoptionen für die linke Pane" }).click();
     await pane.locator('.row.dir', { hasText: "Bilder" }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: /Informationen · Bilder/ });
     await dialog.waitFor();
     assert.equal(await dialog.getByRole("button", { name: /Berechn/ }).isDisabled(), true);
@@ -4222,7 +4225,7 @@ try {
       }, theme);
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Alpha.txt/ }).click();
-      await page.keyboard.press("Meta+I");
+      await page.keyboard.press("ControlOrMeta+I");
       const dialog = page.getByRole("dialog", { name: /Informationen · Alpha.txt/ });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("888");
@@ -4280,7 +4283,7 @@ try {
       }, theme);
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Bilder/ }).click();
-      await page.keyboard.press("Meta+I");
+      await page.keyboard.press("ControlOrMeta+I");
       const dialog = page.getByRole("dialog", { name: "Informationen · Bilder" });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("750");
@@ -4327,7 +4330,7 @@ try {
       }, theme);
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Beta.txt/ }).click();
-      await page.keyboard.press("Meta+I");
+      await page.keyboard.press("ControlOrMeta+I");
       const dialog = page.getByRole("dialog", { name: "Informationen · Beta.txt" });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("632");
@@ -4384,7 +4387,7 @@ try {
       };
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
     await dialog.locator(".file-info-owner summary").click();
     await dialog.getByLabel("Gruppe (Name oder GID)").fill("20");
@@ -4460,8 +4463,8 @@ try {
     // beziehungsweise Ctrl+I öffnet denselben Weg wie der Rechtsklick.
     const file = pane.locator('.row', { hasText: "Alpha.txt" });
     await file.click();
-    await folder.click({ modifiers: ["Meta"] });
-    await page.keyboard.press("Meta+I");
+    await folder.click({ modifiers: ["ControlOrMeta"] });
+    await page.keyboard.press("ControlOrMeta+I");
     const multi = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
     await multi.waitFor();
     assert.match(await multi.innerText(), /1 Datei · 1 Ordner/);
@@ -4513,7 +4516,7 @@ try {
     assert.ok(detailBounds.y + detailBounds.height <= bounds.y + bounds.height);
     assert.equal(await page.locator('.pane[data-side="right"] .listing-omissions-toggle').isVisible(), false);
     await row.click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: /Informationen · nutzbar.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /7 Byte/);
@@ -4571,28 +4574,28 @@ try {
       assert.equal((await pane.locator(".row .r-name").allTextContents()).at(-1), "Unbekannt.txt");
     }
     await unknown.click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     let dialog = page.getByRole("dialog", { name: /Informationen · Unbekannt.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /Größe nicht verfügbar/);
     assert.doesNotMatch(await dialog.innerText(), /0 Byte/);
     await page.keyboard.press("Escape");
     await empty.click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     dialog = page.getByRole("dialog", { name: /Informationen · Leer.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /0 Byte/);
     await page.keyboard.press("Escape");
     await known.click();
-    await unknown.click({ modifiers: ["Meta"] });
-    await page.keyboard.press("Meta+I");
+    await unknown.click({ modifiers: ["ControlOrMeta"] });
+    await page.keyboard.press("ControlOrMeta+I");
     dialog = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /5 Byte bekannt · 1 Datei ohne Größenangabe/);
     assert.match(await dialog.locator(".file-info-folders").innerText(), /Unbekannt.txt\s+—/);
     await page.keyboard.press("Escape");
     await pane.getByRole("option", { name: /Link.txt/ }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     dialog = page.getByRole("dialog", { name: /Informationen · Link.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /Größe nicht verfügbar/);
@@ -4605,8 +4608,8 @@ try {
     await folder.getByRole("button", { name: "Größe von remote berechnen" }).click();
     await folder.locator(".r-size").getByText(/≈/).waitFor();
     await folder.click();
-    await pane.getByRole("option", { name: /Unbekannt.txt/ }).click({ modifiers: ["Meta"] });
-    await page.keyboard.press("Meta+I");
+    await pane.getByRole("option", { name: /Unbekannt.txt/ }).click({ modifiers: ["ControlOrMeta"] });
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
     await dialog.waitFor();
     const summary = await dialog.getByText("Größe", { exact: true }).locator("..").innerText();
@@ -4656,7 +4659,7 @@ try {
         ? Promise.resolve({ permissions: false, recursivePermissions: false, ownership: false, limitations: ["Gezielt nicht verfügbar"] }) : original(command, args);
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
     await dialog.getByText("Gezielt nicht verfügbar").waitFor();
     assert.equal(await dialog.locator(".file-info-editor").count(), 0);
@@ -7278,8 +7281,8 @@ try {
     }, recoveryTrashWire.trash.partial);
     const left = page.getByRole("listbox", { name: /Linke Dateiliste/ });
     await left.getByRole("option", { name: /Alpha\.txt/ }).click();
-    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["Meta"] });
-    await left.getByRole("option", { name: /Gamma/ }).click({ modifiers: ["Meta"] });
+    await left.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
+    await left.getByRole("option", { name: /Gamma/ }).click({ modifiers: ["ControlOrMeta"] });
     await left.focus();
     await page.keyboard.press("Control+Backspace");
     const result = page.locator("#dock-summary");

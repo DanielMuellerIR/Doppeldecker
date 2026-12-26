@@ -47,7 +47,7 @@ async function mockBatch(page, config = {}) {
 async function openBatch(page, contextMenu = false) {
   const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
   await list.getByRole("option", { name: /Alpha\.txt/ }).click();
-  await list.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["Meta"] });
+  await list.getByRole("option", { name: /Beta\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
   await list.focus();
   if (contextMenu) {
     await page.keyboard.press("ContextMenu");
@@ -212,7 +212,7 @@ export async function runBatchRenameCases(runCase) {
     await mockBatch(page);
     const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
     await list.getByRole("option", { name: /Beta\.txt/ }).click();
-    await list.getByRole("option", { name: /Alpha\.txt/ }).click({ modifiers: ["Meta"] });
+    await list.getByRole("option", { name: /Alpha\.txt/ }).click({ modifiers: ["ControlOrMeta"] });
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "batch_rename"));
     const dialog = page.getByRole("dialog", { name: "Stapelumbenennen", exact: true });
     await dialog.getByRole("button", { name: "Vorschau erstellen", exact: true }).click();

@@ -1,5 +1,7 @@
 export default Object.freeze({
   "app.name": "Doppeldecker",
+  "pane.bytes.one": "{count} Byte",
+  "pane.bytes.other": "{count} Byte",
 
   "header.sync.label": "Synchronisieren",
   "header.sync.title": "Synchronisieren öffnen oder schließen",

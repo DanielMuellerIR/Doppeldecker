@@ -13,7 +13,7 @@ export async function runAdministratorCases(runCase) {
         : original(command, args);
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
     const setup = dialog.locator('[data-file-info-editor="administrator"]');
     await setup.locator("summary").click();
@@ -36,7 +36,7 @@ export async function runAdministratorCases(runCase) {
         const original=window.__TAURI__.core.invoke;
         window.__TAURI__.core.invoke=async(command,args)=>command==="get_metadata_admin_status"?{available:true,state,message:state==="notFound"?"macOS kennt den vorhandenen Helfer noch nicht":"App-Paket beschädigt"}:original(command,args);
       },state);
-      await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),setup=dialog.locator('[data-file-info-editor="administrator"]');await setup.locator("summary").click();await setup.getByText(state==="notFound"?"macOS kennt den vorhandenen Helfer noch nicht":"App-Paket beschädigt",{exact:true}).waitFor();assert.equal(await setup.getByRole("button",{name:"Administratorzugriff einrichten",exact:true}).count(),state==="notFound"?1:0);
+      await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),setup=dialog.locator('[data-file-info-editor="administrator"]');await setup.locator("summary").click();await setup.getByText(state==="notFound"?"macOS kennt den vorhandenen Helfer noch nicht":"App-Paket beschädigt",{exact:true}).waitFor();assert.equal(await setup.getByRole("button",{name:"Administratorzugriff einrichten",exact:true}).count(),state==="notFound"?1:0);
     });
   }
   await runCase("Administratorfreigabe Einrichtung übernimmt keinen alten Änderungsabbruch", "?keyboard=1&administrator=1",async page=>{
@@ -49,7 +49,7 @@ export async function runAdministratorCases(runCase) {
         return original(command,args);
       };
     });
-    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();await dialog.getByRole("region",{name:"Ergebnis der Rechteänderung"}).getByText("Rechte bestätigt").waitFor();const setup=dialog.locator('[data-file-info-editor="administrator"]');await setup.locator("summary").click();await setup.getByRole("button",{name:"Administratorzugriff einrichten",exact:true}).click();await setup.getByText("Administratorzugriff wird eingerichtet …",{exact:true}).waitFor();assert.equal(await dialog.getByRole("button",{name:"Änderung abbrechen",exact:true}).count(),0);await dialog.getByRole("button",{name:"Schließen",exact:true}).click();assert.equal(await dialog.count(),1);await page.evaluate(()=>window.__ADMIN_SETUP_RESOLVE__({available:true,state:"requiresApproval",message:"Freigabe nötig"}));await setup.getByRole("button",{name:"Systemeinstellungen öffnen",exact:true}).waitFor();await dialog.getByRole("button",{name:"Schließen",exact:true}).click();assert.equal(await dialog.count(),0);
+    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();await dialog.getByRole("region",{name:"Ergebnis der Rechteänderung"}).getByText("Rechte bestätigt").waitFor();const setup=dialog.locator('[data-file-info-editor="administrator"]');await setup.locator("summary").click();await setup.getByRole("button",{name:"Administratorzugriff einrichten",exact:true}).click();await setup.getByText("Administratorzugriff wird eingerichtet …",{exact:true}).waitFor();assert.equal(await dialog.getByRole("button",{name:"Änderung abbrechen",exact:true}).count(),0);await dialog.getByRole("button",{name:"Schließen",exact:true}).click();assert.equal(await dialog.count(),1);await page.evaluate(()=>window.__ADMIN_SETUP_RESOLVE__({available:true,state:"requiresApproval",message:"Freigabe nötig"}));await setup.getByRole("button",{name:"Systemeinstellungen öffnen",exact:true}).waitFor();await dialog.getByRole("button",{name:"Schließen",exact:true}).click();assert.equal(await dialog.count(),0);
   });
   await runCase("Administratorfreigabe erneute Prüfung ersetzt veralteten Einrichtungsfehler", "?keyboard=1&administrator=1", async page => {
     await page.evaluate(() => {
@@ -62,7 +62,7 @@ export async function runAdministratorCases(runCase) {
       };
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
-    await page.keyboard.press("Meta+I");
+    await page.keyboard.press("ControlOrMeta+I");
     const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
     const setup = dialog.locator('[data-file-info-editor="administrator"]');
     await setup.locator("summary").click();
@@ -102,7 +102,7 @@ export async function runAdministratorCases(runCase) {
           return original(command,args);
         };
       },theme);
-      await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");
+      await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");
       const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"});
       const setup=dialog.locator('[data-file-info-editor="administrator"]');await setup.locator("summary").click();
       await setup.getByRole("button",{name:"Administratorzugriff einrichten",exact:true}).click();await setup.getByRole("button",{name:"Systemeinstellungen öffnen",exact:true}).click();await setup.getByRole("button",{name:"Freigabe erneut prüfen",exact:true}).click();await setup.getByRole("button",{name:"Administratorzugriff aktualisieren",exact:true}).waitFor();
@@ -135,7 +135,7 @@ export async function runAdministratorCases(runCase) {
         return original(command,args);
       };
     });
-    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByRole("checkbox",{name:"Mit Administratorfreigabe ändern",exact:true}).check();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();await editor.getByRole("button",{name:"Änderung abbrechen",exact:true}).click();await dialog.getByText("Antwort verloren; Teilwirkung prüfen (outcome_unclear)").waitFor();const edits=await page.evaluate(()=>window.__ADMIN_EDITS__);assert.equal(edits.length,1);assert.equal(edits[0].administrator,true);assert.deepEqual(await page.evaluate(()=>window.__ADMIN_CANCEL__),{requestId:edits[0].requestId});
+    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByRole("checkbox",{name:"Mit Administratorfreigabe ändern",exact:true}).check();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();await editor.getByRole("button",{name:"Änderung abbrechen",exact:true}).click();await dialog.getByText("Antwort verloren; Teilwirkung prüfen (outcome_unclear)").waitFor();const edits=await page.evaluate(()=>window.__ADMIN_EDITS__);assert.equal(edits.length,1);assert.equal(edits[0].administrator,true);assert.deepEqual(await page.evaluate(()=>window.__ADMIN_CANCEL__),{requestId:edits[0].requestId});
   });
   await runCase("Administratorfreigabe verweigerter Start zeigt und fokussiert den Fehler", "?keyboard=1&administrator=1",async page=>{
     await page.setViewportSize({width:390,height:650});
@@ -146,7 +146,7 @@ export async function runAdministratorCases(runCase) {
         return original(command,args);
       };
     });
-    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByRole("checkbox",{name:"Mit Administratorfreigabe ändern",exact:true}).check();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();
+    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"}),editor=dialog.locator('[data-file-info-editor="permission"]');await editor.locator("summary").click();await editor.getByRole("checkbox",{name:"Mit Administratorfreigabe ändern",exact:true}).check();await editor.getByLabel("Unix-Rechte (oktal)").fill("640");await editor.getByRole("button",{name:"Rechte anwenden",exact:true}).click();
     const status=editor.locator('[data-file-info-permission-status]');await status.getByText("Administratorhelfer benötigt das signierte App-Paket",{exact:true}).waitFor();
     assert.equal(await status.evaluate(n=>document.activeElement===n),true);
     assert.equal(await status.evaluate(n=>{const r=n.getBoundingClientRect(),b=document.querySelector("#modal-body").getBoundingClientRect();return r.top>=b.top&&r.bottom<=b.bottom;}),true);

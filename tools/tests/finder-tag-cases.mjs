@@ -34,7 +34,7 @@ async function setup(page, theme = "light") {
   }, theme);
   const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
   await pane.getByRole("option", { name: /Alpha.txt/ }).click();
-  await page.keyboard.press("Meta+I");
+  await page.keyboard.press("ControlOrMeta+I");
   const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
   await dialog.locator(".file-info-tags summary").click();
   await dialog.getByText("Projekt <b> · Blau", { exact: true }).waitFor();

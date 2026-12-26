@@ -24,7 +24,7 @@ export async function runFileFlagCases(runCase) {
           };
         },theme);
         await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();
-        await page.keyboard.press("Meta+I");
+        await page.keyboard.press("ControlOrMeta+I");
         const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"});
         const editor=dialog.locator(`[data-file-info-editor="${id}"]`);
         await editor.locator("summary").click();
@@ -56,7 +56,7 @@ export async function runFileFlagCases(runCase) {
         return rows;
       };
     });
-    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("Meta+I");
+    await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");
     const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"});
     await dialog.locator('[data-file-info-editor="locked"] summary').click();
     const checkbox=dialog.getByRole("checkbox",{name:"Gesperrt (macOS)",exact:true});await checkbox.check();
