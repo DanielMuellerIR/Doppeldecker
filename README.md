@@ -30,6 +30,7 @@ and Intel Macs are not yet verified. **Doppeldecker → Check for Updates…**
 checks on request. Linux and Windows also support automatic daily checks. You choose whether to download and install an update.
 
 [Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
+[Code signing policy](docs/code-signing.md). The Windows installers for 1.1.0 have no Authenticode signature.
 [Release notes (German)](docs/release-notes-1.1.0.md).
 
 ## Features

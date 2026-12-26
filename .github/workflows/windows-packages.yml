@@ -1,0 +1,55 @@
+name: Windows packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: NSIS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      PYTHONUTF8: '1'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - name: Werkzeuge für den nativen Build einrichten
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target ${{ matrix.target }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --global pnpm@10.34.5
+      - name: Installer bauen und Paketinhalt prüfen
+        run: pnpm run bundle:windows:${{ matrix.arch }}
+      # Die Pakete sind Prüfartefakte. Keine Veröffentlichung und kein Zugriff
+      # auf den privaten Update-Schlüssel aus dem Build heraus.
+      - name: Geprüften Installer und Prüfsumme bereitstellen
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-nsis-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            target/${{ matrix.target }}/release/bundle/nsis/Doppeldecker_*_${{ matrix.arch }}-setup.exe
+            target/${{ matrix.target }}/release/bundle/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

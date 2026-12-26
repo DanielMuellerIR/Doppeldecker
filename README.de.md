@@ -30,6 +30,7 @@ und Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen 
 prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch prüfen. Download und Installation erfordern eine Bestätigung.
 
 [Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
+[Code signing policy](docs/code-signing.md). Die Windows-Installer für 1.1.0 haben keine Authenticode-Signatur.
 [Änderungen in 1.1.0](docs/release-notes-1.1.0.md).
 
 ## Funktionen
