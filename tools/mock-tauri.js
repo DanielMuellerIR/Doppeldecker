@@ -356,7 +356,7 @@
   const newWindowCalls = [];
   let desktopPreferences = {
     language: mockLanguage,
-    icon: "blue", theme: "auto", palette: "graphite", byteUnits: "decimal", localFolderSizes: false,
+    icon: "blue", theme: "auto", palette: "petrol", byteUnits: "decimal", localFolderSizes: false,
     networkDiscovery: true, verifyFtpUploads: false, restoreSession: false, diffTool: "xcode",
   };
   function resolveMockLanguage(choice) {

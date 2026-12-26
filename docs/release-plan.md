@@ -1,7 +1,7 @@
 # Release- und Plattformplan
 
 Stand: 2026-12-26. Die aktuelle Version ist
-[1.1.0](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
+[1.1.1](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
 Künftige Änderungen bleiben unter `Unreleased`.
 
 ## Unterstützte Ziele

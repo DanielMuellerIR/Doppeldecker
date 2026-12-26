@@ -17,21 +17,21 @@ The app and CLI support English and German. The app starts in German on German-l
 
 ## Download
 
-**Current release: 1.1.0.**
+**Current release: 1.1.1.**
 
 | System | Package |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.AppImage) |
-| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_x64-setup.exe) |
+| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.AppImage) |
+| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_x64-setup.exe) |
 
 On macOS, drag the app from the DMG to Applications. Other Linux distributions
 and Intel Macs are not yet verified. **Doppeldecker → Check for Updates…**
 checks on request. Linux and Windows also support automatic daily checks. You choose whether to download and install an update.
 
-[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
-[Code signing policy](docs/code-signing.md). The Windows installers for 1.1.0 have no Authenticode signature.
-[Release notes (German)](docs/release-notes-1.1.0.md).
+[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
+[Code signing policy](docs/code-signing.md). The Windows installers for 1.1.1 have no Authenticode signature.
+[Release notes (German)](docs/release-notes-1.1.1.md).
 
 ## Features
 
@@ -46,8 +46,9 @@ checks on request. Linux and Windows also support automatic daily checks. You ch
   favorites, quick filters, recursive name search and manual folder sizes.
   Click a folder in the path to go there. Press ⌘F or Ctrl+F to filter the
   current list. Navigation remains available during transfers.
-- **Appearance:** Graphite, Atlantic, Copper and Petrol each support light and
-  dark mode and can follow the system setting. Right-click the toolbar to
+- **Appearance:** New profiles start in Petrol. Existing profiles keep their colors.
+  Petrol, Graphite, Atlantic and Copper support light, dark and automatic
+  modes. Right-click the toolbar to
   customize it. File type icons come from macOS, the current GTK icon theme on
   Linux, or Windows. Lists show local application icons and, on macOS, Finder
   folder names. Press ⌘J or Ctrl+J to toggle image thumbnails per folder.

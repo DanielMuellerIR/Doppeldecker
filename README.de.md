@@ -17,21 +17,21 @@ Oberfläche und CLI unterstützen Deutsch und Englisch. Die App wählt auf deuts
 
 ## Download
 
-**Aktuelle Version: 1.1.0.**
+**Aktuelle Version: 1.1.1.**
 
 | System | Paket |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.AppImage) |
-| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_x64-setup.exe) |
+| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.AppImage) |
+| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_x64-setup.exe) |
 
 Unter macOS die App aus dem DMG nach Programme ziehen. Andere Linux-Distributionen
 und Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen …**
 prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch prüfen. Download und Installation erfordern eine Bestätigung.
 
-[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
-[Code signing policy](docs/code-signing.md). Die Windows-Installer für 1.1.0 haben keine Authenticode-Signatur.
-[Änderungen in 1.1.0](docs/release-notes-1.1.0.md).
+[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
+[Code signing policy](docs/code-signing.md). Die Windows-Installer für 1.1.1 haben keine Authenticode-Signatur.
+[Änderungen in 1.1.1](docs/release-notes-1.1.1.md).
 
 ## Funktionen
 
@@ -47,7 +47,8 @@ prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch pr
   Favoriten, Schnellfilter, rekursive Namenssuche und manuelle Ordnergrößen.
   Ein Klick auf einen Ordner im Pfad führt direkt dorthin. ⌘F oder Strg+F
   filtert die aktuelle Liste. Die Navigation bleibt bei Übertragungen bedienbar.
-- **Darstellung:** Graphit, Atlantik, Kupfer und Petrol stehen in Hell und Dunkel
+- **Darstellung:** Neue Profile starten mit Petrol. Bestehende Profile behalten
+  ihre Farbwelt. Petrol, Graphit, Atlantik und Kupfer stehen in Hell und Dunkel
   zur Wahl. Auf Wunsch folgt die Helligkeit dem System. Ein Rechtsklick auf
   die Werkzeugleiste öffnet „Werkzeugleiste anpassen“. Dateitypsymbole
   kommen unter macOS und Windows vom System und unter Linux aus dem

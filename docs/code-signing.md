@@ -1,6 +1,6 @@
 # Code signing policy
 
-The Windows installers for Doppeldecker 1.1.0 do not have an Authenticode
+The Windows installers for Doppeldecker 1.1.1 do not have an Authenticode
 signature. For a first installation, download the package for your processor
 from [GitHub Releases](https://github.com/DanielMuellerIR/Doppeldecker/releases)
 and compare its SHA-256 digest with the entry in `SHA256SUMS`.

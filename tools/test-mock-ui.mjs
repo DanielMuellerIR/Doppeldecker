@@ -2081,7 +2081,8 @@ try {
     await dialog.waitFor();
     assert.equal(await dialog.locator('input[name="icon"]').count(), 6);
     const palette = dialog.getByRole("radiogroup", { name: "Farbwelt" });
-    assert.equal(await palette.locator("input:checked").inputValue(), "graphite");
+    assert.equal(await palette.locator("input:checked").inputValue(), "petrol");
+    assert.equal(await page.locator("html").getAttribute("data-palette"), "petrol");
     const surfaces = new Set();
     for (const mode of ["dark", "light"]) {
       await dialog.getByLabel("Darstellung").selectOption(mode);

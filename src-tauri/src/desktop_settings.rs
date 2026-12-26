@@ -41,11 +41,17 @@ impl IconChoice {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Palette {
-    #[default]
     Graphite,
     Atlantic,
     Copper,
+    #[default]
     Petrol,
+}
+
+// Vor Einführung der Farbwahl verwendete die App Graphit. Nur beim Lesen
+// einer solchen Datei fehlt das Feld. Neue Profile nutzen Palette::default().
+fn legacy_palette() -> Palette {
+    Palette::Graphite
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -322,6 +328,7 @@ pub(crate) struct Preferences {
     pub(crate) language: UiLanguage,
     pub(crate) icon: IconChoice,
     pub(crate) theme: Theme,
+    #[serde(default = "legacy_palette")]
     pub(crate) palette: Palette,
     pub(crate) byte_units: ByteUnits,
     pub(crate) local_folder_sizes: bool,
@@ -1388,6 +1395,30 @@ fn linux_window_icon(choice: IconChoice) -> Result<tauri::image::Image<'static>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn petrol_fuer_neue_profile_gespeicherte_farbwelten_bleiben_erhalten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-settings.json");
+        let mut document = read_document(&path).unwrap();
+        assert_eq!(document.preferences.palette, Palette::Petrol);
+        assert_eq!(document.preferences.theme, Theme::Auto);
+        document.initialized = true;
+        document.preferences.theme = Theme::Light;
+        for palette in [
+            Palette::Graphite,
+            Palette::Atlantic,
+            Palette::Copper,
+            Palette::Petrol,
+        ] {
+            document.preferences.palette = palette;
+            write_document(&path, &document).unwrap();
+            assert_eq!(
+                read_document(&path).unwrap().preferences,
+                document.preferences
+            );
+        }
+    }
 
     #[test]
     fn desktop_preferences_wire_matches_the_frontend_fixture() {

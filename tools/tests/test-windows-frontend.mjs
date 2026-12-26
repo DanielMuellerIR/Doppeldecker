@@ -238,6 +238,20 @@ test("Windows-Favoriten und Queue-Anzeigen verwenden den letzten Pfadteil", () =
   } } }), "Fortsetzbare Kopie · bericht.txt → " + unc + "\\bericht.txt");
 });
 
+test("Die erste Anzeige nutzt Petrol oder die gespeicherte Farbwelt", () => {
+  const boot = readFileSync(new URL("../../frontend/theme-boot.js", import.meta.url), "utf8");
+  for (const saved of [null, "unknown", "graphite", "atlantic", "copper", "petrol"]) {
+    const dataset = {};
+    runInNewContext(boot, {
+      document: { documentElement: { dataset } }, navigator: navigatorFixture,
+      localStorage: { getItem: key => key === "doppeldecker-palette" ? saved : "light" },
+      window: { matchMedia: () => ({ matches: true }) },
+    });
+    assert.equal(dataset.palette, saved === null || saved === "unknown" ? "petrol" : saved);
+    assert.equal(dataset.resolvedTheme, "light");
+  }
+});
+
 test("Theme-Boot, native Titelleiste und Größenbasis folgen der Plattform", async () => {
   const boot = readFileSync(new URL("../../frontend/theme-boot.js", import.meta.url), "utf8");
   for (const [platform, expected, units] of [

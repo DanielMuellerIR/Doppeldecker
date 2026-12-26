@@ -5,6 +5,9 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
+- Neue Profile starten mit der Farbwelt Petrol und folgen der Systemhelligkeit. Bestehende Profile behalten ihre Farbwelt und Darstellung.
 - Zusätzlich eingeblendete Werkzeuge verwenden auch beim englischen Start die gewählte Sprache für Beschriftung, Tooltip und Bedienungshilfen.
 
 ## [1.1.0] - 2026-12-26

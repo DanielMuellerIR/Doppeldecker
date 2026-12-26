@@ -19,6 +19,7 @@ Stand: 2026-11-18. Produktüberblick im [README](../README.de.md), offene Arbeit
 - [Preview 0.1.127](release-notes-0.1.127.md)
 - [Preview 0.1.126](release-notes-0.1.126.md)
 - [Preview 0.1.125](release-notes-0.1.125.md)
+- [Version 1.1.1](release-notes-1.1.1.md)
 - [Version 1.1.0](release-notes-1.1.0.md)
 - [Weitere Entwicklung](release-notes-next.md)
 - [Signierte Updates](update-design.md)

@@ -1,6 +1,6 @@
 # Einstellungen, Sitzungswiederherstellung und Dateivergleich
 
-Stand: 2026-12-25.
+Stand: 2026-12-26.
 
 Die zuletzt verwendete Fenstergröße und Maximierung werden unabhängig von der
 optionalen Sitzungswiederherstellung gespeichert. Ohne diese Option bleiben
@@ -15,7 +15,7 @@ App-Icons, dezimale oder binäre Größen, automatische lokale Ordnergrößen,
 LAN-Suche, Sitzungswiederherstellung und das externe Diff-Werkzeug. Theme und
 Größeneinheit bleiben zusätzlich im Menü „Darstellung“. Ordnergebundene Spalten,
 Sortierung, Dichte und Zeilenbild bleiben im Darstellungsdialog des jeweiligen
-Panes. Vorgaben sind automatische Helligkeit, Graphit, blaues Icon, dezimale Größen unter
+Panes. Vorgaben sind automatische Helligkeit, Petrol, blaues Icon, dezimale Größen unter
 macOS beziehungsweise binäre unter Linux, ausgeschaltete automatische Ordnergrößen
 und Sitzungswiederherstellung sowie eingeschaltete LAN-Suche. Das Diff-Werkzeug
 beginnt mit Xcode; seine tatsächliche Verfügbarkeit wird getrennt geprüft.
@@ -24,7 +24,8 @@ beginnt mit Xcode; seine tatsächliche Verfügbarkeit wird getrennt geprüft.
 Petrol mit Bernstein.
 Jede Farbwelt besitzt eine helle und eine dunkle Variante. „Automatisch“ folgt
 dem System auch bei laufender App. Die Wahl der Farbwelt bleibt dabei erhalten.
-Ältere Einstellungen ohne `palette` starten mit Graphit. Für die erste Anzeige
+Neue Profile starten mit Petrol. Gespeicherte Farbwelten bleiben erhalten.
+Ältere Einstellungsdateien ohne `palette` behalten Graphit. Für die erste Anzeige
 merkt sich die WebView die zuletzt verwendete Farbwelt lokal.
 
 „Werkzeugleiste anpassen“ ist in den Einstellungen und per Rechtsklick auf
