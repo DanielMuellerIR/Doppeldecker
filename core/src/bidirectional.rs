@@ -8789,6 +8789,19 @@ impl Drop for BaselineStore {
     }
 }
 
+// Windows kann einen kurzen 8.3-Elternpfad beim Öffnen in den langen Namen
+// auflösen. Lesen und Flush müssen denselben, am Handle gebundenen Pfad
+// verwenden. Nur den einzelnen Dateinamen aus dem ursprünglichen Pfad übernehmen.
+fn store_child_path(root: &crate::local_fs::RootHandle, path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| {
+        invalid_input(tr(
+            "Paarzustand braucht einen Dateinamen",
+            "Pair state needs a file name",
+        ))
+    })?;
+    Ok(root.path().join(name))
+}
+
 // Die Pfadprüfung allein bindet die später geöffnete Datei nicht: Dazwischen
 // könnte ein Symlink, FIFO oder größeres Objekt eingewechselt werden. Der lokale
 // Öffnungsweg lehnt Sonderdateien ohne Blockieren ab und hält alle Eltern offen.
@@ -8811,13 +8824,8 @@ fn read_store_payload(path: &Path, maximum: u64) -> io::Result<Option<(File, Vec
         ))
     })?;
     let root = crate::local_fs::RootHandle::open(parent)?;
-    let name = path.file_name().ok_or_else(|| {
-        invalid_input(tr(
-            "Paarzustand braucht einen Dateinamen",
-            "Pair state needs a file name",
-        ))
-    })?;
-    let file = crate::local_fs::open_read_beneath(&root, &root.path().join(name))?;
+    let bound_path = store_child_path(&root, path)?;
+    let file = crate::local_fs::open_read_beneath(&root, &bound_path)?;
     let opened = file.metadata()?;
     let opened_id = crate::os_io::file_handle_identity(&file)?;
     if !opened.is_file() || opened.len() > maximum {
@@ -8839,7 +8847,7 @@ fn read_store_payload(path: &Path, maximum: u64) -> io::Result<Option<(File, Vec
     let mut payload = Vec::with_capacity(opened.len() as usize);
     (&file).take(maximum + 1).read_to_end(&mut payload)?;
     let after = file.metadata()?;
-    let visible = crate::local_fs::open_read_beneath(&root, &root.path().join(name))?;
+    let visible = crate::local_fs::open_read_beneath(&root, &bound_path)?;
     let visible_id = crate::os_io::file_handle_identity(&visible)?;
     if payload.len() as u64 > maximum
         || after.len() != payload.len() as u64
@@ -8972,7 +8980,7 @@ impl BaselineStore {
         #[cfg(windows)]
         {
             drop(file);
-            crate::local_fs::sync_file_beneath(&root, &self.path)?;
+            crate::local_fs::sync_file_beneath(&root, &store_child_path(&root, &self.path)?)?;
         }
         if !root.is_current()? || self.load()? != Some(expected.clone()) {
             return Err(invalid_data(tr(
@@ -9230,7 +9238,7 @@ impl BaselineStore {
         #[cfg(windows)]
         {
             drop(file);
-            crate::local_fs::sync_file_beneath(&parent, &path)?;
+            crate::local_fs::sync_file_beneath(&parent, &store_child_path(&parent, &path)?)?;
         }
         if !parent.is_current()? || self.load_run_journal()? != Some(expected.clone()) {
             return Err(invalid_data(tr(
