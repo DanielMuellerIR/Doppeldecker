@@ -1,7 +1,7 @@
 # Release- und Plattformplan
 
-Stand: 2026-12-17. Die aktuelle Version ist
-[1.0.5](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.5).
+Stand: 2026-12-26. Die aktuelle Version ist
+[1.1.0](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
 Künftige Änderungen bleiben unter `Unreleased`.
 
 ## Unterstützte Ziele
@@ -10,6 +10,7 @@ Künftige Änderungen bleiben unter `Unreleased`.
 | --- | --- | --- |
 | macOS | macOS 14+, Apple Silicon | Developer-ID-signierte, notarisierte und gestapelte App im ebenso geprüften DMG |
 | Linux | Mint 22.2 / Ubuntu 24.04, x86_64 | DEB und AppImage mit WebKitGTK-4.1-/GTK-3-Abhängigkeiten |
+| Windows | Windows 11, ARM64 und x64 | Benutzerlokaler NSIS-Installer (`Doppeldecker_<version>_arm64-setup.exe` / `_x64-setup.exe`) samt `doppeldecker-cli.exe` und System-WebView2 |
 
 Intel-Macs und weitere Distributionen werden erst nach echtem Plattformgegenlauf
 als unterstützt bezeichnet. Cross-Builds allein reichen nicht.
@@ -62,8 +63,8 @@ Veröffentlichung, Tags und öffentliche Pakete brauchen einen konkreten Auftrag
    Tags gehören. Nach dessen Übernahme auf den Hauptbranch bleibt die reguläre
    Branch-CI aktiv. Tags lösen den Headless-Workflow nicht erneut aus.
 5. **Geprüfte Dateien veröffentlichen.** Vorbereiten, signieren und prüfen
-   gemäß den Plattformverträgen. Nach der nativen Abnahme mit
-   `tools/write-update-manifest.py` die Update-Nutzlasten und ihre Signaturen
+   gemäß den Plattformverträgen. Die geprüften NSIS-Installer beider Architekturen unter `target/release/bundle/nsis/` bereitstellen und auf dem Signierhost mit `python3 tools/build-release.py windows-sign` signieren. Nach der nativen Abnahme mit
+   `tools/write-update-manifest.py --require-windows` die Update-Nutzlasten und ihre Signaturen
    gegen den eingebauten Schlüssel prüfen. Für den GitHub-Entwurf eine flache
    `SHA256SUMS` mit allen hochzuladenden Paketen, Signaturen, Attestation und
    `latest.json` erzeugen. Namen, Größen und SHA-256 der Uploads mit dem

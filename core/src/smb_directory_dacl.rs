@@ -2,6 +2,7 @@
 use super::windows_dacl as wire;
 use super::*;
 use crate::directory_dacl::{DirectoryDaclPlan, DirectoryDaclReport, DirectoryDaclTransaction};
+use crate::i18n::{is_en, tr};
 use crate::local_staging::{
     DirectoryDaclIntentBinding, DirectoryDaclIntentPhase as Phase, RemoteDirectoryDaclIntent,
 };
@@ -40,21 +41,26 @@ impl SmbVfs {
         expected_root: &crate::RootIdentity,
     ) -> io::Result<crate::windows_dacl::DirectoryDaclRecoveryObservation> {
         let crate::RootIdentity::Smb(expected) = expected_root else {
-            return Err(invalid("SMB-DACL-Readback benötigt einen SMB-Root"));
+            return Err(invalid(tr(
+                "SMB-DACL-Readback benötigt einen SMB-Root",
+                "SMB DACL readback requires an SMB root",
+            )));
         };
         expected.validate()?;
         let root = Path::new(&expected.virtual_root);
         let normalized = normalize_virtual_path(path)?;
         let path = Path::new(&normalized);
         if !path.starts_with(root) || path == root {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "DACL-Recovery ist nur für einen bestehenden Unterordner zulässig",
-            ));
+                "DACL recovery requires an existing subdirectory",
+            )));
         }
         if self.root_identity(root)? != *expected_root {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-DACL-Recoveryroot änderte sich",
-            ));
+                "SMB DACL recovery root changed",
+            )));
         }
         let remote = self.remote_path(path)?;
         let selected = self.remote_path(root)?;
@@ -82,7 +88,10 @@ impl SmbVfs {
                     wire::query(&mut connection, &tree, id, expected.server.server_guid).await?;
                 let context = wire::context(&observed)?;
                 let Some(crate::metadata::Acl::WindowsDacl(dacl)) = observed.acl else {
-                    return Err(invalid("SMB-DACL-Recovery besitzt keine vollständige DACL"));
+                    return Err(invalid(tr(
+                        "SMB-DACL-Recovery besitzt keine vollständige DACL",
+                        "SMB DACL recovery has no complete DACL",
+                    )));
                 };
                 let fresh = query_handle_entry(&mut connection, &tree, id, String::new()).await?;
                 if entry.file_id == 0
@@ -90,9 +99,10 @@ impl SmbVfs {
                     || !fresh.is_dir
                     || fresh.is_symlink
                 {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-DACL-Recoverybasis änderte sich",
-                    ));
+                        "SMB DACL recovery base object changed",
+                    )));
                 }
                 Ok(crate::windows_dacl::DirectoryDaclRecoveryObservation {
                     base_id: entry.file_id,
@@ -110,9 +120,10 @@ impl SmbVfs {
             // Ein fremder Roottausch kann deshalb nicht zwischen Readback und
             // Identitätsvergleich unbemerkt zurückgetauscht werden.
             if self.root_identity(root)? != *expected_root {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-DACL-Recoveryroot änderte sich beim Readback",
-                ));
+                    "SMB DACL recovery root changed during readback",
+                )));
             }
             Ok(observation)
         })();
@@ -145,9 +156,10 @@ impl OrdinarySmb {
         self.check(path, true)?;
         plan.validate()?;
         if self.directory_dacl_support()? != Support::Ready(plan.context.clone()) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Verzeichnis-DACL-Kontext ist nicht vorbereitet",
-            ));
+                "SMB directory DACL context is not prepared",
+            )));
         }
         let owner = self
             .owner
@@ -190,18 +202,20 @@ impl OrdinarySmb {
                     .as_ref()
                     .is_some_and(|proof| proof.matches_directory_identity(&entry.entry()))
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Verzeichnis-DACL-Basis wurde ausgetauscht",
-                ));
+                    "SMB directory DACL base object was replaced",
+                )));
             }
             let observed = wire::query(&mut connection, &tree, id, plan.context.namespace).await?;
             if wire::context(&observed)? != plan.context
                 || observed.acl.as_ref()
                     != Some(&crate::metadata::Acl::WindowsDacl(plan.before.clone()))
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Verzeichnis-DACL oder Owner-/Group-Kontext änderte sich",
-                ));
+                    "SMB directory DACL, owner, or group context changed",
+                )));
             }
             Ok((id, entry.file_id))
         });
@@ -271,9 +285,10 @@ impl DirectoryTransaction {
                 query_handle_entry(&mut self.connection, &self.tree, self.base, String::new())
                     .await?;
             if entry.file_id != self.inode || entry.is_symlink || !entry.is_dir {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Verzeichnis-DACL-ID änderte sich",
-                ));
+                    "SMB directory DACL object ID changed",
+                )));
             }
             wire::exact(
                 &wire::query(
@@ -298,7 +313,11 @@ impl DirectoryTransaction {
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Verzeichnis-DACL-Wirkung oder Abschluss unklar: {error}"),
+                if is_en() {
+                    format!("SMB directory DACL operation or completion is unclear: {error}")
+                } else {
+                    format!("SMB-Verzeichnis-DACL-Wirkung oder Abschluss unklar: {error}")
+                },
             ),
             &[&error],
             &[&self.path, self.intent.path()],
@@ -316,12 +335,18 @@ impl DirectoryTransaction {
 impl DirectoryDaclTransaction for DirectoryTransaction {
     fn apply(&mut self) -> io::Result<DirectoryDaclReport> {
         if self.attempted {
-            return Err(self.unclear(invalid("Verzeichnis-DACL-SET wurde bereits versucht")));
+            return Err(self.unclear(invalid(tr(
+                "Verzeichnis-DACL-SET wurde bereits versucht",
+                "Setting the directory DACL has already been attempted",
+            ))));
         }
         self.scope.check(&self.path, true)?;
         self.verify(&self.plan.before.clone()).map_err(|error| {
             if crate::windows_dacl::known_write_omission(&error) == Some(Issue::Normalized) {
-                crate::real_mode::plan_drift("SMB-Verzeichnis-DACL änderte sich vor SET")
+                crate::real_mode::plan_drift(tr(
+                    "SMB-Verzeichnis-DACL änderte sich vor SET",
+                    "SMB directory DACL changed before SET",
+                ))
             } else {
                 error
             }
@@ -389,7 +414,10 @@ impl DirectoryDaclTransaction for DirectoryTransaction {
     }
     fn finish(mut self: Box<Self>) -> io::Result<DirectoryDaclReport> {
         if !self.applied {
-            return Err(self.unclear(invalid("Verzeichnis-DACL-Wirkung ist nicht bestätigt")));
+            return Err(self.unclear(invalid(tr(
+                "Verzeichnis-DACL-Wirkung ist nicht bestätigt",
+                "Directory DACL operation could not be confirmed",
+            ))));
         }
         if let Err(error) = self.close().and_then(|()| self.intent.finish()) {
             return Err(self.unclear(error));
@@ -520,7 +548,10 @@ impl OrdinarySmb {
                 let entry = query_handle_entry(&mut connection, &tree, id, String::new()).await?;
                 // Ohne den originalen CREATE-Identitätsbeleg wird nie gelöscht.
                 if entry.file_id == 0 || !entry.is_dir || entry.is_symlink {
-                    return Err(invalid("Ordnerprobe besitzt keine echte CREATE-ID"));
+                    return Err(invalid(tr(
+                        "Ordnerprobe besitzt keine echte CREATE-ID",
+                        "Directory probe has no valid CREATE object ID",
+                    )));
                 }
                 creator = Some((id, entry.file_id));
                 let observed =
@@ -535,7 +566,10 @@ impl OrdinarySmb {
                 wire::set(&mut connection, &tree, id, bytes).await?;
                 let entry = query_handle_entry(&mut connection, &tree, id, String::new()).await?;
                 if entry.file_id != inode || !entry.is_dir || entry.is_symlink {
-                    return Err(invalid("Ordnerprobe änderte die Basis-ID"));
+                    return Err(invalid(tr(
+                        "Ordnerprobe änderte die Basis-ID",
+                        "Directory probe base ID changed",
+                    )));
                 }
                 wire::exact(
                     &wire::query(&mut connection, &tree, id, context.namespace).await?,
@@ -556,7 +590,10 @@ impl OrdinarySmb {
                 let entry =
                     query_handle_entry(&mut connection, &tree, fresh, String::new()).await?;
                 if entry.file_id != inode || !entry.is_dir || entry.is_symlink {
-                    return Err(invalid("Frische Ordnerprobe besitzt andere ID"));
+                    return Err(invalid(tr(
+                        "Frische Ordnerprobe besitzt andere ID",
+                        "Fresh directory probe has a different ID",
+                    )));
                 }
                 wire::exact(
                     &wire::query(&mut connection, &tree, fresh, context.namespace).await?,
@@ -571,13 +608,19 @@ impl OrdinarySmb {
             self.check_namespace(&path, true)?;
             if let Some((id, inode)) = creator {
                 if !self.provider.list(&path)?.is_empty() {
-                    return Err(invalid("Ordnerprobe enthält fremde Kinder"));
+                    return Err(invalid(tr(
+                        "Ordnerprobe enthält fremde Kinder",
+                        "Directory probe contains unexpected child entries",
+                    )));
                 }
                 self.provider.runtime.block_on(async {
                     let entry =
                         query_handle_entry(&mut connection, &tree, id, String::new()).await?;
                     if entry.file_id != inode || !entry.is_dir || entry.is_symlink {
-                        return Err(invalid("CREATE-ID der Ordnerprobe änderte sich"));
+                        return Err(invalid(tr(
+                            "CREATE-ID der Ordnerprobe änderte sich",
+                            "Directory probe CREATE object ID changed",
+                        )));
                     }
                     let request = SetInfoRequest {
                         info_type: InfoType::File,
@@ -601,9 +644,10 @@ impl OrdinarySmb {
                     .err()
                     .is_none_or(|error| crate::windows_dacl::known_write_omission(error).is_none())
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Ordnerprobe hat keinen bestätigten CREATE-Abschluss",
-                ));
+                    "Directory probe has no confirmed CREATE completion",
+                )));
             }
             Ok(())
         })();
@@ -617,7 +661,10 @@ impl OrdinarySmb {
                 .and_then(|()| match self.provider.stat_unchecked(&path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                     Err(error) => Err(error),
-                    Ok(_) => Err(invalid("Ordnerprobe blieb nach Cleanup sichtbar")),
+                    Ok(_) => Err(invalid(tr(
+                        "Ordnerprobe blieb nach Cleanup sichtbar",
+                        "Directory probe was still visible after cleanup",
+                    ))),
                 });
         if let Err(error) = cleanup {
             return Err(self.dacl_unclear(&path, intent.as_ref().map(|value| value.path()), error));

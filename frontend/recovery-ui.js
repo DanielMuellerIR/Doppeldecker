@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 import { hideModal, replaceModal, showLatestOwnedModal } from "./modal.js";
 import { operationLabel } from "./queue-ui.js";
 import { invoke } from "./tauri-api.js";
@@ -5,15 +6,18 @@ import { $, errText, escapeHtml } from "./ui-utils.js";
 
 /** @typedef {import("./recovery-trash-wire.js").RecoveryOverviewWire} RecoveryOverviewWire */
 
-const queueReasons = {
-  outcome_unclear: "Wirkung ungeklärt",
-  settlement_pending: "Abschluss prüfen",
-  decision_required: "Entscheidung nötig",
-  interrupted: "Unterbrochen",
-  failed: "Fehlgeschlagen",
-  retained: "Zwischenstand oder Sicherung erhalten",
-  incomplete: "Mit Auslassungen abgeschlossen",
-};
+function queueReasonLabel(reason) {
+  switch (reason) {
+    case "outcome_unclear": return t("syncui.recovery.reason.outcomeUnclear");
+    case "settlement_pending": return t("syncui.recovery.reason.settlementPending");
+    case "decision_required": return t("syncui.recovery.reason.decisionRequired");
+    case "interrupted": return t("syncui.recovery.reason.interrupted");
+    case "failed": return t("syncui.recovery.reason.failed");
+    case "retained": return t("syncui.recovery.reason.retained");
+    case "incomplete": return t("syncui.recovery.reason.incomplete");
+    default: return t("syncui.recovery.reason.default");
+  }
+}
 
 function note(message) {
   return `<p class="quarantine-meta">${escapeHtml(message)}</p>`;
@@ -30,32 +34,35 @@ function row(title, detail, action = "") {
 
 /** @param {RecoveryOverviewWire["queue"]} queue */
 function queueRows(queue) {
-  if (!queue) return note("Die Fensterqueue konnte nicht gelesen werden.");
-  if (!queue.length) return note("Keine offenen Befunde.");
+  if (!queue) return note(t("syncui.recovery.queueReadError"));
+  if (!queue.length) return note(t("syncui.recovery.queueEmpty"));
   return queue.map(({ entry, reason }, index) => row(
     operationLabel(entry),
-    queueReasons[reason] || "Auftrag prüfen",
+    queueReasonLabel(reason),
     `<div class="quarantine-actions"><button class="btn ghost small" type="button"
-      data-recovery-queue="${index}">Auftrag öffnen</button></div>`,
+      data-recovery-queue="${index}">${escapeHtml(t("syncui.recovery.openOperation"))}</button></div>`,
   )).join("");
 }
 
 /** @param {RecoveryOverviewWire["trash"]} trash */
 function trashRows(trash) {
   if (trash?.Err) return note(errText(trash.Err));
-  if (!trash?.Ok?.length) return note("Keine verbliebenen Papierkorb-Journale.");
+  if (!trash?.Ok?.length) return note(t("syncui.recovery.trashEmpty"));
   return trash.Ok.map(journal => row(journal.name, journal.error
-    ? `Journal nicht lesbar: ${journal.error}`
-    : `${journal.entry_count} protokollierte Einträge · ${journal.effects_unclear ? "Wirkung ungeklärt" : "Journal noch vorhanden"}`)).join("");
+    ? t("syncui.recovery.trashUnreadable", { error: journal.error })
+    : t("syncui.recovery.trashJournalDetail", {
+      count: journal.entry_count,
+      state: journal.effects_unclear ? t("syncui.recovery.reason.outcomeUnclear") : t("syncui.recovery.trashJournalPresent"),
+    }))).join("");
 }
 
 function quarantineRows(overview) {
   if (overview.message) return note(overview.message);
-  if (!overview.runs.length) return note("Für dieses Ziel sind keine Sicherungen zu prüfen.");
+  if (!overview.runs.length) return note(t("syncui.recovery.quarantineEmpty"));
   return overview.runs.map(run => {
     const { automatic, manual } = run.available;
-    return row(run.id, `${run.label} · ${automatic} wiederherstellbar oder prüfbar · ${manual} nur manuell rettbar`);
-  }).join("") + `<button class="btn ghost small" id="recovery-quarantine" type="button">Sicherungen öffnen</button>`;
+    return row(run.id, t("syncui.recovery.quarantineRunDetail", { label: run.label, automatic, manual }));
+  }).join("") + `<button class="btn ghost small" id="recovery-quarantine" type="button">${escapeHtml(t("syncui.recovery.openBackups"))}</button>`;
 }
 
 export function createRecoveryUi({ openQueue, inspectQuarantine }) {
@@ -64,22 +71,22 @@ export function createRecoveryUi({ openQueue, inspectQuarantine }) {
   function render({ data, quarantine, error, focusRefresh = false } = {}) {
     return token => {
       $("#modal .modal").classList.add("quarantine-modal");
-      $("#modal-title").textContent = "Wiederherstellung";
+      $("#modal-title").textContent = t("syncui.recovery.title");
       const body = $("#modal-body");
       const close = () => hideModal(token);
       if (error) {
         body.innerHTML = note(error);
       } else if (data) {
         body.innerHTML = `<section class="recovery-section">
-            <h3>Operations-Queue dieses Fensters</h3>${queueRows(data.queue)}
+            <h3>${escapeHtml(t("syncui.recovery.sectionQueue"))}</h3>${queueRows(data.queue)}
           </section>
           <section class="recovery-section">
-            <h3>Frühere Versionen am aktuellen Ziel</h3>
+            <h3>${escapeHtml(t("syncui.recovery.sectionBackups"))}</h3>
             ${quarantine.target ? note(quarantine.target) : ""}
             ${quarantineRows(quarantine)}
           </section>
           <section class="recovery-section">
-            <h3>Papierkorb</h3>${trashRows(data.trash)}
+            <h3>${escapeHtml(t("syncui.recovery.sectionTrash"))}</h3>${trashRows(data.trash)}
           </section>`;
         body.onclick = event => {
           const button = event.target.closest("[data-recovery-queue]");
@@ -95,11 +102,11 @@ export function createRecoveryUi({ openQueue, inspectQuarantine }) {
           }
         };
       } else {
-        body.innerHTML = '<p role="status">Wiederherstellungsbefunde werden gelesen …</p>';
+        body.innerHTML = `<p role="status">${escapeHtml(t("syncui.recovery.loading"))}</p>`;
       }
       const bar = $("#modal .modal-buttons");
-      bar.innerHTML = `<button class="btn ghost" id="recovery-refresh" type="button">Aktualisieren</button>
-        <button class="btn primary" id="recovery-close" type="button">Schließen</button>`;
+      bar.innerHTML = `<button class="btn ghost" id="recovery-refresh" type="button">${escapeHtml(t("syncui.common.refresh"))}</button>
+        <button class="btn primary" id="recovery-close" type="button">${escapeHtml(t("syncui.common.close"))}</button>`;
       $("#recovery-refresh").addEventListener("click", () => reload(token));
       $("#recovery-close").addEventListener("click", close);
       return { focusTarget: $(focusRefresh ? "#recovery-refresh" : "#recovery-close"), onEscape: close };

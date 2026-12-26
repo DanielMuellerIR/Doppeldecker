@@ -1,0 +1,2 @@
+"NSAppleEventsUsageDescription" = "Doppeldecker verwendet Finder, um Dateikommentare mit dem Finder-Infofenster abzugleichen und zu speichern.";
+"NSLocalNetworkUsageDescription" = "Doppeldecker durchsucht das lokale Netzwerk nach SMB-, SFTP- und WebDAV-Freigaben, die du anschließend bewusst verbinden kannst.";

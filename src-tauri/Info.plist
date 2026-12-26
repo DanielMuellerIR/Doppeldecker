@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- Finder-Anzeigenamen folgen der Systemsprache auch ohne eigene .lproj-Dateien. -->
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>Doppeldecker verwendet Finder, um Dateikommentare mit dem Finder-Infofenster abzugleichen und zu speichern.</string>
   <!-- Doppeldecker sendet auf ausdrücklich abschaltbare Weise drei feste

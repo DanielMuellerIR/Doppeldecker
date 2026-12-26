@@ -33,12 +33,8 @@ struct CliSandbox {
 
 impl CliSandbox {
     fn new() -> Self {
-        use std::os::unix::fs::DirBuilderExt;
         let temp = tempfile::tempdir().unwrap();
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(temp.path().join("home"))
-            .unwrap();
+        doppeldecker_core::os_io::create_dir_private(&temp.path().join("home")).unwrap();
         Self { temp }
     }
 
@@ -48,22 +44,20 @@ impl CliSandbox {
         self.temp.path()
     }
 
-    /// Künstlicher Benutzerordner für `HOME`.
+    /// Künstlicher Benutzerordner für `HOME` / `USERPROFILE`.
     fn home(&self) -> PathBuf {
-        // macOS stellt den Temp-Baum oft über `/var` bereit, das selbst ein
-        // Symlink auf `/private/var` ist. Der Papierkorb-Core folgt absichtlich
-        // keinen Elternsymlinks; die Testumgebung reicht deshalb wie ein echter
-        // Benutzerordner den kanonischen absoluten Pfad weiter.
-        std::fs::canonicalize(self.temp.path())
-            .unwrap()
-            .join("home")
+        doppeldecker_core::path::strip_windows_verbatim_prefix(
+            &std::fs::canonicalize(self.temp.path()).unwrap(),
+        )
+        .join("home")
     }
 
     /// Isolierter Konfigurationsordner: Queue-Journal, Profile und Operations-Audit.
     fn config_dir(&self) -> PathBuf {
-        std::fs::canonicalize(self.temp.path())
-            .unwrap()
-            .join("cli-config")
+        doppeldecker_core::path::strip_windows_verbatim_prefix(
+            &std::fs::canonicalize(self.temp.path()).unwrap(),
+        )
+        .join("cli-config")
     }
 
     /// Gewöhnliches CLI zunächst ohne `--config-dir`, nur für den gemeinsamen
@@ -77,10 +71,17 @@ impl CliSandbox {
         let mut command = Command::new(executable);
         command
             .env("HOME", self.home())
+            .env("USERPROFILE", self.home())
+            .env("APPDATA", self.home().join("AppData").join("Roaming"))
+            .env("LOCALAPPDATA", self.home().join("AppData").join("Local"))
             .env("XDG_CONFIG_HOME", self.home().join(".config"))
             .env("XDG_STATE_HOME", self.home().join(".local/state"))
             .env("XDG_DATA_HOME", self.home().join(".local/share"))
-            .env("DOPPELDECKER_NO_DEFAULT_USER_PATHS", "1");
+            .env("DOPPELDECKER_NO_DEFAULT_USER_PATHS", "1")
+            // Bestehende CLI-Tests prüfen deutsche Ausgaben unabhängig von der
+            // Runner-Locale (z. B. `en_US.UTF-8` oder `C.UTF-8` in CI). Dedizierte
+            // i18n-Tests überschreiben oder entfernen `DOPPELDECKER_LANG` gezielt.
+            .env("DOPPELDECKER_LANG", "de");
         command
     }
 
@@ -202,6 +203,7 @@ fn json_plan_ist_reiner_dry_run() {
     assert!(!target.join("ausgelassen.tmp").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn lokaler_papierkorb_nutzt_den_core_vertrag_und_isolierte_nutzerpfade() {
     let sandbox = CliSandbox::new();
@@ -239,6 +241,7 @@ fn lokaler_papierkorb_nutzt_den_core_vertrag_und_isolierte_nutzerpfade() {
     assert!(std::fs::read_dir(journals).unwrap().next().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn papierkorb_journalfehler_erhaelt_den_unklaren_core_code() {
     use std::os::unix::process::CommandExt;
@@ -1117,7 +1120,7 @@ fn bidirektionale_cli_recovery_schliesst_den_echten_queueeintrag() {
         let sandbox = CliSandbox::new();
         let left = sandbox.path().join("links");
         let right = sandbox.path().join("rechts");
-        let baseline = sandbox.path().join("state/queue-paar.json");
+        let baseline = sandbox.path().join("state").join("queue-paar.json");
         create_interrupted_bidirectional_run(&sandbox, &left, &right, &baseline, marker, true);
         let before = {
             let queue = doppeldecker_core::OperationQueue::open(
@@ -1132,7 +1135,7 @@ fn bidirektionale_cli_recovery_schliesst_den_echten_queueeintrag() {
         let unrelated = sandbox.path().join("anderes-paar");
         let unrelated_left = unrelated.join("links");
         let unrelated_right = unrelated.join("rechts");
-        let unrelated_baseline = unrelated.join("state/queue-paar.json");
+        let unrelated_baseline = unrelated.join("state").join("queue-paar.json");
         std::fs::create_dir_all(&unrelated_left).unwrap();
         std::fs::create_dir_all(&unrelated_right).unwrap();
         std::fs::create_dir_all(unrelated_baseline.parent().unwrap()).unwrap();
@@ -1235,6 +1238,7 @@ fn json_mkdir_legt_ordner_an() {
     assert!(event["path"].as_str().unwrap().ends_with("neuer ordner"));
 }
 
+#[cfg(unix)]
 #[test]
 fn text_list_benennt_dateien_ordner_und_symlinks() {
     let sandbox = CliSandbox::new();
@@ -1699,6 +1703,7 @@ fn additive_ordnerkopie_meldet_rohnamensauslassung_in_json_und_text() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn lokaler_cli_move_folgt_dem_finalen_symlink_nicht() {
     let sandbox = CliSandbox::new();
@@ -1769,6 +1774,7 @@ fn lokaler_cli_move_folgt_dem_finalen_symlink_nicht() {
 /// 0 Bytes" mit Exitcode 0 — obwohl nichts verschoben wurde. Das JSONL nannte den
 /// ausgelassenen Eintrag längst; nur der Textmodus verschwieg ihn. Die GUI weist
 /// beide Zahlen aus.
+#[cfg(unix)]
 #[test]
 fn textbilanz_nennt_ausgelassene_eintraege() {
     let sandbox = CliSandbox::new();
@@ -3447,4 +3453,504 @@ fn bidirektionaler_textmodus_zeigt_wirkung_und_rekursive_entfernungswarnung_vor_
         );
         assert!(right.join("Baum/Kind/0.txt").exists());
     }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_credential_manager_roundtrip_ohne_klartextdatei() {
+    let service = "com.doppeldecker.windows-port-test";
+    let account = format!("probe-{}", std::process::id());
+    let entry = keyring::Entry::new(service, &account).expect("keyring entry");
+    let _ = entry.delete_credential();
+    entry
+        .set_password("synthetischer-testwert-123")
+        .expect("set_password in Windows Credential Manager");
+    let loaded = entry
+        .get_password()
+        .expect("get_password aus Windows Credential Manager");
+    assert_eq!(loaded, "synthetischer-testwert-123");
+    entry
+        .delete_credential()
+        .expect("delete_credential aufräumen");
+    assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+}
+
+fn assert_no_german_leakage(context: &str, text: &str) {
+    for forbidden in [
+        "ä",
+        "ö",
+        "ü",
+        "Ä",
+        "Ö",
+        "Ü",
+        "ß",
+        "Fehler:",
+        "Ordner",
+        "Datei",
+        "Quelle:",
+        "Ziel:",
+        "Ausgelassen",
+        "Fertig:",
+        "Abgebrochen:",
+        "Umbenannt:",
+        "Wiederhergestellt:",
+        "physisch vorhanden",
+        "LEEREN ",
+        "[ja/Nein]",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "German leakage ({forbidden:?}) in {context}: {text}"
+        );
+    }
+}
+
+#[test]
+fn en_help_and_all_subcommands_have_zero_german_leakage() {
+    let sandbox = CliSandbox::new();
+    let subcommands: &[&[&str]] = &[
+        &[],
+        &["plan"],
+        &["real"],
+        &["mkdir"],
+        &["list"],
+        &["sync"],
+        &["copy"],
+        &["move"],
+        &["rename"],
+        &["trash"],
+        &["delete"],
+        &["capabilities"],
+        &["quarantine"],
+        &["quarantine", "list"],
+        &["quarantine", "entries"],
+        &["quarantine", "restore"],
+        &["quarantine", "purge"],
+        &["bidirectional"],
+        &["bidirectional", "plan"],
+        &["bidirectional", "run"],
+        &["bidirectional", "resume"],
+        &["bidirectional", "rollback"],
+        &["connections"],
+        &["connections", "import"],
+        &["acknowledge-directory-dacl"],
+        &["acknowledge-file-dacl"],
+        &["acknowledge-created-directory-dacl"],
+    ];
+    for path in subcommands {
+        let output = sandbox
+            .cli()
+            .args(["--lang", "en"])
+            .args(*path)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "help failed for {path:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_no_german_leakage(&format!("--lang en {path:?} --help"), &stdout);
+    }
+
+    // `DOPPELDECKER_LANG=en` also localizes `--help` without `--lang`.
+    let env_help = sandbox
+        .cli()
+        .env("DOPPELDECKER_LANG", "en")
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(env_help.status.success());
+    let env_stdout = String::from_utf8(env_help.stdout).unwrap();
+    assert!(
+        env_stdout.contains("Safe headless planning"),
+        "{env_stdout}"
+    );
+    assert_no_german_leakage("DOPPELDECKER_LANG=en --help", &env_stdout);
+
+    // Explicit `--lang de` overrides `DOPPELDECKER_LANG=en`.
+    let de_override = sandbox
+        .cli()
+        .env("DOPPELDECKER_LANG", "en")
+        .args(["--lang", "de", "--help"])
+        .output()
+        .unwrap();
+    assert!(de_override.status.success());
+    let de_stdout = String::from_utf8(de_override.stdout).unwrap();
+    assert!(
+        de_stdout.contains("Sichere headless Planung"),
+        "{de_stdout}"
+    );
+}
+
+#[test]
+fn auto_language_resolves_from_posix_locale_env_vars() {
+    let sandbox = CliSandbox::new();
+    let source = sandbox.path().join("src");
+    let target = sandbox.path().join("dst");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(source.join("file.txt"), b"hello").unwrap();
+
+    // `LANG=en_US.UTF-8` with `DOPPELDECKER_LANG` removed -> English
+    let en_output = sandbox
+        .cli()
+        .env_remove("DOPPELDECKER_LANG")
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env_remove("LANGUAGE")
+        .env("LANG", "en_US.UTF-8")
+        .args(["plan", "--source"])
+        .arg(&source)
+        .arg("--target")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(en_output.status.success());
+    let en_stdout = String::from_utf8(en_output.stdout).unwrap();
+    assert!(
+        en_stdout.contains("Plan: 1 copy, 0 update, 0 metadata, 0 quarantine, 5 bytes to transfer"),
+        "{en_stdout}"
+    );
+    assert_no_german_leakage("LANG=en_US.UTF-8 plan", &en_stdout);
+
+    // `LANG=de_DE.UTF-8` with `DOPPELDECKER_LANG` removed -> German
+    let de_output = sandbox
+        .cli()
+        .env_remove("DOPPELDECKER_LANG")
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env_remove("LANGUAGE")
+        .env("LANG", "de_DE.UTF-8")
+        .args(["plan", "--source"])
+        .arg(&source)
+        .arg("--target")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(de_output.status.success());
+    let de_stdout = String::from_utf8(de_output.stdout).unwrap();
+    assert!(
+        de_stdout.contains("Plan: 1 kopieren, 0 aktualisieren"),
+        "{de_stdout}"
+    );
+
+    // `LC_ALL=C` overrides `LANG=de_DE.UTF-8` -> English, and `--lang auto` overrides `DOPPELDECKER_LANG=de`.
+    let lc_all_c = sandbox
+        .cli()
+        .env("DOPPELDECKER_LANG", "de")
+        .env("LC_ALL", "C")
+        .env("LANG", "de_DE.UTF-8")
+        .args(["--lang", "auto", "plan", "--source"])
+        .arg(&source)
+        .arg("--target")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(lc_all_c.status.success());
+    let lc_stdout = String::from_utf8(lc_all_c.stdout).unwrap();
+    assert!(lc_stdout.contains("1 copy"), "{lc_stdout}");
+    assert_no_german_leakage("LC_ALL=C --lang auto plan", &lc_stdout);
+}
+
+#[test]
+fn en_cli_commands_errors_confirmations_and_quarantine_work_end_to_end() {
+    let sandbox = CliSandbox::new();
+    let root = sandbox.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+
+    // mkdir in English
+    let mkdir = sandbox
+        .cli()
+        .args(["--lang", "en", "mkdir", "--parent"])
+        .arg(&root)
+        .args(["--name", "sub"])
+        .output()
+        .unwrap();
+    assert!(mkdir.status.success());
+    let mkdir_out = String::from_utf8(mkdir.stdout).unwrap();
+    assert!(mkdir_out.contains("Directory created:"), "{mkdir_out}");
+    assert_no_german_leakage("mkdir en", &mkdir_out);
+
+    // list in English
+    std::fs::write(root.join("note.txt"), b"abc").unwrap();
+    let list = sandbox
+        .cli()
+        .args(["--lang", "en", "list", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let list_out = String::from_utf8(list.stdout).unwrap();
+    assert!(list_out.contains("2 entries under"), "{list_out}");
+    assert!(
+        list_out.contains("Execution class: assured · Listing complete: yes"),
+        "{list_out}"
+    );
+    assert!(list_out.contains("Directory\t"), "{list_out}");
+    assert!(list_out.contains("File\t"), "{list_out}");
+    assert!(list_out.contains("3 bytes"), "{list_out}");
+    assert_no_german_leakage("list en", &list_out);
+
+    // rename & collision error in English
+    let rename = sandbox
+        .cli()
+        .args(["--lang", "en", "rename", "--root"])
+        .arg(&root)
+        .arg("--path")
+        .arg(root.join("note.txt"))
+        .args(["--new-name", "renamed.txt"])
+        .output()
+        .unwrap();
+    assert!(rename.status.success());
+    let rename_out = String::from_utf8(rename.stdout).unwrap();
+    assert!(rename_out.contains("Renamed:"), "{rename_out}");
+    assert_no_german_leakage("rename en", &rename_out);
+
+    std::fs::write(root.join("taken.txt"), b"x").unwrap();
+    let collision = sandbox
+        .cli()
+        .args(["--lang", "en", "rename", "--root"])
+        .arg(&root)
+        .arg("--path")
+        .arg(root.join("renamed.txt"))
+        .args(["--new-name", "taken.txt"])
+        .output()
+        .unwrap();
+    assert!(!collision.status.success());
+    let collision_err = String::from_utf8(collision.stderr).unwrap();
+    assert!(collision_err.contains("Error:"), "{collision_err}");
+    assert!(
+        collision_err.contains("is already taken (an existing file); nothing was changed"),
+        "{collision_err}"
+    );
+    assert_no_german_leakage("rename collision en", &collision_err);
+
+    // capabilities in English
+    let caps = sandbox
+        .cli()
+        .args(["--lang", "en", "capabilities", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(caps.status.success());
+    let caps_out = String::from_utf8(caps.stdout).unwrap();
+    assert!(
+        caps_out.contains("Capabilities checked for local -"),
+        "{caps_out}"
+    );
+    assert_no_german_leakage("capabilities en", &caps_out);
+
+    // missing --config-dir error in English
+    let no_cfg = sandbox
+        .command_without_config_dir()
+        .args(["--lang", "en", "capabilities", "--root"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(!no_cfg.status.success());
+    let no_cfg_err = String::from_utf8(no_cfg.stderr).unwrap();
+    assert!(
+        no_cfg_err.contains("must be explicitly specified because falling back to the real desktop app configuration directory is forbidden here"),
+        "{no_cfg_err}"
+    );
+    assert_no_german_leakage("missing config-dir en", &no_cfg_err);
+
+    // connections import errors in English
+    let mut import_child = sandbox
+        .cli()
+        .args(["--lang", "en", "connections", "import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    import_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"secret\nuser: alice\nurl: 127.0.0.1:1\n")
+        .unwrap();
+    let import_out = import_child.wait_with_output().unwrap();
+    assert!(!import_out.status.success());
+    let import_err = String::from_utf8(import_out.stderr).unwrap();
+    assert!(
+        import_err.contains("Neither SFTP nor FTPS could be fully and reliably verified"),
+        "{import_err}"
+    );
+    assert!(
+        import_err.contains("SFTP: service unreachable"),
+        "{import_err}"
+    );
+    assert!(
+        import_err.contains("FTPS: explicit TLS unreachable"),
+        "{import_err}"
+    );
+    assert_no_german_leakage("connections import en", &import_err);
+
+    // real update + English confirmation (`yes`) + quarantine list/entries/restore/purge (`PURGE <run>`)
+    let source = sandbox.path().join("en-src");
+    let target = sandbox.path().join("en-dst");
+    let audit = sandbox.path().join("en-audit.jsonl");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(source.join("doc.txt"), b"new-content").unwrap();
+    std::fs::write(target.join("doc.txt"), b"old-content").unwrap();
+    filetime::set_file_mtime(
+        source.join("doc.txt"),
+        filetime::FileTime::from_unix_time(20, 0),
+    )
+    .unwrap();
+    filetime::set_file_mtime(
+        target.join("doc.txt"),
+        filetime::FileTime::from_unix_time(10, 0),
+    )
+    .unwrap();
+
+    let mut real_child = sandbox
+        .cli()
+        .args(["--lang", "en", "real", "--source"])
+        .arg(&source)
+        .arg("--target")
+        .arg(&target)
+        .arg("--audit")
+        .arg(&audit)
+        .args(["--mode", "update", "--compare", "content"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    real_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"yes\n")
+        .unwrap();
+    let real_out = real_child.wait_with_output().unwrap();
+    assert!(
+        real_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&real_out.stderr)
+    );
+    let real_stdout = String::from_utf8(real_out.stdout).unwrap();
+    let real_stderr = String::from_utf8(real_out.stderr).unwrap();
+    assert!(real_stdout.contains("REAL prepared:"), "{real_stdout}");
+    assert!(real_stdout.contains("Done:"), "{real_stdout}");
+    assert!(
+        real_stderr.contains("Execute the displayed sync effects? [yes/No]"),
+        "{real_stderr}"
+    );
+    assert_no_german_leakage("real stdout en", &real_stdout);
+    assert_no_german_leakage("real stderr en", &real_stderr);
+    assert_eq!(
+        std::fs::read(target.join("doc.txt")).unwrap(),
+        b"new-content"
+    );
+
+    let q_json = sandbox
+        .json_cli()
+        .args(["--lang", "en", "quarantine", "list", "--target"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(q_json.status.success());
+    let q_event: serde_json::Value = serde_json::from_slice(&q_json.stdout).unwrap();
+    let run_id = q_event["runs"][0]["id"].as_str().unwrap().to_owned();
+
+    let q_list = sandbox
+        .cli()
+        .args(["--lang", "en", "quarantine", "list", "--target"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(q_list.status.success());
+    let q_list_out = String::from_utf8(q_list.stdout).unwrap();
+    assert!(
+        q_list_out.contains("1/1 physically present · 1 automatically restorable"),
+        "{q_list_out}"
+    );
+    assert_no_german_leakage("quarantine list en", &q_list_out);
+
+    let q_entries = sandbox
+        .cli()
+        .args(["--lang", "en", "quarantine", "entries", "--target"])
+        .arg(&target)
+        .args(["--run", &run_id])
+        .output()
+        .unwrap();
+    assert!(q_entries.status.success());
+    let q_entries_out = String::from_utf8(q_entries.stdout).unwrap();
+    assert!(
+        q_entries_out.contains("physically present · automatically restorable"),
+        "{q_entries_out}"
+    );
+    assert_no_german_leakage("quarantine entries en", &q_entries_out);
+
+    // Restore using RESTORE phrase
+    std::fs::rename(target.join("doc.txt"), target.join("kept-new.txt")).unwrap();
+    let mut restore_child = sandbox
+        .cli()
+        .args(["--lang", "en", "quarantine", "restore", "--target"])
+        .arg(&target)
+        .args(["--run", &run_id, "--path", "doc.txt"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    restore_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("RESTORE {run_id} doc.txt\n").as_bytes())
+        .unwrap();
+    let restore_out = restore_child.wait_with_output().unwrap();
+    assert!(restore_out.status.success());
+    let restore_stdout = String::from_utf8(restore_out.stdout).unwrap();
+    let restore_stderr = String::from_utf8(restore_out.stderr).unwrap();
+    assert!(restore_stdout.contains("Restored:"), "{restore_stdout}");
+    assert!(
+        restore_stderr.contains("Confirm exactly via stdin: RESTORE "),
+        "{restore_stderr}"
+    );
+    assert_no_german_leakage("quarantine restore stdout en", &restore_stdout);
+    assert_no_german_leakage("quarantine restore stderr en", &restore_stderr);
+
+    // Purge using English PURGE phrase (consistent with desktop quarantine_purge_confirmation)
+    let mut purge_child = sandbox
+        .cli()
+        .args(["--lang", "en", "quarantine", "purge", "--target"])
+        .arg(&target)
+        .args(["--run", &run_id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    purge_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("PURGE {run_id}\n").as_bytes())
+        .unwrap();
+    let purge_out = purge_child.wait_with_output().unwrap();
+    assert!(
+        purge_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&purge_out.stderr)
+    );
+    let purge_stdout = String::from_utf8(purge_out.stdout).unwrap();
+    let purge_stderr = String::from_utf8(purge_out.stderr).unwrap();
+    assert!(
+        purge_stdout.contains("purged; recovery tombstone remains visible"),
+        "{purge_stdout}"
+    );
+    assert!(
+        purge_stderr.contains(&format!("Confirm exactly via stdin: PURGE {run_id}")),
+        "{purge_stderr}"
+    );
+    assert_no_german_leakage("quarantine purge stdout en", &purge_stdout);
+    assert_no_german_leakage("quarantine purge stderr en", &purge_stderr);
 }

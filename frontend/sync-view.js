@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 import { $ } from "./ui-utils.js";
 
 /** Eigenständiger Sync-Modus: ein bewusst betretener Overlay-Zustand mit
@@ -79,10 +80,10 @@ export function createSyncView({
   // Kopf-Chips: Wer ist Quelle, wer ist Ziel?
   // ---------------------------------------------------------------------
   function protoLabel(pane) {
-    if (!pane || pane.provider === "local" || !pane.provider) return "Lokal";
-    if (pane.provider === "ftps" && pane.securityStatus === "plaintext") return "FTP · unverschlüsselt";
+    if (!pane || pane.provider === "local" || !pane.provider) return t("syncui.common.local");
+    if (pane.provider === "ftps" && pane.securityStatus === "plaintext") return t("syncui.syncView.protoFtpPlaintext");
     if (pane.provider === "ftps" && pane.securityStatus === "tls_identity_unverified") {
-      return "FTPS · Identität ungeprüft";
+      return t("syncui.syncView.protoFtpsUnverified");
     }
     return { sftp: "SFTP", ftps: "FTPS", webdav: "WebDAV", smb: "SMB" }[pane.provider] || pane.provider;
   }
@@ -91,19 +92,21 @@ export function createSyncView({
     const fast = $("#sync-compare-group [value=SizeAndTime]");
     fast.disabled = metadata !== "Portable";
     fast.parentElement.title = fast.disabled
-      ? "Native Profile benötigen den vollständigen Inhaltsvergleich."
-      : "Dateien mit gleicher Größe und Änderungszeit gelten als gleich.";
+      ? t("syncui.syncView.fastDisabledTitle")
+      : t("syncui.syncView.fastEnabledTitle");
     if (!skipLocalBackup()) resetBackup();
     const remote = remoteSyncContext();
     const both = direction === "both";
     $("#sync-job-save").disabled = both;
-    $("#sync-metadata-group").title = remote?.protocol === "content" ? "Portable überträgt Inhalte und am Ziel darstellbare Metadaten. Die Vorschau bilanziert nicht darstellbare Merkmale mit konkretem Grund." : "Portable überträgt Daten, mtime und normale Rechte. Native Profile prüfen zusätzlich alle unterstützten Metadatenklassen.";
+    $("#sync-metadata-group").title = remote?.protocol === "content"
+      ? t("syncui.syncView.metadataContentTitle")
+      : t("syncui.syncView.metadataDefaultTitle");
     const canChoose = !both && mode !== "AddOnly" && endpoints().targetPane.provider === "local";
     $("#sync-backup-choice").hidden = !canChoose;
     $("#sync-backup-help").hidden = !canChoose;
     $("#sync-backup-help").textContent = skipLocalBackup()
-      ? (mode === "Mirror" ? "Ersetzte und entfernte Dateien gehen endgültig verloren." : "Die bisherigen Dateiversionen gehen endgültig verloren.")
-      : "Spart Platz bei großen Datenmengen. Gilt nur für diesen Durchlauf.";
+      ? (mode === "Mirror" ? t("syncui.syncView.backupHelpMirrorPermanent") : t("syncui.syncView.backupHelpUpdatePermanent"))
+      : t("syncui.syncView.backupHelpDefault");
     // Der bidirektionale Request besitzt keine Einwegoptionen. Seine festen
     // Inhalts-/Metadatenbelege dürfen keine hier wirkungslose Auswahl vortäuschen.
     for (const id of ["sync-effects-group", "sync-compare-group", "sync-metadata-group", "sync-exclude-group", "sync-metadata-note-title", "btn-real"]) {
@@ -112,13 +115,20 @@ export function createSyncView({
     if (skipLocalBackup()) $("#btn-real").hidden = true;
     const normalLocal = !both && !remote && mode !== "Mirror";
     $("#btn-sync-simulate").hidden = both || Boolean(remote) || (mode === "Mirror" && !realTestEnabled);
-    $("#btn-sync").textContent = both ? "Bidirektionalen Sync vorbereiten" : remote || normalLocal ? "Sync-Ausführung vorbereiten" : realTestEnabled ? "Test-Sync ausführen" : "Mirror-Testlauf simulieren";
+    $("#btn-sync").textContent = both
+      ? t("sync.btn.prepareBidirectional")
+      : remote || normalLocal
+      ? t("sync.btn.prepare")
+      : realTestEnabled
+      ? t("sync.btn.realTest")
+      : t("sync.btn.mirrorSimulate");
     $("#sync-execution-note").textContent = skipLocalBackup()
-      ? "Ohne Sicherung · Prüfen Sie die Änderungen vor dem Start."
+      ? t("sync.note.skipBackup")
       : both || remote || normalLocal
-      ? "Vorschau und Bestätigung folgen vor der echten Ausführung."
-      : realTestEnabled ? "Echte Schreibwirkung ausschließlich in der markierten Testsandbox."
-      : "Vorschau: nur vergleichen. Testlauf: simuliert den Plan, ohne Dateien zu verändern.";
+      ? t("sync.note.previewFollows")
+      : realTestEnabled
+      ? t("sync.note.realSandbox")
+      : t("sync.note.previewSimulate");
   }
 
   function renderChips() {
@@ -127,8 +137,8 @@ export function createSyncView({
     const both = direction === "both";
     // Bei „in beide Richtungen" gibt es keine Quelle/Ziel-Rollen; die Chips
     // zeigen dann neutral die beiden Panes (endpoints() liefert links zuerst).
-    $("#sync-source-role").textContent = both ? "Links" : "Quelle";
-    $("#sync-target-role").textContent = both ? "Rechts" : "Ziel";
+    $("#sync-source-role").textContent = both ? t("sync.role.left") : t("sync.role.source");
+    $("#sync-target-role").textContent = both ? t("sync.role.right") : t("sync.role.target");
     $("#sync-arrow").textContent = both ? "↔" : "→";
     // Die Chips ellipsieren lange Pfade vorn (CSS direction: rtl), damit das
     // aussagekräftige Ende sichtbar bleibt. Damit dabei führende/abschließende
@@ -170,20 +180,15 @@ export function createSyncView({
     previewTimer = setTimeout(() => {
       if (!isOpen() || running()) return;
       if (direction === "both") {
-        showHint(
-          "In beide Richtungen gleicht beide Panes gegen die gemeinsame Baseline ab. " +
-            "Alle Dateiinhalte werden vollständig mit BLAKE3 verglichen; das Metadatenprofil ist Portable. " +
-            "Ersetzungen und Entfernungen ergeben sich aus Baseline und bestätigten Konfliktentscheidungen. " +
-            "Umfang und Plan-Digest zeigt der Bestätigungsdialog unmittelbar vor der Ausführung.",
-        );
+        showHint(t("syncui.syncView.hintBidirectional"));
         return;
       }
       const remote = remoteSyncContext();
       if (remote) {
         showHint(
           skipLocalBackup()
-            ? "Vorschau laden, um die Änderungen ohne Sicherung zu prüfen. Erst nach Ihrer Bestätigung wird synchronisiert."
-            : "Für die Vorschau verbindet sich Doppeldecker mit dem Server und vergleicht beide Ordner.",
+            ? t("syncui.syncView.hintRemoteSkipBackup")
+            : t("syncui.syncView.hintRemoteDefault"),
           { remoteButton: true },
         );
         return;
@@ -193,10 +198,26 @@ export function createSyncView({
     }, 160);
   }
 
+  function reconcileOptions(profileChosen = false) {
+    // Beim Kontextwechsel die gewählte Wirkung bewahren. Nur eine explizite
+    // Profilwahl darf stattdessen den strikten Mirror auf Update zurücknehmen.
+    if (mode === "Mirror" && metadata === "NativeBestEffort" && remoteSyncContext()?.protocol !== "content") {
+      if (profileChosen) {
+        mode = "Update";
+        applyMode();
+      } else {
+        metadata = "NativeStrict";
+        applyMetadata();
+      }
+    }
+    if (metadata !== "Portable") ensureContentHash();
+  }
+
   function optionChanged() {
+    reconcileOptions();
     revision += 1;
     renderExecution();
-    showHint("Die Vorschau wird für die aktuelle Auswahl neu geplant.");
+    showHint(t("syncui.syncView.hintReplanning"));
     discardPreparation();
     schedulePreview();
   }
@@ -208,7 +229,9 @@ export function createSyncView({
     if (isOpen() || running()) return;
     revision += 1;
     $("#app").classList.add("sync-mode");
+    $("#btn-sync-mode").setAttribute("aria-pressed", "true");
     view().hidden = false;
+    reconcileOptions();
     renderChips();
     clearPlanArea();
     schedulePreview();
@@ -222,6 +245,7 @@ export function createSyncView({
     resetBackup();
     view().hidden = true;
     $("#app").classList.remove("sync-mode");
+    $("#btn-sync-mode").setAttribute("aria-pressed", "false");
     discardPreparation();
     if (restoreFocus) $(".pane.active .listing")?.focus();
   }
@@ -266,35 +290,17 @@ export function createSyncView({
         resetBackup();
         readEffects();
       }
-      // Dieselben zwei Kerninvarianten wie im Metadaten-Handler, nur in der anderen
-      // Richtung. Der strikte lokale Mirror sperrt `NativeBestEffort`, und
-      // native Profile verlangen den vollständigen Inhaltsvergleich. Ohne diese
-      // Korrektur bot die Ansicht beide Optionen weiter als gültig an, während jede
-      // Vorschau und jeder Lauf danach mit einem Fehler endete.
-      if (mode === "Mirror" && metadata === "NativeBestEffort" && remoteSyncContext()?.protocol !== "content") {
-        metadata = "NativeStrict";
-        applyMetadata();
-      }
-      if (metadata !== "Portable") ensureContentHash();
-      renderExecution();
       optionChanged();
     });
 
     $("#sync-compare-group").addEventListener("change", event => {
       compare = event.target.value;
-      if (metadata !== "Portable") ensureContentHash();
       optionChanged();
     });
 
     $("#sync-metadata-group").addEventListener("change", event => {
       metadata = event.target.value;
-      // Native Profile sind ohne vollständigen Inhaltsvergleich nicht ausführbar.
-      // Der Kern prüft dieselbe Invariante unabhängig von dieser sichtbaren Auswahl.
-      if (metadata !== "Portable") ensureContentHash();
-      if (metadata === "NativeBestEffort" && mode === "Mirror" && remoteSyncContext()?.protocol !== "content") {
-        mode = "Update";
-        applyMode();
-      }
+      reconcileOptions(true);
       onMetadataChanged();
       optionChanged();
     });
@@ -326,6 +332,22 @@ export function createSyncView({
     $("#btn-sync-simulate").addEventListener("click", () => start(actions.simulate));
   }
 
+  function onPanesChanged() {
+    if (!skipLocalBackup()) resetBackup();
+    if (!isOpen()) return;
+    reconcileOptions();
+    revision += 1;
+    renderChips();
+    const { sourcePane, targetPane } = endpoints();
+    if (sourcePane?.navigationPending || targetPane?.navigationPending) {
+      clearTimeout(previewTimer);
+      showHint(t("syncui.syncView.hintLoadingFolder"));
+      return;
+    }
+    showHint(t("syncui.syncView.hintReplanning"));
+    schedulePreview();
+  }
+
   return {
     close,
     skipLocalBackup,
@@ -336,6 +358,7 @@ export function createSyncView({
     isOpen,
     metadata: () => metadata,
     mode: () => mode,
+    onPanesChanged,
     open,
     reopenForJob,
     revision: () => revision,

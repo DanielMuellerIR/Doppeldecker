@@ -1,12 +1,15 @@
 // @ts-check
 
+import { renderToolbarEditor } from "./toolbar.js";
+import { setPalette } from "./theme.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import {
   desktopPreferences, diffToolStatus, listenDesktopPreferences, updateDesktopPreferences,
 } from "./desktop-preferences-api.js";
+import { t } from "./i18n.js";
 import { currentTauriWindow, invoke } from "./tauri-api.js";
 import { $, escapeHtml } from "./ui-utils.js";
-import { automaticUpdatesEnabled, linuxUpdatePreferences, setAutomaticUpdates } from "./update-ui.js";
+import { automaticUpdatesEnabled, supportsAutomaticUpdates, setAutomaticUpdates } from "./update-ui.js";
 
 /** @typedef {import("./desktop-preferences-wire.js").DesktopPreferencesWire} Preferences */
 /** @typedef {import("./desktop-preferences-wire.js").PreferencesSnapshotWire} PreferencesSnapshot */
@@ -24,21 +27,31 @@ import { automaticUpdatesEnabled, linuxUpdatePreferences, setAutomaticUpdates } 
 
 /** @type {[Preferences["icon"], string][]} */
 const ICONS = [
-  ["blue", "Blauer Himmel"], ["sunset", "Sonnenuntergang"],
-  ["aurora", "Polarlichter"], ["turquoise", "Türkiser Himmel"],
-  ["rose", "Rosa-lila Himmel"], ["storm", "Gewitter und Goldlicht"],
+  ["blue", "settings.icon.blue"], ["sunset", "settings.icon.sunset"],
+  ["aurora", "settings.icon.aurora"], ["turquoise", "settings.icon.turquoise"],
+  ["rose", "settings.icon.rose"], ["storm", "settings.icon.storm"],
+];
+/** @type {[Preferences["palette"], string][]} */
+const PALETTES = [
+  ["graphite", "settings.palette.graphite"],
+  ["atlantic", "settings.palette.atlantic"],
+  ["copper", "settings.palette.copper"],
+  ["petrol", "settings.palette.petrol"],
 ];
 /** @type {[Preferences["diffTool"], string][]} */
 const TOOLS = [["xcode", "Xcode FileMerge"], ["fastra", "Fastra"], ["bbedit", "BBEdit"]];
 /** @type {["localFolderSizes", "networkDiscovery", "restoreSession", "verifyFtpUploads"]} */
 const CHECKBOX_SETTINGS = ["localFolderSizes", "networkDiscovery", "restoreSession", "verifyFtpUploads"];
-/** @type {Record<"icon" | "diff-tool", "icon" | "diffTool">} */
-const RADIO_PREFERENCES = { icon: "icon", "diff-tool": "diffTool" };
+/** @type {Record<"icon" | "diff-tool" | "palette", "icon" | "diffTool" | "palette">} */
+const RADIO_PREFERENCES = { palette: "palette", icon: "icon", "diff-tool": "diffTool" };
 
 /** @param {EventTarget | null} target @returns {Partial<Preferences> | undefined} */
 function patchFromControl(target) {
   if (target instanceof HTMLSelectElement) {
     const { value } = target;
+    if (target.dataset.setting === "language" && (value === "auto" || value === "de" || value === "en")) {
+      return { language: value };
+    }
     if (target.dataset.setting === "theme" && (value === "auto" || value === "light" || value === "dark")) {
       return { theme: value };
     }
@@ -48,12 +61,16 @@ function patchFromControl(target) {
   }
   if (!(target instanceof HTMLInputElement)) return;
   if (target.type === "checkbox") {
-    if (target.hasAttribute("data-linux-updates")) {
+    if (target.hasAttribute("data-automatic-updates")) {
       setAutomaticUpdates(target.checked);
       return;
     }
     const field = CHECKBOX_SETTINGS.find(key => key === target.dataset.setting);
     if (field) return { [field]: target.checked };
+  }
+  if (target.name === "palette") {
+    const choice = PALETTES.find(([id]) => id === target.value);
+    if (choice) return { palette: choice[0] };
   }
   if (target.name === "icon") {
     const choice = ICONS.find(([id]) => id === target.value);
@@ -111,6 +128,7 @@ export function createSettingsUi({
     // Theme-Boot und frühe Spaltenmessung lesen weiterhin die bisherigen lokalen
     // Schlüssel. Sie spiegeln den Backendwert, damit der nächste Start nicht kurz
     // mit einem veralteten Theme oder Einheitenkürzel zeichnet.
+    if (!previous || preferences.palette !== previous.palette) setPalette(preferences.palette);
     if (!previous || preferences.theme !== previous.theme) {
       applyTheme(preferences.theme, true);
     }
@@ -143,7 +161,7 @@ export function createSettingsUi({
       // weiterhin den abgelehnten Wert, während Anzeige und gespeicherter Stand
       // längst wieder der alte sind.
       if (modalToken) syncBody();
-      showError("Einstellungen", error);
+      showError(t("settings.title"), error);
     }
   }
 
@@ -164,43 +182,62 @@ export function createSettingsUi({
     const body = $("#modal-body");
     if (!(body instanceof HTMLElement) || !snapshot) return;
     const p = snapshot.preferences;
+    const lang = p.language || "auto";
     body.innerHTML = `<div class="settings-sections">
-      <fieldset><legend>Erscheinungsbild</legend>
-        <label>Darstellung <select data-setting="theme">
-          <option value="auto" ${p.theme === "auto" ? "selected" : ""}>Automatisch</option>
-          <option value="light" ${p.theme === "light" ? "selected" : ""}>Hell</option>
-          <option value="dark" ${p.theme === "dark" ? "selected" : ""}>Dunkel</option>
+      <fieldset><legend>${escapeHtml(t("settings.section.appearance"))}</legend>
+        <label>${escapeHtml(t("settings.theme.label"))} <select data-setting="theme">
+          <option value="auto" ${p.theme === "auto" ? "selected" : ""}>${escapeHtml(t("settings.theme.auto"))}</option>
+          <option value="light" ${p.theme === "light" ? "selected" : ""}>${escapeHtml(t("settings.theme.light"))}</option>
+          <option value="dark" ${p.theme === "dark" ? "selected" : ""}>${escapeHtml(t("settings.theme.dark"))}</option>
         </select></label>
-        <div class="icon-choices" role="radiogroup" aria-label="App-Icon">${ICONS.map(([id, label]) => `
+        <label>${escapeHtml(t("settings.language.label"))} <select data-setting="language">
+          <option value="auto" ${lang === "auto" ? "selected" : ""}>${escapeHtml(t("settings.language.auto"))}</option>
+          <option value="de" ${lang === "de" ? "selected" : ""}>${escapeHtml(t("settings.language.de"))}</option>
+          <option value="en" ${lang === "en" ? "selected" : ""}>${escapeHtml(t("settings.language.en"))}</option>
+        </select></label>
+        <small class="settings-restart-note" data-language-restart-note ${snapshot.languageRestartRequired ? "" : "hidden"}>${escapeHtml(t("settings.language.restartNotice"))}</small>
+        <span class="settings-group-label" id="settings-palette-label">${escapeHtml(t("settings.palette.label"))}</span>
+        <div class="icon-choices palette-choices" role="radiogroup" aria-labelledby="settings-palette-label">${PALETTES.map(([id, key]) => `
+          <label class="icon-choice"><input type="radio" name="palette" value="${id}" ${p.palette === id ? "checked" : ""}>
+            <span class="palette-sample" data-palette="${id}" aria-hidden="true"></span>
+            <span>${escapeHtml(t(key))}</span></label>`).join("")}</div>
+        <span class="settings-group-label" id="settings-icon-label">${escapeHtml(t("settings.icon.label"))}</span>
+        <div class="icon-choices" role="radiogroup" aria-labelledby="settings-icon-label">${ICONS.map(([id, key]) => `
           <label class="icon-choice"><input type="radio" name="icon" value="${id}" ${p.icon === id ? "checked" : ""}>
-            <img src="icons/preview/${id}.png" alt=""><span>${escapeHtml(label)}</span></label>`).join("")}</div>
+            <img src="icons/preview/${id}.png" alt=""><span>${escapeHtml(t(key))}</span></label>`).join("")}</div>
+        <small>${escapeHtml(t("settings.icon.note"))}</small>
       </fieldset>
-      <fieldset><legend>Dateien und Ordner</legend>
-        <label>Größen <select data-setting="byteUnits">
-          <option value="decimal" ${p.byteUnits === "decimal" ? "selected" : ""}>Dezimal (KB, MB, GB)</option>
-          <option value="binary" ${p.byteUnits === "binary" ? "selected" : ""}>Binär (KiB, MiB, GiB)</option>
+      <details class="toolbar-settings">
+        <summary>${escapeHtml(t("settings.toolbar.summary"))}</summary>
+        <div id="toolbar-editor"></div>
+      </details>
+      <fieldset><legend>${escapeHtml(t("settings.section.files"))}</legend>
+        <label>${escapeHtml(t("settings.byteUnits.label"))} <select data-setting="byteUnits">
+          <option value="decimal" ${p.byteUnits === "decimal" ? "selected" : ""}>${escapeHtml(t("settings.byteUnits.decimal"))}</option>
+          <option value="binary" ${p.byteUnits === "binary" ? "selected" : ""}>${escapeHtml(t("settings.byteUnits.binary"))}</option>
         </select></label>
-        <label><input type="checkbox" data-setting="localFolderSizes" ${p.localFolderSizes ? "checked" : ""}> Lokale Ordnergrößen automatisch berechnen</label>
-        <label><input type="checkbox" data-setting="networkDiscovery" ${p.networkDiscovery ? "checked" : ""}> Unterstützte Freigaben im LAN suchen</label>
-        ${linuxUpdatePreferences() ? `<label><input type="checkbox" data-linux-updates
-          ${automaticUpdatesEnabled() ? "checked" : ""}> Automatisch nach Updates suchen</label>` : ""}
-        <label><input type="checkbox" data-setting="verifyFtpUploads" ${p.verifyFtpUploads ? "checked" : ""}> FTP-/FTPS-Uploads zusätzlich auf Inhalt prüfen</label>
-        <small>Lädt die hochgeladene Datei zur BLAKE3-Prüfung vollständig zurück.</small>
+        <label><input type="checkbox" data-setting="localFolderSizes" ${p.localFolderSizes ? "checked" : ""}> ${escapeHtml(t("settings.localFolderSizes"))}</label>
+        <label><input type="checkbox" data-setting="networkDiscovery" ${p.networkDiscovery ? "checked" : ""}> ${escapeHtml(t("settings.networkDiscovery"))}</label>
+        ${supportsAutomaticUpdates() ? `<label><input type="checkbox" data-automatic-updates
+          ${automaticUpdatesEnabled() ? "checked" : ""}> ${escapeHtml(t("settings.automaticUpdates"))}</label>` : ""}
+        <label><input type="checkbox" data-setting="verifyFtpUploads" ${p.verifyFtpUploads ? "checked" : ""}> ${escapeHtml(t("settings.verifyFtpUploads"))}</label>
+        <small>${escapeHtml(t("settings.verifyFtpUploads.note"))}</small>
       </fieldset>
-      <fieldset><legend>Sitzung</legend>
-        <label><input type="checkbox" data-setting="restoreSession" ${p.restoreSession ? "checked" : ""}> Fenster und Pane-Ziele nach einem Neustart wiederherstellen</label>
-        <small>Gespeicherte Verbindungsprofile werden dabei neu verbunden. Laufende Operationen folgen weiterhin der Queue-Recovery.</small>
+      <fieldset><legend>${escapeHtml(t("settings.section.session"))}</legend>
+        <label><input type="checkbox" data-setting="restoreSession" ${p.restoreSession ? "checked" : ""}> ${escapeHtml(t("settings.restoreSession"))}</label>
+        <small>${escapeHtml(t("settings.restoreSession.note"))}</small>
       </fieldset>
-      <fieldset><legend>Dateivergleich</legend>${TOOLS.map(([id, label]) => {
-        const item = statuses.find(item => item.id === id) || { available: false, detail: "Status wird ermittelt …" };
+      <fieldset><legend>${escapeHtml(t("settings.section.diff"))}</legend>${TOOLS.map(([id, label]) => {
+        const item = statuses.find(item => item.id === id) || { available: false, detail: t("settings.diff.checking") };
         return option(id, label, p.diffTool === id, !item.available, item.detail);
       }).join("")}</fieldset>
     </div>
-    <nav class="settings-links" aria-label="Projektinformationen">
-      <a href="https://github.com/DanielMuellerIR/Doppeldecker/issues" data-project-page="support">Support</a>
-      <a href="https://dm0.de/impressum.html" data-project-page="imprint">Impressum</a>
-      <a href="https://dm0.de/datenschutz.html#doppeldecker" data-project-page="privacy">Datenschutz</a>
+    <nav class="settings-links" aria-label="${escapeHtml(t("settings.links.aria"))}">
+      <a href="https://github.com/DanielMuellerIR/Doppeldecker/issues" data-project-page="support">${escapeHtml(t("settings.links.support"))}</a>
+      <a href="https://dm0.de/impressum.html" data-project-page="imprint">${escapeHtml(t("settings.links.imprint"))}</a>
+      <a href="https://dm0.de/datenschutz.html#doppeldecker" data-project-page="privacy">${escapeHtml(t("settings.links.privacy"))}</a>
     </nav>`;
+    renderToolbarEditor(body.querySelector("#toolbar-editor"));
     body.querySelector(".settings-links")?.addEventListener("click", event => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest("[data-project-page]");
@@ -211,7 +248,7 @@ export function createSettingsUi({
       /** @type {{page: "support" | "imprint" | "privacy"}} */
       const request = { page };
       void invoke("open_project_page", request)
-        .catch(error => showError("Projektinformationen", error));
+        .catch(error => showError(t("settings.links.aria"), error));
     });
     body.onchange = event => {
       const patch = patchFromControl(event.target);
@@ -231,10 +268,15 @@ export function createSettingsUi({
         if (field) control.checked = p[field];
       } else if (control instanceof HTMLSelectElement) {
         const field = control.dataset.setting;
-        if ((field === "theme" || field === "byteUnits") && control.value !== p[field]) {
-          control.value = p[field];
+        if (field === "language" || field === "theme" || field === "byteUnits") {
+          const value = p[field] ?? (field === "byteUnits" ? "decimal" : "auto");
+          if (control.value !== value) control.value = value;
         }
       }
+    }
+    const restartNote = body.querySelector("[data-language-restart-note]");
+    if (restartNote instanceof HTMLElement) {
+      restartNote.hidden = !snapshot.languageRestartRequired;
     }
     for (const [name, preference] of Object.entries(RADIO_PREFERENCES)) {
       for (const radio of body.querySelectorAll(`input[name="${name}"]`)) {
@@ -247,7 +289,7 @@ export function createSettingsUi({
     if (modalToken && hideModal(modalToken)) modalToken = null;
   }
 
-  async function open() {
+  async function open(customizeToolbar = false) {
     // Der Menüeintrag „Einstellungen …" ist auch bei offenem Dialog erreichbar.
     // Ein zweiter Durchlauf würde `modalToken` durch das Token eines nur
     // eingereihten Leases ersetzen; danach schlösse weder „Fertig" noch Escape den
@@ -262,7 +304,7 @@ export function createSettingsUi({
       accept(current);
       statuses = found;
     } catch (error) {
-      showError("Einstellungen", error);
+      showError(t("settings.title"), error);
       return;
     } finally {
       opening = false;
@@ -271,13 +313,19 @@ export function createSettingsUi({
       const modal = $("#modal .modal");
       const title = $("#modal-title");
       if (modal) modal.className = "modal settings-modal";
-      if (title) title.textContent = "Einstellungen";
+      if (title) title.textContent = t("settings.title");
       renderBody();
       const buttons = $("#modal .modal-buttons");
       buttons?.replaceChildren();
       const done = document.createElement("button");
-      done.type = "button"; done.className = "btn primary"; done.textContent = "Fertig";
+      done.type = "button"; done.className = "btn primary"; done.textContent = t("settings.done");
       done.addEventListener("click", close); buttons?.appendChild(done);
+      const details = document.querySelector("details.toolbar-settings");
+      if (customizeToolbar && details instanceof HTMLDetailsElement) {
+        details.open = true;
+        requestAnimationFrame(() => details.scrollIntoView({ block: "start" }));
+        return { focusTarget: details.querySelector("summary"), onEscape: close };
+      }
       return { focusTarget: $("#modal-body select"), onEscape: close };
     });
   }
@@ -298,10 +346,10 @@ export function createSettingsUi({
   }
 
   async function init() {
-    const [initial] = await Promise.all([
-      desktopPreferences(),
-      listenDesktopPreferences(accept),
-    ]);
+    // Listener zuerst anmelden, danach frisch lesen, damit Änderungen anderer
+    // Fenster zwischen erstem Startabruf und Listener-Start nicht verloren gehen.
+    await listenDesktopPreferences(accept);
+    const initial = await desktopPreferences();
     // Die bisherigen globalen Werte lagen pro Fenster in localStorage. Beim ersten
     // Start mit der Backend-Datei übernehmen wir sie einmal, statt eine vorhandene
     // Wahl auf die neuen Vorgaben zurückzusetzen. Scheitert das Schreiben (etwa
@@ -316,11 +364,11 @@ export function createSettingsUi({
         // Noch nicht gespeicherte Vorgaben dürfen die letzte lokale Nutzerwahl
         // nicht verdrängen. Ein späterer Start kann genau diese Werte erneut migrieren.
         migrated = { ...initial, preferences: { ...initial.preferences, ...legacy } };
-        showError("Einstellungen", error);
+        showError(t("settings.title"), error);
       }
     }
     accept(migrated);
-    if (snapshot?.loadError) showError("Einstellungen", snapshot.loadError);
+    if (snapshot?.loadError) showError(t("settings.title"), snapshot.loadError);
     const current = currentTauriWindow();
     if (current) {
       await Promise.all([current.onMoved(rememberSoon), current.onResized(rememberSoon)]);

@@ -169,16 +169,37 @@
   // realistische, öffentlich unbedenkliche Verbindungen, Ordnerinhalte und ein
   // Sync-Plan für die README-Screenshots.
   const demoMode = mockParams.has("demo");
+  const demoNote = [
+    "Küstenroute", "",
+    "Freitag, 17. Juli",
+    "Mit der Fähre nach Amrum.",
+    "Am Hafen Räder abholen.", "",
+    "Samstag, 18. Juli",
+    "Morgens zum Leuchtturm.",
+    "Abends Fotos sichern."
+  ].join("\n");
+  const demoNoteSize = new TextEncoder().encode(demoNote).length;
+  const demoShared = [
+    ["Auswahl"], ["Entwürfe"], ["Karten"], ["Rechnungen"], ["Tonaufnahmen"], ["Vorlagen"],
+    ["Anreise.pdf", 394509], ["Dünen.jpg", 6032407], ["Etappen.csv", 5482],
+    ["Fahrplan.pdf", 78452], ["Hafen.mov", 98734214], ["Karte.png", 847221],
+    ["Kontakt.vcf", 1212], ["Nordsee.jpg", 3289910], ["Route.gpx", 50302],
+  ].map(([name, size], index) => ({
+    name, size: size ?? 0, is_dir: !size, is_file: !!size, is_symlink: false,
+    mtime: 1784000000 - index * 138465, mode: size ? 420 : 493,
+  }));
   const demoSource = [
+    ...demoShared,
     { name: "Fotos 2026", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
     { name: "Dokumente", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
     { name: "Reisebericht.md", is_dir: false, is_file: true, is_symlink: false, size: 12480, mtime: 1784600000, mode: 420 },
     { name: "Budget 2026.xlsx", is_dir: false, is_file: true, is_symlink: false, size: 48210, mtime: 1784100000, mode: 420 },
     { name: "Präsentation.pdf", is_dir: false, is_file: true, is_symlink: false, size: 2411520, mtime: 1783200000, mode: 420 },
     { name: "archiv.zip", is_dir: false, is_file: true, is_symlink: false, size: 134217728, mtime: 1780400000, mode: 420 },
-    { name: "notiz.txt", is_dir: false, is_file: true, is_symlink: false, size: 812, mtime: 1784700000, mode: 420 },
+    { name: "notiz.txt", is_dir: false, is_file: true, is_symlink: false, size: demoNoteSize, mtime: 1784700000, mode: 420 },
   ];
   const demoTarget = [
+    ...demoShared,
     { name: "Fotos 2026", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
     { name: "Dokumente", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
     { name: "Reisebericht.md", is_dir: false, is_file: true, is_symlink: false, size: 11930, mtime: 1781000000, mode: 420 },
@@ -264,7 +285,7 @@
     created: entry.created ?? null,
     owner: entry.owner ?? null,
     group: entry.group ?? null,
-    extension: entry.extension ?? null,
+    extension: entry.extension ?? (demoMode && entry.is_file ? entry.name.split(".").pop() : null),
     mode: entry.mode ?? null,
     device: entry.device ?? null,
     inode: entry.inode ?? null,
@@ -304,10 +325,31 @@
   });
   const queue = { version: 48, revision: 0, paused: false, stop_on_error: false, entries: [] };
   const newWindowCalls = [];
+  const mockLanguage = mockParams.get("lang") || "auto";
+  const mockSystemLanguage = mockParams.get("systemLang") || (mockLanguage === "en" ? "en-US" : "de-DE");
+  const mockActiveLanguage = resolveMockLanguage(mockLanguage);
+  const mockRegionalLocale = mockParams.get("regional") || (mockActiveLanguage === "en" ? "en-US" : "de-DE");
   let desktopPreferences = {
-    icon: "blue", theme: "auto", byteUnits: "decimal", localFolderSizes: false,
+    language: mockLanguage,
+    icon: "blue", theme: "auto", palette: "graphite", byteUnits: "decimal", localFolderSizes: false,
     networkDiscovery: true, verifyFtpUploads: false, restoreSession: false, diffTool: "xcode",
   };
+  function resolveMockLanguage(choice) {
+    if (choice === "de") return "de";
+    if (choice === "en") return "en";
+    return /^de(?:-|_|$)/i.test(mockSystemLanguage) ? "de" : "en";
+  }
+  function desktopPreferencesSnapshot(needsMigration, loadError) {
+    return {
+      preferences: structuredClone(desktopPreferences),
+      revision: desktopRevision,
+      needsMigration,
+      loadError,
+      activeLanguage: mockActiveLanguage,
+      regionalLocale: mockRegionalLocale,
+      languageRestartRequired: resolveMockLanguage(desktopPreferences.language) !== mockActiveLanguage,
+    };
+  }
   let desktopRevision = 0;
   let desktopInitialized = false;
   const desktopLoadError = mockParams.has("desktopLoadError")
@@ -559,7 +601,7 @@
       ...ftpsProfiles[0].connection, host: "ftp.example.com", username: "web-demo" } }];
     webdavProfiles = [{ id: "demo_webdav", name: "Nextcloud", revision: 31, connection: {
       ...webdavProfiles[0].connection, origin: "https://cloud.example.com", username: "demo" } }];
-    smbProfiles = [{ id: "demo_smb", name: "NAS (Arbeitszimmer)", revision: 41, connection: {
+    smbProfiles = [{ id: "demo_smb", name: "Medien-NAS", revision: 41, connection: {
       ...smbProfiles[0].connection, host: "nas.example.com", share: "Medien" } }];
     // Eine lebende Sitzung, damit der Eject-Knopf am Backup-Server sichtbar ist.
     activeRemote.add("sftp:demo_sftp");
@@ -751,20 +793,19 @@
   };
   plan.comparison = comparisonFromActions(plan.actions);
   if (demoMode) {
-    const demoBytes = 48210 + 2411520 + 134217728 + 12480 + 812;
-    // Portable-Plan: bewusst ohne native Metadaten-Detailzeile pro Eintrag.
-    const act = (type, path, size) => ({ type, path, size, source_mtime: 1784600000,
-      source_mode: 420, source_hash: "demo" });
-    plan.actions = [
-      act("CopyFile", "Budget 2026.xlsx", 48210),
-      act("CopyFile", "Präsentation.pdf", 2411520),
-      act("CopyFile", "archiv.zip", 134217728),
-      act("UpdateFile", "Reisebericht.md", 12480),
-      act("CopyFile", "notiz.txt", 812),
-    ];
+    // Liste und Vergleich verwenden identische Zeitstempel und Dateigrößen.
+    plan.actions = demoSource.filter(entry => !entry.is_dir && !demoShared.includes(entry)).map(entry => {
+      const target = demoTarget.find(item => item.name === entry.name);
+      return {
+        type: target ? "UpdateFile" : "CopyFile", path: entry.name, size: entry.size,
+        source_mtime: entry.mtime, source_mode: entry.mode, source_hash: "demo",
+        target_size: target?.size, target_mtime: target?.mtime, target_mode: target?.mode,
+      };
+    });
+    const demoBytes = plan.actions.reduce((sum, action) => sum + action.size, 0);
     Object.assign(plan, {
       copy_count: 4, update_count: 1, metadata_count: 0, delete_count: 0,
-      skip_count: 0, source_count: 7, target_count: 4, delete_bytes: 0,
+      skip_count: 0, source_count: demoSource.length, target_count: demoTarget.length, delete_bytes: 0,
       bytes_to_transfer: demoBytes, hashed_files: 5, bytes_hashed: demoBytes,
     });
     plan.metadata_report = {
@@ -1060,7 +1101,15 @@
         requireProfileRevision(endpoint.provider, endpoint.profileId, endpoint.profileRevision);
       }
     }
-    if (command === "app_version") return "0.1.124";
+    if (command === "local_file_icons") {
+      if (mockParams.has("delayedIcons")) {
+        return new Promise(resolve => { window.completeIcons = () => resolve(args.paths.map(() =>
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")); });
+      }
+      return args.paths.map(path => window.__MOCK_LIST_ICONS__?.[path.split("/").at(-1)] || "");
+    }
+    if (command === "file_type_icons") return args.keys.map(key => window.__MOCK_FILE_ICONS__?.[key] || "");
+    if (command === "app_version") return mockAppVersion;
     if (command === "check_for_update") {
       updateCalls.push({ command });
       if (updateMode === "error") {
@@ -1130,19 +1179,19 @@
       return `window-mock-${newWindowCalls.length}`;
     }
     if (command === "desktop_preferences") {
-      return { preferences: structuredClone(desktopPreferences), revision: desktopRevision, needsMigration: !desktopInitialized, loadError: desktopLoadError };
+      return desktopPreferencesSnapshot(!desktopInitialized, desktopLoadError);
     }
     if (command === "sync_native_theme") return null;
     if (command === "update_desktop_preferences") {
       if (desktopLoadError) throw desktopLoadError;
       if (args.onlyIfUninitialized && desktopInitialized) {
-        return { preferences: structuredClone(desktopPreferences), revision: desktopRevision, needsMigration: false, loadError: null };
+        return desktopPreferencesSnapshot(false, null);
       }
       const changes = Object.fromEntries(Object.entries(args.patch).filter(([, value]) => value !== null));
       desktopPreferences = { ...desktopPreferences, ...changes };
       desktopRevision += 1;
       desktopInitialized = true;
-      const snapshot = { preferences: structuredClone(desktopPreferences), revision: desktopRevision, needsMigration: false, loadError: null };
+      const snapshot = desktopPreferencesSnapshot(false, null);
       listeners.get("desktop-preferences-changed")?.({ payload: snapshot });
       return snapshot;
     }
@@ -1207,6 +1256,9 @@
       return demoMode
         ? { left: demoLeftRoot, right: demoRightRoot }
         : { left: "/mock/quelle", right: "/mock/ziel" };
+    }
+    if (demoMode && command === "prepare_file_preview" && args.request.path === demoLeftRoot + "/notiz.txt") {
+      return { bytes: demoNoteSize, content: { kind: "text", text: demoNote }, limitations: [] };
     }
     if (command === "list_system_mounts") return structuredClone(systemMounts);
     if (command === "discover_network_services") {
@@ -1364,6 +1416,7 @@
       return {
         path: args.path,
         parent: args.path === "/" ? null : args.path.slice(0, args.path.lastIndexOf("/")) || "/",
+        display_names: mockParams.has("localized") ? [["/mock/quelle", "Schreibtisch"], ["/mock/quelle/Bilder", "Programme"]] : [],
         entries: args.showHidden ? displayEntries : displayEntries.filter(entry => !entry.is_hidden),
       };
     }
@@ -1996,7 +2049,8 @@
       const { request, preview } = pendingContentSync;
       if (preview.removal_confirmation && args.removalPhrase !== preview.removal_confirmation) throw { code: "confirmation_mismatch", message: "Entfernungstext stimmt nicht überein" };
       const entry = queueEntry({ type: "ContentSync", source: queueEndpoint(request.source), target: queueEndpoint(request.target),
-        options: structuredClone(request.options), expected_plan: structuredClone(preview.plan), binding_digest: [...preview.digest] });
+        options: structuredClone(request.options), expected_plan: structuredClone(preview.plan), binding_digest: [...preview.digest],
+        ...(preview.skip_local_backup ? { skip_local_backup: true } : {}) });
       contentSyncPreviews.set(entry.operation_id, structuredClone(preview));
       if (mockParams.has("contentReopen")) {
         entry.state = "AwaitingConfirmation"; entry.attention = { type: "RemoteRun", reason: "Nach Neustart frisch vorbereitet" };
@@ -2183,13 +2237,30 @@
     if (command === "restore_quarantine_entry") {
       if (quarantineMutationDelayMs) await wait(quarantineMutationDelayMs);
       quarantineActions.push({ command, runId: args.runId, relativePath: args.relativePath });
-      quarantineEntries = quarantineEntries.map(entry => entry.relative_path === args.relativePath
-        ? { ...entry, available: false, restored: true }
-        : entry);
+      let restoredEntry = null;
+      quarantineEntries = quarantineEntries.map(entry => {
+        if (entry.relative_path !== args.relativePath) return entry;
+        restoredEntry = entry;
+        return { ...entry, available: false, restored: true };
+      });
+      if (restoredEntry && !quarantineInvalidRestoreResponse) {
+        const remainingEntries = quarantineEntries.filter(entry => entry.available && !entry.restored);
+        const remainingBytes = remainingEntries.reduce((sum, entry) => sum + (entry.bytes || 0), 0);
+        quarantineRuns = quarantineRuns.map(run => run.id !== args.runId ? run : {
+          ...run,
+          items_available: remainingEntries.length,
+          items_restorable: remainingEntries.length,
+          entries_available: remainingEntries.reduce((sum, entry) => sum + (entry.entries || 1), 0),
+          bytes_available: remainingBytes,
+        });
+      }
       return quarantineInvalidRestoreResponse ? {} : {
         path: `/mock/ziel/${args.relativePath}`,
         outcome: quarantineRecoveryPending ? "reconciled" : "restored",
       };
+    }
+    if (command === "quarantine_purge_phrase") {
+      return mockActiveLanguage === "en" ? `PURGE ${args.runId}` : `LEEREN ${args.runId}`;
     }
     if (command === "purge_quarantine_run") {
       if (quarantineMutationDelayMs) await wait(quarantineMutationDelayMs);
@@ -2393,6 +2464,16 @@
       queue.entries = queue.entries.filter(entry => entry.operation_id !== args.operationId);
       queueEvent(); return structuredClone(queue);
     }
+    if (command === "dismiss_queue_failures") {
+      const selected = new Set(args.operationIds);
+      if (args.revision !== queue.revision || !args.operationIds.every(id => queue.dismissible_failures?.includes(id))) {
+        throw { code: "plan_drift", message: "Die Übertragungen haben sich geändert." };
+      }
+      queue.entries = queue.entries.filter(entry => !selected.has(entry.operation_id));
+      queue.dismissible_failures = queue.dismissible_failures.filter(id => !selected.has(id));
+      queue.revision++;
+      queueEvent(); return structuredClone(queue);
+    }
     if (command === "retry_queue_entry") {
       const entry = queue.entries.find(item => item.operation_id === args.operationId);
       if (entry?.error_code === "outcome_unclear") {
@@ -2419,6 +2500,7 @@
           && !entry.temp_recovery_paths?.length
           && !entry.retained_backup_paths?.length) {
         entry.state = "Cancelled";
+        entry.progress.phase = "remote_edit_closed";
         entry.attention = null;
         entry.recovery_available = false;
         entry.error = entry.error
@@ -2504,6 +2586,9 @@
       }
       if (entry && entry.state === "AwaitingConfirmation" && entry.attention?.type !== "RemoteRun") {
         entry.state = "Cancelled"; entry.attention = null;
+        if (entry.generated_source?.kind === "remote_edit") {
+          entry.progress = { ...(entry.progress || {}), phase: "remote_edit_closed" };
+        }
         entry.error = "Die neu entdeckte Lage wurde nicht übernommen; die Operation wurde verworfen";
       }
       queueEvent(); return structuredClone(queue);

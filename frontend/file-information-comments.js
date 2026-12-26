@@ -1,6 +1,7 @@
 // @ts-check
 
 import { editFinderComments, readFinderComments } from "./file-property-api.js";
+import { t } from "./i18n.js";
 import { $, errText, escapeHtml, isEntryNameSafe } from "./ui-utils.js";
 
 /** @typedef {import("./file-information.js").FilePropertySnapshot} FilePropertySnapshot */
@@ -25,17 +26,18 @@ export function createFinderCommentEditor({ getCurrent, scopeMatches, isBusy, re
     const selected = names(snapshot), rows = snapshot.commentRows || [];
     const page = snapshot.commentReadPage || 0, pages = Math.ceil(selected.length / PAGE_SIZE);
     const editable = !snapshot.commentReading && rows.some(row => row.state);
-    return `<details class="file-info-editor" data-file-info-editor="comments"><summary>Finder-Kommentare</summary>
-      <p>Kommentare werden mit Finder abgeglichen.</p>
-      <p role="status">${escapeHtml(snapshot.commentReadStatus || (snapshot.commentLoaded ? "" : "Zum Lesen diesen Bereich öffnen."))}</p>
-      ${snapshot.commentPermissionDenied ? '<button type="button" class="btn primary" data-comment-authorize>Finder-Zugriff erlauben</button>' : ""}
-      ${selected.length === 1 && rows[0]?.state ? (rows[0].state.metadataDiffers ? '<p class="file-info-note">Das Kommentar-Attribut weicht von Finder ab. Speichern gleicht beide Fassungen ab.</p>' : "") : `<ul class="file-info-tag-objects">${rows.map(row => `<li><strong>${escapeHtml(row.name)}</strong>: ${row.state ? `${escapeHtml(row.state.text ? row.state.text.slice(0, 160) + (row.state.text.length > 160 ? " …" : "") : "Kein Kommentar")}${row.state.metadataDiffers ? '<p class="file-info-note">Das Kommentar-Attribut weicht von Finder ab. Speichern gleicht beide Fassungen ab.</p>' : ""}` : escapeHtml(`${row.message} (${row.code || "io"})`)}</li>`).join("")}</ul>`}
-      ${pages > 1 ? `<nav class="file-info-tag-pages" aria-label="Kommentaransicht"><button type="button" class="btn ghost" data-comment-page="-1"${!page || snapshot.commentReading ? " disabled" : ""}>Vorige Objekte</button><span>Seite ${page + 1} von ${pages}</span><button type="button" class="btn ghost" data-comment-page="1"${page + 1 === pages || snapshot.commentReading ? " disabled" : ""}>Weitere Objekte</button></nav>` : ""}
-      ${editable ? `<label for="file-info-comment-text">${selected.length === 1 ? "Kommentar" : `Neuer Kommentar für alle ${selected.length} ausgewählten Objekte`}</label>
+    const metadataDiffersNote = `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.comments.metadataDiffers"))}</p>`;
+    return `<details class="file-info-editor" data-file-info-editor="comments"><summary>${escapeHtml(t("tools.fileInfo.comments.summary"))}</summary>
+      <p>${escapeHtml(t("tools.fileInfo.comments.intro"))}</p>
+      <p role="status">${escapeHtml(snapshot.commentReadStatus || (snapshot.commentLoaded ? "" : t("tools.fileInfo.comments.openToRead")))}</p>
+      ${snapshot.commentPermissionDenied ? `<button type="button" class="btn primary" data-comment-authorize>${escapeHtml(t("tools.fileInfo.comments.authorize"))}</button>` : ""}
+      ${selected.length === 1 && rows[0]?.state ? (rows[0].state.metadataDiffers ? metadataDiffersNote : "") : `<ul class="file-info-tag-objects">${rows.map(row => `<li><strong>${escapeHtml(row.name)}</strong>: ${row.state ? `${escapeHtml(row.state.text ? row.state.text.slice(0, 160) + (row.state.text.length > 160 ? " …" : "") : t("tools.fileInfo.comments.noComment"))}${row.state.metadataDiffers ? metadataDiffersNote : ""}` : escapeHtml(`${row.message} (${row.code || "io"})`)}</li>`).join("")}</ul>`}
+      ${pages > 1 ? `<nav class="file-info-tag-pages" aria-label="${escapeHtml(t("tools.fileInfo.comments.pagesAria"))}"><button type="button" class="btn ghost" data-comment-page="-1"${!page || snapshot.commentReading ? " disabled" : ""}>${escapeHtml(t("tools.fileInfo.common.prevObjects"))}</button><span>${escapeHtml(t("tools.fileInfo.common.pageOf", { page: page + 1, pages }))}</span><button type="button" class="btn ghost" data-comment-page="1"${page + 1 === pages || snapshot.commentReading ? " disabled" : ""}>${escapeHtml(t("tools.fileInfo.common.nextObjects"))}</button></nav>` : ""}
+      ${editable ? `<label for="file-info-comment-text">${escapeHtml(selected.length === 1 ? t("tools.fileInfo.comments.labelSingle") : t("tools.fileInfo.comments.labelMulti", { count: selected.length }))}</label>
         <textarea id="file-info-comment-text" class="modal-input file-info-comment-text" rows="4" maxlength="16384">${escapeHtml(snapshot.commentDraft || "")}</textarea>
-        <div class="file-info-tag-actions"><button type="button" class="btn primary" data-comment-save data-file-info-edit-action="comments">Kommentar speichern${selected.length === 1 ? "" : ` (${selected.length} Objekte)`}</button><button type="button" class="btn ghost" data-comment-clear>Kommentar${selected.length === 1 ? "" : ` bei allen ${selected.length}`} entfernen</button></div>` : ""}
-      ${snapshot.commentLoaded ? `<button type="button" class="btn ghost" data-comment-reload${snapshot.commentReading ? " disabled" : ""}>Erneut lesen</button>` : ""}
-      <button type="button" class="btn ghost" data-file-info-property-cancel="comments"${isBusy() && snapshot.propertyKind === "comments" ? "" : " hidden"}>Änderung abbrechen</button>
+        <div class="file-info-tag-actions"><button type="button" class="btn primary" data-comment-save data-file-info-edit-action="comments">${escapeHtml(selected.length === 1 ? t("tools.fileInfo.comments.saveSingle") : t("tools.fileInfo.comments.saveMulti", { count: selected.length }))}</button><button type="button" class="btn ghost" data-comment-clear>${escapeHtml(selected.length === 1 ? t("tools.fileInfo.comments.clearSingle") : t("tools.fileInfo.comments.clearMulti", { count: selected.length }))}</button></div>` : ""}
+      ${snapshot.commentLoaded ? `<button type="button" class="btn ghost" data-comment-reload${snapshot.commentReading ? " disabled" : ""}>${escapeHtml(t("tools.fileInfo.comments.reload"))}</button>` : ""}
+      <button type="button" class="btn ghost" data-file-info-property-cancel="comments"${isBusy() && snapshot.propertyKind === "comments" ? "" : " hidden"}>${escapeHtml(t("tools.fileInfo.common.cancelEdit"))}</button>
       <p role="status" data-file-info-comments-status>${escapeHtml(snapshot.commentsStatus || "")}</p>
     </details>`;
   }
@@ -45,7 +47,7 @@ export function createFinderCommentEditor({ getCurrent, scopeMatches, isBusy, re
     const selected = names(snapshot), requestGeneration = ++generation;
     snapshot.commentReadPage = Math.max(0, Math.min(Math.ceil(selected.length / PAGE_SIZE) - 1, page));
     snapshot.commentReading = true; snapshot.commentRows = []; snapshot.commentPermissionDenied = false;
-    snapshot.commentReadStatus = "Finder-Kommentare werden gelesen …"; refresh();
+    snapshot.commentReadStatus = t("tools.fileInfo.comments.reading"); refresh();
     try {
       const rows = await readFinderComments({ provider: snapshot.provider, root: snapshot.parent,
         names: selected.slice(snapshot.commentReadPage * PAGE_SIZE, (snapshot.commentReadPage + 1) * PAGE_SIZE), requestPermission });
@@ -71,7 +73,7 @@ export function createFinderCommentEditor({ getCurrent, scopeMatches, isBusy, re
       "comments",
       editFinderComments,
       { text },
-      "Finder-Kommentare werden gespeichert … Abbruch bleibt möglich.",
+      t("tools.fileInfo.comments.saving"),
     );
     if (report && getCurrent() === snapshot && scopeMatches()) await load(snapshot.commentReadPage || 0);
   }
@@ -90,7 +92,7 @@ export function createFinderCommentEditor({ getCurrent, scopeMatches, isBusy, re
       const input = $("#file-info-comment-text");
       if (!(input instanceof HTMLTextAreaElement)) return true;
       const text = input.value;
-      if (!text.length) { snapshot.commentsStatus = "Zum Leeren bitte „Kommentar entfernen“ wählen."; refresh(); }
+      if (!text.length) { snapshot.commentsStatus = t("tools.fileInfo.comments.emptyHint"); refresh(); }
       else void change(text);
     }
     return true;

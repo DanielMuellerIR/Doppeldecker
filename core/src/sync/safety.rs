@@ -3,6 +3,7 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{is_en, tr};
 use crate::real_mode::RealRunPermit;
 use crate::vfs::Vfs;
 
@@ -19,37 +20,58 @@ pub fn validate_test_sandbox_root(raw: &Path) -> io::Result<PathBuf> {
     if !raw.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Test-Sandbox muss absolut sein",
+            tr(
+                "Test-Sandbox muss absolut sein",
+                "Test sandbox must be an absolute path",
+            ),
         ));
     }
     let root = std::fs::canonicalize(raw).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Ungültige Test-Sandbox „{}“: {error}", raw.display()),
+            if is_en() {
+                format!("Invalid test sandbox \"{}\": {error}", raw.display())
+            } else {
+                format!("Ungültige Test-Sandbox „{}“: {error}", raw.display())
+            },
         )
     })?;
 
-    if root == Path::new("/") {
+    if crate::path::is_filesystem_root(&root) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Die Dateisystemwurzel darf niemals Test-Sandbox sein",
+            tr(
+                "Die Dateisystemwurzel darf niemals Test-Sandbox sein",
+                "The filesystem root must never be a test sandbox",
+            ),
         ));
     }
-    if let Ok(home_raw) = std::env::var("HOME") {
-        // Ein gesetztes, aber nicht auflösbares HOME ist kein Freibrief: Dann lässt
-        // sich gerade nicht ausschließen, dass die Sandbox im Benutzerordner liegt.
+    if let Some(home_raw) = crate::path::home_dir_from_env() {
+        // Ein gesetztes, aber nicht auflösbares HOME/USERPROFILE ist kein Freibrief:
+        // Dann lässt sich gerade nicht ausschließen, dass die Sandbox im Benutzerordner liegt.
         let home = std::fs::canonicalize(&home_raw).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
-                    "HOME ({home_raw}) ist nicht auflösbar; Test-Sandbox bleibt gesperrt: {error}"
-                ),
+                if is_en() {
+                    format!(
+                        "Home folder ({}) cannot be resolved; test sandbox remains blocked: {error}",
+                        Path::new(&home_raw).display()
+                    )
+                } else {
+                    format!(
+                        "Benutzerordner ({}) ist nicht auflösbar; Test-Sandbox bleibt gesperrt: {error}",
+                        Path::new(&home_raw).display()
+                    )
+                },
             )
         })?;
         if root == home || home.starts_with(&root) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Benutzerordner oder einer seiner Eltern darf niemals Test-Sandbox sein",
+                tr(
+                    "Benutzerordner oder einer seiner Eltern darf niemals Test-Sandbox sein",
+                    "Home folder or any of its parents must never be a test sandbox",
+                ),
             ));
         }
     }
@@ -62,7 +84,10 @@ pub fn validate_test_sandbox_root(raw: &Path) -> io::Result<PathBuf> {
     if cloud_component {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Cloud-Sync-Ordner dürfen niemals Test-Sandbox sein",
+            tr(
+                "Cloud-Sync-Ordner dürfen niemals Test-Sandbox sein",
+                "Cloud sync folders must never be a test sandbox",
+            ),
         ));
     }
     // `exists()` liefert bei jedem Fehler `false` — bei einem nicht durchsuchbaren
@@ -75,17 +100,27 @@ pub fn validate_test_sandbox_root(raw: &Path) -> io::Result<PathBuf> {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Ein Git-Repository darf niemals Test-Sandbox sein",
+                    tr(
+                        "Ein Git-Repository darf niemals Test-Sandbox sein",
+                        "A Git repository must never be a test sandbox",
+                    ),
                 ))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!(
-                    "Git-Prüfung für {} blieb unbeantwortet; Test-Sandbox bleibt gesperrt: {error}",
-                    ancestor.display()
-                ),
+                    if is_en() {
+                        format!(
+                            "Git check for {} remained unanswered; test sandbox remains blocked: {error}",
+                            ancestor.display()
+                        )
+                    } else {
+                        format!(
+                            "Git-Prüfung für {} blieb unbeantwortet; Test-Sandbox bleibt gesperrt: {error}",
+                            ancestor.display()
+                        )
+                    },
                 ))
             }
         }
@@ -95,16 +130,27 @@ pub fn validate_test_sandbox_root(raw: &Path) -> io::Result<PathBuf> {
     let marker_content = std::fs::read_to_string(&marker).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "Test-Sandbox nicht freigeschaltet: Marker {} fehlt",
-                marker.display()
-            ),
+            if is_en() {
+                format!(
+                    "Test sandbox not unlocked: marker {} is missing",
+                    marker.display()
+                )
+            } else {
+                format!(
+                    "Test-Sandbox nicht freigeschaltet: Marker {} fehlt",
+                    marker.display()
+                )
+            },
         )
     })?;
     if marker_content != TEST_SANDBOX_MARKER_CONTENT {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("Ungültiger Test-Sandbox-Marker: {}", marker.display()),
+            if is_en() {
+                format!("Invalid test sandbox marker: {}", marker.display())
+            } else {
+                format!("Ungültiger Test-Sandbox-Marker: {}", marker.display())
+            },
         ));
     }
     Ok(root)
@@ -172,13 +218,19 @@ impl Safety {
         if anchor.anchored_root() != Some(root.as_path()) || !anchor.anchor_is_current()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Test-Sandbox-Permit benötigt den passenden gehaltenen Root-Deskriptor",
+                tr(
+                    "Test-Sandbox-Permit benötigt den passenden gehaltenen Root-Deskriptor",
+                    "Test sandbox permit requires the matching held root descriptor",
+                ),
             ));
         }
         let identity = anchor.anchored_identity().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Test-Sandbox-Root besitzt keine stabile lokale Identität",
+                tr(
+                    "Test-Sandbox-Root besitzt keine stabile lokale Identität",
+                    "Test sandbox root has no stable local identity",
+                ),
             )
         })?;
         let mut marker_content = String::new();
@@ -188,7 +240,10 @@ impl Safety {
         if marker_content != TEST_SANDBOX_MARKER_CONTENT {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Test-Sandbox-Marker stimmt am gehaltenen Root-Handle nicht überein",
+                tr(
+                    "Test-Sandbox-Marker stimmt am gehaltenen Root-Handle nicht überein",
+                    "Test sandbox marker does not match on the held root handle",
+                ),
             ));
         }
         Ok(Self {
@@ -341,7 +396,10 @@ pub(super) fn validate_safety(
         if safety.quarantine.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Realmodus benötigt eine gebundene Quarantäne",
+                tr(
+                    "Realmodus benötigt eine gebundene Quarantäne",
+                    "Real mode requires a bound quarantine",
+                ),
             ));
         }
     }
@@ -355,29 +413,48 @@ pub(super) fn validate_safety(
         if canon_src == canon_root || !canon_src.starts_with(&canon_root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "Sicherheits-Sandbox aktiv: Quelle „{}“ muss ein Unterordner von „{}“ sein — Abbruch.",
-                    canon_src.display(),
-                    canon_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Safety sandbox active: source \"{}\" must be a subfolder of \"{}\" — aborted.",
+                        canon_src.display(),
+                        canon_root.display()
+                    )
+                } else {
+                    format!(
+                        "Sicherheits-Sandbox aktiv: Quelle „{}“ muss ein Unterordner von „{}“ sein — Abbruch.",
+                        canon_src.display(),
+                        canon_root.display()
+                    )
+                },
             ));
         }
         if canon_dst == canon_root || !canon_dst.starts_with(&canon_root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "Sicherheits-Sandbox aktiv: Ziel „{}“ muss ein Unterordner von „{}“ sein — Abbruch.",
-                    canon_dst.display(),
-                    canon_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Safety sandbox active: target \"{}\" must be a subfolder of \"{}\" — aborted.",
+                        canon_dst.display(),
+                        canon_root.display()
+                    )
+                } else {
+                    format!(
+                        "Sicherheits-Sandbox aktiv: Ziel „{}“ muss ein Unterordner von „{}“ sein — Abbruch.",
+                        canon_dst.display(),
+                        canon_root.display()
+                    )
+                },
             ));
         }
         if let Some(quarantine) = &safety.quarantine {
-            guard_path(safety.sandbox(), quarantine, "Quarantäne")?;
+            guard_path(safety.sandbox(), quarantine, tr("Quarantäne", "Quarantine"))?;
             if quarantine.starts_with(dst_root) || dst_root.starts_with(quarantine) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Quarantäne und Ziel dürfen nicht ineinander liegen",
+                    tr(
+                        "Quarantäne und Ziel dürfen nicht ineinander liegen",
+                        "Quarantine and target must not overlap",
+                    ),
                 ));
             }
         }
@@ -394,7 +471,10 @@ pub(super) fn validate_safety(
         return Err(crate::error::coded_error(
             io::ErrorKind::PermissionDenied,
             crate::error::ErrorCode::MirrorBlocked,
-            "Leere Quelle würde Zielobjekte entfernen — reale Ausführung gesperrt",
+            tr(
+                "Leere Quelle würde Zielobjekte entfernen — reale Ausführung gesperrt",
+                "Empty source would delete target objects — real execution blocked",
+            ),
         ));
     }
     // Der versiegelte ContentSync-Plan hat echte Konflikte und unvollständige
@@ -404,10 +484,17 @@ pub(super) fn validate_safety(
         return Err(crate::error::coded_error(
             io::ErrorKind::PermissionDenied,
             crate::error::ErrorCode::MirrorBlocked,
-            format!(
-                "Mirror-Entfernungen gesperrt: {} Quell-/Zielkonflikte oder nicht unterstützte Einträge wurden ausgelassen",
-                plan.skip_count
-            ),
+            if is_en() {
+                format!(
+                    "Mirror deletions blocked: {} source/target conflicts or unsupported entries were skipped",
+                    plan.skip_count
+                )
+            } else {
+                format!(
+                    "Mirror-Entfernungen gesperrt: {} Quell-/Zielkonflikte oder nicht unterstützte Einträge wurden ausgelassen",
+                    plan.skip_count
+                )
+            },
         ));
     }
     if let Some(max) = safety.max_delete_entries {
@@ -415,10 +502,17 @@ pub(super) fn validate_safety(
             return Err(crate::error::coded_error(
                 io::ErrorKind::PermissionDenied,
                 crate::error::ErrorCode::MirrorBlocked,
-                format!(
-                    "Löschgrenze überschritten: {} Einträge geplant, höchstens {} erlaubt",
-                    plan.delete_count, max
-                ),
+                if is_en() {
+                    format!(
+                        "Deletion limit exceeded: {} entries planned, at most {} allowed",
+                        plan.delete_count, max
+                    )
+                } else {
+                    format!(
+                        "Löschgrenze überschritten: {} Einträge geplant, höchstens {} erlaubt",
+                        plan.delete_count, max
+                    )
+                },
             ));
         }
     }
@@ -426,19 +520,31 @@ pub(super) fn validate_safety(
         if !max.is_finite() || !(0.0..=1.0).contains(&max) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Löschanteil muss eine endliche Zahl zwischen 0 und 1 sein",
+                tr(
+                    "Löschanteil muss eine endliche Zahl zwischen 0 und 1 sein",
+                    "Deletion fraction must be a finite number between 0 and 1",
+                ),
             ));
         }
         if plan.target_count > 0 && plan.delete_count as f64 / plan.target_count as f64 > max {
             return Err(crate::error::coded_error(
                 io::ErrorKind::PermissionDenied,
                 crate::error::ErrorCode::MirrorBlocked,
-                format!(
-                    "Löschanteil überschritten: {} von {} Zieleinträgen geplant, höchstens {:.0}% erlaubt",
-                    plan.delete_count,
-                    plan.target_count,
-                    max * 100.0
-                ),
+                if is_en() {
+                    format!(
+                        "Deletion fraction exceeded: {} of {} target entries planned, at most {:.0}% allowed",
+                        plan.delete_count,
+                        plan.target_count,
+                        max * 100.0
+                    )
+                } else {
+                    format!(
+                        "Löschanteil überschritten: {} von {} Zieleinträgen geplant, höchstens {:.0}% erlaubt",
+                        plan.delete_count,
+                        plan.target_count,
+                        max * 100.0
+                    )
+                },
             ));
         }
     }
@@ -462,23 +568,38 @@ pub(super) fn validate_anchor_identity(
     let Some(root) = safety.sandbox() else {
         return Ok(());
     };
-    for (role, vfs) in [("Quell-VFS", src), ("Ziel-VFS", dst)] {
+    for (role, vfs) in [
+        (tr("Quell-VFS", "Source VFS"), src),
+        (tr("Ziel-VFS", "Target VFS"), dst),
+    ] {
         if vfs.anchored_root() != Some(root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{role} ist nicht an die freigegebene Test-Sandbox gebunden"),
+                if is_en() {
+                    format!("{role} is not bound to the approved test sandbox")
+                } else {
+                    format!("{role} ist nicht an die freigegebene Test-Sandbox gebunden")
+                },
             ));
         }
         if vfs.anchored_identity() != safety.sandbox_identity() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{role} besitzt nicht die vom Test-Permit gebundene Root-Identität"),
+                if is_en() {
+                    format!("{role} does not have the root identity bound by the test permit")
+                } else {
+                    format!("{role} besitzt nicht die vom Test-Permit gebundene Root-Identität")
+                },
             ));
         }
         if !vfs.anchor_is_current()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{role}-Wurzel wurde seit der Freigabe ausgetauscht"),
+                if is_en() {
+                    format!("{role} root was replaced since approval")
+                } else {
+                    format!("{role}-Wurzel wurde seit der Freigabe ausgetauscht")
+                },
             ));
         }
     }
@@ -490,20 +611,28 @@ pub(super) fn validate_anchor_identity(
 ///
 /// Wird auch von [`crate::fileops`] genutzt, damit die interaktiven Datei-Operationen
 /// dieselbe Sandbox-Auflösung verwenden wie der Sync.
+/// Nur ein echtes `NotFound` darf zum Elternordner aufsteigen — Zugriffs- oder
+/// Schleifenfehler bleiben sofortige Fehler, statt still an einem höheren Vorfahren
+/// vorbeizugehen.
 pub(crate) fn canonical_existing(p: &Path) -> io::Result<PathBuf> {
     let mut cur = p;
     loop {
-        if let Ok(canonical) = std::fs::canonicalize(cur) {
-            return Ok(canonical);
-        }
-        match cur.parent() {
-            Some(parent) => cur = parent,
-            None => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Pfad nicht auflösbar: {}", p.display()),
-                ));
-            }
+        match std::fs::canonicalize(cur) {
+            Ok(canonical) => return Ok(canonical),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match cur.parent() {
+                Some(parent) => cur = parent,
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        if is_en() {
+                            format!("Path cannot be resolved: {}", p.display())
+                        } else {
+                            format!("Pfad nicht auflösbar: {}", p.display())
+                        },
+                    ));
+                }
+            },
+            Err(error) => return Err(error),
         }
     }
 }
@@ -517,17 +646,28 @@ pub fn validate_local_sync_roots(source: &Path, target: &Path) -> io::Result<(Pa
     if !source.is_dir() || !target.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Quelle und Ziel müssen vorhandene Ordner sein",
+            tr(
+                "Quelle und Ziel müssen vorhandene Ordner sein",
+                "Source and target must be existing folders",
+            ),
         ));
     }
     if source == target || source.starts_with(&target) || target.starts_with(&source) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "Quelle und Ziel dürfen weder identisch noch ineinander verschachtelt sein: „{}“ ↔ „{}“",
-                source.display(),
-                target.display()
-            ),
+            if is_en() {
+                format!(
+                    "Source and target must be neither identical nor nested inside each other: \"{}\" ↔ \"{}\"",
+                    source.display(),
+                    target.display()
+                )
+            } else {
+                format!(
+                    "Quelle und Ziel dürfen weder identisch noch ineinander verschachtelt sein: „{}“ ↔ „{}“",
+                    source.display(),
+                    target.display()
+                )
+            },
         ));
     }
     Ok((source, target))
@@ -539,10 +679,17 @@ pub fn validate_local_sync_roots(source: &Path, target: &Path) -> io::Result<(Pa
 pub(super) fn guard_path(sandbox: Option<&Path>, target: &Path, kind: &str) -> io::Result<()> {
     if let Some(root) = sandbox {
         crate::path::reject_parent_traversal(target, || {
-            format!(
-                "Sicherheits-Sandbox: {kind} „{}“ enthält „..“ — abgebrochen.",
-                target.display()
-            )
+            if is_en() {
+                format!(
+                    "Safety sandbox: {kind} \"{}\" contains \"..\" — aborted.",
+                    target.display()
+                )
+            } else {
+                format!(
+                    "Sicherheits-Sandbox: {kind} „{}“ enthält „..“ — abgebrochen.",
+                    target.display()
+                )
+            }
         })?;
         let canon_root = canonical_existing(root)?;
         let canon_target = canonical_existing(target)?;
@@ -550,12 +697,21 @@ pub(super) fn guard_path(sandbox: Option<&Path>, target: &Path, kind: &str) -> i
             return Err(crate::error::coded_error(
                 io::ErrorKind::PermissionDenied,
                 crate::error::ErrorCode::SandboxViolation,
-                format!(
-                    "Sicherheits-Sandbox: {} „{}“ liegt nicht unter „{}“ — abgebrochen.",
-                    kind,
-                    canon_target.display(),
-                    canon_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Safety sandbox: {} \"{}\" is not under \"{}\" — aborted.",
+                        kind,
+                        canon_target.display(),
+                        canon_root.display()
+                    )
+                } else {
+                    format!(
+                        "Sicherheits-Sandbox: {} „{}“ liegt nicht unter „{}“ — abgebrochen.",
+                        kind,
+                        canon_target.display(),
+                        canon_root.display()
+                    )
+                },
             ));
         }
     }

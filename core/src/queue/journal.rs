@@ -1,5 +1,6 @@
 //! Begrenzt eingelesene Queue-Journale und die Migration ihrer gespeicherten Schemas.
 
+use crate::i18n::{is_en, tr};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -17,18 +18,25 @@ use super::{
 
 pub(super) fn read_snapshot_bound(root: &RootHandle, path: &Path) -> io::Result<QueueSnapshot> {
     if !root.is_current()? {
-        return Err(io::Error::other("Queueordner wurde ausgetauscht"));
+        return Err(io::Error::other(tr(
+            "Queueordner wurde ausgetauscht",
+            "The queue folder was replaced",
+        )));
     }
     let file = crate::local_fs::open_read_beneath(root, path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(io::Error::other("Queue-Journal ist keine reguläre Datei"));
+        return Err(io::Error::other(tr(
+            "Queue-Journal ist keine reguläre Datei",
+            "The queue journal is not a regular file",
+        )));
     }
     let snapshot = read_snapshot_from_reader(file, metadata.len(), MAX_JOURNAL_BYTES)?;
     if !root.is_current()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Queueordner wurde während des Readbacks ausgetauscht",
-        ));
+            "The queue folder was replaced during readback",
+        )));
     }
     Ok(snapshot)
 }
@@ -41,7 +49,10 @@ pub(super) fn read_snapshot_from_reader(
     if advertised_len > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Queue-Journal überschreitet die Größenbegrenzung",
+            tr(
+                "Queue-Journal überschreitet die Größenbegrenzung",
+                "The queue journal exceeds the size limit",
+            ),
         ));
     }
     let mut data = Vec::with_capacity(usize::try_from(advertised_len).unwrap_or(0));
@@ -53,13 +64,20 @@ pub(super) fn read_snapshot_from_reader(
     if data.len() as u64 > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Queue-Journal überschreitet die Größenbegrenzung",
+            tr(
+                "Queue-Journal überschreitet die Größenbegrenzung",
+                "The queue journal exceeds the size limit",
+            ),
         ));
     }
     serde_json::from_slice(&data).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Queue-Journal ist beschädigt: {error}"),
+            if is_en() {
+                format!("The queue journal is corrupt: {error}")
+            } else {
+                format!("Queue-Journal ist beschädigt: {error}")
+            },
         )
     })
 }
@@ -73,7 +91,10 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Archivphasen benötigen Journalversion 40",
+            tr(
+                "Archivphasen benötigen Journalversion 40",
+                "Archive stages require journal version 40",
+            ),
         ));
     }
     // Version 2 ergänzte SFTP, Version 3 FTPS, Version 4 WebDAV, Version 5 SMB
@@ -120,7 +141,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält einen dort nicht erlaubten Sicherungsverzicht",
+            tr("Altes Queuejournal enthält einen dort nicht erlaubten Sicherungsverzicht", "The old queue journal contains a setting to skip backups that this version does not allow"),
         ));
     }
     if source_version < 47
@@ -132,7 +153,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält einen dort nicht erlaubten Rückupload",
+            tr("Altes Queuejournal enthält einen dort nicht erlaubten Rückupload", "The old queue journal contains an upload of a remotely edited file that this version does not allow"),
         ));
     }
     if source_version < 39
@@ -143,7 +164,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht erlaubte erzeugte Quelle",
+            tr("Altes Queuejournal enthält eine dort nicht erlaubte erzeugte Quelle", "The old queue journal contains a generated source that this version does not allow"),
         ));
     }
     if source_version < 38
@@ -154,7 +175,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht erlaubte Namenstausch-Recovery",
+            tr("Altes Queuejournal enthält eine dort nicht erlaubte Namenstausch-Recovery", "The old queue journal contains a rename swap recovery that this version does not allow"),
         ));
     }
     // Version 24 bindet rekursive interaktive Quellen und deren Auslassungen.
@@ -174,7 +195,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
                 || !matches!(expected.preview.selection, crate::archive_extract::ArchiveExtractSelection::All))
     }) {
         return Err(io::Error::new(io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht unterstützte ZIP-Auswahl"));
+            tr("Altes Queuejournal enthält eine dort nicht unterstützte ZIP-Auswahl", "The old queue journal contains a ZIP selection that this version does not support")));
     }
     // Version 31 erlaubt ausschließlich manifestgebundene interne Snapshotquellen.
     // Kein älteres Journal darf diese Quellenklasse nachträglich einschleusen.
@@ -184,7 +205,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
             || matches!(&entry.attention, Some(QueueAttention::ArchiveExtractChanged { current, .. }) if current.preview.snapshot.is_some())
             || entry.archive_extract_report.as_ref().is_some_and(|report| report.preview.snapshot.is_some())
     }) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Altes Queuejournal enthält eine dort nicht unterstützte Archivmomentaufnahme"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, tr("Altes Queuejournal enthält eine dort nicht unterstützte Archivmomentaufnahme", "The old queue journal contains an archive snapshot that this version does not support")));
     }
     // Version 32 erweitert nur Snapshotquellen um Ganzarchiv und Unterbaum.
     // Diese Kombination darf in älteren Journalen auch nicht über eine
@@ -202,7 +223,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
                 needs_new_schema(report.preview.snapshot.is_some(), &report.preview.selection))
     }) {
         return Err(io::Error::new(io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält einen dort nicht unterstützten Snapshot-Entpackumfang"));
+            tr("Altes Queuejournal enthält einen dort nicht unterstützten Snapshot-Entpackumfang", "The old queue journal contains a snapshot extraction scope that this version does not support")));
     }
     if source_version < 33
         && snapshot
@@ -212,7 +233,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht unterstützte Inhaltssync-Klasse",
+            tr("Altes Queuejournal enthält eine dort nicht unterstützte Inhaltssync-Klasse", "The old queue journal contains a content sync class that this version does not support"),
         ));
     }
     if source_version < 34
@@ -223,7 +244,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht unterstützte bidirektionale Forwardklasse",
+            tr("Altes Queuejournal enthält eine dort nicht unterstützte bidirektionale Forwardklasse", "The old queue journal contains a two-way forward class that this version does not support"),
         ));
     }
     // Version 35 bindet objektweite Datei-DACL-Wirkungen samt Aliasstimmen
@@ -231,7 +252,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     if source_version<35 && snapshot.entries.iter().any(|entry| {
         entry.file_dacl_recovery || !entry.file_dacl_report.is_empty() || !entry.progress.file_dacl_report.is_empty()
             || matches!(&entry.operation,QueueOperation::ContentSync{expected_plan,..} if !expected_plan.file_dacl_selections.is_empty() || expected_plan.actions.iter().any(|action|matches!(action,crate::Action::SetFileDacl{..})))
-    }) { return Err(io::Error::new(io::ErrorKind::InvalidData,"Altes Queuejournal enthält eine dort nicht unterstützte objektweite Datei-DACL-Klasse")); }
+    }) { return Err(io::Error::new(io::ErrorKind::InvalidData,tr("Altes Queuejournal enthält eine dort nicht unterstützte objektweite Datei-DACL-Klasse", "The old queue journal contains a file-wide DACL class that this version does not support"))); }
     if source_version < 36
         && snapshot.entries.iter().any(|entry| {
             entry.created_directory_dacl_recovery
@@ -242,7 +263,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht unterstützte Neuordner-Rechteklasse",
+            tr("Altes Queuejournal enthält eine dort nicht unterstützte Neuordner-Rechteklasse", "The old queue journal contains a new-folder permissions class that this version does not support"),
         ));
     }
     if source_version < 37
@@ -253,7 +274,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Altes Queuejournal enthält eine dort nicht unterstützte V8-Rechteklasse",
+            tr("Altes Queuejournal enthält eine dort nicht unterstützte V8-Rechteklasse", "The old queue journal contains a V8 permissions class that this version does not support"),
         ));
     }
     for entry in &snapshot.entries {
@@ -267,7 +288,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
         let original_class = operation_sync_plan(&entry.operation)
             .is_some_and(|plan| before_children_class(&entry.operation, plan));
         if invalid_original || invalid_preview || (has_rights && !original_class) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "V8 benötigt passenden NativeBestEffort-ContentSync/CreateDir; Rechtebelege behalten ihre ursprüngliche Absicht"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, tr("V8 benötigt passenden NativeBestEffort-ContentSync/CreateDir; Rechtebelege behalten ihre ursprüngliche Absicht", "V8 requires a matching NativeBestEffort ContentSync or CreateDir operation. Permission records retain their original intent")));
         }
     }
     for entry in &snapshot.entries {
@@ -288,13 +309,16 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Neuordner-Rechtebeleg ohne passende ursprüngliche CreateDir-Absicht",
+                tr("Neuordner-Rechtebeleg ohne passende ursprüngliche CreateDir-Absicht", "The new-folder permissions record lacks the matching original CreateDir intent"),
             ));
         }
         if has_creation && !matches!(entry.operation, QueueOperation::ContentSync { .. }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Historische Neuordneranlage benötigt ihren ursprünglichen Inhaltssync",
+                tr(
+                    "Historische Neuordneranlage benötigt ihren ursprünglichen Inhaltssync",
+                    "A historical new-folder creation requires its original content sync",
+                ),
             ));
         }
     }
@@ -306,7 +330,10 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Fortsetzbare Kopien benötigen Journalversion 41",
+            tr(
+                "Fortsetzbare Kopien benötigen Journalversion 41",
+                "Resumable copies require journal version 41",
+            ),
         ));
     }
     if source_version < 42
@@ -321,23 +348,23 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "TAR-Entpackaufträge benötigen Journalversion 42",
+            tr("TAR-Entpackaufträge benötigen Journalversion 42", "TAR extraction operations require journal version 42"),
         ));
     }
     if source_version < 43 && snapshot.entries.iter().any(|entry| {
         matches!(&entry.operation, QueueOperation::ResumableCopy { plan, .. } if plan.webdav_endpoint().is_some())
     }) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Fortsetzbare WebDAV-Downloads benötigen Journalversion 43"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, tr("Fortsetzbare WebDAV-Downloads benötigen Journalversion 43", "Resumable WebDAV downloads require journal version 43")));
     }
     if source_version < 44 && snapshot.entries.iter().any(|entry| {
         matches!(&entry.operation, QueueOperation::ResumableCopy { plan, .. } if plan.ftps_endpoint().is_some())
     }) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Fortsetzbare FTPS-Downloads benötigen Journalversion 44"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, tr("Fortsetzbare FTPS-Downloads benötigen Journalversion 44", "Resumable FTPS downloads require journal version 44")));
     }
     if source_version < 45 && snapshot.entries.iter().any(|entry| {
         matches!(&entry.operation, QueueOperation::ResumableCopy { plan, .. } if plan.sftp_endpoint().is_some())
     }) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Fortsetzbare SFTP-Downloads benötigen Journalversion 45"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, tr("Fortsetzbare SFTP-Downloads benötigen Journalversion 45", "Resumable SFTP downloads require journal version 45")));
     }
     let migrated = if matches!(source_version, 1..=39) {
         for entry in &mut snapshot.entries {
@@ -348,7 +375,7 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
             } = &mut entry.operation
             {
                 for conflict in expected_conflicts {
-                    if !Path::new(conflict).is_absolute() {
+                    if !crate::path::is_local_or_remote_absolute(Path::new(conflict)) {
                         *conflict =
                             crate::fileops::path_to_utf8(&Path::new(destination).join(&*conflict))?;
                     }
@@ -364,10 +391,14 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
                 } = &mut entry.operation
                 {
                     for conflict in expected_conflicts {
-                        if !Path::new(conflict).is_absolute() {
-                            *conflict = crate::fileops::path_to_utf8(
-                                &Path::new(destination).join(&*conflict),
-                            )?;
+                        if !crate::path::is_local_or_remote_absolute(Path::new(conflict)) {
+                            let joined = if crate::path::is_remote_absolute(Path::new(destination))
+                            {
+                                crate::path::join_remote_path(Path::new(destination), conflict)
+                            } else {
+                                Path::new(destination).join(&*conflict)
+                            };
+                            *conflict = crate::fileops::path_to_utf8(&joined)?;
                         }
                     }
                 }
@@ -620,10 +651,17 @@ pub(super) fn migrate_snapshot(snapshot: &mut QueueSnapshot) -> io::Result<bool>
     if snapshot.version != QUEUE_JOURNAL_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Queue-Journalversion {} wird nicht unterstützt (erwartet {})",
-                snapshot.version, QUEUE_JOURNAL_VERSION
-            ),
+            if is_en() {
+                format!(
+                    "Queue journal version {} is unsupported (expected {})",
+                    snapshot.version, QUEUE_JOURNAL_VERSION
+                )
+            } else {
+                format!(
+                    "Queue-Journalversion {} wird nicht unterstützt (erwartet {})",
+                    snapshot.version, QUEUE_JOURNAL_VERSION
+                )
+            },
         ));
     }
     Ok(migrated)

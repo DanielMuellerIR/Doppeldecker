@@ -11,13 +11,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
-PRODUCTION_CSP = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text())["app"][
+PRODUCTION_CSP = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))["app"][
     "security"
 ]["csp"]
 
 # Der Rust-Test prüft diese Fixture gegen die registrierten Command-Signaturen.
 MOCK_TAURI = (
-    b"const mockTauriCommandArgs = "
+    b"const mockAppVersion = "
+    + json.dumps(json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]).encode()
+    + b";\nconst mockTauriCommandArgs = "
     + (ROOT / "tools" / "tests" / "tauri-command-args.json").read_bytes()
     + b";\nconst mockFavoriteWire = "
     + (ROOT / "tools" / "tests" / "favorite-wire.json").read_bytes()
@@ -60,7 +62,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         if request_path in ("/", "/index.html"):
-            html = (FRONTEND / "index.html").read_text()
+            html = (FRONTEND / "index.html").read_text(encoding="utf-8")
             html = html.replace(
                 '<script type="module" src="main.js"></script>',
                 '<script src="/mock-tauri.js"></script>'

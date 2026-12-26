@@ -20,6 +20,7 @@ pub(crate) struct DirListing {
     path: String,
     parent: Option<String>,
     entries: Vec<BrowserEntry>,
+    display_names: Vec<(String, String)>,
 }
 
 #[derive(serde::Serialize)]
@@ -117,7 +118,15 @@ pub(crate) fn default_dirs() -> Result<DefaultDirs, AppError> {
             right: right.to_string_lossy().into_owned(),
         });
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    let home = doppeldecker_core::path::home_dir_from_env()
+        .map(|value| PathBuf::from(value).to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                r"C:\".to_string()
+            } else {
+                "/".to_string()
+            }
+        });
     Ok(DefaultDirs {
         left: home.clone(),
         right: home,
@@ -166,7 +175,29 @@ fn scan_local_directory(path: &str, show_hidden: bool) -> Result<DirListing, App
     let parent = absolute
         .parent()
         .map(|path| path.to_string_lossy().into_owned());
+    #[cfg(target_os = "macos")]
+    let display_names = {
+        // Nur geänderte Beschriftungen übermitteln. Die Pfade in Einträgen,
+        // Verlauf und Befehlen bleiben die unveränderten Dateisystemnamen.
+        // Jeder gelistete Unterordner wird descriptor-relativ gegen seine
+        // Listing-Identität geprüft.
+        let children: Vec<(&str, Option<u64>, Option<u64>)> = entries
+            .iter()
+            .filter(|item| item.safely_decoded && item.entry.is_dir && !item.entry.is_symlink)
+            .map(|item| {
+                (
+                    item.entry.name.as_str(),
+                    item.entry.device,
+                    item.entry.inode,
+                )
+            })
+            .collect();
+        crate::file_icons::directory_display_names(&absolute, &children)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let display_names = Vec::new();
     Ok(DirListing {
+        display_names,
         path: absolute.to_string_lossy().into_owned(),
         parent,
         entries,
@@ -178,19 +209,28 @@ pub(crate) fn validate_openable_file(path: &Path) -> Result<PathBuf, AppError> {
     if metadata.file_type().is_symlink() {
         return Err(AppError::new(
             "app",
-            "Symbolische Links werden nicht mit einer System-App geöffnet",
+            doppeldecker_core::i18n::tr(
+                "Symbolische Links werden nicht mit einer System-App geöffnet",
+                "Symbolic links are not opened with a system app",
+            ),
         ));
     }
     if !metadata.is_file() {
         return Err(AppError::new(
             "app",
-            "Nur reguläre Dateien können mit einer System-App geöffnet werden",
+            doppeldecker_core::i18n::tr(
+                "Nur reguläre Dateien können mit einer System-App geöffnet werden",
+                "Only regular files can be opened with a system app",
+            ),
         ));
     }
-    std::fs::canonicalize(path).map_err(AppError::from)
+    std::fs::canonicalize(path)
+        .map(|p| doppeldecker_core::path::strip_windows_verbatim_prefix(&p))
+        .map_err(AppError::from)
 }
 
 /// Der Pfad bleibt ein eigenes Prozessargument und durchläuft keine Shell.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn system_open_command(path: &Path) -> Result<Command, AppError> {
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
@@ -199,10 +239,61 @@ pub(crate) fn system_open_command(path: &Path) -> Result<Command, AppError> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     return Err(AppError::new(
         "app",
-        "System-App-Öffnen wird auf dieser Plattform nicht unterstützt",
+        doppeldecker_core::i18n::tr(
+            "System-App-Öffnen wird auf dieser Plattform nicht unterstützt",
+            "Opening with a system app is not supported on this platform",
+        ),
     ));
     command.arg(path);
     Ok(command)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn open_with_system(path: &Path) -> Result<(), AppError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let target: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: verb und target leben bis zum Abschluss von ShellExecuteExW.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|err| {
+        AppError::new(
+            "app",
+            if doppeldecker_core::i18n::is_en() {
+                format!("System app could not be started: {err}")
+            } else {
+                format!("System-App konnte nicht gestartet werden: {err}")
+            },
+        )
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn open_with_system(path: &Path) -> Result<(), AppError> {
+    spawn_detached(&mut system_open_command(path)?).map_err(|error| {
+        AppError::new(
+            "app",
+            if doppeldecker_core::i18n::is_en() {
+                format!("System app could not be started: {error}")
+            } else {
+                format!("System-App konnte nicht gestartet werden: {error}")
+            },
+        )
+    })
 }
 
 /// Startet einen Helfer, dessen Ende uns nicht interessiert, und räumt ihn im
@@ -239,12 +330,7 @@ pub(crate) fn spawn_detached(command: &mut Command) -> std::io::Result<()> {
 pub(crate) async fn open_path(path: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = validate_openable_file(&expand_home_path(&path))?;
-        spawn_detached(&mut system_open_command(&path)?).map_err(|error| {
-            AppError::new(
-                "app",
-                format!("System-App konnte nicht gestartet werden: {error}"),
-            )
-        })
+        open_with_system(&path)
     })
     .await
     .map_err(|error| AppError::new("app", error.to_string()))?
@@ -270,7 +356,7 @@ impl ProjectPage {
 
 #[tauri::command]
 pub(crate) fn open_project_page(page: ProjectPage) -> Result<(), AppError> {
-    spawn_detached(&mut system_open_command(Path::new(page.url()))?).map_err(AppError::from)
+    open_with_system(Path::new(page.url()))
 }
 
 #[derive(serde::Deserialize)]
@@ -313,7 +399,7 @@ pub(crate) async fn open_remote_snapshot(
             |cancel| {
                 let limitations =
                     if request.endpoint.provider_kind() == doppeldecker_core::ProviderKind::Sftp {
-                        vec![doppeldecker_core::sftp::SFTP_CONTENT_READ_LIMITATION.to_owned()]
+                        vec![doppeldecker_core::sftp::sftp_content_read_limitation().to_owned()]
                     } else {
                         Vec::new()
                     };
@@ -338,7 +424,15 @@ pub(crate) async fn open_remote_snapshot(
         Ok(())
     })
     .await
-    .map_err(|_| AppError::new("app", "Dateiöffnungs-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Dateiöffnungs-Worker wurde unterbrochen",
+                "File open worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -354,7 +448,10 @@ fn snapshot_not_cancelled(cancel: &Cancel) -> Result<(), AppError> {
     if cancel.is_cancelled() {
         Err(AppError::new(
             "interrupted",
-            "Dateivorbereitung wurde abgebrochen",
+            doppeldecker_core::i18n::tr(
+                "Dateivorbereitung wurde abgebrochen",
+                "File preparation was cancelled",
+            ),
         ))
     } else {
         Ok(())
@@ -390,7 +487,10 @@ fn open_remote_snapshot_blocking(
     if !source.starts_with(endpoint.root()) || source == endpoint.root() {
         return Err(AppError::new(
             "sandbox_violation",
-            "Remote-Datei verlässt den gebundenen Pane-Root",
+            doppeldecker_core::i18n::tr(
+                "Remote-Datei verlässt den gebundenen Pane-Root",
+                "Remote file leaves the bound pane root",
+            ),
         ));
     }
     let cache = snapshot_cache(app, "remote-snapshots")?;
@@ -429,12 +529,7 @@ fn open_remote_snapshot_blocking(
         (validate_openable_file(Path::new(&snapshot.path))?, None)
     };
     snapshot_not_cancelled(cancel)?;
-    spawn_detached(&mut system_open_command(&local)?).map_err(|error| {
-        AppError::new(
-            "io",
-            format!("System-App konnte nicht gestartet werden: {error}"),
-        )
-    })?;
+    open_with_system(&local).map_err(|error| AppError::new("io", error.message))?;
     Ok(OpenedRemoteSnapshot {
         edit_id,
         name: source
@@ -511,15 +606,43 @@ fn tool_status(tool: DiffTool) -> DiffToolAvailability {
         error.message
     } else {
         match (tool, available) {
-            (DiffTool::Xcode, true) => "Xcode FileMerge ist verfügbar.".into(),
-            (DiffTool::Xcode, false) => "Xcode FileMerge wurde nicht gefunden.".into(),
-            (DiffTool::Bbedit, true) => "BBEdit bbdiff ist verfügbar.".into(),
-            (DiffTool::Bbedit, false) => "BBEdit bbdiff wurde nicht gefunden.".into(),
-            (DiffTool::Fastra, true) => "Fastras externe Diff-Schnittstelle ist verfügbar.".into(),
+            (DiffTool::Xcode, true) => doppeldecker_core::i18n::tr(
+                "Xcode FileMerge ist verfügbar.",
+                "Xcode FileMerge is available.",
+            )
+            .into(),
+            (DiffTool::Xcode, false) => doppeldecker_core::i18n::tr(
+                "Xcode FileMerge wurde nicht gefunden.",
+                "Xcode FileMerge was not found.",
+            )
+            .into(),
+            (DiffTool::Bbedit, true) => doppeldecker_core::i18n::tr(
+                "BBEdit bbdiff ist verfügbar.",
+                "BBEdit bbdiff is available.",
+            )
+            .into(),
+            (DiffTool::Bbedit, false) => doppeldecker_core::i18n::tr(
+                "BBEdit bbdiff wurde nicht gefunden.",
+                "BBEdit bbdiff was not found.",
+            )
+            .into(),
+            (DiffTool::Fastra, true) => doppeldecker_core::i18n::tr(
+                "Fastras externe Diff-Schnittstelle ist verfügbar.",
+                "Fastra's external diff interface is available.",
+            )
+            .into(),
             (DiffTool::Fastra, false) if Path::new("/Applications/Fastra.app").is_dir() => {
-                "Fastra ist installiert; der Helfer fastra-diff fehlt noch.".into()
+                doppeldecker_core::i18n::tr(
+                    "Fastra ist installiert; der Helfer fastra-diff fehlt noch.",
+                    "Fastra is installed; the fastra-diff helper is still missing.",
+                )
+                .into()
             }
-            (DiffTool::Fastra, false) => "Fastra oder sein Helfer fastra-diff fehlt.".into(),
+            (DiffTool::Fastra, false) => doppeldecker_core::i18n::tr(
+                "Fastra oder sein Helfer fastra-diff fehlt.",
+                "Fastra or its fastra-diff helper is missing.",
+            )
+            .into(),
         }
     };
     DiffToolAvailability {
@@ -574,19 +697,53 @@ fn check_fastra_capability_command(mut command: Command) -> Result<(), AppError>
     } else {
         Err(AppError::new(
             "unavailable",
-            "Fastra bestätigt die benötigte Diff-Schnittstelle (Protokoll 1) nicht.",
+            doppeldecker_core::i18n::tr(
+                "Fastra bestätigt die benötigte Diff-Schnittstelle (Protokoll 1) nicht.",
+                "Fastra did not confirm the required diff interface (protocol 1).",
+            ),
         ))
     }
 }
 
 fn fastra_exit(code: Option<i32>) -> Result<(), AppError> {
+    use doppeldecker_core::i18n::tr;
     let (kind, message) = match code {
         Some(0) => return Ok(()),
-        Some(2) => ("invalid_input", "Fastra hat die Vergleichsargumente abgelehnt oder die Anfrage ist zu groß."),
-        Some(3) => ("io", "Fastra kann eine Vergleichsdatei nicht als reguläre Datei lesen."),
-        Some(4) => ("unavailable", "Fastra unterstützt die angeforderte Diff-Schnittstelle nicht."),
-        Some(5) => ("unavailable", "Fastra konnte nicht gestartet werden."),
-        _ => ("app", "Fastra hat die Übergabe nicht bestätigt. Möglicherweise wurde bereits ein Vergleichsfenster geöffnet; vor erneutem Aufruf prüfen."),
+        Some(2) => (
+            "invalid_input",
+            tr(
+                "Fastra hat die Vergleichsargumente abgelehnt oder die Anfrage ist zu groß.",
+                "Fastra rejected the diff arguments or the request is too large.",
+            ),
+        ),
+        Some(3) => (
+            "io",
+            tr(
+                "Fastra kann eine Vergleichsdatei nicht als reguläre Datei lesen.",
+                "Fastra cannot read a comparison file as a regular file.",
+            ),
+        ),
+        Some(4) => (
+            "unavailable",
+            tr(
+                "Fastra unterstützt die angeforderte Diff-Schnittstelle nicht.",
+                "Fastra does not support the requested diff interface.",
+            ),
+        ),
+        Some(5) => (
+            "unavailable",
+            tr(
+                "Fastra konnte nicht gestartet werden.",
+                "Fastra could not be started.",
+            ),
+        ),
+        _ => (
+            "app",
+            tr(
+                "Fastra hat die Übergabe nicht bestätigt. Möglicherweise wurde bereits ein Vergleichsfenster geöffnet; vor erneutem Aufruf prüfen.",
+                "Fastra did not confirm handoff. A diff window may already have opened; please check before retrying.",
+            ),
+        ),
     };
     Err(AppError::new(kind, message))
 }
@@ -647,7 +804,10 @@ pub(crate) fn validate_diff_path(root: &str, path: &str) -> Result<(), AppError>
     {
         return Err(AppError::new(
             "sandbox_violation",
-            "Dateipfad muss normalisiert innerhalb des gebundenen Pane-Roots liegen",
+            doppeldecker_core::i18n::tr(
+                "Dateipfad muss normalisiert innerhalb des gebundenen Pane-Roots liegen",
+                "File path must be normalized and lie within the bound pane root",
+            ),
         ));
     }
     Ok(())
@@ -742,7 +902,15 @@ pub(crate) async fn compare_files(
         Ok(())
     })
     .await
-    .map_err(|_| AppError::new("app", "Dateivergleichs-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Dateivergleichs-Worker wurde unterbrochen",
+                "File diff worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -755,7 +923,7 @@ fn diff_read_limitations(request: &CompareFilesRequest) -> Vec<String> {
         .iter()
         .any(|file| file.endpoint.provider_kind() == doppeldecker_core::ProviderKind::Sftp)
     {
-        vec![doppeldecker_core::sftp::SFTP_CONTENT_READ_LIMITATION.to_owned()]
+        vec![doppeldecker_core::sftp::sftp_content_read_limitation().to_owned()]
     } else {
         Vec::new()
     }
@@ -772,7 +940,10 @@ fn validate_compare_request(request: &CompareFilesRequest) -> Result<(), AppErro
         {
             return Err(AppError::new(
                 "invalid_input",
-                "Ungültiger Anzeigename für den Dateivergleich",
+                doppeldecker_core::i18n::tr(
+                    "Ungültiger Anzeigename für den Dateivergleich",
+                    "Invalid display name for file comparison",
+                ),
             ));
         }
         if file.endpoint.provider_kind() == doppeldecker_core::ProviderKind::Sftp {
@@ -865,7 +1036,17 @@ fn compare_files_blocking(
         if error.code == "interrupted" {
             AppError::new(
                 "outcome_unclear",
-                format!("Werkzeugübergabe wurde unterbrochen; ein Vergleichsfenster kann bereits geöffnet sein. Vor erneutem Aufruf prüfen: {}", error.message),
+                if doppeldecker_core::i18n::is_en() {
+                    format!(
+                        "Tool handoff was interrupted; a diff window may already have opened. Please check before retrying: {}",
+                        error.message
+                    )
+                } else {
+                    format!(
+                        "Werkzeugübergabe wurde unterbrochen; ein Vergleichsfenster kann bereits geöffnet sein. Vor erneutem Aufruf prüfen: {}",
+                        error.message
+                    )
+                },
             )
         } else {
             error
@@ -1089,11 +1270,14 @@ mod tests {
             assert_eq!(url.scheme(), "https");
             assert!(url.username().is_empty());
             assert!(url.password().is_none());
-            let command = super::system_open_command(std::path::Path::new(page.url())).unwrap();
-            assert_eq!(
-                command.get_args().collect::<Vec<_>>(),
-                vec![std::ffi::OsStr::new(page.url())]
-            );
+            #[cfg(not(target_os = "windows"))]
+            {
+                let command = super::system_open_command(std::path::Path::new(page.url())).unwrap();
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    vec![std::ffi::OsStr::new(page.url())]
+                );
+            }
         }
         for value in [
             "https://example.com",
@@ -1278,7 +1462,7 @@ mod tests {
         validate_compare_request(&request).unwrap();
         assert_eq!(
             diff_read_limitations(&request),
-            [doppeldecker_core::sftp::SFTP_CONTENT_READ_LIMITATION]
+            [doppeldecker_core::sftp::sftp_content_read_limitation()]
         );
         request.right.path = "/pane/unter/b.txt".into();
         assert_eq!(

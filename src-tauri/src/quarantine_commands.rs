@@ -14,8 +14,41 @@ use tauri::{Manager, WebviewWindow};
 
 use crate::{
     bidirectional_commands::{resolve_endpoint, BidirectionalEndpointRequest},
+    desktop_settings::ResolvedLanguage,
     sandbox_root, with_reserved_operation, AppError, AppState, MutexExt, WindowState,
 };
+
+/// Zentrale Quelle für die Bestätigungsphrase beim endgültigen Leeren eines
+/// Quarantänelaufs. Frontend und alle lokalen/Remote-Purge-Commands nutzen
+/// ausschließlich denselben Generator.
+pub(crate) fn quarantine_purge_confirmation(run_id: &str, language: ResolvedLanguage) -> String {
+    match language {
+        ResolvedLanguage::De => format!("LEEREN {run_id}"),
+        ResolvedLanguage::En => format!("PURGE {run_id}"),
+    }
+}
+
+pub(crate) fn verify_quarantine_purge_confirmation(
+    app: &tauri::AppHandle,
+    run_id: &str,
+    confirmation: &str,
+) -> Result<(), AppError> {
+    let language = crate::desktop_settings::active_language(app);
+    let expected = quarantine_purge_confirmation(run_id, language);
+    if confirmation != expected {
+        let message = match language {
+            ResolvedLanguage::De => format!("Zum endgültigen Leeren exakt „{expected}“ eingeben"),
+            ResolvedLanguage::En => format!("Type \"{expected}\" exactly to purge permanently"),
+        };
+        return Err(AppError::new("confirmation_mismatch", message));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn quarantine_purge_phrase(app: tauri::AppHandle, run_id: String) -> String {
+    quarantine_purge_confirmation(&run_id, crate::desktop_settings::active_language(&app))
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct QuarantineRestoreResponse {
@@ -38,7 +71,10 @@ fn quarantine_scope(target: Option<String>) -> Result<QuarantineScope, AppError>
     let target = target.ok_or_else(|| {
         AppError::new(
             "app",
-            "Außerhalb der Test-Sandbox muss das aktuelle Realmodus-Ziel angegeben werden",
+            doppeldecker_core::i18n::tr(
+                "Außerhalb der Test-Sandbox muss das aktuelle Realmodus-Ziel angegeben werden",
+                "Outside the test sandbox, the current real-mode target must be specified",
+            ),
         )
     })?;
     QuarantineScope::for_target(expand_home_path(target)).map_err(AppError::from)
@@ -48,7 +84,10 @@ fn require_idle(state: &WindowState) -> Result<(), AppError> {
     if state.active_cancel.lock_recover().is_some() {
         return Err(AppError::new(
             "busy",
-            "Während einer Datei- oder Sync-Operation ist die Quarantäne gesperrt",
+            doppeldecker_core::i18n::tr(
+                "Während einer Datei- oder Sync-Operation ist die Quarantäne gesperrt",
+                "Quarantine is locked while a file or sync operation is running",
+            ),
         ));
     }
     Ok(())
@@ -80,7 +119,10 @@ fn resolve_remote_quarantine(
 fn unsupported_remote_quarantine() -> AppError {
     AppError::new(
         "unsupported",
-        "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+        doppeldecker_core::i18n::tr(
+            "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+            "This provider does not have a manageable remote quarantine",
+        ),
     )
 }
 
@@ -163,13 +205,7 @@ pub(crate) async fn purge_quarantine_run(
 ) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let expected = format!("LEEREN {run_id}");
-        if confirmation != expected {
-            return Err(AppError::new(
-                "confirmation_mismatch",
-                format!("Zum endgültigen Leeren exakt „{expected}“ eingeben"),
-            ));
-        }
+        verify_quarantine_purge_confirmation(&app, &run_id, &confirmation)?;
         let scope = quarantine_scope(target)?;
         let label = window.label();
         let window_state = state.window(label);
@@ -289,13 +325,7 @@ pub(crate) async fn purge_provider_quarantine_run(
 ) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let expected = format!("LEEREN {run_id}");
-        if confirmation != expected {
-            return Err(AppError::new(
-                "confirmation_mismatch",
-                format!("Zum endgültigen Leeren exakt „{expected}“ eingeben"),
-            ));
-        }
+        verify_quarantine_purge_confirmation(&app, &run_id, &confirmation)?;
         let label = window.label();
         let window_state = state.window(label);
         with_reserved_operation(&app, label, &window_state, || {
@@ -437,5 +467,17 @@ mod tests {
         assert_eq!(error.code, "quarantine_busy");
         assert_eq!(probe_calls.get(), 0);
         assert_eq!(action_calls.get(), 0);
+    }
+
+    #[test]
+    fn quarantaene_purge_phrase_folgt_der_aktiven_sprache() {
+        assert_eq!(
+            quarantine_purge_confirmation("lauf-42", ResolvedLanguage::De),
+            "LEEREN lauf-42"
+        );
+        assert_eq!(
+            quarantine_purge_confirmation("lauf-42", ResolvedLanguage::En),
+            "PURGE lauf-42"
+        );
     }
 }

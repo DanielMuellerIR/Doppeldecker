@@ -1,5 +1,6 @@
 //! Bestätigte Einzelwirkungen an bestehenden Verzeichnis-DACLs.
 //! Der Ordner bleibt bestehen; ein unbekannter SET-Ausgang ist kein Temp-Cleanup.
+use crate::i18n::tr;
 use crate::sync::SyncTargetProof;
 use crate::windows_dacl::WindowsDaclWriteContext;
 use crate::windows_security::WindowsDacl;
@@ -22,8 +23,13 @@ impl DirectoryDaclPlan {
             || self.before == self.after
             || self.target_proof.is_none()
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,
-                "Verzeichnis-DACL benötigt zwei gebundene unterschiedliche Werte und einen Zielbeleg"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr(
+                    "Verzeichnis-DACL benötigt zwei gebundene unterschiedliche Werte und einen Zielbeleg",
+                    "Directory DACL requires two distinct bound values and target proof",
+                ),
+            ));
         }
         if let Some(issue) = self
             .before

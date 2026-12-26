@@ -1,5 +1,6 @@
 //! Einzelne native Dateieigenschaften; keine freie Flagmaske aus dem Frontend.
 use super::{invalid, validate_local_selection};
+use crate::i18n::tr;
 use std::{io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -29,9 +30,10 @@ pub fn read_local_file_flags(
 ) -> io::Result<Vec<FileFlagRow>> {
     validate(root, names, sandbox)?;
     if names.len() > 40 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Dateieigenschaften benötigen höchstens 40 Objekte je Seite",
-        ));
+            "File properties require at most 40 items per page",
+        )));
     }
     visit(root, names, kind, None, cancel)
 }
@@ -58,7 +60,10 @@ fn visit(
         let _ = (root, names, kind, enabled, cancel);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Diese Dateieigenschaften benötigen macOS",
+            tr(
+                "Diese Dateieigenschaften benötigen macOS",
+                "These file properties require macOS",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -69,16 +74,38 @@ fn visit(
             let result = (|| {
                 super::check_cancel(cancel)?;
                 if stopped {
-                    return Err(crate::coded_error(io::ErrorKind::Interrupted, crate::ErrorCode::Interrupted,
-                        "Nach unklarer Teilwirkung nicht mehr geändert; vorheriges Ergebnis prüfen"));
+                    return Err(crate::coded_error(
+                        io::ErrorKind::Interrupted,
+                        crate::ErrorCode::Interrupted,
+                        tr(
+                            "Nach unklarer Teilwirkung nicht mehr geändert; vorheriges Ergebnis prüfen",
+                            "Not changed after unclear partial outcome; check previous result",
+                        ),
+                    ));
                 }
                 let path = root.join(name);
                 let entry = crate::local_fs::stat_beneath(&held, &path)?;
                 crate::local_fs::file_flags::access(&held, &path, &entry, kind, enabled, cancel)
             })();
             match result {
-                Ok((state, changed)) => FileFlagRow {name:name.clone(),state:Some(state),changed,code:None,
-                    message:if changed { "Dateieigenschaft am geöffneten Objekt bestätigt" } else { "Dateieigenschaft bereits passend; unverändert" }.into()},
+                Ok((state, changed)) => FileFlagRow {
+                    name: name.clone(),
+                    state: Some(state),
+                    changed,
+                    code: None,
+                    message: if changed {
+                        tr(
+                            "Dateieigenschaft am geöffneten Objekt bestätigt",
+                            "File property confirmed on the opened object",
+                        )
+                    } else {
+                        tr(
+                            "Dateieigenschaft bereits passend; unverändert",
+                            "File property already matches; unchanged",
+                        )
+                    }
+                    .into(),
+                },
                 Err(error) => {
                     let code=crate::error_code(&error);
                     stopped |= code == crate::ErrorCode::OutcomeUnclear;

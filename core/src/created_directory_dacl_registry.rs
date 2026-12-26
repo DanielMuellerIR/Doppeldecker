@@ -5,6 +5,7 @@
 //! liegen getrennt vom heißen Ledger und bleiben bis zum dauerhaften Queuecheckpoint.
 use crate::created_directory_dacl::{CreatedDirectoryDaclPlan, CreatedDirectoryDaclReport};
 use crate::dacl_registry_io::{self, WritePolicy};
+use crate::i18n::tr;
 use crate::local_fs::RootHandle;
 use crate::local_staging::StagingOwner;
 use std::fs::File;
@@ -47,7 +48,10 @@ impl StoreKind {
         match version {
             7 => Ok(Self::V7),
             8 => Ok(Self::V8),
-            _ => Err(io::Error::other("Unbekannte Neuordner-DACL-Storeversion")),
+            _ => Err(io::Error::other(tr(
+                "Unbekannte Neuordner-DACL-Storeversion",
+                "Unknown new directory DACL store version",
+            ))),
         }
     }
     fn prefix(self) -> &'static str {
@@ -132,7 +136,10 @@ impl Record {
         self.plan.validate()?;
         self.scope.validate(&self.root)?;
         let crate::RootIdentity::Smb(root) = &self.root else {
-            return Err(io::Error::other("Neuordner-DACL ohne SMB-Root"));
+            return Err(io::Error::other(tr(
+                "Neuordner-DACL ohne SMB-Root",
+                "New directory DACL has no SMB root",
+            )));
         };
         root.validate()?;
         let kind = StoreKind::from_version(self.version)?;
@@ -155,7 +162,10 @@ impl Record {
             || self.closed_observation == Some(true) && self.phase == Phase::Prepared
             || self.closed_observation == Some(false) && self.phase == Phase::Applied
         {
-            return Err(io::Error::other("Ungültige V7-Neuordner-DACL-Bindung"));
+            return Err(io::Error::other(tr(
+                "Ungültige V7-Neuordner-DACL-Bindung",
+                "Invalid V7 new directory DACL binding",
+            )));
         }
         Ok(())
     }
@@ -180,7 +190,10 @@ impl Record {
 /// ID gilt nur innerhalb desselben authentifizierten Server-/Share-Namensraums.
 pub(crate) fn object_namespace(identity: &crate::RootIdentity) -> io::Result<[u8; 32]> {
     let crate::RootIdentity::Smb(root) = identity else {
-        return Err(io::Error::other("Neuordner-DACL benötigt SMB-Namensraum"));
+        return Err(io::Error::other(tr(
+            "Neuordner-DACL benötigt SMB-Namensraum",
+            "New directory DACL requires an SMB namespace",
+        )));
     };
     let mut hash = blake3::Hasher::new();
     hash.update(b"doppeldecker-file-object-namespace-v7\0");
@@ -199,7 +212,10 @@ struct DirectoryScope {
 }
 fn display_root(identity: &crate::RootIdentity) -> io::Result<PathBuf> {
     let crate::RootIdentity::Smb(root) = identity else {
-        return Err(io::Error::other("V7 benötigt SMB-Root"));
+        return Err(io::Error::other(tr(
+            "V7 benötigt SMB-Root",
+            "V7 requires an SMB root",
+        )));
     };
     root.validate()?;
     Ok(Path::new("/")
@@ -242,15 +258,29 @@ impl Intent {
         account: [u8; 32],
         scope: &crate::created_directory_dacl::CreatedDirectoryRootScope,
     ) -> io::Result<Self> {
-        let config = RootHandle::open_nofollow(
-            owner
-                .queue
-                .parent()
-                .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-        )
-        .map_err(|error| crate::error::with_context(error, "Neuordner-DACL-Queueordner öffnen"))?;
+        let config = RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+            io::Error::other(tr(
+                "Queue ohne Elternordner",
+                "Queue has no parent directory",
+            ))
+        })?)
+        .map_err(|error| {
+            crate::error::with_context(
+                error,
+                tr(
+                    "Neuordner-DACL-Queueordner öffnen",
+                    "Open the new directory DACL queue directory",
+                ),
+            )
+        })?;
         ensure(&config).map_err(|error| {
-            crate::error::with_context(error, "Neuordner-DACL-Queueordner prüfen")
+            crate::error::with_context(
+                error,
+                tr(
+                    "Neuordner-DACL-Queueordner prüfen",
+                    "Verify the new directory DACL queue directory",
+                ),
+            )
         })?;
         let kind = StoreKind::from_origin(plan.origin);
         let record = Record {
@@ -282,27 +312,35 @@ impl Intent {
         // Lease und erste Ledgerregistrierung teilen denselben Registrylock.
         // Zwei erstmalige Fenster können dadurch keine fremden Orphan-Leases sehen.
         let _registry_lock = registry_lock(&config).map_err(|error| {
-            crate::error::with_context(error, "Neuordner-DACL-Registry sperren")
-        })?;
-        let lease = File::from(
-            rustix::fs::openat(
-                config.fd(),
-                crate::dacl_registry_io::file_name(&lease_path(&path))?,
-                rustix::fs::OFlags::CREATE
-                    | rustix::fs::OFlags::EXCL
-                    | rustix::fs::OFlags::RDWR
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::from_raw_mode(0o600),
+            crate::error::with_context(
+                error,
+                tr(
+                    "Neuordner-DACL-Registry sperren",
+                    "Lock the new directory DACL registry",
+                ),
             )
+        })?;
+        let lease = config
+            .open_private_file_excl(crate::dacl_registry_io::file_name(&lease_path(&path))?)
             .map_err(|error| {
-                crate::error::with_context(error.into(), "Neuordner-DACL-Lease anlegen")
-            })?,
-        );
-        rustix::fs::flock(&lease, rustix::fs::FlockOperation::LockExclusive)?;
+                crate::error::with_context(
+                    error,
+                    tr(
+                        "Neuordner-DACL-Lease anlegen",
+                        "Create a new directory DACL lease",
+                    ),
+                )
+            })?;
+        crate::os_lock::lock_exclusive(&lease)?;
         lease.sync_all()?;
         persist_locked(&config, &path, &record, true).map_err(|error| {
-            crate::error::with_context(error, "Neuordner-DACL-Intent dauerhaft registrieren")
+            crate::error::with_context(
+                error,
+                tr(
+                    "Neuordner-DACL-Intent dauerhaft registrieren",
+                    "Durably register the new directory DACL intent",
+                ),
+            )
         })?;
         Ok(Self {
             config,
@@ -312,17 +350,22 @@ impl Intent {
         })
     }
     pub(crate) fn phase(&self, phase: Phase) -> io::Result<()> {
-        let mut record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Neuordner-DACL-Intent gesperrt"))?;
+        let mut record = self.record.lock().map_err(|_| {
+            io::Error::other(tr(
+                "Neuordner-DACL-Intent gesperrt",
+                "New directory DACL intent is locked",
+            ))
+        })?;
         if record.closed
             || !matches!(
                 (record.phase, phase),
                 (Phase::Prepared, Phase::Applying) | (Phase::Applying, Phase::Applied)
             )
         {
-            return Err(io::Error::other("Ungültige Neuordner-DACL-Phase"));
+            return Err(io::Error::other(tr(
+                "Ungültige Neuordner-DACL-Phase",
+                "Invalid new directory DACL phase",
+            )));
         }
         let mut next = record.clone();
         next.phase = phase;
@@ -342,10 +385,12 @@ impl Intent {
         &self.path
     }
     pub(crate) fn finish(&self, applied: bool) -> io::Result<()> {
-        let mut record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Neuordner-DACL-Intent gesperrt"))?;
+        let mut record = self.record.lock().map_err(|_| {
+            io::Error::other(tr(
+                "Neuordner-DACL-Intent gesperrt",
+                "New directory DACL intent is locked",
+            ))
+        })?;
         if record.phase
             != if applied {
                 Phase::Applied
@@ -353,9 +398,10 @@ impl Intent {
                 Phase::Prepared
             }
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Neuordner-DACL-Phase erlaubt keinen Abschluss",
-            ));
+                "The new directory DACL phase does not allow completion",
+            )));
         }
         let mut next = record.clone();
         next.closed = true;
@@ -371,37 +417,29 @@ fn lease_path(path: &Path) -> PathBuf {
 }
 fn registry_lock(config: &RootHandle) -> io::Result<File> {
     ensure(config)?;
-    use rustix::fs::{openat, Mode, OFlags};
-    let name = ".created-directory-dacl-v7-registry.lock";
-    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    // macOS kann zwei gleichzeitige O_CREAT-Öffnungen derselben neuen Datei
-    // mit ENOENT beantworten. Exklusive Erstanlage trennt Kollision und Fehlen.
-    let opened = match openat(config.fd(), name, flags, Mode::empty()) {
-        Ok(fd) => Ok(fd),
-        Err(rustix::io::Errno::NOENT) => match openat(
-            config.fd(),
-            name,
-            flags | OFlags::CREATE | OFlags::EXCL,
-            Mode::from_raw_mode(0o600),
-        ) {
-            Err(rustix::io::Errno::EXIST) => openat(config.fd(), name, flags, Mode::empty()),
-            result => result,
-        },
-        result => result,
-    };
-    let file =
-        File::from(opened.map_err(|error| {
-            crate::error::with_context(error.into(), "Registrylockdatei öffnen")
-        })?);
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+    let name = std::ffi::OsStr::new(".created-directory-dacl-v7-registry.lock");
+    let file = config
+        .open_or_create_private_lock_file(name)
+        .map_err(|error| {
+            crate::error::with_context(
+                error,
+                tr("Registrylockdatei öffnen", "Open the registry lock file"),
+            )
+        })?;
+    crate::os_lock::lock_exclusive(&file)?;
     ensure(config)?;
     Ok(file)
 }
 
-const NAMESPACE_LOST: &str = "Neuordner-DACL-Registry verlor ihren privaten Namensraum";
+fn namespace_lost() -> &'static str {
+    tr(
+        "Neuordner-DACL-Registry verlor ihren privaten Namensraum",
+        "New directory DACL registry lost its private namespace",
+    )
+}
 
 fn ensure(config: &RootHandle) -> io::Result<()> {
-    dacl_registry_io::ensure_private_namespace(config, NAMESPACE_LOST)
+    dacl_registry_io::ensure_private_namespace(config, namespace_lost())
 }
 // Das heiße Ledger enthält keine abgeschlossene Vollplanhistorie. Die Zähler
 // bleiben monoton; eigene Beiträge stehen getrennt in privaten Ownerdateien.
@@ -529,14 +567,27 @@ fn write_json(
         create,
         &WritePolicy {
             temp_prefix: kind.write_prefix(),
-            namespace_lost: NAMESPACE_LOST,
-            registry_replaced: "Neuordner-DACL-Registry wurde ausgetauscht",
-            record_too_large: "Einzelner V7-Datensatz überschreitet Größenlimit",
+            namespace_lost: namespace_lost(),
+            registry_replaced: tr(
+                "Neuordner-DACL-Registry wurde ausgetauscht",
+                "New directory DACL registry was replaced",
+            ),
+            record_too_large: tr(
+                "Einzelner V7-Datensatz überschreitet Größenlimit",
+                "An individual V7 record exceeds the size limit",
+            ),
         },
     )
 }
 fn read_json<T: serde::de::DeserializeOwned>(config: &RootHandle, path: &Path) -> io::Result<T> {
-    dacl_registry_io::read_json(config, path, "V7-Datensatz überschreitet Größenlimit")
+    dacl_registry_io::read_json(
+        config,
+        path,
+        tr(
+            "V7-Datensatz überschreitet Größenlimit",
+            "V7 record exceeds the size limit",
+        ),
+    )
 }
 fn owner_digest(state: &OwnerState) -> io::Result<[u8; 32]> {
     digest(state.kind.owner_domain(), state)
@@ -550,7 +601,7 @@ fn load_owner(
     let mut envelope: OwnerEnvelope = match read_json(config, &path) {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(OwnerState::new(owner, kind))
+            return Ok(OwnerState::new(owner, kind));
         }
         Err(error) => return Err(error),
     };
@@ -565,7 +616,10 @@ fn load_owner(
             .values()
             .any(|count| *count == 0)
     {
-        return Err(io::Error::other("Beschädigter V7-Ownerzähler"));
+        return Err(io::Error::other(tr(
+            "Beschädigter V7-Ownerzähler",
+            "Corrupt V7 owner counter",
+        )));
     }
     Ok(envelope.state)
 }
@@ -595,10 +649,12 @@ fn xor(into: &mut [u8; 32], value: [u8; 32]) {
 }
 fn save_ledger(config: &RootHandle, ledger: &mut Ledger) -> io::Result<()> {
     let kind = ledger.kind;
-    ledger.generation = ledger
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| io::Error::other("V7-Generation erschöpft"))?;
+    ledger.generation = ledger.generation.checked_add(1).ok_or_else(|| {
+        io::Error::other(tr(
+            "V7-Generation erschöpft",
+            "V7 generation counter exhausted",
+        ))
+    })?;
     write_json(
         config,
         &config.path().join(kind.ledger()),
@@ -624,19 +680,34 @@ fn save_ledger(config: &RootHandle, ledger: &mut Ledger) -> io::Result<()> {
     )
 }
 fn remove_exact(config: &RootHandle, path: &Path) -> io::Result<()> {
-    crate::dacl_registry_io::remove_exact(config, path, "V7-Bereinigung verlässt Registry")
+    crate::dacl_registry_io::remove_exact(
+        config,
+        path,
+        tr(
+            "V7-Bereinigung verlässt Registry",
+            "V7 cleanup points outside the registry",
+        ),
+    )
 }
 fn finish_pending(config: &RootHandle, ledger: &mut Ledger) -> io::Result<()> {
     let kind = ledger.kind;
     if let Some(pending) = &ledger.pending {
         if pending.state.owner.queue.parent() != Some(config.path()) {
-            return Err(io::Error::other("V7-Ownercommit verlässt Queueordner"));
+            return Err(io::Error::other(tr(
+                "V7-Ownercommit verlässt Queueordner",
+                "V7 owner commit points outside the queue directory",
+            )));
         }
         for path in &pending.remove {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| io::Error::other("Ungültiger V7-Metadatenname"))?;
+                .ok_or_else(|| {
+                    io::Error::other(tr(
+                        "Ungültiger V7-Metadatenname",
+                        "Invalid V7 metadata name",
+                    ))
+                })?;
             let intent = if name.ends_with(".lease") {
                 Path::new(name).with_extension("json")
             } else {
@@ -647,7 +718,10 @@ fn finish_pending(config: &RootHandle, ledger: &mut Ledger) -> io::Result<()> {
                 || (path != &config.path().join(name)
                     && path != &closed_path(config, &pending.state.owner, intent, kind)?)
             {
-                return Err(io::Error::other("V7-Commit benennt fremde Metadaten"));
+                return Err(io::Error::other(tr(
+                    "V7-Commit benennt fremde Metadaten",
+                    "V7 commit references unrelated metadata",
+                )));
             }
         }
         // Der heiße Commit enthält den vollständigen nächsten Zählerstand. Ein
@@ -678,6 +752,15 @@ fn load_ledger(
     creating: Option<&Path>,
     kind: StoreKind,
 ) -> io::Result<Ledger> {
+    read_ledger(config, creating, kind, true)
+}
+
+fn read_ledger(
+    config: &RootHandle,
+    creating: Option<&Path>,
+    kind: StoreKind,
+    repair: bool,
+) -> io::Result<Ledger> {
     let value: serde_json::Value = match read_json(config, &config.path().join(kind.ledger())) {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -694,9 +777,10 @@ fn load_ledger(
                         })
                 })
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "V7-Ledger fehlt trotz Neuordner-DACL-Belegen",
-                ));
+                    "V7 ledger is missing despite existing new directory DACL records",
+                )));
             }
             return Ok(Ledger {
                 kind,
@@ -709,7 +793,10 @@ fn load_ledger(
     // Auch ein zuvor nur sichtbar gewordener Rename wird erst nach Datei- und
     // Eltern-fsync als dauerhafter lokaler Abschluss verwendet.
     crate::local_fs::open_read_beneath(config, &config.path().join(kind.ledger()))?.sync_all()?;
-    crate::local_fs::sync_dir_beneath(config, config.path())?;
+    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+        config,
+        config.path(),
+    ))?;
     let mut envelope: Envelope = serde_json::from_value(value).map_err(io::Error::other)?;
     // Der Aufrufer bindet den Store vor dem Lesen; JSON darf diesen Kontext
     // weder vorgeben noch über Pending-Ownerdaten auf einen anderen Store wechseln.
@@ -722,18 +809,25 @@ fn load_ledger(
         || envelope.digest != ledger_digest(&envelope.ledger)?
         || envelope.ledger.generation == 0
     {
-        return Err(io::Error::other("Beschädigtes heißes V7-Ledger"));
+        return Err(io::Error::other(tr(
+            "Beschädigtes heißes V7-Ledger",
+            "Corrupt active V7 ledger",
+        )));
     }
     let mut ledger = envelope.ledger;
     for (name, record) in &ledger.records {
         if !valid_name(name, kind) || record.closed {
-            return Err(io::Error::other("Ungültiger heißer V7-Intent"));
+            return Err(io::Error::other(tr(
+                "Ungültiger heißer V7-Intent",
+                "Invalid active V7 intent",
+            )));
         }
         record.validate(config)?;
         if record.version != kind.version() {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Neuordner-DACL-Record gehört zum anderen Store",
-            ));
+                "New directory DACL record belongs to a different store",
+            )));
         }
     }
     if ledger
@@ -741,16 +835,28 @@ fn load_ledger(
         .iter()
         .any(|name| !ledger.records.contains_key(name))
     {
-        return Err(io::Error::other("V7-Checkpoint ohne offenen Intent"));
+        return Err(io::Error::other(tr(
+            "V7-Checkpoint ohne offenen Intent",
+            "V7 checkpoint has no pending intent",
+        )));
+    }
+    // Beim Schließen einer Meldung darf auch ein anderer Auftrag
+    // keinen ausstehenden Schreibvorgang in der Rechteverwaltung auslösen.
+    if !repair && ledger.pending.is_some() {
+        return Err(io::Error::other(tr(
+            "Zugriffsrechte müssen zuerst wiederhergestellt werden",
+            "Access permissions must be restored first",
+        )));
     }
     finish_pending(config, &mut ledger)?;
     for record in ledger.records.values() {
         let owner = load_owner(config, &record.owner, kind)?;
         let scope = scope_key(&record.root, &record.scope)?;
         if owner.contributions.get(&scope).copied().unwrap_or(0) == 0 {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "V7-Ownerzähler eines offenen Intents fehlt",
-            ));
+                "V7 owner counter for a pending intent is missing",
+            )));
         }
     }
     Ok(ledger)
@@ -769,13 +875,18 @@ fn persist_locked(
     record.validate(config)?;
     let kind = StoreKind::from_version(record.version)?;
     if path.parent() != Some(config.path()) {
-        return Err(io::Error::other("Neuordner-DACL-Intent verlässt Registry"));
+        return Err(io::Error::other(tr(
+            "Neuordner-DACL-Intent verlässt Registry",
+            "New directory DACL intent points outside the registry",
+        )));
     }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| valid_name(name, kind))
-        .ok_or_else(|| io::Error::other("Ungültiger V7-Intentname"))?;
+        .ok_or_else(|| {
+            io::Error::other(tr("Ungültiger V7-Intentname", "Invalid V7 intent name"))
+        })?;
     let mut ledger = load_ledger(config, create.then_some(path), kind)?;
     if create {
         for other in StoreKind::ALL.into_iter().filter(|other| *other != kind) {
@@ -790,7 +901,10 @@ fn persist_locked(
                 return Err(crate::coded_error(
                     io::ErrorKind::WouldBlock,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Für dasselbe SMB-Objekt existiert bereits ein offener V7-/V8-Rechteintent",
+                    tr(
+                        "Für dasselbe SMB-Objekt existiert bereits ein offener V7-/V8-Rechteintent",
+                        "A pending V7 or V8 permissions intent already exists for the same SMB object",
+                    ),
                 ));
             }
         }
@@ -801,34 +915,45 @@ fn persist_locked(
             return Err(crate::coded_error(
                 io::ErrorKind::WouldBlock,
                 crate::ErrorCode::OutcomeUnclear,
-                "Für dasselbe SMB-Dateiobjekt existiert bereits ein offener DACL-Intent",
+                tr(
+                    "Für dasselbe SMB-Dateiobjekt existiert bereits ein offener DACL-Intent",
+                    "A pending DACL intent already exists for the same SMB file object",
+                ),
             ));
         }
         if ledger.records.contains_key(name) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Neuordner-DACL-Intent existiert bereits",
+                tr(
+                    "Neuordner-DACL-Intent existiert bereits",
+                    "New directory DACL intent already exists",
+                ),
             ));
         }
         let mut state = load_owner(config, &record.owner, kind)?;
         let ns = scope_key(&record.root, &record.scope)?;
         let total = ledger.namespaces.entry(ns.clone()).or_default();
-        *total = total
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("V7-Namensraumzähler erschöpft"))?;
+        *total = total.checked_add(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Namensraumzähler erschöpft",
+                "V7 namespace counter exhausted",
+            ))
+        })?;
         let own = state.contributions.entry(ns).or_default();
-        *own = own
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("V7-Ownerzähler erschöpft"))?;
+        *own = own.checked_add(1).ok_or_else(|| {
+            io::Error::other(tr("V7-Ownerzähler erschöpft", "V7 owner counter exhausted"))
+        })?;
         ledger.pending = Some(Pending {
             state,
             remove: Vec::new(),
         });
     } else {
-        let previous = ledger
-            .records
-            .get(name)
-            .ok_or_else(|| io::Error::other("Neuordner-DACL-Intent verschwand aus Ledger"))?;
+        let previous = ledger.records.get(name).ok_or_else(|| {
+            io::Error::other(tr(
+                "Neuordner-DACL-Intent verschwand aus Ledger",
+                "New directory DACL intent disappeared from the ledger",
+            ))
+        })?;
         if previous.generation + 1 != record.generation
             || previous.closed
             || previous.owner != record.owner
@@ -838,9 +963,10 @@ fn persist_locked(
             || previous.file != record.file
             || previous.plan != record.plan
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Neuordner-DACL-Intentgeneration oder Bindung änderte sich",
-            ));
+                "New directory DACL intent generation or binding changed",
+            )));
         }
     }
     if record.closed {
@@ -861,16 +987,20 @@ fn persist_locked(
         )?;
         fault("after_archive")?;
         let mut state = load_owner(config, &record.owner, kind)?;
-        state.retained_count = state
-            .retained_count
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("V7-Belegzähler erschöpft"))?;
+        state.retained_count = state.retained_count.checked_add(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Belegzähler erschöpft",
+                "V7 record counter exhausted",
+            ))
+        })?;
         xor(&mut state.retained_digest, checksum);
         let mut remove = vec![path.into(), lease_path(path)];
-        ledger.retained_count = ledger
-            .retained_count
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("V7-Gesamtbelegzähler erschöpft"))?;
+        ledger.retained_count = ledger.retained_count.checked_add(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Gesamtbelegzähler erschöpft",
+                "V7 total record counter exhausted",
+            ))
+        })?;
         if ledger.checkpointed.remove(name) {
             remove.push(cold);
             state.retained_count -= 1;
@@ -914,7 +1044,10 @@ fn archived_for_owner(
             continue;
         }
         if !entry.is_file || entry.is_symlink {
-            return Err(io::Error::other("V7-Closedbeleg ist keine reguläre Datei"));
+            return Err(io::Error::other(tr(
+                "V7-Closedbeleg ist keine reguläre Datei",
+                "V7 completion record is not a regular file",
+            )));
         }
         let envelope: ClosedEnvelope = read_json(config, &directory.join(&entry.name))?;
         if envelope.version != kind.version()
@@ -924,7 +1057,10 @@ fn archived_for_owner(
             || !envelope.record.closed
             || envelope.digest != closed_digest(&envelope.name, &envelope.record)?
         {
-            return Err(io::Error::other("Beschädigter V7-Closedbeleg"));
+            return Err(io::Error::other(tr(
+                "Beschädigter V7-Closedbeleg",
+                "Corrupt V7 completion record",
+            )));
         }
         envelope.record.validate(config)?;
         // Ein vor dem heißen Commit geschriebener Closedbeleg ist noch kein
@@ -932,14 +1068,20 @@ fn archived_for_owner(
         if ledger.records.contains_key(&envelope.name) {
             continue;
         }
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("V7-Belegzähler erschöpft"))?;
+        count = count.checked_add(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Belegzähler erschöpft",
+                "V7 record counter exhausted",
+            ))
+        })?;
         xor(&mut sum, envelope.digest);
         result.push((config.path().join(envelope.name), envelope.record));
     }
     if count != state.retained_count || sum != state.retained_digest {
-        return Err(io::Error::other("V7-Closedbeleg fehlt oder änderte sich"));
+        return Err(io::Error::other(tr(
+            "V7-Closedbeleg fehlt oder änderte sich",
+            "V7 completion record is missing or changed",
+        )));
     }
     Ok(result)
 }
@@ -1067,13 +1209,39 @@ pub(crate) fn check_registry_observed(
                         known_overlap || scopes_overlap(selected, current)
                     }
                     _ => {
-                        return Err(crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::WouldBlock,crate::ErrorCode::OutcomeUnclear,"Dieses SMB-Rootpaar besitzt keinen vollständigen frischen Objekt-/Vorfahrenbeleg für die offene Ordnerrechtewirkung"),&[record.file.to_string_lossy().into_owned(),config.path().join(name).to_string_lossy().into_owned()]));
+                        return Err(crate::error::with_recovery_paths(
+                            crate::coded_error(
+                                io::ErrorKind::WouldBlock,
+                                crate::ErrorCode::OutcomeUnclear,
+                                tr(
+                                    "Dieses SMB-Rootpaar besitzt keinen vollständigen frischen Objekt-/Vorfahrenbeleg für die offene Ordnerrechtewirkung",
+                                    "This SMB root pair has no complete, current object and ancestor proof for the pending directory permission change",
+                                ),
+                            ),
+                            &[
+                                record.file.to_string_lossy().into_owned(),
+                                config.path().join(name).to_string_lossy().into_owned(),
+                            ],
+                        ));
                     }
                 };
                 if overlap {
                     // Der blockierte fremde Lauf hat diese Wirkung nicht ausgeführt.
                     // Der Eigentümerbericht bleibt in seiner eigenen Fensterqueue.
-                    return Err(crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::WouldBlock,crate::ErrorCode::OutcomeUnclear,"Offene Rechte eines neu erzeugten Ordners benötigen den bewussten beobachtenden Abschluss in der zugehörigen Queue."),&[record.file.to_string_lossy().into_owned(),config.path().join(name).to_string_lossy().into_owned()]));
+                    return Err(crate::error::with_recovery_paths(
+                        crate::coded_error(
+                            io::ErrorKind::WouldBlock,
+                            crate::ErrorCode::OutcomeUnclear,
+                            tr(
+                                "Offene Rechte eines neu erzeugten Ordners benötigen den bewussten beobachtenden Abschluss in der zugehörigen Queue.",
+                                "Pending permissions for a newly created directory require review and explicit completion in the corresponding queue.",
+                            ),
+                        ),
+                        &[
+                            record.file.to_string_lossy().into_owned(),
+                            config.path().join(name).to_string_lossy().into_owned(),
+                        ],
+                    ));
                 }
             }
         }
@@ -1106,7 +1274,10 @@ pub(crate) fn check_registry_observed(
                 .copied()
                 .unwrap_or(0);
             let count = total.checked_sub(own).ok_or_else(|| {
-                io::Error::other("Neuordner-Ownerzähler überschreitet Namensraumgeneration")
+                io::Error::other(tr(
+                    "Neuordner-Ownerzähler überschreitet Namensraumgeneration",
+                    "New directory owner counter exceeds the namespace generation",
+                ))
             })?;
             if count != 0 {
                 visible.insert(scope.clone(), count);
@@ -1183,15 +1354,19 @@ fn checkpoint_kind(
         let name = crate::dacl_registry_io::utf8_file_name(&path)?;
         let checksum = closed_digest(name, &record)?;
         let mut state = load_owner(config, owner, kind)?;
-        state.retained_count = state
-            .retained_count
-            .checked_sub(1)
-            .ok_or_else(|| io::Error::other("V7-Belegzähler unterläuft"))?;
+        state.retained_count = state.retained_count.checked_sub(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Belegzähler unterläuft",
+                "V7 record counter underflow",
+            ))
+        })?;
         xor(&mut state.retained_digest, checksum);
-        ledger.retained_count = ledger
-            .retained_count
-            .checked_sub(1)
-            .ok_or_else(|| io::Error::other("V7-Gesamtbelegzähler unterläuft"))?;
+        ledger.retained_count = ledger.retained_count.checked_sub(1).ok_or_else(|| {
+            io::Error::other(tr(
+                "V7-Gesamtbelegzähler unterläuft",
+                "V7 total record counter underflow",
+            ))
+        })?;
         ledger.pending = Some(Pending {
             state,
             remove: vec![
@@ -1218,7 +1393,10 @@ fn verify_owner_inventory(config: &RootHandle, ledger: &Ledger) -> io::Result<()
     let mut retained = 0u64;
     for queue in queues {
         if !queue.is_dir || queue.is_symlink {
-            return Err(io::Error::other("V7-Ownerinventar besitzt fremden Eintrag"));
+            return Err(io::Error::other(tr(
+                "V7-Ownerinventar besitzt fremden Eintrag",
+                "V7 owner inventory contains an unrelated entry",
+            )));
         }
         let folder = directory.join(&queue.name);
         for entry in crate::local_fs::list_beneath(config, &folder)? {
@@ -1227,18 +1405,25 @@ fn verify_owner_inventory(config: &RootHandle, ledger: &Ledger) -> io::Result<()
             }
             let envelope: OwnerEnvelope = read_json(config, &folder.join(&entry.name))?;
             if owner_path(config, &envelope.state.owner, kind)? != folder.join(&entry.name) {
-                return Err(io::Error::other("V7-Ownerinventar besitzt fremde Bindung"));
+                return Err(io::Error::other(tr(
+                    "V7-Ownerinventar besitzt fremde Bindung",
+                    "V7 owner inventory contains a different binding",
+                )));
             }
             let state = load_owner(config, &envelope.state.owner, kind)?;
-            retained = retained
-                .checked_add(state.retained_count)
-                .ok_or_else(|| io::Error::other("V7-Gesamtbelegzähler erschöpft"))?;
+            retained = retained.checked_add(state.retained_count).ok_or_else(|| {
+                io::Error::other(tr(
+                    "V7-Gesamtbelegzähler erschöpft",
+                    "V7 total record counter exhausted",
+                ))
+            })?;
         }
     }
     if retained != ledger.retained_count {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "V7-Ownerbeleg fehlt; Recovery darf nicht als leer gelten",
-        ));
+            "V7 owner record is missing; recovery cannot be treated as empty",
+        )));
     }
     Ok(())
 }
@@ -1247,12 +1432,21 @@ pub(crate) fn recover_queue(
     queue: &Path,
     config: &RootHandle,
 ) -> io::Result<Vec<crate::local_staging::StagingRecovery>> {
+    inspect_queue(queue, config, true)
+}
+
+pub(crate) fn inspect_queue(
+    queue: &Path,
+    config: &RootHandle,
+    repair: bool,
+) -> io::Result<Vec<crate::local_staging::StagingRecovery>> {
     let mut map =
         std::collections::BTreeMap::<String, crate::local_staging::StagingRecovery>::new();
     let records = {
         let _lock = registry_lock(config)?;
         let mut all_records = Vec::new();
-        for ledger in load_all_ledgers(config)? {
+        for kind in StoreKind::ALL {
+            let ledger = read_ledger(config, None, kind, repair)?;
             let kind = ledger.kind;
             verify_owner_inventory(config, &ledger)?;
             let directory = config
@@ -1274,9 +1468,10 @@ pub(crate) fn recover_queue(
                     || owner_path(config, &envelope.state.owner, kind)?
                         != directory.join(&entry.name)
                 {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "V7-Ownerdatei besitzt fremde Queuebindung",
-                    ));
+                        "V7 owner file is bound to a different queue",
+                    )));
                 }
                 let owner = envelope.state.owner;
                 owners.insert(owner.operation.clone(), owner);
@@ -1371,30 +1566,37 @@ pub(crate) fn acknowledge(
         .into_iter()
         .filter(|(_, r)| r.owner == *owner && !r.closed)
     {
+        #[cfg(unix)]
         let lease = crate::local_fs::open_read_beneath(config, &lease_path(&path))?;
-        rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-            |_| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
+        #[cfg(windows)]
+        let lease = config
+            .open_child_rdwr_nofollow(crate::dacl_registry_io::file_name(&lease_path(&path))?)?;
+        if !crate::os_lock::try_lock_exclusive(&lease)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
                     "Neuordner-DACL-Writer ist noch aktiv",
-                )
-            },
-        )?;
+                    "New directory DACL writer is still active",
+                ),
+            ));
+        }
         if record.endpoint != endpoint
             || !crate::local_staging::same_recovery_root(&record.root, &identity)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Neuordner-DACL-Recoveryendpoint änderte sich",
-            ));
+                "New directory DACL recovery endpoint changed",
+            )));
         }
         let observed = vfs.created_directory_dacl_recovery_observation(&record.file, &identity)?;
         if observed.file_id != record.plan.file_id
             || observed.object_namespace != record.plan.object_namespace
             || observed.context != record.plan.context
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Neuordner-DACL-Recoveryobjekt oder SID-Kontext änderte sich",
-            ));
+                "New directory DACL recovery object or SID context changed",
+            )));
         }
         let before = observed.dacl == record.plan.before;
         let after = observed.dacl == record.plan.after;
@@ -1407,7 +1609,10 @@ pub(crate) fn acknowledge(
             return Err(crate::coded_error(
                 io::ErrorKind::WouldBlock,
                 crate::ErrorCode::OutcomeUnclear,
-                "Neuordner-DACL-Recovery sieht keinen zum Intent passenden Vorher-/Nachherzustand",
+                tr(
+                    "Neuordner-DACL-Recovery sieht keinen zum Intent passenden Vorher-/Nachherzustand",
+                    "The observed new directory DACL matches neither the before nor the after state recorded in the intent",
+                ),
             ));
         }
         checked.push((path, record, after, lease));
@@ -1415,7 +1620,10 @@ pub(crate) fn acknowledge(
     if checked.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Kein offener Neuordner-DACL-Intent",
+            tr(
+                "Kein offener Neuordner-DACL-Intent",
+                "No pending new directory DACL intent",
+            ),
         ));
     }
     let mut report = CreatedDirectoryDaclReport::default();
@@ -1447,7 +1655,10 @@ pub(crate) fn acknowledge(
                 crate::coded_error(
                     io::ErrorKind::WouldBlock,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Während des Neuordner-DACL-Abschlusses entstand ein weiterer offener Intent",
+                    tr(
+                        "Während des Neuordner-DACL-Abschlusses entstand ein weiterer offener Intent",
+                        "Another pending intent appeared while completing the new directory DACL operation",
+                    ),
                 ),
                 &report,
             ));

@@ -1,6 +1,7 @@
 //! Gewöhnliche lokale Metadatenänderungen mit einer Bilanz je ausgewähltem Objekt.
 use std::{collections::HashSet, io, path::Path};
 
+use crate::i18n::tr;
 use crate::{local_fs, Cancel, ErrorCode};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -35,9 +36,10 @@ pub fn change_local_permissions_recursive(
     cancel: &Cancel,
 ) -> io::Result<Vec<PermissionEditRow>> {
     if mode & !0o777 != 0 || names.is_empty() {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Berechtigungen benötigen eine Auswahl und drei Oktalziffern",
-        ));
+            "Permissions require a selection and three octal digits",
+        )));
     }
     validate_local_selection(root, names, sandbox)?;
     if cancel.is_cancelled() {
@@ -85,9 +87,10 @@ fn change_permissions_bound(
         let result = (|| {
             check_cancel(cancel)?;
             if !held.is_current()? {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Der ausgewählte Ordner wurde ausgetauscht",
-                ));
+                    "The selected folder was replaced",
+                )));
             }
             local_fs::set_interactive_mode_beneath(held, &path, &expected, mode)
         })();
@@ -99,7 +102,11 @@ fn change_permissions_bound(
                     mode: entry.mode,
                     changed: true,
                     code: None,
-                    message: "Berechtigungen am geöffneten Objekt gesetzt und zurückgelesen".into(),
+                    message: tr(
+                        "Berechtigungen am geöffneten Objekt gesetzt und zurückgelesen",
+                        "Permissions set and verified on the opened object",
+                    )
+                    .into(),
                 }
             }
             Err(error) => rejected(name, error),
@@ -114,19 +121,24 @@ fn validate_local_selection(
     sandbox: Option<&Path>,
 ) -> io::Result<()> {
     if names.is_empty() || names.len() > MAX_PERMISSION_ENTRIES {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Metadatenänderung benötigt eine Auswahl mit höchstens 100.000 Objekten",
-        ));
+            "Metadata change requires a selection of at most 100,000 items",
+        )));
     }
     if crate::validate_file_operation_root(root)? != root
         || sandbox.is_some_and(|sandbox| !root.starts_with(sandbox))
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Ungültiger lokaler Ordner oder Ziel außerhalb der Testsandbox",
-        ));
+            "Invalid local folder or target outside the test sandbox",
+        )));
     }
     if names.iter().map(String::len).sum::<usize>() > MAX_PERMISSION_PATH_BYTES {
-        return Err(invalid("Metadatenauswahl überschreitet 32 MiB Pfadnamen"));
+        return Err(invalid(tr(
+            "Metadatenauswahl überschreitet 32 MiB Pfadnamen",
+            "Metadata selection exceeds 32 MiB of path names",
+        )));
     }
     let mut unique = HashSet::new();
     for name in names {
@@ -136,7 +148,10 @@ fn validate_local_selection(
             || matches!(name.as_str(), "." | "..")
             || !unique.insert(name)
         {
-            return Err(invalid("Die Auswahl enthält ungültige oder doppelte Namen"));
+            return Err(invalid(tr(
+                "Die Auswahl enthält ungültige oder doppelte Namen",
+                "The selection contains invalid or duplicate names",
+            )));
         }
     }
     Ok(())
@@ -188,6 +203,7 @@ pub(crate) use comments::decode_comment;
 
 const MAX_PERMISSION_ENTRIES: usize = 100_000;
 const MAX_PERMISSION_PATH_BYTES: usize = 32 * 1024 * 1024;
+#[allow(clippy::large_enum_variant)]
 enum PermissionTarget {
     Object {
         name: String,
@@ -201,7 +217,10 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Vor dieser Metadatenänderung abgebrochen; unverändert",
+            tr(
+                "Vor dieser Metadatenänderung abgebrochen; unverändert",
+                "Cancelled before this metadata change; unchanged",
+            ),
         ));
     }
     Ok(())
@@ -233,18 +252,32 @@ fn collect_targets(
     while let Some((path, visited)) = pending.pop() {
         check_cancel(cancel)?;
         if count > MAX_PERMISSION_ENTRIES || bytes > MAX_PERMISSION_PATH_BYTES {
-            return Err(invalid("Auswahl überschreitet 100.000 Einträge oder 32 MiB Pfadnamen; kleinere Auswahl verwenden. Noch keine Rechte geändert"));
+            return Err(invalid(tr(
+                "Auswahl überschreitet 100.000 Einträge oder 32 MiB Pfadnamen; kleinere Auswahl verwenden. Noch keine Rechte geändert",
+                "Selection exceeds 100,000 entries or 32 MiB of path names; use a smaller selection. No permissions changed yet",
+            )));
         }
         if !held.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Auswahlordner während der Erfassung ausgetauscht",
-            ));
+                "Selection folder was replaced during scan",
+            )));
         }
         let name = path
             .strip_prefix(root)
-            .map_err(|_| invalid("Pfad außerhalb des Auswahlordners"))?
+            .map_err(|_| {
+                invalid(tr(
+                    "Pfad außerhalb des Auswahlordners",
+                    "Path outside the selection folder",
+                ))
+            })?
             .to_str()
-            .ok_or_else(|| invalid("Nicht eindeutig dekodierbarer Pfad"))?
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Nicht eindeutig dekodierbarer Pfad",
+                    "Path cannot be losslessly decoded",
+                ))
+            })?
             .to_owned();
         if let Some(expected) = visited {
             targets.push(PermissionTarget::Object {
@@ -279,7 +312,10 @@ fn collect_targets(
                 } else {
                     targets.push(PermissionTarget::Rejected(rejected(
                         label,
-                        invalid("Nicht eindeutig dekodierbarer Name; unverändert"),
+                        invalid(tr(
+                            "Nicht eindeutig dekodierbarer Name; unverändert",
+                            "Name cannot be losslessly decoded; unchanged",
+                        )),
                     )));
                 }
             }

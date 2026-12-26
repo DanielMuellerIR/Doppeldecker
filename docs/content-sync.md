@@ -32,6 +32,14 @@ Phrase. Beim ausdrücklich gewählten lokalen Verzicht auf Sicherungen genügt
 auch hier die Bestätigung der konkret angezeigten Wirkung. Große
 Quarantäneverschiebungen sind davon getrennt.
 
+Bei leerer Quelle mit Entfernungen, über 100 Ersetzungen oder über 50 bzw.
+mehr als 5 % entfernten Zieleinträgen warnt die Vorschau entsprechend der
+tatsächlichen Sicherungswirkung. Diese Warnungen erfordern keine zusätzliche Freigabe.
+Der reservierte Ordner `.doppeldecker-quarantine` ist auch auf Servern vom
+Abgleich ausgenommen. Mirror erhält seine Eltern und entfernt bei Bedarf andere
+Einträge darin. Eine Überlappung zwischen Quelle und geplanter Sicherung stoppt
+die Vorbereitung vor der Sicherungsprobe.
+
 ### Ausschlüsse im Assistenten
 
 Unter **Ausschlüsse** gilt ein Muster pro Zeile. Die Regeln entsprechen

@@ -1,5 +1,6 @@
 //! Native Freigabe für den eng begrenzten lokalen Metadatenhelfer.
 use crate::AppError;
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{
     file_properties::admin::{AdminMetadataRequest, AdminMetadataResult},
     Cancel,
@@ -29,7 +30,10 @@ pub(crate) async fn get_metadata_admin_status() -> Result<AdminStatus, AppError>
         .map_err(|_| {
             AppError::new(
                 "io",
-                "Status des Administratorhelfers konnte nicht gelesen werden",
+                tr(
+                    "Status des Administratorhelfers konnte nicht gelesen werden",
+                    "Administrator helper status could not be read",
+                ),
             )
         })
 }
@@ -39,21 +43,45 @@ fn status() -> AdminStatus {
     let (state, message) = match native::service_status() {
         0 => (
             "notRegistered",
-            "Administratorhelfer noch nicht eingerichtet.",
+            tr(
+                "Administratorhelfer noch nicht eingerichtet.",
+                "Administrator helper is not set up yet.",
+            ),
         ),
         1 => (
             "enabled",
-            "Administratorhelfer verfügbar. macOS prüft die Administratorfreigabe für jede Änderung.",
+            tr(
+                "Administratorhelfer verfügbar. macOS prüft die Administratorfreigabe für jede Änderung.",
+                "Administrator helper available. macOS checks administrator authorization for each change.",
+            ),
         ),
         2 => (
             "requiresApproval",
-            "Administratorhelfer in Systemeinstellungen → Allgemein → Anmeldeobjekte erlauben.",
+            tr(
+                "Administratorhelfer in Systemeinstellungen → Allgemein → Anmeldeobjekte erlauben.",
+                "Allow the administrator helper in System Settings → General → Login Items.",
+            ),
         ),
-        3 => ("notFound", "macOS kennt den vorhandenen Administratorhelfer noch nicht. Die Einrichtung prüft die Systemfreigabe."),
-        -2 => ("invalidPackage", "Administratorhelfer fehlt oder seine Signatur passt nicht zum App-Paket."),
+        3 => (
+            "notFound",
+            tr(
+                "macOS kennt den vorhandenen Administratorhelfer noch nicht. Die Einrichtung prüft die Systemfreigabe.",
+                "macOS does not recognize the existing administrator helper yet. Setup checks system approval.",
+            ),
+        ),
+        -2 => (
+            "invalidPackage",
+            tr(
+                "Administratorhelfer fehlt oder seine Signatur passt nicht zum App-Paket.",
+                "Administrator helper is missing or its signature does not match the app bundle.",
+            ),
+        ),
         _ => (
             "unavailable",
-            "Administratorhelfer benötigt das signierte und notarisierte App-Paket.",
+            tr(
+                "Administratorhelfer benötigt das signierte und notarisierte App-Paket.",
+                "Administrator helper requires the signed and notarized app bundle.",
+            ),
         ),
     };
     AdminStatus {
@@ -70,9 +98,15 @@ fn status() -> AdminStatus {
         available,
         state: if available { "polkit" } else { "unavailable" },
         message: if available {
-            "Polkit fragt die Systemfreigabe für jede Änderung an. Ein dauerhafter Dienst wird nicht eingerichtet."
+            tr(
+                "Polkit fragt die Systemfreigabe für jede Änderung an. Ein dauerhafter Dienst wird nicht eingerichtet.",
+                "Polkit requests system authorization for each change. No persistent service is installed.",
+            )
         } else {
-            "Administratorzugriff benötigt Polkit (pkexec) und den mitgelieferten Metadatenhelfer."
+            tr(
+                "Administratorzugriff benötigt Polkit (pkexec) und den mitgelieferten Metadatenhelfer.",
+                "Administrator access requires Polkit (pkexec) and the bundled metadata helper.",
+            )
         },
     }
 }
@@ -81,7 +115,10 @@ fn status() -> AdminStatus {
     AdminStatus {
         available: false,
         state: "unsupported",
-        message: "Administratorhelfer derzeit nur auf macOS verfügbar.",
+        message: tr(
+            "Administratorhelfer derzeit nur auf macOS verfügbar.",
+            "Administrator helper is currently only available on macOS.",
+        ),
     }
 }
 
@@ -95,7 +132,10 @@ pub(crate) async fn set_metadata_admin_service(enabled: bool) -> Result<AdminSta
             let _service = SERVICE_ACCESS.try_write().map_err(|_| {
                 AppError::new(
                     "busy",
-                    "Eine Administratoränderung läuft noch; Dienst danach ändern",
+                    tr(
+                        "Eine Administratoränderung läuft noch; Dienst danach ändern",
+                        "An administrator edit is still running; change the service afterwards",
+                    ),
                 )
             })?;
             let value = native::service_change(enabled)?;
@@ -103,7 +143,15 @@ pub(crate) async fn set_metadata_admin_service(enabled: bool) -> Result<AdminSta
             Ok(status())
         })
         .await
-        .map_err(|_| AppError::new("outcome_unclear", "Status des Administratorhelfers unklar"))?
+        .map_err(|_| {
+            AppError::new(
+                "outcome_unclear",
+                tr(
+                    "Status des Administratorhelfers unklar",
+                    "Administrator helper status is unclear",
+                ),
+            )
+        })?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -136,13 +184,19 @@ fn decode(value: serde_json::Value) -> Result<serde_json::Value, AppError> {
         let message = error
             .get("message")
             .and_then(|value| value.as_str())
-            .unwrap_or("Administratorergebnis unklar; Teilwirkungen prüfen");
+            .unwrap_or(tr(
+                "Administratorergebnis unklar; Teilwirkungen prüfen",
+                "Administrator result unclear; check for partial effects",
+            ));
         return Err(AppError::new(code, message));
     }
     value.get("ok").cloned().ok_or_else(|| {
         AppError::new(
             "outcome_unclear",
-            "Administratorergebnis unvollständig; Teilwirkungen prüfen",
+            tr(
+                "Administratorergebnis unvollständig; Teilwirkungen prüfen",
+                "Administrator result incomplete; check for partial effects",
+            ),
         )
     })
 }
@@ -156,17 +210,29 @@ pub(crate) fn execute(
         let _service = SERVICE_ACCESS.try_read().map_err(|_| {
             AppError::new(
                 "busy",
-                "Administratorhelfer wird gerade eingerichtet oder entfernt",
+                tr(
+                    "Administratorhelfer wird gerade eingerichtet oder entfernt",
+                    "Administrator helper is currently being set up or removed",
+                ),
             )
         })?;
         let bytes = serde_json::to_vec(&request).map_err(|_| {
-            AppError::new("invalid_input", "Administratorauftrag nicht darstellbar")
+            AppError::new(
+                "invalid_input",
+                tr(
+                    "Administratorauftrag nicht darstellbar",
+                    "Administrator request cannot be serialized",
+                ),
+            )
         })?;
         let result = native::perform(&bytes, cancel)?;
         serde_json::from_value(decode(result)?).map_err(|_| {
             AppError::new(
                 "outcome_unclear",
-                "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                tr(
+                    "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                    "Administrator result cannot be read; check for partial effects",
+                ),
             )
         })
     }
@@ -176,7 +242,10 @@ pub(crate) fn execute(
         serde_json::from_value(decode(result)?).map_err(|_| {
             AppError::new(
                 "outcome_unclear",
-                "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                tr(
+                    "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                    "Administrator result cannot be read; check for partial effects",
+                ),
             )
         })
     }
@@ -221,7 +290,10 @@ mod native {
         if pointer.is_null() {
             return Err(AppError::new(
                 "outcome_unclear",
-                "Administratorergebnis fehlt; Teilwirkungen prüfen",
+                tr(
+                    "Administratorergebnis fehlt; Teilwirkungen prüfen",
+                    "Administrator result is missing; check for partial effects",
+                ),
             ));
         }
         // SAFETY: Der Aufrufer garantiert einen gültigen nullterminierten
@@ -234,7 +306,10 @@ mod native {
         parsed.map_err(|_| {
             AppError::new(
                 "outcome_unclear",
-                "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                tr(
+                    "Administratorergebnis nicht lesbar; Teilwirkungen prüfen",
+                    "Administrator result cannot be read; check for partial effects",
+                ),
             )
         })
     }

@@ -4,7 +4,7 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod native {
-    use doppeldecker_core::{file_properties::admin::AdminMetadataRequest, Cancel};
+    use doppeldecker_core::{file_properties::admin::AdminMetadataRequest, i18n::tr, Cancel};
     use std::{
         collections::{HashMap, VecDeque},
         ffi::{c_char, CStr, CString},
@@ -39,7 +39,10 @@ mod native {
             Err(_) => {
                 return error(
                     "invalid_input",
-                    "Ungültiger typisierter Administratorauftrag",
+                    tr(
+                        "Ungültiger typisierter Administratorauftrag",
+                        "Invalid typed administrator request",
+                    ),
                 )
             }
         };
@@ -48,7 +51,10 @@ mod native {
             if state.active.len() >= 8 || state.active.contains_key(&request.request_id) {
                 return error(
                     "busy",
-                    "Administratorauftrag bereits aktiv oder Helfer ausgelastet",
+                    tr(
+                        "Administratorauftrag bereits aktiv oder Helfer ausgelastet",
+                        "Administrator request already active or helper busy",
+                    ),
                 );
             }
             let cancel = Cancel::new();
@@ -79,7 +85,13 @@ mod native {
     unsafe extern "C" fn perform(bytes: *const c_char, length: usize) -> *mut c_char {
         let result = std::panic::catch_unwind(|| {
             if bytes.is_null() || length == 0 || length > 32 * 1024 * 1024 {
-                return error("invalid_input", "Administratorauftrag zu groß oder leer");
+                return error(
+                    "invalid_input",
+                    tr(
+                        "Administratorauftrag zu groß oder leer",
+                        "Administrator request is too large or empty",
+                    ),
+                );
             }
             // SAFETY: macos-admin.m übergibt bytes und Länge derselben NSData.
             // Der native Arbeitsblock hält die NSData bis zur Rückkehr am Leben.
@@ -89,7 +101,10 @@ mod native {
         .unwrap_or_else(|_| {
             error(
                 "outcome_unclear",
-                "Administratoränderung unterbrochen; Teilwirkungen prüfen",
+                tr(
+                    "Administratoränderung unterbrochen; Teilwirkungen prüfen",
+                    "Administrator change interrupted; check partial effects",
+                ),
             )
         });
         CString::new(result.to_string())
@@ -183,7 +198,60 @@ mod native {
         }
     }
 }
+fn init_helper_language() {
+    use doppeldecker_core::i18n::{set_active_language, UiLang};
+    if let Ok(raw) = std::env::var("DOPPELDECKER_LANG") {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("de")
+            || trimmed
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case("de-") || p.eq_ignore_ascii_case("de_"))
+        {
+            set_active_language(UiLang::De);
+            return;
+        }
+        if trimmed.eq_ignore_ascii_case("en")
+            || trimmed
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case("en-") || p.eq_ignore_ascii_case("en_"))
+        {
+            set_active_language(UiLang::En);
+            return;
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(first) = value
+                .trim()
+                .split(':')
+                .map(str::trim)
+                .find(|part| !part.is_empty())
+            {
+                let base = first
+                    .split(['.', '@'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .replace('_', "-");
+                let lang = if base.eq_ignore_ascii_case("de")
+                    || base
+                        .get(..3)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("de-"))
+                {
+                    UiLang::De
+                } else {
+                    UiLang::En
+                };
+                set_active_language(lang);
+                return;
+            }
+        }
+    }
+    set_active_language(UiLang::En);
+}
+
 fn main() {
+    init_helper_language();
     #[cfg(target_os = "macos")]
     std::process::exit(native::run());
     #[cfg(target_os = "linux")]

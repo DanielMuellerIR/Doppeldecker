@@ -1,4 +1,5 @@
 // Verbindet Ansichten, Tauri-Ereignisse und Befehle der App.
+import { wireToolbar } from "./toolbar.js";
 import { createArchiveExtractUi } from "./archive-extract-ui.js";
 import { metadataClassLabels } from "./metadata-labels.js";
 import { createArchiveReadUi } from "./archive-read-ui.js";
@@ -7,6 +8,8 @@ import { wireFileDrops } from "./file-drops.js";
 import { createDuplicateActions } from "./duplicate-actions.js";
 
 import { invoke } from "./tauri-api.js";
+import { desktopPreferences } from "./desktop-preferences-api.js";
+import { applyDomTranslations, initI18n, t, tn } from "./i18n.js";
 import { createBatchRenameUi } from "./batch-rename-ui.js";
 import { createBidirectionalUi } from "./bidirectional-ui.js";
 import { createContextMenu } from "./context-menu.js";
@@ -29,6 +32,8 @@ import { createPaneController } from "./pane-controller.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { choiceModal, onModalKeyDown } from "./modal.js";
 import { byteUnitsMode, initByteUnits, setByteUnits } from "./byte-units.js";
+import { createInspector } from "./inspector.js";
+import { glyph } from "./glyphs.js";
 import { initTheme, setTheme, themePreference } from "./theme.js";
 import { createPlanView } from "./plan-view.js";
 import { createQueueUi } from "./queue-ui.js";
@@ -41,10 +46,10 @@ import { initSplitter } from "./splitter.js";
 import { createSyncView } from "./sync-view.js";
 import { createSyncJobsUi } from "./sync-jobs-ui.js";
 import { createSettingsUi } from "./settings-ui.js";
-import { createUpdateUi, linuxUpdatePreferences } from "./update-ui.js";
+import { createUpdateUi, supportsAutomaticUpdates } from "./update-ui.js";
 import { localFolderSizesEnabled } from "./view-options.js";
 import {
-  $,
+  $, $$,
   digestHex,
   errCode,
   errText,
@@ -121,27 +126,26 @@ async function offerCliInstall() {
   } catch (error) {
     // Nur „auf dieser Plattform nicht vorhanden“ ist ein normaler stiller
     // Zustand. Konfigurations-, Rechte- und Dateisystemfehler müssen sichtbar sein.
-    if (errCode(error) !== "unavailable") showError("CLI-Einrichtung", error);
+    if (errCode(error) !== "unavailable") showError(t("ws.cli.errorTitle"), error);
     return;
   }
   if (status?.state !== "offer") return;
 
   const choice = await choiceModal(
-    "Terminalbefehl einrichten?",
-    "<p>Damit kannst du <code>doppeldecker-cli</code> direkt im Terminal und in Pipes verwenden.</p>" +
-      "<p>Doppeldecker legt dafür einen Verweis unter <code>/usr/local/bin</code> an. " +
-      "macOS fragt einmal nach deinem Anmeldepasswort.</p>",
+    t("ws.cli.installTitle"),
+    `<p>${escapeHtml(t("ws.cli.installBody1", { cmd: "\u0001" })).replace("\u0001", "<code>doppeldecker-cli</code>")}</p>` +
+      `<p>${escapeHtml(t("ws.cli.installBody2", { dir: "\u0001" })).replace("\u0001", "<code>/usr/local/bin</code>")}</p>`,
     [
-      { label: "Später", value: "later", cls: "ghost" },
-      { label: "Nicht mehr fragen", value: "decline", cls: "ghost" },
-      { label: "Einrichten", value: "install", cls: "primary" },
+      { label: t("ws.cli.later"), value: "later", cls: "ghost" },
+      { label: t("ws.cli.decline"), value: "decline", cls: "ghost" },
+      { label: t("ws.cli.install"), value: "install", cls: "primary" },
     ],
   );
   if (choice === "decline") {
     try {
       await invoke("decline_cli_install");
     } catch (error) {
-      showError("CLI-Einrichtung", error);
+      showError(t("ws.cli.errorTitle"), error);
     }
     return;
   }
@@ -149,11 +153,11 @@ async function offerCliInstall() {
   try {
     await invoke("install_cli");
     showDock(
-      "<span class=\"pill add\">CLI bereit</span><code>doppeldecker-cli</code> ist jetzt im Terminal verfügbar.",
+      `<span class="pill add">${escapeHtml(t("ws.cli.readyPill"))}</span>${escapeHtml(t("ws.cli.readyBody", { cmd: "\u0001" })).replace("\u0001", "<code>doppeldecker-cli</code>")}`,
       { closable: true },
     );
   } catch (error) {
-    showError("CLI-Einrichtung", error);
+    showError(t("ws.cli.errorTitle"), error);
   }
 }
 
@@ -166,12 +170,14 @@ const syncView = createSyncView({
   discardPreparation: discardRealPreparation,
   endpoints: () => currentSourceTarget(),
   onDirectionChanged: () => {
+    invalidateQuarantineBadge();
     refreshQuarantineBadge();
   },
   onMetadataChanged: () => updateMetadataNote(),
   remoteSyncContext: () => remoteSyncContext(),
   running: isRunning,
 });
+const syncTargetSide = () => (syncView.direction() === "rl" ? "left" : "right");
 
 let connectionsUi;
 const {
@@ -212,12 +218,12 @@ function showError(label, e, { foldDetails = false } = {}) {
   // Fall am stabilen Code, nie am deutschen Text.
   const wartetAufBestaetigung = errCode(e) === "queue_confirmation_required";
   const aktion = wartetAufBestaetigung
-    ? '<button class="dock-action" type="button" data-dock-action="open-queue">Queue öffnen</button>'
+    ? `<button class="dock-action" type="button" data-dock-action="open-queue">${escapeHtml(t("ws.main.openQueue"))}</button>`
     : "";
   const text = errText(e);
   const preview = Array.from(text).slice(0, 180).join("");
   const content = foldDetails
-    ? `${escapeHtml(preview)}${preview.length < text.length ? "…" : ""}<div class="quarantine-meta">Einträge oder Zwischenstände können erhalten sein. Vor Bereinigung oder erneutem Versuch die Details prüfen.</div><details class="operation-error-details"><summary>Vollständiger Fehler und Prüfpfade</summary><div class="operation-error-body">${escapeHtml(text)}</div></details>`
+    ? `${escapeHtml(preview)}${preview.length < text.length ? "…" : ""}<div class="quarantine-meta">${escapeHtml(t("ws.main.unclearMeta"))}</div><details class="operation-error-details"><summary>${escapeHtml(t("ws.main.fullErrorDetails"))}</summary><div class="operation-error-body">${escapeHtml(text)}</div></details>`
     : escapeHtml(text);
   return showDock(
     `<span class="pill delete">${escapeHtml(label)}</span>${content}${aktion}`,
@@ -229,10 +235,13 @@ const paneController = createPaneController({
   activate: setActive,
   changeByteUnits,
   direction: syncView.direction,
+  targetSide: syncTargetSide,
   discardRealPreparation,
   hideContextMenu: (...args) => hideContextMenu(...args),
   invalidateQuarantineBadge: (...args) => invalidateQuarantineBadge(...args),
   onDirectorySizeChange: (...args) => fileInformationUi?.onDirectorySizeChange(...args),
+  onPanesChanged: () => { syncView.onPanesChanged(); inspector.update(); },
+  onSelectionChanged: side => { if (side === activeSide) inspector.update(); },
   onStateChanged: () => settingsUi?.rememberSoon(),
   onGlobalPreferenceChange: patch => settingsUi?.set(patch),
   running: isBrowsingBlocked,
@@ -301,7 +310,9 @@ const updateUi = createUpdateUi({
 // -------------------------------------------------------------------------
 /** @param {import("./window-session-wire.js").PaneSide} side */
 function setActive(side, { focus = true } = {}) {
+  const changed = activeSide !== side;
   activeSide = side;
+  if (changed) inspector.update();
   for (const s of ["left", "right"]) panes[s].el.classList.toggle("active", s === side);
   if (focus) panes[side].listing.focus();
   settingsUi?.rememberSoon();
@@ -315,6 +326,7 @@ function setActive(side, { focus = true } = {}) {
  */
 function applyByteUnits(mode, persist = true) {
   setByteUnits(mode, persist);
+  inspector.refresh();
   for (const side of ["left", "right"]) {
     refreshColumnDefaults(side);
     renderRows(side);
@@ -372,6 +384,14 @@ const showViewOptions = side => openViewOptions(side);
 
 const filePreviewUi = createFilePreviewUi({ panes, selectedEntries, endpointFor: paneEndpoint, showDock, showError });
 const showPreview = side => filePreviewUi.open(side);
+const inspector = createInspector({
+  panes, activeSide: () => activeSide, selectedEntries, showInformation,
+  blocked: () => isBrowsingBlocked() || syncView.isOpen(),
+  resize: () => {
+    for (const side of ["left", "right"]) renderRows(side);
+    if (!$("#inspector").hidden) paneController.scrollCursorIntoView(activeSide);
+  },
+});
 const archiveReadUi = createArchiveReadUi({ panes, selectedEntries, showDock, blocked: isBrowsingBlocked, extractSelectionReady: (side, response) => archiveExtractUi.openPrepared(side, response) });
 const showArchiveRead = side => archiveReadUi.open(side);
 const nameSearchUi = createNameSearchUi({
@@ -391,7 +411,7 @@ function selectedDiffFile(side) {
   const pane = panes[side];
   const [entry] = selectedEntries(side);
   if (selectedEntries(side).length !== 1 || !entry || entry.is_dir || !isEntryNameSafe(entry)) return null;
-  return { endpoint: paneEndpoint(pane), path: joinPath(pane.path, entry.name), name: entry.name };
+  return { endpoint: paneEndpoint(pane), path: joinPath(pane.path, entry.name, pane.provider), name: entry.name };
 }
 
 function canCompareFiles() { return Boolean(selectedDiffFile("left") && selectedDiffFile("right")); }
@@ -400,14 +420,14 @@ async function compareFiles() {
   const left = selectedDiffFile("left");
   const right = selectedDiffFile("right");
   if (!left || !right) {
-    showDock('<span class="pill warn">Dateivergleich</span>Bitte in beiden Panes genau eine reguläre Datei auswählen.', { closable: true });
+    showDock(`<span class="pill warn">${escapeHtml(t("ws.events.diffError"))}</span>${escapeHtml(t("ws.main.compareInvalidSelection"))}`, { closable: true });
     return;
   }
   try {
     // Das fenstergebundene Terminalevent kommt vor dem nächsten Queueworker.
     // Die Command-Antwort darf dessen neuere Anzeige nicht wieder überschreiben.
     await invoke("compare_files", { request: { left, right } });
-  } catch (error) { showError("Dateivergleich", error); }
+  } catch (error) { showError(t("ws.events.diffError"), error); }
 }
 
 /** @param {import("./window-session-wire.js").PaneStartLocationWire} pane */
@@ -455,7 +475,7 @@ async function newWindow() {
       right: location("right"),
     });
   } catch (error) {
-    showError("Neues Fenster", error);
+    showError(t("ws.main.newWindowError"), error);
   }
 }
 
@@ -638,6 +658,8 @@ const { onKeyDown, onMenu } = createInputController({
   checkForUpdates: updateUi.check,
   compareFiles,
   focusConnections: connectionsUi.focusProfiles,
+  focusFilter: paneController.focusFilter,
+  toggleInspector: inspector.toggle,
   focusPath,
   forward,
   goHome,
@@ -711,7 +733,7 @@ const eventController = createEventController({
   reloadPanes: refreshBothPanes,
   reloadTargetPane: context => {
     if (context) return refreshBothPanes(context);
-    const side = syncView.direction() === "rl" ? "left" : "right";
+    const side = syncTargetSide();
     return loadPane(side, panes[side].path, { push: false });
   },
   setRunning: setOperationRunning,
@@ -725,8 +747,8 @@ const wireEvents = () => eventController.wire();
 // -------------------------------------------------------------------------
 function currentSourceTarget() {
   // „In beide Richtungen" hat keine Rollen; die Chips zeigen dann links zuerst.
-  const srcSide = syncView.direction() === "rl" ? "right" : "left";
-  const dstSide = srcSide === "left" ? "right" : "left";
+  const dstSide = syncTargetSide();
+  const srcSide = dstSide === "left" ? "right" : "left";
   return { source: panes[srcSide].path, target: panes[dstSide].path, sourcePane: panes[srcSide], targetPane: panes[dstSide] };
 }
 
@@ -749,7 +771,7 @@ function captureSyncJob() {
   if (direction === "both") return null;
   function endpoint({ provider, profileId, path, navigationPending }) {
     if (navigationPending || !path || (provider !== "local" && !profileId)) {
-      throw new Error("Wählen Sie in beiden Dateiansichten einen Ordner.");
+      throw new Error(t("ws.main.syncJobSelectFolders"));
     }
     return provider === "local" ? { provider, path } : { provider, profileId, path };
   }
@@ -767,13 +789,13 @@ function loadSyncJobLocation(side, location) {
 
 async function openSyncJob(job) {
   const sides = ["left", "right"];
-  const sideLabel = side => side === "left" ? "Linker Ordner" : "Rechter Ordner";
+  const sideLabel = side => side === "left" ? t("ws.main.leftFolder") : t("ws.main.rightFolder");
   const locations = sides.map(side => {
     const endpoint = job[side];
     if (endpoint.provider === "local") return endpoint;
     const profile = connectionsUi.profileLocation(endpoint.provider, endpoint.profileId);
     if (!profile || profile.unavailable) {
-      throw new Error(`${sideLabel(side)} · ${profile ? "Verbindungsprofil wird gerade aktualisiert." : "Das gespeicherte Verbindungsprofil fehlt."}`);
+      throw new Error(`${sideLabel(side)} · ${profile ? t("ws.main.syncJobProfileUpdating") : t("ws.main.syncJobProfileMissing")}`);
     }
     return { ...profile, path: endpoint.path };
   });
@@ -787,7 +809,7 @@ async function openSyncJob(job) {
     const failed = results.findIndex(result => result.status !== "fulfilled" || !result.value);
     if (failed !== -1) {
       const result = results[failed];
-      const error = result.status === "rejected" ? result.reason : new Error("Der Ordner wurde zwischenzeitlich gewechselt.");
+      const error = result.status === "rejected" ? result.reason : new Error(t("ws.main.syncJobFolderChanged"));
       failure = { code: errCode(error), message: `${sideLabel(sides[failed])} · ${errText(error)}` };
       // Die Ladeversuche sind abgeschlossen. Einen gleichzeitig geänderten Remote-
       // Eintrag darf die Rückkehr nicht mit einer alten Profilrevision erneut öffnen.
@@ -848,13 +870,13 @@ function metadataReportHtml(report) {
     const times = count("Mtime");
     const rights = count("NormalMode");
     const other = omitted - times - rights;
-    return (rights ? `<span class="pill delete">${rights} Rechte ausgelassen</span>` : "") +
-      (times ? `<span class="pill delete">${times} ${times === 1 ? "Dateizeit" : "Dateizeiten"} ausgelassen</span>` : "") +
-      (other ? `<span class="pill delete">${other} weitere Metadatenmerkmale ausgelassen</span>` : "");
+    return (rights ? `<span class="pill delete">${escapeHtml(t("ws.main.metaRightsOmitted", { count: rights }))}</span>` : "") +
+      (times ? `<span class="pill delete">${escapeHtml(tn("ws.main.metaTimesOmitted", times, { count: times }))}</span>` : "") +
+      (other ? `<span class="pill delete">${escapeHtml(t("ws.main.metaOtherOmitted", { count: other }))}</span>` : "");
   }
-  let html = `<span class="pill update">${transferred} native Merkmale</span>`;
-  if (omitted) html += `<span class="pill delete">${omitted} nicht exakt darstellbar</span>`;
-  if (report.strict_verified) html += `<span class="pill ok">Strikt vollständig geprüft</span>`;
+  let html = `<span class="pill update">${escapeHtml(t("ws.main.metaNativeTransferred", { count: transferred }))}</span>`;
+  if (omitted) html += `<span class="pill delete">${escapeHtml(t("ws.main.metaNativeOmitted", { count: omitted }))}</span>`;
+  if (report.strict_verified) html += `<span class="pill ok">${escapeHtml(t("ws.main.metaStrictVerified"))}</span>`;
   return html;
 }
 
@@ -868,16 +890,16 @@ function updateMetadataNote(report = null) {
     const omittedRights = (report?.classes || []).some(item => item.class === "NormalMode" && item.omitted > 0);
     const omittedTime = (report?.classes || []).some(item => item.class === "Mtime" && item.omitted > 0);
     title.textContent = omittedTime
-      ? `Überträgt Inhalt. Dateizeiten sind auf diesem Ziel nicht exakt darstellbar und werden ausgelassen. ${omittedRights ? "Normale Rechte werden ebenfalls ausgelassen." : "Normale Rechte werden soweit darstellbar übertragen."}`
+      ? (omittedRights ? t("ws.main.metaNotePortableNoTimeNoRights") : t("ws.main.metaNotePortableNoTime"))
       : omittedRights
-        ? "Überträgt Inhalt und Änderungszeit. Normale Rechte sind auf diesem Ziel nicht exakt darstellbar und werden ausgelassen."
-        : "Überträgt Inhalt, Änderungszeit und normale Rechte (rwx), soweit am Ziel darstellbar.";
+        ? t("ws.main.metaNotePortableNoRights")
+        : t("ws.main.metaNotePortableDefault");
   } else if (syncView.metadata() === "NativeBestEffort") {
-    title.textContent = "Überträgt zusätzlich native Merkmale; nicht Darstellbares wird einzeln bilanziert.";
+    title.textContent = t("ws.main.metaNoteNativeBestEffort");
   } else if (report && report.strict_verified) {
-    title.textContent = "Metadaten strikt geprüft. Der konkrete Wiederherstellungsweg steht in der Ausführungsvorschau.";
+    title.textContent = t("ws.main.metaNoteStrictVerified");
   } else {
-    title.textContent = "Alle Merkmale exakt; die vollständige Prüfung läuft mit der Vorschau.";
+    title.textContent = t("ws.main.metaNoteStrictDefault");
   }
 }
 
@@ -941,6 +963,12 @@ async function init() {
   // Zuerst die Größeneinheit: Die Standardbreite der Größenspalte wird beim
   // Verdrahten der Panes gemessen und hängt am Einheitenkürzel („MB" oder „MiB").
   initByteUnits();
+  for (const button of $$("[data-glyph]")) button.prepend(glyph(button.dataset.glyph));
+  $("#btn-sync-mode").addEventListener("click", () => {
+    if (!isBrowsingBlocked()) syncView.toggle();
+  });
+  $("#btn-settings").addEventListener("click", () => settingsUi?.open());
+  wireToolbar(onMenu, () => settingsUi?.open(true));
   initSidebarSections();
   wirePane("left");
   wirePane("right");
@@ -955,6 +983,9 @@ async function init() {
   });
   syncJobsUi.wire();
   initTheme();
+  void invoke("app_version").then(version => {
+    if (version) $(".window-version").textContent = version;
+  }).catch(() => { /* Der Versionshinweis ist optional. */ });
   // Eine schmalere Seitenleiste macht die Panes breiter: Die Listen müssen neu
   // gezeichnet werden, damit das Datumsformat der neuen Spaltenbreite folgt.
   initSplitter({ onResize: () => { for (const side of ["left", "right"]) renderRows(side); } });
@@ -982,7 +1013,7 @@ async function init() {
       const locations = { left: sessionLocation("left"), right: sessionLocation("right") };
       if (locations.left.path && locations.right.path) {
         void invoke("remember_window", { panes: locations, tabs, activeSide })
-          .catch(error => showError("Sitzungsstand", error));
+          .catch(error => showError(t("ws.main.sessionStateError"), error));
       }
     },
     legacyPreferences: () => ({
@@ -1003,8 +1034,27 @@ async function init() {
   document.addEventListener("click", () => hideContextMenu());
   try {
     if (!window.__TAURI__ || !window.__TAURI__.core || !window.__TAURI__.webview) {
-      const keys = window.__TAURI__ ? Object.keys(window.__TAURI__).join(", ") : "(kein __TAURI__)";
-      throw new Error("Tauri-API fehlt — vorhandene Schlüssel: " + keys);
+      const keys = window.__TAURI__ ? Object.keys(window.__TAURI__).join(", ") : t("ws.main.noTauriGlobal");
+      throw new Error(t("ws.main.tauriApiMissing", { keys }));
+    }
+    // Sprache und Regionalformat als allererster Startschritt anwenden, damit
+    // Rahmenoberfläche, Spaltenbreiten und folgende Ansichten konsistent starten.
+    let initialPrefs = null;
+    try {
+      initialPrefs = await desktopPreferences();
+      initI18n({
+        language: initialPrefs?.activeLanguage,
+        regionalLocale: initialPrefs?.regionalLocale,
+      });
+    } catch {
+      initI18n();
+    }
+    applyDomTranslations();
+    updateMetadataNote();
+    networkDiscoveryUi.render();
+    for (const side of ["left", "right"]) {
+      panes[side].viewPopover?.refreshLabels();
+      panes[side].columns?.refreshDefaults();
     }
     await wireEvents();
     await wireFileDrops({ panes, fileActions, running: isBrowsingBlocked, showError });
@@ -1019,9 +1069,9 @@ async function init() {
     startupQueueErrorActive = Boolean(startupQueueError);
     if (startupQueueError) {
       $("#queue-count").textContent = "!";
-      showError("Queue-Fehler", startupQueueError);
+      showError(t("ws.events.queueError"), startupQueueError);
     }
-    if (startupAppError) showError("Start-Fehler", startupAppError);
+    if (startupAppError) showError(t("ws.main.startupError"), startupAppError);
     // Verbindungsprofile werden vor dem Sitzungsstand gelesen, damit gespeicherte
     // Remote-Ziele die aktuelle monotone Profilrevision verwenden.
     await loadConnections();
@@ -1059,7 +1109,7 @@ async function init() {
     realModeUi.setAvailable(safety.real_mode_available);
     if (safety.real_enabled) {
       const banner = $("#test-mode-banner");
-      banner.textContent = `REALER TESTMODUS · Schreibzugriffe ausschließlich in ${safety.sandbox}`;
+      banner.textContent = t("ws.main.realTestModeBanner", { sandbox: safety.sandbox });
       banner.hidden = false;
     }
     // Remote-Favoriten werden erst sichtbar, wenn ihre aktuelle Profilrevision
@@ -1082,24 +1132,17 @@ async function init() {
     // Die optionale Einrichtung darf den App-Start nicht blockieren. Sie läuft
     // erst, nachdem Panes, Queue und Profile bereits vollständig bedienbar sind.
     void offerCliInstall();
-    if (linuxUpdatePreferences() && window.__TAURI__.webview.getCurrentWebview().label === "main") {
+    if (supportsAutomaticUpdates() && window.__TAURI__.webview.getCurrentWebview().label === "main") {
       setTimeout(updateUi.checkAutomatically, 3000);
       setInterval(updateUi.checkAutomatically, 3_600_000);
     }
   } catch (e) {
-    showError("Start-Fehler", e);
+    showError(t("ws.main.startupError"), e);
   } finally {
     // Auch wenn ein Pane-Listing oder die Sandbox-Vorbereitung scheitert, müssen
     // spätere Navigation und Fensterbewegungen den Sitzungsstand wieder speichern
     // können. Solange beide Pane-Pfade fehlen, bleibt der sofortige Aufruf wirkungslos.
     settingsUi.startRemembering();
-  }
-  // Version klein im Fensterkopf zeigen (unkritisch: ein Fehler bleibt folgenlos).
-  try {
-    const version = await invoke("app_version");
-    if (version) $("#side-version").textContent = `v${version}`;
-  } catch (_) {
-    // Ohne Versionsangabe bleibt der Kopf einfach leer.
   }
 }
 

@@ -4,10 +4,37 @@
 //! Pfadkomponente, `**` als ganze Komponente über beliebig viele Verzeichnisebenen.
 //! Ein Muster ohne `/` wird gegen jeden einzelnen Datei- oder Ordnernamen geprüft.
 
+use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
+
+use crate::i18n::{is_en, tr};
 
 const MAX_PATTERNS: usize = 128;
 const MAX_PATTERN_BYTES: usize = 256;
+pub(crate) const QUARANTINE_DIR_NAME: &str = ".doppeldecker-quarantine";
+
+pub(crate) fn is_quarantine_dir_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(QUARANTINE_DIR_NAME)
+}
+
+pub(crate) fn is_quarantine_os_name(name: &OsStr) -> bool {
+    name.as_encoded_bytes()
+        .eq_ignore_ascii_case(QUARANTINE_DIR_NAME.as_bytes())
+}
+
+pub(crate) fn validate_not_quarantine_target(target: &Path) -> io::Result<()> {
+    if target.iter().any(is_quarantine_os_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr(
+                "Der Ordner für frühere Versionen ist kein Synchronisierungsziel.",
+                "The folder for previous versions cannot be a sync target.",
+            ),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct ExcludeMatcher {
@@ -18,6 +45,7 @@ pub(super) struct ExcludeMatcher {
 enum ExcludePattern {
     Basename(String),
     Path(Vec<PatternComponent>),
+    ReservedQuarantine,
 }
 
 #[derive(Clone, Debug)]
@@ -29,9 +57,10 @@ enum PatternComponent {
 impl ExcludeMatcher {
     pub(super) fn new(patterns: &[String]) -> io::Result<Self> {
         if patterns.len() > MAX_PATTERNS {
-            return Err(invalid_pattern(
+            return Err(invalid_pattern(tr(
                 "höchstens 128 Ausschlussmuster sind erlaubt",
-            ));
+                "at most 128 exclude patterns are allowed",
+            )));
         }
 
         let patterns = patterns
@@ -44,8 +73,7 @@ impl ExcludeMatcher {
 
     /// Reservierte Verzeichnisse zählen nicht zum Kontingent der Nutzermuster.
     pub(super) fn protect_backup_directory(&mut self) {
-        self.patterns
-            .push(ExcludePattern::Basename(".doppeldecker-quarantine".into()));
+        self.patterns.push(ExcludePattern::ReservedQuarantine);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -61,30 +89,45 @@ impl ExcludeMatcher {
                 .last()
                 .is_some_and(|name| wildcard_component_matches(pattern, name)),
             ExcludePattern::Path(pattern) => path_components_match(pattern, &components),
+            ExcludePattern::ReservedQuarantine => {
+                components.iter().any(|name| is_quarantine_dir_name(name))
+            }
         })
     }
 }
 
 fn parse_pattern(index: usize, pattern: &str) -> io::Result<ExcludePattern> {
     if pattern.is_empty() {
-        return Err(indexed_invalid_pattern(index, "das Muster ist leer"));
+        return Err(indexed_invalid_pattern(
+            index,
+            tr("das Muster ist leer", "the pattern is empty"),
+        ));
     }
     if pattern.len() > MAX_PATTERN_BYTES {
         return Err(indexed_invalid_pattern(
             index,
-            "das Muster ist länger als 256 Bytes",
+            tr(
+                "das Muster ist länger als 256 Bytes",
+                "the pattern is longer than 256 bytes",
+            ),
         ));
     }
     if pattern.starts_with('/') {
         return Err(indexed_invalid_pattern(
             index,
-            "absolute Pfade sind nicht erlaubt",
+            tr(
+                "absolute Pfade sind nicht erlaubt",
+                "absolute paths are not allowed",
+            ),
         ));
     }
     if pattern.contains('\0') || pattern.contains('\\') {
         return Err(indexed_invalid_pattern(
             index,
-            "NUL und Rückwärtsschrägstriche sind nicht erlaubt",
+            tr(
+                "NUL und Rückwärtsschrägstriche sind nicht erlaubt",
+                "NUL and backslashes are not allowed",
+            ),
         ));
     }
 
@@ -93,7 +136,10 @@ fn parse_pattern(index: usize, pattern: &str) -> io::Result<ExcludePattern> {
         if component.is_empty() || matches!(*component, "." | "..") {
             return Err(indexed_invalid_pattern(
                 index,
-                "leere, .- und ..-Pfadkomponenten sind nicht erlaubt",
+                tr(
+                    "leere, .- und ..-Pfadkomponenten sind nicht erlaubt",
+                    "empty, ., and .. path components are not allowed",
+                ),
             ));
         }
         validate_stars(index, component)?;
@@ -125,7 +171,10 @@ fn validate_stars(index: usize, component: &str) -> io::Result<()> {
             if run > 2 {
                 return Err(indexed_invalid_pattern(
                     index,
-                    "mehr als zwei aufeinanderfolgende * sind nicht erlaubt",
+                    tr(
+                        "mehr als zwei aufeinanderfolgende * sind nicht erlaubt",
+                        "more than two consecutive * are not allowed",
+                    ),
                 ));
             }
         } else {
@@ -135,7 +184,10 @@ fn validate_stars(index: usize, component: &str) -> io::Result<()> {
     if component.contains("**") && component != "**" {
         return Err(indexed_invalid_pattern(
             index,
-            "** ist nur als vollständige Pfadkomponente erlaubt",
+            tr(
+                "** ist nur als vollständige Pfadkomponente erlaubt",
+                "** is only allowed as a complete path component",
+            ),
         ));
     }
     Ok(())
@@ -195,10 +247,11 @@ fn wildcard_component_matches(pattern: &str, value: &str) -> bool {
 }
 
 fn indexed_invalid_pattern(index: usize, reason: &str) -> io::Error {
-    invalid_pattern(&format!(
-        "Ausschlussmuster {} ist ungültig: {reason}",
-        index + 1
-    ))
+    invalid_pattern(&if is_en() {
+        format!("Exclude pattern {} is invalid: {reason}", index + 1)
+    } else {
+        format!("Ausschlussmuster {} ist ungültig: {reason}", index + 1)
+    })
 }
 
 fn invalid_pattern(message: &str) -> io::Error {
@@ -257,5 +310,40 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[test]
+    fn reservierter_sicherungsordner_schuetzt_ascii_schreibvarianten_ohne_kontingentverlust() {
+        let user_patterns = (0..MAX_PATTERNS)
+            .map(|i| format!("muster-{i}"))
+            .collect::<Vec<_>>();
+        let mut matcher = ExcludeMatcher::new(&user_patterns).unwrap();
+        matcher.protect_backup_directory();
+        for variant in [
+            ".doppeldecker-quarantine",
+            ".Doppeldecker-Quarantine",
+            "sub/.DOPPELDECKER-QUARANTINE",
+            "sub/.Doppeldecker-Quarantine/run-1/file.txt",
+        ] {
+            assert!(matcher.matches(variant), "{variant} muss geschützt sein");
+        }
+        for allowed in [
+            ".doppeldecker-quarantine-kopie",
+            "sub/doppeldecker-quarantine",
+            "muster-normal.txt",
+        ] {
+            assert!(
+                !matcher.matches(allowed),
+                "{allowed} darf nicht ausgeschlossen werden"
+            );
+        }
+        assert!(validate_not_quarantine_target(Path::new(
+            "/tmp/ziel/.Doppeldecker-Quarantine/run-1"
+        ))
+        .is_err());
+        assert!(validate_not_quarantine_target(Path::new(
+            "/tmp/ziel/.doppeldecker-quarantine-neu"
+        ))
+        .is_ok());
     }
 }

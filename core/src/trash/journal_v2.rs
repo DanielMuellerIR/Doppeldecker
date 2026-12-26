@@ -1,5 +1,6 @@
 //! Striktes persistiertes Belegformat. Ein gültiges Dokument erteilt noch keine
 //! Berechtigung: Recovery muss Mount, Marker und Rechte frisch über Handles binden.
+use crate::i18n::tr;
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -257,9 +258,10 @@ pub(super) struct Journal {
 
 pub(super) fn decode(data: &[u8]) -> io::Result<Journal> {
     if data.len() as u64 > super::MAX_JOURNAL_BYTES {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Papierkorb-Journal v2 überschreitet die Größenbegrenzung",
-        ));
+            "Trash journal v2 exceeds the size limit",
+        )));
     }
     let journal: Journal =
         serde_json::from_slice(data).map_err(|error| invalid(error.to_string()))?;
@@ -297,7 +299,10 @@ impl Journal {
             || self.trash.info.as_ref().is_some_and(|info| !info.valid())
             || (self.trash.platform == Platform::Xdg) != self.trash.info.is_some()
         {
-            return Err(invalid("Ungültige Lauf-/Verzeichnisbindung in Journal v2"));
+            return Err(invalid(tr(
+                "Ungültige Lauf-/Verzeichnisbindung in Journal v2",
+                "Invalid run or directory binding in journal v2",
+            )));
         }
         let data_mount = &self.trash.files.mount;
         if let Some(intent) = &self.area_intent {
@@ -321,13 +326,19 @@ impl Journal {
                         || area.marker_nonce != intent.marker_nonce
                 })
             {
-                return Err(invalid("Ungültiger privater Anlage-Intent in Journal v2"));
+                return Err(invalid(tr(
+                    "Ungültiger privater Anlage-Intent in Journal v2",
+                    "Invalid private directory creation intent in journal v2",
+                )));
             }
         }
         if (self.trash.platform == Platform::Macos)
             != matches!(data_mount, MountEvidence::Macos { .. })
         {
-            return Err(invalid("Plattform und Mountbeleg widersprechen sich"));
+            return Err(invalid(tr(
+                "Plattform und Mountbeleg widersprechen sich",
+                "Platform and mount proof disagree",
+            )));
         }
         if self
             .trash
@@ -335,9 +346,10 @@ impl Journal {
             .as_ref()
             .is_some_and(|info| &info.mount != data_mount)
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "XDG-Daten und Info liegen auf verschiedenen Mounts",
-            ));
+                "XDG data and info directories are on different mounts",
+            )));
         }
         match &self.area {
             Some(area) => {
@@ -367,13 +379,17 @@ impl Journal {
                     || nonce != self.run_id
                     || area.marker_digest.iter().all(|byte| *byte == 0)
                 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "Ungültige private Bereichs-/Markerbindung in Journal v2",
-                    ));
+                        "Invalid private area or marker binding in journal v2",
+                    )));
                 }
             }
             None if self.phase != BatchPhase::Planned => {
-                return Err(invalid("Privater Bereich fehlt nach planned"))
+                return Err(invalid(tr(
+                    "Privater Bereich fehlt nach planned",
+                    "Private area missing after the planned phase",
+                )));
             }
             None => {}
         }
@@ -406,21 +422,26 @@ impl Journal {
                 || (self.phase == BatchPhase::Planned && entry.phase != EntryPhase::Planned)
                 || (entry.phase != EntryPhase::Planned && self.area.is_none())
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Ungültiger oder doppelt gebundener Journaleintrag v2",
-                ));
+                    "Invalid or multiply bound journal v2 entry",
+                )));
             }
             if matches!(
                 entry.phase,
                 EntryPhase::Planned | EntryPhase::Untouched | EntryPhase::ClaimIntent
             ) && entry.claimed.is_some()
             {
-                return Err(invalid("Claim-Identität ohne beobachteten Claim"));
+                return Err(invalid(tr(
+                    "Claim-Identität ohne beobachteten Claim",
+                    "Claim identity without an observed claim",
+                )));
             }
             if entry.phase == EntryPhase::Untouched && entry.info.is_some() {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Unangetasteter Eintrag darf keine Info-Datei besitzen",
-                ));
+                    "An untouched entry cannot have an info file",
+                )));
             }
             let claimed = !matches!(
                 entry.phase,
@@ -431,7 +452,10 @@ impl Journal {
                     | EntryPhase::Unclear
             );
             if claimed && entry.claimed.is_none() {
-                return Err(invalid("Dauerhafte Claim-Identität fehlt"));
+                return Err(invalid(tr(
+                    "Dauerhafte Claim-Identität fehlt",
+                    "Durable claim identity is missing",
+                )));
             }
             if !matches!(
                 entry.phase,
@@ -444,9 +468,10 @@ impl Journal {
                 .as_ref()
                 .is_some_and(|identity| identity != &entry.expected)
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Abweichender Claim darf nicht in den Transfer gelangen",
-                ));
+                    "A mismatched claim cannot enter the transfer phase",
+                )));
             }
             if matches!(self.phase, BatchPhase::CleanupIntent | BatchPhase::Settled)
                 && !matches!(
@@ -454,7 +479,10 @@ impl Journal {
                     EntryPhase::Trashed | EntryPhase::Restored | EntryPhase::Untouched
                 )
             {
-                return Err(invalid("Cleanup benötigt terminale Datenaktionen"));
+                return Err(invalid(tr(
+                    "Cleanup benötigt terminale Datenaktionen",
+                    "Cleanup requires all data actions to be in a terminal state",
+                )));
             }
             let needs_info = matches!(
                 entry.phase,
@@ -470,10 +498,16 @@ impl Journal {
                         EntryPhase::InfoPublishIntent | EntryPhase::InfoReady
                     ))
             {
-                return Err(invalid("macOS-Journal darf keine XDG-Infophase enthalten"));
+                return Err(invalid(tr(
+                    "macOS-Journal darf keine XDG-Infophase enthalten",
+                    "The macOS journal cannot include an XDG info phase",
+                )));
             }
             if self.trash.platform == Platform::Xdg && needs_info && entry.info.is_none() {
-                return Err(invalid("XDG-Transfer benötigt seine gebundene Info-Datei"));
+                return Err(invalid(tr(
+                    "XDG-Transfer benötigt seine gebundene Info-Datei",
+                    "XDG transfer requires its bound info file",
+                )));
             }
             if let Some(info) = &entry.info {
                 let mut expected_name = entry.trash_name.0.clone();
@@ -490,7 +524,10 @@ impl Journal {
                     || !private_names.insert(&info.private_name.0)
                     || !info_names.insert(&info.published_name.0)
                 {
-                    return Err(invalid("Ungültige oder kollidierende XDG-Info-Bindung"));
+                    return Err(invalid(tr(
+                        "Ungültige oder kollidierende XDG-Info-Bindung",
+                        "Invalid or conflicting XDG info binding",
+                    )));
                 }
             }
         }

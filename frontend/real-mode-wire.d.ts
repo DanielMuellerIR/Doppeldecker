@@ -1,5 +1,5 @@
 import type { ContentSyncPreparationDigestWire } from "./content-sync-wire.js";
-import type { SyncOptionsWire, SyncPlanWire } from "./local-sync-wire.js";
+import type { LocalSyncExecutionWire, SyncOptionsWire, SyncPlanWire } from "./local-sync-wire.js";
 import type { BidirectionalEndpointRequest } from "./pane-endpoint.js";
 import type { DirectSyncProtocol, RemoteProvider } from "./provider-command-names.js";
 
@@ -118,6 +118,7 @@ export interface ContentSyncPreviewWire extends SyncPreviewWire {
   irreversible_removal_bytes: number;
   blocked_removals: number;
   skip_local_backup?: boolean;
+  local_execution?: LocalSyncExecutionWire | null;
   quarantined_replacements: number;
   quarantined_removals: number;
   quarantine_run: string | null;

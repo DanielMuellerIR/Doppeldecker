@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{product, Space};
+use crate::i18n::{is_en, tr};
 
 const MAX_PROBES: usize = 4;
 const MAX_OUTPUT: usize = 4096;
@@ -54,7 +55,10 @@ impl ProbePool {
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "Speicherabfrage ausgesetzt: Vier Hilfsprozesse sind noch nicht beendet",
+                    tr(
+                        "Speicherabfrage ausgesetzt: Vier Hilfsprozesse sind noch nicht beendet",
+                        "Disk space query suspended: four helper processes have not finished yet",
+                    ),
                 )
             })?;
         Ok(ProbeLease(self.active.clone()))
@@ -127,10 +131,13 @@ fn run(mut command: Command, deadline: Instant, pool: &ProbePool) -> io::Result<
             drain(&mut stderr, &mut errors)?;
             process.child.take();
             if !status.success() {
-                return Err(io::Error::other(format!(
-                    "Speicherabfrage fehlgeschlagen ({status}): {}",
-                    String::from_utf8_lossy(&errors).trim()
-                )));
+                let stderr_text = String::from_utf8_lossy(&errors);
+                let trimmed = stderr_text.trim();
+                return Err(io::Error::other(if is_en() {
+                    format!("Disk space query failed ({status}): {trimmed}")
+                } else {
+                    format!("Speicherabfrage fehlgeschlagen ({status}): {trimmed}")
+                }));
             }
             return Ok(output);
         }
@@ -145,7 +152,10 @@ fn run(mut command: Command, deadline: Instant, pool: &ProbePool) -> io::Result<
 fn expired() -> io::Error {
     io::Error::new(
         io::ErrorKind::TimedOut,
-        "Speicherabfrage hat ihr Zeitlimit erreicht",
+        tr(
+            "Speicherabfrage hat ihr Zeitlimit erreicht",
+            "Disk space query timed out",
+        ),
     )
 }
 
@@ -169,9 +179,10 @@ fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<()> {
             Ok(0) => return Ok(()),
             Ok(count) => {
                 if bytes.len() + count > MAX_OUTPUT {
-                    return Err(super::invalid(
+                    return Err(super::invalid(tr(
                         "Speicherabfrage überschreitet die Ausgabegrenze",
-                    ));
+                        "Disk space query exceeded output limit",
+                    )));
                 }
                 bytes.extend_from_slice(&buffer[..count]);
             }
@@ -183,25 +194,34 @@ fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> io::Result<()> {
 }
 
 fn parse_space(bytes: &[u8]) -> io::Result<Space> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| super::invalid("Speicherabfrage lieferte ungültige Zahlen"))?;
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        super::invalid(tr(
+            "Speicherabfrage lieferte ungültige Zahlen",
+            "Disk space query returned invalid numbers",
+        ))
+    })?;
     let values: Vec<_> = text.split_whitespace().collect();
     if values.len() != 3 {
-        return Err(super::invalid(
+        return Err(super::invalid(tr(
             "Speicherabfrage lieferte nicht genau drei Zahlen",
-        ));
+            "Disk space query did not return exactly three numbers",
+        )));
     }
     let mut parsed = [0; 3];
     for (destination, value) in parsed.iter_mut().zip(values) {
-        *destination = value
-            .parse::<u64>()
-            .map_err(|_| super::invalid("Speicherabfrage lieferte ungültige Zahlen"))?;
+        *destination = value.parse::<u64>().map_err(|_| {
+            super::invalid(tr(
+                "Speicherabfrage lieferte ungültige Zahlen",
+                "Disk space query returned invalid numbers",
+            ))
+        })?;
     }
     let [block_size, blocks, available] = parsed;
     if block_size == 0 || available > blocks {
-        return Err(super::invalid(
+        return Err(super::invalid(tr(
             "Speicherabfrage lieferte unplausible Größen",
-        ));
+            "Disk space query returned implausible sizes",
+        )));
     }
     Ok(Space {
         total: product(blocks, block_size),

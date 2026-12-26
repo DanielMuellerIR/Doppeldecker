@@ -44,7 +44,15 @@ pub(crate) async fn discover_smb_server(
         doppeldecker_core::discover_smb_server(&host, port).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 fn profile_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
@@ -63,7 +71,15 @@ pub(crate) fn find_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "SMB-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "SMB-Profil wurde nicht gefunden",
+                    "SMB profile was not found",
+                ),
+            )
+        })
 }
 
 pub(crate) fn find_versioned_profile(
@@ -74,7 +90,15 @@ pub(crate) fn find_versioned_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "SMB-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "SMB-Profil wurde nicht gefunden",
+                    "SMB profile was not found",
+                ),
+            )
+        })
 }
 
 fn connect_fresh_bound(
@@ -136,7 +160,15 @@ pub(crate) async fn list_smb_profiles(
         doppeldecker_core::load_smb_profiles_versioned(&profile_path(&app)?).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -208,7 +240,15 @@ pub(crate) async fn save_smb_profile(
         save_result.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -263,7 +303,15 @@ pub(crate) async fn remove_smb_profile(
         attempt.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -315,7 +363,15 @@ pub(crate) async fn connect_smb_profile(
         Ok(status)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) type SmbDirListing = crate::browser_commands::RemoteDirListing;
@@ -356,7 +412,15 @@ pub(crate) async fn scan_smb_dir(
         Ok(listing)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -380,7 +444,15 @@ pub(crate) async fn list_smb_quarantine_runs(
         Ok(result)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -407,7 +479,15 @@ pub(crate) async fn list_smb_quarantine_entries(
         Ok(result)
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -430,7 +510,10 @@ pub(crate) fn restore_smb_quarantine_entry(
     {
         return Err(AppError::new(
             "unsupported",
-            "SMB-Restore ist ohne File-ID-gebundene Wirkung gesperrt",
+            doppeldecker_core::i18n::tr(
+                "SMB-Restore ist ohne File-ID-gebundene Wirkung gesperrt",
+                "SMB restore is disabled without File-ID-bound operations",
+            ),
         ));
     }
     let label = window.label();
@@ -482,16 +565,13 @@ pub(crate) fn purge_smb_quarantine_run(
     {
         return Err(AppError::new(
             "unsupported",
-            "SMB-Purge ist ohne File-ID-gebundene Wirkung gesperrt",
+            doppeldecker_core::i18n::tr(
+                "SMB-Purge ist ohne File-ID-gebundene Wirkung gesperrt",
+                "SMB purge is disabled without File-ID-bound operations",
+            ),
         ));
     }
-    let expected = format!("LEEREN {run_id}");
-    if confirmation != expected {
-        return Err(AppError::new(
-            "confirmation_mismatch",
-            format!("Zum endgültigen Leeren exakt „{expected}“ eingeben"),
-        ));
-    }
+    crate::quarantine_commands::verify_quarantine_purge_confirmation(&app, &run_id, &confirmation)?;
     let label = window.label();
     let window_state = state.window(label);
     operation_queue(&app, &window_state, label)?;
@@ -593,7 +673,15 @@ pub(crate) async fn prepare_smb_sync(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -621,7 +709,10 @@ pub(crate) async fn run_smb_sync(
             &state,
             &window_state,
             &window_state.pending_smb_real,
-            "Keine SMB-Vorbereitung vorhanden",
+            doppeldecker_core::i18n::tr(
+                "Keine SMB-Vorbereitung vorhanden",
+                "No SMB preparation available",
+            ),
             |pending| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -630,7 +721,10 @@ pub(crate) async fn run_smb_sync(
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "SMB-Sync-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "SMB-Sync-Wirkung wurde nicht bestätigt",
+                            "SMB sync effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -651,7 +745,15 @@ pub(crate) async fn run_smb_sync(
         Ok(())
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) type EnqueueSmbRequest =
@@ -675,7 +777,15 @@ pub(crate) async fn enqueue_smb_sync(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) fn prepare_remote_queue_entry(
@@ -718,7 +828,10 @@ pub(crate) fn prepare_remote_queue_entry(
                 "sync-error",
                 AppError::new(
                     "app",
-                    "SMB-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                    doppeldecker_core::i18n::tr(
+                        "SMB-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                        "SMB run is verified; open the queue and confirm the displayed effects",
+                    ),
                 ),
             )
         }
@@ -758,7 +871,10 @@ pub(crate) async fn approve_smb_queue_entry(
             &state,
             &window_state,
             &window_state.pending_smb_queue,
-            "SMB-Queue-Vorbereitung fehlt im RAM",
+            doppeldecker_core::i18n::tr(
+                "SMB-Queue-Vorbereitung fehlt im RAM",
+                "SMB queue preparation is missing in RAM",
+            ),
             |prepared| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -767,13 +883,19 @@ pub(crate) async fn approve_smb_queue_entry(
                 if prepared.prepared.operation_id() != operation_id {
                     return Err(AppError::new(
                         "app",
-                        "SMB-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        doppeldecker_core::i18n::tr(
+                            "SMB-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                            "SMB queue preparation belongs to another entry",
+                        ),
                     ));
                 }
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "SMB-Queue-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "SMB-Queue-Wirkung wurde nicht bestätigt",
+                            "SMB queue effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -831,7 +953,10 @@ pub(crate) async fn approve_smb_queue_entry(
                             "sync-error",
                             AppError::new(
                                 "app",
-                                "SMB-Queue lieferte einen unerwarteten Ergebnistyp",
+                                doppeldecker_core::i18n::tr(
+                                    "SMB-Queue lieferte einen unerwarteten Ergebnistyp",
+                                    "SMB queue returned an unexpected result type",
+                                ),
                             ),
                         );
                     }
@@ -858,5 +983,13 @@ pub(crate) async fn approve_smb_queue_entry(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "SMB-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SMB-Worker wurde unterbrochen",
+                "SMB worker was interrupted",
+            ),
+        )
+    })?
 }

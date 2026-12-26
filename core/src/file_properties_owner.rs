@@ -1,7 +1,10 @@
 //! Lokale Eigentümer-/Gruppenänderungen ohne Übertragung fremder Identitätsdomänen.
 use super::{check_cancel, invalid, validate_local_selection};
+use crate::i18n::tr;
 use crate::{local_fs, Cancel, ErrorCode};
-use std::{ffi::CString, io, path::Path};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalOwnerEdit {
@@ -35,30 +38,51 @@ pub(super) fn validate_edit(edit: LocalOwnerEdit) -> io::Result<()> {
         || edit.gid == Some(u32::MAX)
         || edit.uid.is_none() && edit.gid.is_none()
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Mindestens einen lokalen Namen oder eine ID angeben; -1 ist kein Zielwert",
-        ));
+            "Specify at least one local name or ID; -1 is not a valid target value",
+        )));
     }
     Ok(())
 }
+#[cfg(not(unix))]
+fn resolve_id(_input: &str, _group: bool) -> io::Result<Option<u32>> {
+    Err(crate::coded_error(
+        io::ErrorKind::Unsupported,
+        ErrorCode::Unsupported,
+        tr(
+            "Numerische Unix-Eigentümer/Gruppen sind unter Windows nicht verfügbar",
+            "Numeric Unix owners/groups are not available on Windows",
+        ),
+    ))
+}
+
+#[cfg(unix)]
 fn resolve_id(input: &str, group: bool) -> io::Result<Option<u32>> {
     let input = input.trim();
     if input.is_empty() {
         return Ok(None);
     }
     if input.len() > 1024 || input.contains('\0') || input == "-1" {
-        return Err(invalid("Ungültiger lokaler Kontoname oder ID"));
+        return Err(invalid(tr(
+            "Ungültiger lokaler Kontoname oder ID",
+            "Invalid local account name or ID",
+        )));
     }
     if input.bytes().all(|byte| byte.is_ascii_digit()) {
         let id = input
             .parse::<u32>()
-            .map_err(|_| invalid("Lokale ID ist zu groß"))?;
+            .map_err(|_| invalid(tr("Lokale ID ist zu groß", "Local ID is too large")))?;
         if id == u32::MAX {
-            return Err(invalid("-1 ist kein Zielwert"));
+            return Err(invalid(tr(
+                "-1 ist kein Zielwert",
+                "-1 is not a valid target value",
+            )));
         }
         return Ok(Some(id));
     }
-    let name = CString::new(input).map_err(|_| invalid("Ungültiger Kontoname"))?;
+    let name = CString::new(input)
+        .map_err(|_| invalid(tr("Ungültiger Kontoname", "Invalid account name")))?;
     let mut size = local_fs::principal_buffer_size(if group {
         libc::_SC_GETGR_R_SIZE_MAX
     } else {
@@ -122,9 +146,9 @@ fn resolve_id(input: &str, group: bool) -> io::Result<Option<u32>> {
         }
         return id.map(Some).ok_or_else(|| {
             invalid(if group {
-                "Lokale Gruppe nicht gefunden"
+                tr("Lokale Gruppe nicht gefunden", "Local group not found")
             } else {
-                "Lokaler Benutzer nicht gefunden"
+                tr("Lokaler Benutzer nicht gefunden", "Local user not found")
             })
         });
     }
@@ -157,10 +181,12 @@ pub(super) fn change_ownership_bound(
             check_cancel(cancel)?;
             let path = root.join(name);
             let expected = match prepared {
-                Some(entries) => entries
-                    .get(index)
-                    .cloned()
-                    .ok_or_else(|| invalid("Unvollständige gebundene Eigentümerauswahl"))?,
+                Some(entries) => entries.get(index).cloned().ok_or_else(|| {
+                    invalid(tr(
+                        "Unvollständige gebundene Eigentümerauswahl",
+                        "Incomplete bound ownership selection",
+                    ))
+                })?,
                 None => local_fs::stat_beneath(held, &path)?,
             };
             local_fs::set_interactive_owner_beneath(held, &path, &expected, edit.uid, edit.gid)
@@ -176,9 +202,15 @@ pub(super) fn change_ownership_bound(
                 changed: true,
                 code: None,
                 message: if special_bits_changed {
-                    "Eigentümer/Gruppe bestätigt; das System hat Sonderbits geändert"
+                    tr(
+                        "Eigentümer/Gruppe bestätigt; das System hat Sonderbits geändert",
+                        "Owner/group confirmed; the system modified special bits",
+                    )
                 } else {
-                    "Eigentümer/Gruppe am geöffneten Objekt bestätigt"
+                    tr(
+                        "Eigentümer/Gruppe am geöffneten Objekt bestätigt",
+                        "Owner/group confirmed on the opened object",
+                    )
                 }
                 .into(),
             },

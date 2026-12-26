@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{is_en, tr};
 use crate::metadata::{Capability, MetadataCapabilities, MetadataManifest, MetadataProfile};
 use crate::vfs::{Entry, ProofListEntry, Vfs};
 
@@ -81,25 +82,16 @@ fn plan_with_class(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Arbeitsordner einer fortsetzbaren Kopie sind keine Sync-Endpunkte.",
+            tr(
+                "Arbeitsordner einer fortsetzbaren Kopie sind keine Sync-Endpunkte.",
+                "Working folders of a resumable copy cannot be sync endpoints.",
+            ),
         ));
     }
     let mut exclusions = ExcludeMatcher::new(&opts.exclude)?;
-    if ordinary_content && dst.is_local() {
-        // Beim Spiegeln eines übergeordneten Ordners dürfen frühere Sicherungen
-        // auch nicht über eine rekursive Entfernung ihres Elternordners verloren
-        // gehen. Der reguläre Ausschluss schützt beide Ebenen.
-        if dst_root
-            .iter()
-            .any(|name| name == ".doppeldecker-quarantine")
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Der Ordner für frühere Versionen ist kein Synchronisierungsziel.",
-            ));
-        }
-        exclusions.protect_backup_directory();
-    }
+    // Auch ein entfernter Mirror muss Sicherungen samt Eltern erhalten.
+    super::exclude::validate_not_quarantine_target(dst_root)?;
+    exclusions.protect_backup_directory();
     let metadata = MetadataPlanPolicy::for_roots(
         src,
         src_root,
@@ -251,9 +243,14 @@ fn plan_with_class(
                     .is_some_and(|source| source.mode.is_some())
             {
                 plan.metadata_report.issues.push(MetadataIssue {
-                    path: row.path.clone(), class: MetadataClass::NormalMode,
+                    path: row.path.clone(),
+                    class: MetadataClass::NormalMode,
                     kind: MetadataIssueKind::Unsupported,
-                    reason: "Das konkrete Zielvolume stellt POSIX-Rechte nicht exakt dar; der Inhalt wird unabhängig davon übertragen".into(),
+                    reason: tr(
+                        "Das konkrete Zielvolume stellt POSIX-Rechte nicht exakt dar; der Inhalt wird unabhängig davon übertragen",
+                        "This target volume does not represent POSIX permissions accurately; file contents will still be transferred",
+                    )
+                    .into(),
                 });
             }
         }
@@ -271,10 +268,17 @@ fn plan_with_class(
         let first = &plan.metadata_report.issues[0];
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "NativeStrict ist für diesen Baum nicht vollständig darstellbar: {} ({:?}: {})",
-                first.path, first.class, first.reason
-            ),
+            if is_en() {
+                format!(
+                    "NativeStrict cannot be fully represented for this tree: {} ({:?}: {})",
+                    first.path, first.class, first.reason
+                )
+            } else {
+                format!(
+                    "NativeStrict ist für diesen Baum nicht vollständig darstellbar: {} ({:?}: {})",
+                    first.path, first.class, first.reason
+                )
+            },
         ));
     }
     plan.metadata_report.strict_verified = opts.metadata == MetadataProfile::NativeStrict;
@@ -335,7 +339,10 @@ impl MetadataPlanPolicy {
         if opts.compare != Compare::ContentHash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Native Metadatenprofile benötigen den vollständigen Inhaltsvergleich",
+                tr(
+                    "Native Metadatenprofile benötigen den vollständigen Inhaltsvergleich",
+                    "Native metadata profiles require full content comparison",
+                ),
             ));
         }
         if !ordinary_content
@@ -344,7 +351,10 @@ impl MetadataPlanPolicy {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "NativeBestEffort darf nicht für einen unvollständigen Mirror-Lauf verwendet werden",
+                tr(
+                    "NativeBestEffort darf nicht für einen unvollständigen Mirror-Lauf verwendet werden",
+                    "NativeBestEffort must not be used for an incomplete Mirror run",
+                ),
             ));
         }
 
@@ -352,8 +362,13 @@ impl MetadataPlanPolicy {
             && opts.metadata == MetadataProfile::NativeStrict
             && !shared_owner_domain
         {
-            return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "NativeStrict benötigt eine bestätigte gemeinsame UID/GID-Domäne; gewöhnlicher Sync kennt sie nur zwischen tatsächlichen lokalen Roots"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                tr(
+                    "NativeStrict benötigt eine bestätigte gemeinsame UID/GID-Domäne; gewöhnlicher Sync kennt sie nur zwischen tatsächlichen lokalen Roots",
+                    "NativeStrict requires a confirmed shared UID/GID domain; ordinary sync only has this between actual local roots",
+                ),
+            ));
         }
 
         let source = src.metadata_capabilities(src_root)?;
@@ -545,7 +560,11 @@ impl SourceMetadataPlanState {
                     path: path.clone(),
                     class: MetadataClass::Hardlinks,
                     kind: MetadataIssueKind::Unsupported,
-                    reason: "Die ausgewählte Hardlink-Gruppe ist bekannt; der Zieladapter kann ihre gemeinsame Dateiidentität nicht erhalten".into(),
+                    reason: tr(
+                        "Die ausgewählte Hardlink-Gruppe ist bekannt; der Zieladapter kann ihre gemeinsame Dateiidentität nicht erhalten",
+                        "The selected hardlink group is known; the target adapter cannot preserve its shared file identity",
+                    )
+                    .into(),
                 });
             }
         }
@@ -575,9 +594,10 @@ impl SourceMetadataPlanState {
                     if existing.source_digest != observation.source_digest
                         || existing.target_digest != observation.target_digest
                     {
-                        return Err(crate::real_mode::plan_drift(
+                        return Err(crate::real_mode::plan_drift(tr(
                             "Sparse-Geometriebeobachtung änderte sich während der Planung",
-                        ));
+                            "Sparse geometry observation changed during planning",
+                        )));
                     }
                 } else {
                     plan.metadata_observations.push(super::MetadataObservation {
@@ -591,7 +611,11 @@ impl SourceMetadataPlanState {
                 path: path.clone(),
                 class: MetadataClass::SparseExtents,
                 kind: MetadataIssueKind::Unsupported,
-                reason: format!("Die gemeldeten Sparse-Grenzen sind feiner als der lokale Allokationsblock von {unit} Byte; der logische Inhalt bleibt übertragbar, die genaue Bereichsstruktur wird ausgelassen"),
+                reason: if is_en() {
+                    format!("The reported sparse boundaries are finer than the local allocation block of {unit} bytes; logical content remains transferable, exact extent layout is omitted")
+                } else {
+                    format!("Die gemeldeten Sparse-Grenzen sind feiner als der lokale Allokationsblock von {unit} Byte; der logische Inhalt bleibt übertragbar, die genaue Bereichsstruktur wird ausgelassen")
+                },
             });
         }
         Ok(())
@@ -621,7 +645,10 @@ fn require_complete_native_capabilities(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "NativeStrict besitzt noch keinen vollständigen Windows-SID-/DACL-Schreibvertrag",
+            tr(
+                "NativeStrict besitzt noch keinen vollständigen Windows-SID-/DACL-Schreibvertrag",
+                "NativeStrict does not yet have a full Windows SID/DACL write contract",
+            ),
         ));
     }
     // `Unsupported` oder `ReadOnly` kann für einen konkreten Baum ausreichend sein,
@@ -648,7 +675,10 @@ fn require_complete_native_capabilities(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "NativeStrict benötigt bekannte Fähigkeiten für alle Metadatenklassen",
+            tr(
+                "NativeStrict benötigt bekannte Fähigkeiten für alle Metadatenklassen",
+                "NativeStrict requires known capabilities for all metadata classes",
+            ),
         ));
     }
     Ok(())
@@ -733,11 +763,23 @@ pub(super) fn build_metadata_report(
                     class: MetadataClass::NamedStreams,
                     kind: MetadataIssueKind::Unsupported,
                     reason: if transfer.source.named_streams.is_none() && target_streams_present {
-                        "Benannte Datenströme der Quelle sind nicht beobachtet; beim Ersetzen gehen die beobachteten Zielströme verloren".into()
+                        tr(
+                            "Benannte Datenströme der Quelle sind nicht beobachtet; beim Ersetzen gehen die beobachteten Zielströme verloren",
+                            "Source named streams are unobserved; replacing the file will lose the observed target streams",
+                        )
+                        .into()
                     } else if target_streams_present && !source_streams_present {
-                        "Die neue Basisdatei erhält die vorhandenen benannten Zielströme nicht".into()
+                        tr(
+                            "Die neue Basisdatei erhält die vorhandenen benannten Zielströme nicht",
+                            "The new base file does not preserve the existing target named streams",
+                        )
+                        .into()
                     } else {
-                        "Der Zieladapter bietet keinen geprüften Schreibzugriff auf benannte Datenströme".into()
+                        tr(
+                            "Der Zieladapter bietet keinen geprüften Schreibzugriff auf benannte Datenströme",
+                            "The target adapter does not provide verified write access to named streams",
+                        )
+                        .into()
                     },
                 });
             }
@@ -834,11 +876,23 @@ pub(super) fn build_metadata_report(
                     class,
                     kind,
                     reason: if class == MetadataClass::Owner && !shared_owner_domain {
-                        "Die numerischen UID/GID der Quelle sind bekannt, aber eine bestätigte gemeinsame UID/GID-Domäne fehlt. Owner und Gruppe werden nicht anhand gleicher Nummern übernommen; Inhalt, normale Rechte und Dateizeit bleiben unabhängig davon übertragbar.".into()
+                        tr(
+                            "Die numerischen UID/GID der Quelle sind bekannt, aber eine bestätigte gemeinsame UID/GID-Domäne fehlt. Owner und Gruppe werden nicht anhand gleicher Nummern übernommen; Inhalt, normale Rechte und Dateizeit bleiben unabhängig davon übertragbar.",
+                            "The source numeric UID/GID are known, but a confirmed shared UID/GID domain is missing. Owner and group will not be copied by matching numbers; contents, normal permissions, and modification time remain transferable.",
+                        )
+                        .into()
                     } else if kind == MetadataIssueKind::IncompatibleAclModel {
-                        "Quell- und Ziel-ACL verwenden inkompatible Modelle".into()
+                        tr(
+                            "Quell- und Ziel-ACL verwenden inkompatible Modelle",
+                            "Source and target ACLs use incompatible models",
+                        )
+                        .into()
                     } else {
-                        "Quelle ist lesbar, Ziel kann dieses Merkmal nicht exakt darstellen".into()
+                        tr(
+                            "Quelle ist lesbar, Ziel kann dieses Merkmal nicht exakt darstellen",
+                            "Source is readable, target cannot represent this attribute accurately",
+                        )
+                        .into()
                     },
                 });
             }
@@ -942,7 +996,13 @@ fn reported_link_issue(path: &str, count: u32) -> MetadataIssue {
         class: MetadataClass::Hardlinks,
         kind: MetadataIssueKind::Unsupported,
         reason: if count == 0 {
-            "Die gemeldete Linkzahl 0 belegt keine vollständige Hardlink-Beobachtung; eine Gruppe wird nicht angenommen".into()
+            tr(
+                "Die gemeldete Linkzahl 0 belegt keine vollständige Hardlink-Beobachtung; eine Gruppe wird nicht angenommen",
+                "Reported link count 0 does not prove complete hardlink observation; no group is assumed",
+            )
+            .into()
+        } else if is_en() {
+            format!("The source reports {count} total links for this regular file; a complete volume-bound hardlink group is not modeled in the adapter and will not be reconstructed")
         } else {
             format!("Die Quelle meldet insgesamt {count} Links für diese reguläre Datei; eine vollständige volumengebundene Hardlink-Gruppe ist im Adapter nicht modelliert und wird nicht rekonstruiert")
         },
@@ -952,12 +1012,31 @@ fn reported_link_issue(path: &str, count: u32) -> MetadataIssue {
 fn sparse_read_issue(path: &str, issue: crate::metadata::SparseReadIssue) -> MetadataIssue {
     use crate::metadata::SparseReadIssue as I;
     MetadataIssue {
-        path: path.into(), class: MetadataClass::SparseExtents,
-        kind: if issue == I::ServerStatus(0xc000_0022) { MetadataIssueKind::PrivilegeFailure } else { MetadataIssueKind::Unsupported },
+        path: path.into(),
+        class: MetadataClass::SparseExtents,
+        kind: if issue == I::ServerStatus(0xc000_0022) {
+            MetadataIssueKind::PrivilegeFailure
+        } else {
+            MetadataIssueKind::Unsupported
+        },
         reason: match issue {
-            I::ServerStatus(status) => format!("Die SMB-Sparse-Abfrage wurde mit Status {status:#010x} abgewiesen; der logische Inhalt bleibt unabhängig übertragbar"),
-            I::BufferLimit => "Die SMB-Sparse-Abfrage lieferte innerhalb der begrenzten Puffer-/Seitenmenge keinen vollständigen Bestand; der Inhalt wird ohne Sparse-Zusage übertragen".into(),
-            I::InvalidResponse => "Die SMB-Sparse-Antwort ist ungültig; aus ihr werden keine Löcher abgeleitet, der Inhalt bleibt unabhängig übertragbar".into(),
+            I::ServerStatus(status) => {
+                if is_en() {
+                    format!("The SMB sparse query was rejected with status {status:#010x}; logical content remains transferable")
+                } else {
+                    format!("Die SMB-Sparse-Abfrage wurde mit Status {status:#010x} abgewiesen; der logische Inhalt bleibt unabhängig übertragbar")
+                }
+            }
+            I::BufferLimit => tr(
+                "Die SMB-Sparse-Abfrage lieferte innerhalb der begrenzten Puffer-/Seitenmenge keinen vollständigen Bestand; der Inhalt wird ohne Sparse-Zusage übertragen",
+                "The SMB sparse query did not return a complete inventory within the limited buffer/page count; content will be transferred without sparse preservation",
+            )
+            .into(),
+            I::InvalidResponse => tr(
+                "Die SMB-Sparse-Antwort ist ungültig; aus ihr werden keine Löcher abgeleitet, der Inhalt bleibt unabhängig übertragbar",
+                "The SMB sparse response is invalid; no holes are derived from it, logical content remains transferable",
+            )
+            .into(),
         },
     }
 }
@@ -975,8 +1054,16 @@ fn sparse_metadata_issues(
             .as_ref()
             .is_some_and(|target| target.sparse_extents != transfer.source.sparse_extents)
     {
-        return vec![MetadataIssue { path:path.into(), class:MetadataClass::SparseExtents, kind:MetadataIssueKind::Unsupported,
-            reason:"Die gemeldete Sparse-Quellstruktur ist am Ziel abweichend oder nicht beobachtet; der Zieladapter bietet keinen geprüften Sparse-Schreibvertrag. Gleicher logischer Inhalt bleibt unverändert".into() }];
+        return vec![MetadataIssue {
+            path: path.into(),
+            class: MetadataClass::SparseExtents,
+            kind: MetadataIssueKind::Unsupported,
+            reason: tr(
+                "Die gemeldete Sparse-Quellstruktur ist am Ziel abweichend oder nicht beobachtet; der Zieladapter bietet keinen geprüften Sparse-Schreibvertrag. Gleicher logischer Inhalt bleibt unverändert",
+                "The reported source sparse layout differs or is unobserved on the target; the target adapter offers no verified sparse write contract. Identical logical content remains unchanged",
+            )
+            .into(),
+        }];
     }
     vec![]
 }
@@ -990,8 +1077,8 @@ fn observed_metadata_issues(
     let mut issues = windows_metadata_issues(path, transfer, replaces_base);
     issues.extend(sparse_metadata_issues(path, transfer, replaces_base));
     for (side, manifest) in [
-        ("Quelle", Some(&transfer.source)),
-        ("Ziel", transfer.target.as_ref()),
+        (tr("Quelle", "Source"), Some(&transfer.source)),
+        (tr("Ziel", "Target"), transfer.target.as_ref()),
     ] {
         let Some(observation) = manifest.and_then(|value| value.webdav_security.as_ref()) else {
             continue;
@@ -1016,19 +1103,33 @@ fn observed_metadata_issues(
                 );
             let property_detail = match property {
                 WebDavPropertyObservation::Unavailable { status } => {
-                    format!("; Property-Status {status}")
+                    if is_en() {
+                        format!("; property status {status}")
+                    } else {
+                        format!("; Property-Status {status}")
+                    }
                 }
-                WebDavPropertyObservation::Observed { empty: true, .. } => {
-                    "; Property-Status 200, ausdrücklich leer".into()
-                }
-                WebDavPropertyObservation::Observed { empty: false, .. } => {
-                    "; Property-Status 200, opaker Wert".into()
-                }
+                WebDavPropertyObservation::Observed { empty: true, .. } => tr(
+                    "; Property-Status 200, ausdrücklich leer",
+                    "; property status 200, explicitly empty",
+                )
+                .into(),
+                WebDavPropertyObservation::Observed { empty: false, .. } => tr(
+                    "; Property-Status 200, opaker Wert",
+                    "; property status 200, opaque value",
+                )
+                .into(),
                 WebDavPropertyObservation::Missing => String::new(),
             };
             let resource_detail = observation
                 .resource_status
-                .map_or_else(String::new, |status| format!("; Ressourcenstatus {status}"));
+                .map_or_else(String::new, |status| {
+                    if is_en() {
+                        format!("; resource status {status}")
+                    } else {
+                        format!("; Ressourcenstatus {status}")
+                    }
+                });
             issues.push(MetadataIssue {
                 path: path.into(),
                 class,
@@ -1081,10 +1182,17 @@ fn windows_metadata_issues(
         issues.push(issue(
             MetadataClass::Owner,
             kind,
-            format!(
-                "Windows-Owner-/Group-SIDs wurden nicht beobachtet: {}",
-                unreadable.reason()
-            ),
+            if is_en() {
+                format!(
+                    "Windows owner/group SIDs were not observed: {}",
+                    unreadable.reason()
+                )
+            } else {
+                format!(
+                    "Windows-Owner-/Group-SIDs wurden nicht beobachtet: {}",
+                    unreadable.reason()
+                )
+            },
         ));
     } else {
         if source.acl.is_some()
@@ -1107,9 +1215,14 @@ fn windows_metadata_issues(
             };
             let reason = match &transfer.windows_dacl {
                 Some(crate::windows_dacl::WindowsDaclTransfer::Omitted(reason)) => reason.reason(),
-                _ if matches!(source.acl, Some(Acl::WindowsDacl(_))) =>
+                _ if matches!(source.acl, Some(Acl::WindowsDacl(_))) => tr(
                     "Der SMB-Adapter beobachtet Windows-DACLs; für diese Ausführung ist kein passender DACL-Schreibvertrag vorbereitet",
-                _ => "Quell- und Ziel-ACL verwenden inkompatible Modelle; die Quell-ACL wird nicht übertragen",
+                    "The SMB adapter observes Windows DACLs; no matching DACL write contract is prepared for this execution",
+                ),
+                _ => tr(
+                    "Quell- und Ziel-ACL verwenden inkompatible Modelle; die Quell-ACL wird nicht übertragen",
+                    "Source and target ACLs use incompatible models; the source ACL will not be transferred",
+                ),
             };
             issues.push(issue(MetadataClass::Acl, kind, reason.into()));
         }
@@ -1121,8 +1234,15 @@ fn windows_metadata_issues(
                     && target.group == observation.group
             });
             if replaces_base || !same_owner {
-                issues.push(issue(MetadataClass::Owner, MetadataIssueKind::Unsupported,
-                    "Windows-Owner-/Group-SIDs werden nicht gesetzt oder in numerische UID/GID übersetzt; eine gemeinsame Identitätsdomäne ist nicht belegt".into()));
+                issues.push(issue(
+                    MetadataClass::Owner,
+                    MetadataIssueKind::Unsupported,
+                    tr(
+                        "Windows-Owner-/Group-SIDs werden nicht gesetzt oder in numerische UID/GID übersetzt; eine gemeinsame Identitätsdomäne ist nicht belegt",
+                        "Windows owner/group SIDs are not set or translated into numeric UID/GID; no shared identity domain is proven",
+                    )
+                    .into(),
+                ));
             }
         }
     }
@@ -1137,10 +1257,17 @@ fn windows_metadata_issues(
             } else {
                 MetadataIssueKind::Unsupported
             },
-            format!(
-                "Windows-Sicherheit des Ziels nicht beobachtet: {}",
-                unreadable.reason()
-            ),
+            if is_en() {
+                format!(
+                    "Target Windows security was not observed: {}",
+                    unreadable.reason()
+                )
+            } else {
+                format!(
+                    "Windows-Sicherheit des Ziels nicht beobachtet: {}",
+                    unreadable.reason()
+                )
+            },
         ));
     } else if replaces_base
         && source.acl.is_none()
@@ -1150,7 +1277,11 @@ fn windows_metadata_issues(
         issues.push(issue(
             MetadataClass::Acl,
             MetadataIssueKind::Unsupported,
-            "Die neue Basisdatei erhält die vorhandene Windows-DACL des Ziels nicht".into(),
+            tr(
+                "Die neue Basisdatei erhält die vorhandene Windows-DACL des Ziels nicht",
+                "The new base file does not preserve the existing target Windows DACL",
+            )
+            .into(),
         ));
     }
     issues
@@ -1175,7 +1306,11 @@ fn directory_named_stream_issue(path: &str, transfer: &MetadataTransfer) -> Opti
         path: path.into(),
         class: MetadataClass::NamedStreams,
         kind: MetadataIssueKind::Unsupported,
-        reason: "Der Zieladapter kann benannte Verzeichnisströme noch nicht einzeln übernehmen. Zusammengeführte Ordner behalten ihre vorhandenen Zielströme unverändert".into(),
+        reason: tr(
+            "Der Zieladapter kann benannte Verzeichnisströme noch nicht einzeln übernehmen. Zusammengeführte Ordner behalten ihre vorhandenen Zielströme unverändert",
+            "The target adapter cannot yet apply named directory streams individually. Merged folders keep their existing target streams unchanged",
+        )
+        .into(),
     })
 }
 
@@ -1188,7 +1323,11 @@ fn directory_stream_observation_issue(
         path: path.into(),
         class: MetadataClass::NamedStreams,
         kind: MetadataIssueKind::Unsupported,
-        reason: "Die benannten Verzeichnisströme der Quelle wurden nicht vollständig beobachtet. Vorhandene Zielströme bleiben beim Zusammenführen unverändert".into(),
+        reason: tr(
+            "Die benannten Verzeichnisströme der Quelle wurden nicht vollständig beobachtet. Vorhandene Zielströme bleiben beim Zusammenführen unverändert",
+            "Source named directory streams were not completely observed. Existing target streams remain unchanged during merge",
+        )
+        .into(),
     })
 }
 
@@ -1428,10 +1567,17 @@ fn observe_directory(
             Some(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!(
-                        "Sync-Zielwurzel ist kein echter Ordner: {}",
-                        dst_dir.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Sync target root is not a real folder: {}",
+                            dst_dir.display()
+                        )
+                    } else {
+                        format!(
+                            "Sync-Zielwurzel ist kein echter Ordner: {}",
+                            dst_dir.display()
+                        )
+                    },
                 ))
             }
             None => Vec::new(),
@@ -1688,7 +1834,10 @@ fn reconcile_source_directory(
                         hardlinks,
                     )?
                     .ok_or_else(|| {
-                        io::Error::other("Aktivierte Metadatenrichtlinie lieferte kein Manifest")
+                        io::Error::other(tr(
+                            "Aktivierte Metadatenrichtlinie lieferte kein Manifest",
+                            "Enabled metadata policy returned no manifest",
+                        ))
                     })?;
                     bind_metadata_observation(plan, hardlinks, &child_str, &transfer)?;
                     if let Some(streams) = &mut transfer.directory_streams {
@@ -1829,7 +1978,10 @@ fn reconcile_source_directory(
                             },
                             Err(error) if matches!(crate::error_code(&error), crate::ErrorCode::Interrupted | crate::ErrorCode::PlanDrift) => return Err(error),
                             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-                                return Err(crate::real_mode::plan_drift("Quellordner verschwand während der zusätzlichen Rechtebeobachtung"))
+                                return Err(crate::real_mode::plan_drift(tr(
+                                    "Quellordner verschwand während der zusätzlichen Rechtebeobachtung",
+                                    "Source folder disappeared during additional permissions observation",
+                                )))
                             }
                             Err(_) => Err(O::CreatedDirectoryListingUnobserved),
                         };
@@ -1980,8 +2132,13 @@ fn reconcile_source_file(
         }
         let source_path = src_root.join(&child_rel);
         let target_path = dst_root.join(&child_rel);
-        let source_hash = plan_file_hash(src, &source_path, se, opts, plan, cancel)?
-            .ok_or_else(|| io::Error::other("Hardlink-Plan benötigt ContentHash"))?;
+        let source_hash =
+            plan_file_hash(src, &source_path, se, opts, plan, cancel)?.ok_or_else(|| {
+                io::Error::other(tr(
+                    "Hardlink-Plan benötigt ContentHash",
+                    "Hardlink plan requires ContentHash",
+                ))
+            })?;
         let target_hash = de
             .map(|entry| plan_file_hash(dst, &target_path, entry, opts, plan, cancel))
             .transpose()?
@@ -2016,7 +2173,12 @@ fn reconcile_source_file(
             Some(*group_id),
             hardlinks,
         )?
-        .ok_or_else(|| io::Error::other("Hardlink-Plan benötigt Metadatenmanifest"))?;
+        .ok_or_else(|| {
+            io::Error::other(tr(
+                "Hardlink-Plan benötigt Metadatenmanifest",
+                "Hardlink plan requires metadata manifest",
+            ))
+        })?;
         hardlinks.observe_manifest_facts(&child_str, &metadata_transfer.source);
         push_planned_action(
             plan,
@@ -2123,7 +2285,10 @@ fn reconcile_source_file(
                         Action::SetFileDacl {
                             path: child_str.clone(),
                             source_hash: comparison.source_hash.clone().ok_or_else(|| {
-                                io::Error::other("Datei-DACL benötigt ContentHash")
+                                io::Error::other(tr(
+                                    "Datei-DACL benötigt ContentHash",
+                                    "File DACL requires ContentHash",
+                                ))
                             })?,
                             source_metadata: metadata_transfer.as_ref().unwrap().source.clone(),
                             plan: file_plan,
@@ -2193,7 +2358,11 @@ fn reconcile_source_file(
                         path: child_str.clone(),
                         class: MetadataClass::NamedStreams,
                         kind: MetadataIssueKind::Unsupported,
-                        reason: "Der Zieladapter bietet keinen geprüften Schreibzugriff auf benannte Datenströme. Der gleiche Hauptinhalt wird nicht erneut kopiert; vorhandene Zielströme bleiben unverändert".into(),
+                        reason: tr(
+                            "Der Zieladapter bietet keinen geprüften Schreibzugriff auf benannte Datenströme. Der gleiche Hauptinhalt wird nicht erneut kopiert; vorhandene Zielströme bleiben unverändert",
+                            "The target adapter does not provide verified write access to named streams. Identical primary content is not copied again; existing target streams remain unchanged",
+                        )
+                        .into(),
                     });
                 }
                 if let Some(source_mode) = changed_mode(se, d, metadata.target_mode_writable) {
@@ -2572,10 +2741,17 @@ fn plan_metadata_transfer(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "NativeStrict benötigt eine vollständige Beobachtung der als lesbar angekündigten benannten Datenströme: {}",
-                src_path.display()
-            ),
+            if is_en() {
+                format!(
+                    "NativeStrict requires complete observation of named streams advertised as readable: {}",
+                    src_path.display()
+                )
+            } else {
+                format!(
+                    "NativeStrict benötigt eine vollständige Beobachtung der als lesbar angekündigten benannten Datenströme: {}",
+                    src_path.display()
+                )
+            },
         ));
     }
     let incompatible_acl_model = policy.acl_incompatible && source.acl.is_some();
@@ -2593,10 +2769,17 @@ fn plan_metadata_transfer(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "NativeStrict kann die beobachteten benannten Datenströme nicht exakt erhalten: {}",
-                src_path.display()
-            ),
+            if is_en() {
+                format!(
+                    "NativeStrict cannot preserve the observed named streams accurately: {}",
+                    src_path.display()
+                )
+            } else {
+                format!(
+                    "NativeStrict kann die beobachteten benannten Datenströme nicht exakt erhalten: {}",
+                    src_path.display()
+                )
+            },
         ));
     }
 
@@ -2663,7 +2846,10 @@ fn plan_metadata_transfer(
         let size = policy.source_size.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Sparse-Datei besitzt keine gebundene logische Größe",
+                tr(
+                    "Sparse-Datei besitzt keine gebundene logische Größe",
+                    "Sparse file has no bound logical size",
+                ),
             )
         })?;
         super::sparse::aligned(extents, size, 1)?;
@@ -2671,7 +2857,10 @@ fn plan_metadata_transfer(
             let parent = location.path.parent().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Sparse-Ziel besitzt keinen Elternordner",
+                    tr(
+                        "Sparse-Ziel besitzt keinen Elternordner",
+                        "Sparse target has no parent folder",
+                    ),
                 )
             })?;
             if let Some(unit) = dst.sparse_allocation_unit(parent)? {
@@ -2679,7 +2868,10 @@ fn plan_metadata_transfer(
                     if !policy.allow_sparse_layout_omission {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "Die Sparse-Quellgrenzen sind am lokalen Ziel nicht exakt darstellbar",
+                            tr(
+                                "Die Sparse-Quellgrenzen sind am lokalen Ziel nicht exakt darstellbar",
+                                "Source sparse boundaries cannot be represented accurately on the local target",
+                            ),
                         ));
                     }
                     sparse_extents = false;
@@ -2980,7 +3172,7 @@ fn check_cancel(cancel: &crate::Cancel) -> io::Result<()> {
         Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Sync-Planung abgebrochen",
+            tr("Sync-Planung abgebrochen", "Sync planning cancelled"),
         ))
     } else {
         Ok(())
@@ -3264,7 +3456,16 @@ fn deduplicate_file_dacl_actions(plan: &mut SyncPlan) {
         });
         if conflict {
             for path in &paths {
-                plan.metadata_report.issues.push(MetadataIssue{path:path.clone(),class:MetadataClass::Acl,kind:MetadataIssueKind::Unsupported,reason:"Ausgewählte Namen desselben SMB-Dateiobjekts verlangen widersprüchliche Rechte oder besitzen eine andere geplante Wirkung; die objektweite Rechteänderung bleibt aus".into()});
+                plan.metadata_report.issues.push(MetadataIssue {
+                    path: path.clone(),
+                    class: MetadataClass::Acl,
+                    kind: MetadataIssueKind::Unsupported,
+                    reason: tr(
+                        "Ausgewählte Namen desselben SMB-Dateiobjekts verlangen widersprüchliche Rechte oder besitzen eine andere geplante Wirkung; die objektweite Rechteänderung bleibt aus",
+                        "Selected names of the same SMB file object require conflicting permissions or have another planned effect; the object-wide permission change is omitted",
+                    )
+                    .into(),
+                });
                 let mut effect_found = false;
                 for index in indexes {
                     if matches!(&plan.actions[*index],Action::SetFileDacl{path:effect_path,..} if effect_path==path)

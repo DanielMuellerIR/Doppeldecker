@@ -12,7 +12,7 @@ pnpm exec playwright install chromium
 python3 tools/check-gates.py
 ```
 
-The CI matrix records the tested Rust version for each platform. Use `--list` to see all checks or `--only NAME` to run a specific check. Browser tests use a local mock server. To exercise native file operations, run `tools/run-test-sandbox.sh` and use the two temporary directories opened by the app.
+The CI matrix records the tested Rust version for each platform. Use `--list` to see all checks or `--only NAME` to run a specific check. Browser tests use a local mock server. To exercise native file operations, run `tools/run-test-sandbox.sh` (macOS/Linux) or `tools/run-test-sandbox.ps1` (Windows) and use the two temporary directories opened by the app. See [Windows build and verification](windows.md) for Windows 11 ARM64/x64 specifics.
 
 ## Tauri command contracts
 

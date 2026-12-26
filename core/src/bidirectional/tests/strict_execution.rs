@@ -754,6 +754,32 @@
     }
 
     #[test]
+    fn typwechsel_stoppt_bei_neuer_sicherung_nach_der_vorkopie() {
+        let fixture = Fixture::new();
+        let baseline = fixture._temp.path().join("state/pair.json");
+        let prepared = strict_deadline_type_swap_preparation(&fixture, &baseline);
+        let phrase = prepared.preview().confirmation_phrase.clone();
+        let mut run = prepared.confirm(&phrase, true).unwrap();
+        let backup = fixture.right.join("knoten/.doppeldecker-quarantine");
+        let create = backup.clone();
+        run.left_vfs = Arc::new(SnapshotFaultVfs {
+            inner: LocalVfs::rooted(fixture.left.parent().unwrap()).unwrap(),
+            payload: None,
+            bytes_read: Arc::default(),
+            failed_sync: None,
+            scan_failure: None,
+            on_root: Some(Arc::new(move || {
+                std::fs::create_dir_all(&create).unwrap();
+                write(&create.join("alt"), "Sicherung");
+            })),
+        });
+        let error = run.execute(&crate::Cancel::new(), &mut ignore_progress).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(std::fs::read(backup.join("alt")).unwrap(), b"Sicherung");
+        assert_eq!(std::fs::read(fixture.right.join("knoten/kind")).unwrap(), b"verlierer");
+    }
+
+    #[test]
     fn strict_deadline_typwechsel_startet_nicht_nach_abgeschlossener_vorkopie() {
         let fixture = Fixture::new();
         let baseline = fixture._temp.path().join("state/pair.json");

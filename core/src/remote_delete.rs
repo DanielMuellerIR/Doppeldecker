@@ -6,6 +6,7 @@
 //! Quarantäne; Provider ohne geprüften Restorepfad dürfen nur den ausdrücklich
 //! bestätigten endgültigen Modus verwenden.
 
+use crate::i18n::{is_en, tr};
 use std::io;
 #[cfg(test)]
 use std::io::Read;
@@ -20,7 +21,7 @@ use crate::real_mode::reserve_quarantine_run_name;
 use crate::vfs::{BoundContentDigest, BoundParentsRenameRequest, MutationFailure, ProofListEntry};
 use crate::{Cancel, Progress, RootIdentity, Vfs};
 
-const QUARANTINE_NAME: &str = ".doppeldecker-quarantine";
+use crate::sync::exclude::QUARANTINE_DIR_NAME as QUARANTINE_NAME;
 // Entspricht dem bestehenden 64-MiB-Rahmen des Queuejournals, unabhängig von Dateibytes.
 const MAX_DELETE_PLAN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -81,12 +82,20 @@ impl RemoteDeleteSourceProof {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Remote-Löschquelle besitzt keinen sicheren Namen"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Remote-Löschquelle besitzt keinen sicheren Namen",
+                    "The remote item selected for deletion does not have a safe name",
+                ))
+            })?;
         if self.raw_name != name.as_bytes() || self.is_symlink || self.is_dir == self.is_file {
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::PlanDrift,
-                "Remote-Löschbeleg passt nicht mehr zum ausgewählten Quellpfad",
+                tr(
+                    "Remote-Löschbeleg passt nicht mehr zum ausgewählten Quellpfad",
+                    "The remote deletion record no longer matches the selected source path",
+                ),
             ));
         }
         Ok(ProofListEntry {
@@ -104,6 +113,7 @@ impl RemoteDeleteSourceProof {
                 mode: self.mode,
                 device: self.device,
                 inode: self.inode,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: self.raw_name.clone(),
@@ -176,16 +186,21 @@ pub struct RemoteDeleteStats {
 pub fn validate_remote_delete_request(root: &Path, selected: &[PathBuf]) -> io::Result<()> {
     validate_absolute(root)?;
     if selected.is_empty() {
-        return Err(invalid("Remote-Löschen benötigt mindestens einen Eintrag"));
+        return Err(invalid(tr(
+            "Remote-Löschen benötigt mindestens einen Eintrag",
+            "Select at least one item to delete remotely",
+        )));
     }
     if selected.iter().any(|path| {
         validate_absolute(path).is_err()
             || path.parent() != Some(root)
-            || path.file_name().and_then(|name| name.to_str()) == Some(QUARANTINE_NAME)
+            || path
+                .file_name()
+                .is_some_and(crate::sync::exclude::is_quarantine_os_name)
     }) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Remote-Löschauswahl verlässt den gebundenen Pane-Root oder trifft den reservierten Quarantänepfad",
+            tr("Remote-Löschauswahl verlässt den gebundenen Pane-Root oder trifft den reservierten Quarantänepfad", "The remote deletion selection leaves the bound pane root or reaches the reserved quarantine path"),
         ));
     }
     Ok(())
@@ -209,19 +224,29 @@ fn plan_remote_delete_with_proof(
     // Die Tauri-Schicht verwendet denselben Vertrag schon vor Verbindung und
     // mutierender Capability-Probe.
     validate_remote_delete_request(root, selected)?;
-    let root_identity = vfs
-        .root_identity(root)
-        .map_err(|error| with_context(error, "Remote-Löschroot konnte nicht gebunden werden"))?;
+    let root_identity = vfs.root_identity(root).map_err(|error| {
+        with_context(
+            error,
+            tr(
+                "Remote-Löschroot konnte nicht gebunden werden",
+                "The identity of the remote deletion root could not be verified",
+            ),
+        )
+    })?;
     let root_listing = vfs.list_complete(root).map_err(|error| {
         with_context(
             error,
-            "Remote-Löschroot konnte nicht vollständig gelistet werden",
+            tr(
+                "Remote-Löschroot konnte nicht vollständig gelistet werden",
+                "The remote deletion root could not be listed completely",
+            ),
         )
     })?;
     if !root_listing.complete {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Remote-Löschen benötigt ein vollständiges Listing des Pane-Roots",
-        ));
+            "Remote deletion requires a complete listing of the pane root",
+        )));
     }
     let mut selected = selected.to_vec();
     selected.sort();
@@ -233,7 +258,12 @@ fn plan_remote_delete_with_proof(
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Remote-Löschpfad ist nicht eindeutig UTF-8"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Remote-Löschpfad ist nicht eindeutig UTF-8",
+                    "The remote deletion path is not unambiguously encoded as UTF-8",
+                ))
+            })?;
         let proof = root_listing
             .entries
             .iter()
@@ -241,7 +271,15 @@ fn plan_remote_delete_with_proof(
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("Ausgewählter Remote-Eintrag fehlt im vollständigen Listing: {name}"),
+                    if is_en() {
+                        format!(
+                            "The selected remote item is missing from the complete listing: {name}"
+                        )
+                    } else {
+                        format!(
+                            "Ausgewählter Remote-Eintrag fehlt im vollständigen Listing: {name}"
+                        )
+                    },
                 )
             })?;
         let mut records = Vec::new();
@@ -256,10 +294,13 @@ fn plan_remote_delete_with_proof(
         .map_err(|error| {
             with_context(
                 error,
-                format!(
+                if is_en() { format!(
+                    "The identity of the remote item selected for deletion could not be verified: {}",
+                    path.display()
+                ) } else { format!(
                     "Remote-Löschauswahl {} konnte nicht gebunden werden",
                     path.display()
-                ),
+                ) },
             )
         })?;
         if matches!(&root_identity, RootIdentity::WebDav(_)) {
@@ -268,7 +309,11 @@ fn plan_remote_delete_with_proof(
                     |error| {
                         with_context(
                             error,
-                            format!("Remote-Löschbeleg für {} fehlt", record.path),
+                            if is_en() {
+                                format!("The remote deletion record for {} is missing", record.path)
+                            } else {
+                                format!("Remote-Löschbeleg für {} fehlt", record.path)
+                            },
                         )
                     },
                 )?;
@@ -291,7 +336,7 @@ fn plan_remote_delete_with_proof(
                 .iter()
                 .filter(|record| !record.is_dir)
                 .map(|record| record.size),
-            "Bytes der Lösch-Auswahl",
+            tr("Bytes der Lösch-Auswahl", "Bytes selected for deletion"),
         )?;
         let digest = digest_records(&records)?;
         items.push(RemoteDeleteItem {
@@ -306,9 +351,12 @@ fn plan_remote_delete_with_proof(
     }
     let entries = sum_delete_values(
         items.iter().map(|item| item.entries),
-        "Einträge des Löschplans",
+        tr("Einträge des Löschplans", "Items in the deletion plan"),
     )?;
-    let bytes = sum_delete_values(items.iter().map(|item| item.bytes), "Bytes des Löschplans")?;
+    let bytes = sum_delete_values(
+        items.iter().map(|item| item.bytes),
+        tr("Bytes des Löschplans", "Bytes in the deletion plan"),
+    )?;
     let digest = *blake3::hash(&serde_json::to_vec(&items).map_err(io::Error::other)?).as_bytes();
     Ok(RemoteDeletePlan {
         root: root.to_string_lossy().into_owned(),
@@ -323,9 +371,11 @@ fn plan_remote_delete_with_proof(
 fn sum_delete_values(mut values: impl Iterator<Item = u64>, label: &str) -> io::Result<u64> {
     values.try_fold(0_u64, |total, value| {
         total.checked_add(value).ok_or_else(|| {
-            invalid(format!(
-                "{label} überschreiten den darstellbaren Zahlenbereich"
-            ))
+            invalid(if is_en() {
+                format!("{label}: count exceeds the supported range")
+            } else {
+                format!("{label} überschreiten den darstellbaren Zahlenbereich")
+            })
         })
     })
 }
@@ -345,10 +395,17 @@ fn scan_entry(
         pending_bytes = pending_bytes.saturating_sub(delete_scan_bytes(&path, &proof));
         let entry = &proof.entry;
         if entry.is_symlink || (!entry.is_file && !entry.is_dir) {
-            return Err(invalid(format!(
-                "Remote-Löschen überspringt Symlinks und Spezialeinträge: {}",
-                path.display()
-            )));
+            return Err(invalid(if is_en() {
+                format!(
+                    "Remote deletion skips symlinks and special entries: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Remote-Löschen überspringt Symlinks und Spezialeinträge: {}",
+                    path.display()
+                )
+            }));
         }
         let record = RemoteDeleteRecord {
             path: path.to_string_lossy().into_owned(),
@@ -370,35 +427,54 @@ fn scan_entry(
             },
         };
         let record_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?.len();
-        *remaining_plan_bytes = remaining_plan_bytes.checked_sub(record_bytes).ok_or_else(|| invalid("Remote-Löschplan überschreitet den 64-MiB-Rahmen des Queuejournals; Auswahl aufteilen"))?;
+        *remaining_plan_bytes = remaining_plan_bytes.checked_sub(record_bytes).ok_or_else(|| invalid(tr("Remote-Löschplan überschreitet den 64-MiB-Rahmen des Queuejournals; Auswahl aufteilen", "The remote deletion plan exceeds the queue journal’s 64 MiB limit. Split the selection.")))?;
         records.push(record);
         if !entry.is_dir {
             continue;
         }
         let listing = vfs.list_complete(&path)?;
         if !listing.complete {
-            return Err(invalid(format!(
-                "Remote-Unterordner wurde nicht vollständig gelistet: {}",
-                path.display()
-            )));
+            return Err(invalid(if is_en() {
+                format!(
+                    "The remote subfolder could not be listed completely: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Remote-Unterordner wurde nicht vollständig gelistet: {}",
+                    path.display()
+                )
+            }));
         }
         let mut children = listing.entries;
         children.sort_by(|left, right| left.raw_name.cmp(&right.raw_name));
         for child in children.into_iter().rev() {
             if !child.safely_decoded {
-                return Err(invalid(format!(
-                    "Remote-Unterordner enthält einen nicht eindeutig dekodierbaren Namen: {}",
-                    path.display()
-                )));
+                return Err(invalid(if is_en() {
+                    format!(
+                        "The remote subfolder contains an ambiguously encoded name: {}",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "Remote-Unterordner enthält einen nicht eindeutig dekodierbaren Namen: {}",
+                        path.display()
+                    )
+                }));
             }
             let name = std::str::from_utf8(&child.raw_name)
-                .map_err(|_| invalid("Remote-Listing enthält keinen eindeutigen UTF-8-Namen"))?;
+                .map_err(|_| invalid(tr("Remote-Listing enthält keinen eindeutigen UTF-8-Namen", "The remote listing contains a name that cannot be decoded unambiguously as UTF-8")))?;
             let child_path = path.join(name);
             pending_bytes = pending_bytes
                 .checked_add(delete_scan_bytes(&child_path, &child))
-                .ok_or_else(|| invalid("Remote-Löschscan überschreitet den Speicherbereich"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "Remote-Löschscan überschreitet den Speicherbereich",
+                        "The remote deletion scan exceeds the supported memory range",
+                    ))
+                })?;
             if pending_bytes > MAX_DELETE_PLAN_BYTES {
-                return Err(invalid("Ausstehender Remote-Löschscan überschreitet den 64-MiB-Arbeitsspeicherrahmen; Auswahl aufteilen"));
+                return Err(invalid(tr("Ausstehender Remote-Löschscan überschreitet den 64-MiB-Arbeitsspeicherrahmen; Auswahl aufteilen", "Pending work in the remote deletion scan exceeds the 64 MiB memory limit. Split the selection.")));
             }
             pending.push((child_path, child));
         }
@@ -439,7 +515,7 @@ pub fn execute_remote_delete(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Dauerhaftes Remote-Löschen benötigt eine provideratomare Bedingung, die den bestätigten Objekt-Token bis in DELETE/RMD trägt",
+            tr("Dauerhaftes Remote-Löschen benötigt eine provideratomare Bedingung, die den bestätigten Objekt-Token bis in DELETE/RMD trägt", "Permanent remote deletion requires an atomic provider operation that makes DELETE or RMD conditional on the confirmed object token"),
         ));
     }
     let selected: Vec<PathBuf> = expected
@@ -452,7 +528,10 @@ pub fn execute_remote_delete(
         return Err(crate::error::coded_error(
             io::ErrorKind::InvalidData,
             crate::ErrorCode::PlanDrift,
-            "Remote-Löschplan änderte sich unmittelbar vor der Mutation",
+            tr(
+                "Remote-Löschplan änderte sich unmittelbar vor der Mutation",
+                "The remote deletion plan changed immediately before the operation",
+            ),
         ));
     }
     let mut progress = Progress {
@@ -495,20 +574,35 @@ pub(crate) fn plan_content_sync_delete(
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Mirror-Löschplanung abgebrochen",
+            tr(
+                "Mirror-Löschplanung abgebrochen",
+                "Mirror deletion planning cancelled",
+            ),
         ));
     }
-    if compare == crate::Compare::SizeAndTime {
-        return plan_remote_delete_with_proof(vfs, root, selected, true);
+    let fast = compare == crate::Compare::SizeAndTime;
+    let mut plan = plan_remote_delete_with_proof(vfs, root, selected, fast)?;
+    // Ein zwischen Diff und Löschscan hinzugekommener Sicherungsordner darf
+    // auch über seinen Elternordner nicht Teil der Mirror-Wirkung werden.
+    crate::remote_real_mode::validate_bound_sync_target(&plan.root_identity, root)?;
+    for item in &plan.items {
+        for record in &item.records {
+            crate::sync::exclude::validate_not_quarantine_target(Path::new(&record.path))?;
+        }
     }
-    let mut plan = plan_remote_delete(vfs, root, selected)?;
+    if fast {
+        return Ok(plan);
+    }
     for item in &mut plan.items {
         for record in &mut item.records {
             if cancel.is_cancelled() {
                 return Err(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::Interrupted,
-                    "Mirror-Löschplanung abgebrochen",
+                    tr(
+                        "Mirror-Löschplanung abgebrochen",
+                        "Mirror deletion planning cancelled",
+                    ),
                 ));
             }
             if !record.is_dir {
@@ -521,7 +615,10 @@ pub(crate) fn plan_content_sync_delete(
                         return Err(coded_error(
                             io::ErrorKind::Interrupted,
                             ErrorCode::Interrupted,
-                            "Mirror-Löschplanung abgebrochen",
+                            tr(
+                                "Mirror-Löschplanung abgebrochen",
+                                "Mirror deletion planning cancelled",
+                            ),
                         ));
                     }
                     let read = reader.read(&mut buffer)?;
@@ -568,9 +665,10 @@ pub(crate) fn execute_content_sync_permanent(
         || expected.entries != current.entries
         || expected.bytes != current.bytes
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Bestätigte Mirror-Entfernungsobjekte änderten sich; nichts weiter entfernt",
-        ));
+            "Items confirmed for mirror removal changed. No further items were removed.",
+        )));
     }
     let mut progress = Progress {
         files_total: expected.entries,
@@ -631,20 +729,33 @@ fn execute_quarantine(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Provider-Quarantäne benötigt atomar gebundene Ordneranlagen, einen Claim mit gebundenem Quell- und Ziel-Elternordner und inhaltsgebundene Manifestwechsel",
+            tr("Provider-Quarantäne benötigt atomar gebundene Ordneranlagen, einen Claim mit gebundenem Quell- und Ziel-Elternordner und inhaltsgebundene Manifestwechsel", "Provider quarantine requires atomic folder creation with identity verification, a claim bound to the identities of both parent folders, and conditional manifest updates bound to the manifest contents"),
         ));
     }
     let root = Path::new(&plan.root);
     let base = root.join(QUARANTINE_NAME);
-    let base_binding = bind_or_create_quarantine_directory(vfs, root, &base, "Quarantänebasis")?;
+    let base_binding = bind_or_create_quarantine_directory(
+        vfs,
+        root,
+        &base,
+        tr("Quarantänebasis", "Quarantine base folder"),
+    )?;
     let run = reserve_quarantine_run_name(vfs, &base)?;
-    let run_binding = create_bound_quarantine_directory(vfs, &base, &run, "Quarantänelauf")?;
+    let run_binding = create_bound_quarantine_directory(
+        vfs,
+        &base,
+        &run,
+        tr("Quarantänelauf", "Quarantine run folder"),
+    )?;
     verify_bound_quarantine_directory(vfs, &base_binding)?;
     let started = start_quarantine_run_with_proof(vfs, &run, root, &run_binding.identity).map_err(
         |error| {
             delete_unclear(
                 &run,
-                "Der sichtbare Quarantänelauf konnte nicht manifestiert werden",
+                tr(
+                    "Der sichtbare Quarantänelauf konnte nicht manifestiert werden",
+                    "The visible quarantine run could not be recorded in the manifest",
+                ),
                 error,
             )
         },
@@ -657,7 +768,7 @@ fn execute_quarantine(
         .map_err(|error| {
             delete_unclear(
                 &run,
-                "Der manifestierte Lauf wurde vor dem ersten Claim ausgetauscht",
+                tr("Der manifestierte Lauf wurde vor dem ersten Claim ausgetauscht", "The quarantine run recorded in the manifest was replaced before the first claim"),
                 error,
             )
         })?;
@@ -675,9 +786,12 @@ fn execute_quarantine(
             return Ok(stats);
         }
         let source = Path::new(&item.path);
-        let relative = source
-            .strip_prefix(root)
-            .map_err(|_| invalid("Quarantänepfad verlässt den gebundenen Root"))?;
+        let relative = source.strip_prefix(root).map_err(|_| {
+            invalid(tr(
+                "Quarantänepfad verlässt den gebundenen Root",
+                "The quarantine path leaves the bound root",
+            ))
+        })?;
         let target = run.join(relative);
         let source_proof = bind_quarantine_source(vfs, root, item)
             .map_err(|error| after_partial_claim(stats.items, &run, error))?;
@@ -693,11 +807,20 @@ fn execute_quarantine(
             MutationFailure::Unchanged(error) => after_partial_claim(
                 stats.items,
                 &run,
-                bound_delete_error(error, "Quarantäne-Manifestwechsel vor dem Claim scheiterte"),
+                bound_delete_error(
+                    error,
+                    tr(
+                        "Quarantäne-Manifestwechsel vor dem Claim scheiterte",
+                        "The quarantine manifest update before the claim failed",
+                    ),
+                ),
             ),
             MutationFailure::OutcomeUnclear(error) => delete_unclear(
                 &run,
-                "Der inhaltsgebundene Manifestwechsel hat einen unklaren Ausgang",
+                tr(
+                    "Der inhaltsgebundene Manifestwechsel hat einen unklaren Ausgang",
+                    "The outcome of the conditional manifest update is uncertain",
+                ),
                 error,
             ),
         })?;
@@ -724,7 +847,13 @@ fn execute_quarantine(
             after_partial_claim(
                 stats.items,
                 &run,
-                bound_delete_error(error, "Bedingter Quarantäne-Claim scheiterte"),
+                bound_delete_error(
+                    error,
+                    tr(
+                        "Bedingter Quarantäne-Claim scheiterte",
+                        "The conditional quarantine claim failed",
+                    ),
+                ),
             )
         })?;
         verify_bound_quarantine_directory(vfs, &base_binding)
@@ -735,10 +864,13 @@ fn execute_quarantine(
             .map_err(|error| {
                 delete_unclear(
                     &run,
-                    &format!(
+                    &if is_en() { format!(
+                        "The claim for {} became visible, but verification of its identity or durability failed",
+                        source.display()
+                    ) } else { format!(
                         "Der Claim von {} wurde sichtbar, aber sein Identitäts- oder Durability-Readback scheiterte",
                         source.display()
-                    ),
+                    ) },
                     error,
                 )
             })?;
@@ -752,7 +884,14 @@ fn execute_quarantine(
     verify_bound_quarantine_directory(vfs, &base_binding)
         .and_then(|()| verify_bound_quarantine_directory(vfs, &run_binding))
         .map_err(|error| {
-            delete_unclear(&run, "Der Lauf wurde vor dem Abschluss ausgetauscht", error)
+            delete_unclear(
+                &run,
+                tr(
+                    "Der Lauf wurde vor dem Abschluss ausgetauscht",
+                    "The run was replaced before completion",
+                ),
+                error,
+            )
         })?;
     let complete_digest =
         complete_quarantine_run_if_matches(vfs, &run, manifest_digest).map_err(|failure| {
@@ -760,7 +899,10 @@ fn execute_quarantine(
                 MutationFailure::Unchanged(error) => after_partial_claim(stats.items, &run, error),
                 MutationFailure::OutcomeUnclear(error) => delete_unclear(
                     &run,
-                    "Der inhaltsgebundene Manifestabschluss hat einen unklaren Ausgang",
+                    tr(
+                        "Der inhaltsgebundene Manifestabschluss hat einen unklaren Ausgang",
+                        "The outcome of the conditional manifest completion is uncertain",
+                    ),
                     error,
                 ),
             }
@@ -768,7 +910,10 @@ fn execute_quarantine(
     verify_quarantine_manifest_digest(vfs, &manifest_path, complete_digest).map_err(|error| {
         delete_unclear(
             &run,
-            "Das Abschlussmanifest änderte sich vor seinem Readback",
+            tr(
+                "Das Abschlussmanifest änderte sich vor seinem Readback",
+                "The final manifest changed before it could be read back",
+            ),
             error,
         )
     })?;
@@ -777,7 +922,10 @@ fn execute_quarantine(
         .map_err(|error| {
             delete_unclear(
                 &run,
-                "Der Lauf wurde während des Abschlusses ausgetauscht",
+                tr(
+                    "Der Lauf wurde während des Abschlusses ausgetauscht",
+                    "The run was replaced during completion",
+                ),
                 error,
             )
         })?;
@@ -816,22 +964,37 @@ fn create_bound_quarantine_directory(
         Ok(Some(proof)) => proof_at_path(proof, path).map_err(|error| {
             delete_unclear(
                 path,
-                &format!("{role} wurde angelegt, aber sein Erzeugungsbeleg ist ungültig"),
+                &if is_en() {
+                    format!("{role} was created, but the creation record is invalid")
+                } else {
+                    format!("{role} wurde angelegt, aber sein Erzeugungsbeleg ist ungültig")
+                },
                 error,
             )
         })?,
         Ok(None) => {
             return Err(delete_unclear(
                 path,
-                &format!("{role} wurde sichtbar angelegt, aber nicht atomar gebunden"),
-                io::Error::new(io::ErrorKind::Unsupported, "Erzeugungsbeleg fehlt"),
+                &if is_en() {
+                    format!("{role} was visibly created, but its identity could not be verified atomically")
+                } else {
+                    format!("{role} wurde sichtbar angelegt, aber nicht atomar gebunden")
+                },
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    tr("Erzeugungsbeleg fehlt", "The creation record is missing"),
+                ),
             ))
         }
         Err(MutationFailure::Unchanged(error)) => return Err(error),
         Err(MutationFailure::OutcomeUnclear(error)) => {
             return Err(delete_unclear(
                 path,
-                &format!("Die Anlage von {role} hat einen unklaren Ausgang"),
+                &if is_en() {
+                    format!("The outcome of creating {role} is uncertain")
+                } else {
+                    format!("Die Anlage von {role} hat einen unklaren Ausgang")
+                },
                 error,
             ))
         }
@@ -839,7 +1002,11 @@ fn create_bound_quarantine_directory(
     vfs.sync_dir(parent).map_err(|error| {
         delete_unclear(
             path,
-            &format!("{role} wurde nicht dauerhaft bestätigt"),
+            &if is_en() {
+                format!("Durability could not be confirmed for {role}")
+            } else {
+                format!("{role} wurde nicht dauerhaft bestätigt")
+            },
             error,
         )
     })?;
@@ -847,24 +1014,47 @@ fn create_bound_quarantine_directory(
         .map_err(|error| {
             delete_unclear(
                 path,
-                &format!("{role} konnte nach seiner sichtbaren Anlage nicht gebunden werden"),
+                &if is_en() {
+                    format!(
+                        "The identity of {role} could not be verified after it was visibly created"
+                    )
+                } else {
+                    format!("{role} konnte nach seiner sichtbaren Anlage nicht gebunden werden")
+                },
                 error,
             )
         })?
         .ok_or_else(|| {
             delete_unclear(
                 path,
-                &format!("{role} fehlt nach seiner sichtbaren Anlage"),
-                io::Error::new(io::ErrorKind::NotFound, "Readback fand den Ordner nicht"),
+                &if is_en() {
+                    format!("{role} is missing after being visibly created")
+                } else {
+                    format!("{role} fehlt nach seiner sichtbaren Anlage")
+                },
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    tr(
+                        "Readback fand den Ordner nicht",
+                        "The folder was missing on readback",
+                    ),
+                ),
             )
         })?;
     if !same_directory_proof(&creation_proof, &bound.listing_proof) {
         return Err(delete_unclear(
             path,
-            &format!("{role} wurde zwischen Erzeugung und erstem Readback ausgetauscht"),
+            &if is_en() {
+                format!("{role} was replaced between creation and the first readback")
+            } else {
+                format!("{role} wurde zwischen Erzeugung und erstem Readback ausgetauscht")
+            },
             io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Erzeugungsbeleg stimmt nicht überein",
+                tr(
+                    "Erzeugungsbeleg stimmt nicht überein",
+                    "The creation record does not match",
+                ),
             ),
         ));
     }
@@ -885,14 +1075,22 @@ fn bind_existing_quarantine_directory(
         coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!("{role} verschwand während seiner Identitätsbindung"),
+            if is_en() {
+                format!("{role} disappeared while its identity was being verified")
+            } else {
+                format!("{role} verschwand während seiner Identitätsbindung")
+            },
         )
     })?;
     if !same_directory_proof(&first, &second) {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!("{role} wurde während seiner Identitätsbindung ausgetauscht"),
+            if is_en() {
+                format!("{role} was replaced while its identity was being verified")
+            } else {
+                format!("{role} wurde während seiner Identitätsbindung ausgetauscht")
+            },
         ));
     }
     Ok(Some(BoundQuarantineDirectory {
@@ -911,12 +1109,20 @@ fn listed_directory_proof(
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid(format!("{role} besitzt keinen sicheren Namen")))?;
+        .ok_or_else(|| {
+            invalid(if is_en() {
+                format!("{role} does not have a safe name")
+            } else {
+                format!("{role} besitzt keinen sicheren Namen")
+            })
+        })?;
     let listing = vfs.list_complete(parent)?;
     if !listing.complete || listing.entries.iter().any(|entry| !entry.safely_decoded) {
-        return Err(invalid(format!(
-            "{role} benötigt ein vollständiges, sicher dekodiertes Elternlisting"
-        )));
+        return Err(invalid(if is_en() {
+            format!("{role} requires a complete, safely decoded listing of its parent folder")
+        } else {
+            format!("{role} benötigt ein vollständiges, sicher dekodiertes Elternlisting")
+        }));
     }
     let mut matching = listing
         .entries
@@ -926,9 +1132,11 @@ fn listed_directory_proof(
         return Ok(None);
     };
     if matching.next().is_some() || !found.entry.is_dir || found.entry.is_symlink {
-        return Err(invalid(format!(
-            "{role} ist kein eindeutiger, symlinkfreier Ordner"
-        )));
+        return Err(invalid(if is_en() {
+            format!("{role} is not an unambiguous folder free of symlinks")
+        } else {
+            format!("{role} ist kein eindeutiger, symlinkfreier Ordner")
+        }));
     }
     Ok(Some(found))
 }
@@ -937,7 +1145,12 @@ fn proof_at_path(mut proof: ProofListEntry, path: &Path) -> io::Result<ProofList
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid("Quarantänebeleg besitzt keinen sicheren Namen"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "Quarantänebeleg besitzt keinen sicheren Namen",
+                "The quarantine record does not have a safe name",
+            ))
+        })?;
     proof.entry.name = name.to_owned();
     proof.raw_name = name.as_bytes().to_vec();
     proof.safely_decoded = true;
@@ -974,27 +1187,54 @@ fn verify_bound_quarantine_directory(
     if vfs.root_identity(&bound.path)? != bound.identity {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!(
-                "Gebundener Quarantäneordner wurde ausgetauscht: {}",
-                bound.path.display()
-            ),
+            if is_en() {
+                format!(
+                    "The bound quarantine folder was replaced: {}",
+                    bound.path.display()
+                )
+            } else {
+                format!(
+                    "Gebundener Quarantäneordner wurde ausgetauscht: {}",
+                    bound.path.display()
+                )
+            },
         ));
     }
-    let parent = bound
-        .path
-        .parent()
-        .ok_or_else(|| invalid("Quarantäneordner besitzt keinen Elternpfad"))?;
-    let current = listed_directory_proof(vfs, parent, &bound.path, "gebundener Quarantäneordner")?
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "Gebundener Quarantäneordner fehlt")
-        })?;
+    let parent = bound.path.parent().ok_or_else(|| {
+        invalid(tr(
+            "Quarantäneordner besitzt keinen Elternpfad",
+            "The quarantine folder has no parent path",
+        ))
+    })?;
+    let current = listed_directory_proof(
+        vfs,
+        parent,
+        &bound.path,
+        tr("gebundener Quarantäneordner", "Bound quarantine folder"),
+    )?
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr(
+                "Gebundener Quarantäneordner fehlt",
+                "The bound quarantine folder is missing",
+            ),
+        )
+    })?;
     if !same_directory_proof(&bound.listing_proof, &current) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!(
-                "Gebundener Quarantäneordner änderte seine Identität: {}",
-                bound.path.display()
-            ),
+            if is_en() {
+                format!(
+                    "The identity of the bound quarantine folder changed: {}",
+                    bound.path.display()
+                )
+            } else {
+                format!(
+                    "Gebundener Quarantäneordner änderte seine Identität: {}",
+                    bound.path.display()
+                )
+            },
         ));
     }
     Ok(())
@@ -1012,10 +1252,17 @@ fn bind_quarantine_source(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!(
-                "Remote-Löschquelle wurde unmittelbar vor dem Claim ausgetauscht: {}",
+            if is_en() {
+                format!(
+                "The remote item selected for deletion was replaced immediately before the quarantine claim: {}",
                 source.display()
-            ),
+            )
+            } else {
+                format!(
+                    "Remote-Löschquelle wurde unmittelbar vor dem Claim ausgetauscht: {}",
+                    source.display()
+                )
+            },
         ));
     }
     let mut records = Vec::new();
@@ -1032,10 +1279,17 @@ fn bind_quarantine_source(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!(
-                "Remote-Löschbaum änderte sich unmittelbar vor dem Claim: {}",
+            if is_en() {
+                format!(
+                "The remote tree selected for deletion changed immediately before the quarantine claim: {}",
                 source.display()
-            ),
+            )
+            } else {
+                format!(
+                    "Remote-Löschbaum änderte sich unmittelbar vor dem Claim: {}",
+                    source.display()
+                )
+            },
         ));
     }
     Ok(expected)
@@ -1045,11 +1299,16 @@ fn listed_source_proof(vfs: &dyn Vfs, root: &Path, source: &Path) -> io::Result<
     let name = source
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid("Remote-Löschquelle besitzt keinen sicheren Namen"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "Remote-Löschquelle besitzt keinen sicheren Namen",
+                "The remote item selected for deletion does not have a safe name",
+            ))
+        })?;
     let listing = vfs.list_complete(root)?;
     if !listing.complete {
         return Err(invalid(
-            "Remote-Löschroot ist unmittelbar vor dem Claim unvollständig",
+            tr("Remote-Löschroot ist unmittelbar vor dem Claim unvollständig", "The remote deletion root listing is incomplete immediately before the quarantine claim"),
         ));
     }
     listing
@@ -1059,20 +1318,24 @@ fn listed_source_proof(vfs: &dyn Vfs, root: &Path, source: &Path) -> io::Result<
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "Remote-Löschquelle fehlt unmittelbar vor dem Claim",
+                tr("Remote-Löschquelle fehlt unmittelbar vor dem Claim", "The remote item selected for deletion is missing immediately before the quarantine claim"),
             )
         })
 }
 
 fn verify_parked_item(vfs: &dyn Vfs, target: &Path, item: &RemoteDeleteItem) -> io::Result<()> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| invalid("Geparkter Eintrag besitzt keinen Elternpfad"))?;
+    let parent = target.parent().ok_or_else(|| {
+        invalid(tr(
+            "Geparkter Eintrag besitzt keinen Elternpfad",
+            "The quarantined item has no parent path",
+        ))
+    })?;
     let proof = listed_source_proof(vfs, parent, target)?;
     if !item.source_proof.matches_moved(&proof) {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Geparkter Eintrag stimmt nicht mit der bestätigten Quellidentität überein",
-        ));
+            "The quarantined item does not match the confirmed source identity",
+        )));
     }
     let mut records = Vec::new();
     let mut remaining_plan_bytes = MAX_DELETE_PLAN_BYTES;
@@ -1087,9 +1350,12 @@ fn verify_parked_item(vfs: &dyn Vfs, target: &Path, item: &RemoteDeleteItem) -> 
     let source = Path::new(&item.path);
     for record in &mut records {
         let moved = Path::new(&record.path);
-        let relative = moved
-            .strip_prefix(target)
-            .map_err(|_| invalid("Geparkter Readback verlässt seinen Zielpfad"))?;
+        let relative = moved.strip_prefix(target).map_err(|_| {
+            invalid(tr(
+                "Geparkter Readback verlässt seinen Zielpfad",
+                "Readback of the quarantined item leaves its destination path",
+            ))
+        })?;
         record.path = if relative.as_os_str().is_empty() {
             source.to_string_lossy().into_owned()
         } else {
@@ -1097,9 +1363,10 @@ fn verify_parked_item(vfs: &dyn Vfs, target: &Path, item: &RemoteDeleteItem) -> 
         };
     }
     if records != item.records || digest_records(&records)? != item.digest {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Geparkter Baum stimmt nicht mit dem bestätigten Löschplan überein",
-        ));
+            "The quarantined tree does not match the confirmed deletion plan",
+        )));
     }
     Ok(())
 }
@@ -1133,7 +1400,11 @@ fn delete_unclear(path: &Path, action: &str, error: io::Error) -> io::Error {
         coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!("{action} ({error}). Recoverypfad: {}", path.display()),
+            if is_en() {
+                format!("{action} ({error}). Recovery path: {}", path.display())
+            } else {
+                format!("{action} ({error}). Recoverypfad: {}", path.display())
+            },
         ),
         &[&error],
         &[path],
@@ -1149,9 +1420,15 @@ fn after_partial_claim(claimed_items: u64, run: &Path, error: io::Error) -> io::
     }
     delete_unclear(
         run,
-        &format!(
+        &if is_en() {
+            format!(
+            "The current step failed after {claimed_items} confirmed selections were moved into the quarantine run"
+        )
+        } else {
+            format!(
             "Der aktuelle Schritt scheiterte, nachdem bereits {claimed_items} bestätigte Auswahl(en) im Quarantänelauf liegen"
-        ),
+        )
+        },
         error,
     )
 }
@@ -1181,7 +1458,7 @@ fn execute_permanent(
             let verified_after_reconnect = matches!(
                 delete_permanent_record(vfs, record).map_err(|error| {
                     if stats.entries == 0 { error } else {
-                        delete_unclear(path, &format!("Bereits {} Einträge dauerhaft entfernt; weiterer Schritt scheiterte", stats.entries), error)
+                        delete_unclear(path, &if is_en() { format!("The latest step failed after the permanent removal of {} items", stats.entries) } else { format!("Bereits {} Einträge dauerhaft entfernt; weiterer Schritt scheiterte", stats.entries) }, error)
                     }
                 })?,
                 PermanentDeleteOutcome::RemovedAfterReconnect
@@ -1201,10 +1478,17 @@ fn execute_permanent(
                 return Err(coded_error(
                     io::ErrorKind::ConnectionAborted,
                     ErrorCode::ConnectionLost,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "Deletion of {} was confirmed after the connection dropped. The remaining planned items were left untouched.",
+                        path.display()
+                    )
+                    } else {
+                        format!(
                         "Die Löschung von {} wurde nach dem Verbindungsabbruch bestätigt; weitere geplante Einträge wurden nicht mehr verändert",
                         path.display()
-                    ),
+                    )
+                    },
                 ));
             }
         }
@@ -1243,10 +1527,17 @@ fn delete_permanent_record(
         Err(error) => {
             return Err(bound_delete_error(
                 error,
-                &format!(
+                &if is_en() {
+                    format!(
+                    "The confirmed item could no longer be verified immediately before deletion: {}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Bestätigter Eintrag ist unmittelbar vor dem Löschen nicht mehr prüfbar: {}",
                     path.display()
-                ),
+                )
+                },
             ))
         }
     };
@@ -1256,10 +1547,17 @@ fn delete_permanent_record(
         Err(error) => {
             return Err(bound_delete_error(
                 error,
-                &format!(
+                &if is_en() {
+                    format!(
+                "The confirmed item could not be verified completely immediately before deletion: {}",
+                path.display()
+            )
+                } else {
+                    format!(
                 "Bestätigter Eintrag ist unmittelbar vor dem Löschen nicht vollständig prüfbar: {}",
                 path.display()
-            ),
+            )
+                },
             ))
         }
     };
@@ -1267,10 +1565,17 @@ fn delete_permanent_record(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!(
+            if is_en() {
+                format!(
+                "The item was replaced between confirmation and deletion. No further items were removed: {}",
+                path.display()
+            )
+            } else {
+                format!(
                 "Eintrag wurde zwischen Bestätigung und Löschen ausgetauscht; nichts weiter entfernt: {}",
                 path.display()
-            ),
+            )
+            },
         ));
     }
     let proof = ProofListEntry {
@@ -1305,14 +1610,17 @@ fn delete_permanent_record(
                 Ok(_) => Err(coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "The provider reported successful deletion, but readback still showed the path: {}",
+                        path.display()
+                    ) } else { format!(
                         "Provider meldete erfolgreiches Löschen, aber der Pfad blieb im Readback sichtbar: {}",
                         path.display()
-                    ),
+                    ) },
                 )),
                 Err(error) => Err(delete_unclear(
                     path,
-                    "Provider meldete erfolgreiches Löschen, aber der Abwesenheits-Readback scheiterte",
+                    tr("Provider meldete erfolgreiches Löschen, aber der Abwesenheits-Readback scheiterte", "The provider reported successful deletion, but the check that the path was gone failed"),
                     error,
                 )),
             }
@@ -1354,14 +1662,20 @@ fn delete_record_matches(
     }
     if vfs.supports_best_effort_permanent_delete() {
         if let Some(expected_token) = &record.provider_token {
-            let parent = Path::new(&record.path)
-                .parent()
-                .ok_or_else(|| invalid("Löschpfad ohne Eltern"))?;
-            let name = Path::new(&record.path)
-                .file_name()
-                .ok_or_else(|| invalid("Löschpfad ohne Namen"))?;
+            let parent = Path::new(&record.path).parent().ok_or_else(|| {
+                invalid(tr(
+                    "Löschpfad ohne Eltern",
+                    "The deletion path has no parent",
+                ))
+            })?;
+            let name = Path::new(&record.path).file_name().ok_or_else(|| {
+                invalid(tr("Löschpfad ohne Namen", "The deletion path has no name"))
+            })?;
             let listing = vfs.list_complete(parent)?;
-            crate::fileops::require_complete_safe_listing(&listing, "Remote-Löschidentität")?;
+            crate::fileops::require_complete_safe_listing(
+                &listing,
+                tr("Remote-Löschidentität", "Remote deletion identity"),
+            )?;
             let current = listing
                 .entries
                 .iter()
@@ -1391,8 +1705,13 @@ fn verify_delete_after_connection_loss(
     let path = Path::new(&record.path);
     if let Err(reclaim_error) = vfs.reclaim_verification_session() {
         return Err(with_recovery_context(
-            delete_unclear(path,
-                &format!("Verbindung brach während des Löschens ab ({lost}); die Zustandsklärung scheiterte"),
+            delete_unclear(
+                path,
+                &if is_en() {
+                    format!("The connection dropped during deletion ({lost}), and the outcome could not be determined")
+                } else {
+                    format!("Verbindung brach während des Löschens ab ({lost}); die Zustandsklärung scheiterte")
+                },
                 reclaim_error,
             ),
             &[&lost],
@@ -1402,21 +1721,51 @@ fn verify_delete_after_connection_loss(
     let result = match vfs.stat(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Ok(current) => match delete_record_matches(vfs, record, &current).and_then(|matches| {
-            if !matches { return Ok(false); }
-            let Some(expected_token) = &record.provider_token else { return Ok(false); };
-            let parent = path.parent().ok_or_else(|| invalid("Löschpfad besitzt keinen Elternordner"))?;
-            let name = path.file_name().and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("Löschpfad besitzt keinen sicher dekodierten Namen"))?;
+            if !matches {
+                return Ok(false);
+            }
+            let Some(expected_token) = &record.provider_token else {
+                return Ok(false);
+            };
+            let parent = path.parent().ok_or_else(|| {
+                invalid(tr(
+                    "Löschpfad besitzt keinen Elternordner",
+                    "The deletion path has no parent folder",
+                ))
+            })?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "Löschpfad besitzt keinen sicher dekodierten Namen",
+                        "The deletion path does not have a safely decoded name",
+                    ))
+                })?;
             // Gleicher Typ/Inhalt beweist keine Nichtwirkung: DELETE kann gewirkt
             // haben, während am Pfad bereits ein gleichartiger Nachfolger steht.
             let listing = vfs.list_complete(parent)?;
             if !listing.complete {
-                return Err(invalid("Identitätsreadback benötigt ein vollständiges Elternlisting"));
+                return Err(invalid(tr(
+                    "Identitätsreadback benötigt ein vollständiges Elternlisting",
+                    "Verifying the identity requires a complete listing of the parent folder",
+                )));
             }
-            let mut matches = listing.entries.iter().filter(|entry| entry.raw_name == name.as_bytes());
-            let Some(found) = matches.next() else { return Ok(false); };
-            if matches.next().is_some() { return Err(invalid("Identitätsreadback ist nicht eindeutig")); }
-            Ok(found.safely_decoded && found.provider_token.as_ref() == Some(expected_token)
+            let mut matches = listing
+                .entries
+                .iter()
+                .filter(|entry| entry.raw_name == name.as_bytes());
+            let Some(found) = matches.next() else {
+                return Ok(false);
+            };
+            if matches.next().is_some() {
+                return Err(invalid(tr(
+                    "Identitätsreadback ist nicht eindeutig",
+                    "The item identity could not be verified unambiguously on readback",
+                )));
+            }
+            Ok(found.safely_decoded
+                && found.provider_token.as_ref() == Some(expected_token)
                 && !found.entry.is_symlink
                 && found.entry.is_dir == record.is_dir
                 && found.entry.is_file != record.is_dir
@@ -1425,28 +1774,50 @@ fn verify_delete_after_connection_loss(
             Ok(true) => Err(coded_error(
                 io::ErrorKind::ConnectionAborted,
                 ErrorCode::ConnectionLost,
-                format!(
+                if is_en() {
+                    format!(
+                    "The connection dropped before deletion took effect. A fresh readback confirmed the item was unchanged ({lost}): {}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Verbindung brach ab, bevor die Löschung wirkte; der frische Readback bestätigt den unveränderten Eintrag ({lost}): {}",
                     path.display()
-                ),
+                )
+                },
             )),
             Ok(false) => Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The connection dropped during deletion ({lost}). The identity of the item currently at this path could not be confirmed: {}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Verbindung brach während des Löschens ab ({lost}); die Identität des Eintrags am Pfad ist danach nicht bestätigt: {}",
                     path.display()
-                ),
+                )
+                },
             )),
             Err(readback_error) => Err(delete_unclear(
                 path,
-                &format!("Verbindung brach während des Löschens ab ({lost}); der Inhaltsbeleg scheiterte"),
+                &if is_en() {
+                    format!("The connection dropped during deletion ({lost}), and content verification failed")
+                } else {
+                    format!("Verbindung brach während des Löschens ab ({lost}); der Inhaltsbeleg scheiterte")
+                },
                 readback_error,
             )),
         },
         Err(readback_error) => Err(delete_unclear(
             path,
-            &format!("Verbindung brach während des Löschens ab ({lost}); der klärende Readback scheiterte"),
+            &if is_en() {
+                format!("The connection dropped during deletion ({lost}), and the readback to determine the outcome failed")
+            } else {
+                format!("Verbindung brach während des Löschens ab ({lost}); der klärende Readback scheiterte")
+            },
             readback_error,
         )),
     };
@@ -1454,15 +1825,22 @@ fn verify_delete_after_connection_loss(
 }
 
 fn validate_absolute(path: &Path) -> io::Result<()> {
-    if !path.is_absolute()
+    if !crate::path::is_remote_absolute(path)
         || path
             .components()
             .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
     {
-        return Err(invalid(format!(
-            "Remote-Löschpfad ist nicht absolut normalisiert: {}",
-            path.display()
-        )));
+        return Err(invalid(if is_en() {
+            format!(
+                "The remote deletion path is not absolute and normalized: {}",
+                path.display()
+            )
+        } else {
+            format!(
+                "Remote-Löschpfad ist nicht absolut normalisiert: {}",
+                path.display()
+            )
+        }));
     }
     Ok(())
 }
@@ -2157,6 +2535,7 @@ mod tests {
             mode: None,
             device: None,
             inode: None,
+            inode_high: None,
             hard_links: None,
         }
     }

@@ -3,6 +3,7 @@ use super::*;
 use doppeldecker_core::file_properties::{
     validate_finder_comment, FinderCommentEditRow, FinderCommentReadRow,
 };
+use doppeldecker_core::i18n::tr;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,7 +27,10 @@ fn require_local(provider: &str) -> Result<(), AppError> {
     if provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Finder-Kommentare benötigen lokale Objekte auf macOS",
+            tr(
+                "Finder-Kommentare benötigen lokale Objekte auf macOS",
+                "Finder comments require local items on macOS",
+            ),
         ));
     }
     Ok(())
@@ -57,7 +61,10 @@ fn read(
         );
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Finder-Kommentare benötigen macOS",
+            tr(
+                "Finder-Kommentare benötigen macOS",
+                "Finder comments require macOS",
+            ),
         ))
     }
 }
@@ -83,7 +90,10 @@ fn edit(
         let _ = (&request.root, &request.names, sandbox, cancel);
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Finder-Kommentare benötigen macOS",
+            tr(
+                "Finder-Kommentare benötigen macOS",
+                "Finder comments require macOS",
+            ),
         ))
     }
 }
@@ -97,7 +107,15 @@ pub(crate) async fn get_file_finder_comments(
         read(request, sandbox.as_deref()).map_err(Into::into)
     })
     .await
-    .map_err(|_| AppError::new("io", "Finder-Kommentare konnten nicht gelesen werden"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            tr(
+                "Finder-Kommentare konnten nicht gelesen werden",
+                "Finder comments could not be read",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) async fn change_file_finder_comments(
@@ -111,7 +129,10 @@ pub(crate) async fn change_file_finder_comments(
         app,
         window,
         request.request_id.clone(),
-        "Kommentaränderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+        tr(
+            "Kommentaränderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+            "Comment edit interrupted; check for possible partial effects before retrying",
+        ),
         move |sandbox, cancel| edit(&request, sandbox, cancel).map_err(Into::into),
     )
     .await

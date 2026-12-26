@@ -3,6 +3,7 @@ use super::*;
 use crate::file_properties::tags::{
     clear_legacy_color, decode_state, encode_tags, FinderTagEdit, FinderTagState, MAX_TAG_BYTES,
 };
+use crate::i18n::{is_en, tr};
 
 const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
 const FINDER: &str = "com.apple.FinderInfo";
@@ -30,15 +31,19 @@ pub(super) fn read_attribute(
         return Err(crate::coded_error(
             io::ErrorKind::InvalidData,
             crate::ErrorCode::InvalidData,
-            "Finder-Attribut überschreitet seine Größe; unverändert",
+            tr(
+                "Finder-Attribut überschreitet seine Größe; unverändert",
+                "Finder attribute exceeds its size limit; unchanged",
+            ),
         ));
     }
     let mut value = vec![0; size];
     let read = fgetxattr(fd, OsStr::new(name), &mut value)?;
     if read != size {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Finder-Attribut änderte sich beim Lesen",
-        ));
+            "Finder attribute changed while reading",
+        )));
     }
     Ok(Some(value))
 }
@@ -65,9 +70,10 @@ fn check_identity(
         || after.st_gid != before.st_gid
         || !root.is_current()?
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt oder Ordner während der Finder-Tagaktion verändert",
-        ));
+            "Object or folder changed during Finder tag action",
+        )));
     }
     root.current_mount_identity()?;
     Ok(())
@@ -82,9 +88,10 @@ pub(crate) fn read_interactive_finder_tags_beneath(
     let raw = read_raw(&fd)?;
     let state = decode_state(raw.tags.as_deref(), raw.finder.as_deref())?;
     if read_raw(&fd)? != raw {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Finder-Tags wurden gleichzeitig verändert",
-        ));
+            "Finder tags were modified concurrently",
+        )));
     }
     check_identity(root, path, expected, &before, &fd)?;
     Ok(state)
@@ -107,7 +114,11 @@ fn unclear(path: &Path, error: io::Error) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Finder-Tagänderung begonnen, Abschluss unklar: {error}"),
+            if is_en() {
+                format!("Finder tag change started, outcome unclear: {error}")
+            } else {
+                format!("Finder-Tagänderung begonnen, Abschluss unklar: {error}")
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )
@@ -133,22 +144,30 @@ pub(crate) fn edit_interactive_finder_tags_beneath(
         };
     }
     if desired.legacy_color != state.legacy_color {
-        wanted.finder =
-            Some(clear_legacy_color(raw.finder.as_deref().ok_or_else(
-                || io::Error::other("Farbmarkierung ohne FinderInfo"),
-            )?)?);
+        wanted.finder = Some(clear_legacy_color(raw.finder.as_deref().ok_or_else(
+            || {
+                io::Error::other(tr(
+                    "Farbmarkierung ohne FinderInfo",
+                    "Color label without FinderInfo",
+                ))
+            },
+        )?)?);
     }
     check_identity(root, path, expected, &before, &fd)?;
     if read_raw(&fd)? != raw {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Finder-Tags wurden vor der Änderung gleichzeitig verändert",
-        ));
+            "Finder tags were modified concurrently before applying the change",
+        )));
     }
     if cancel.is_cancelled() {
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Tagänderung vor der ersten Wirkung abgebrochen; unverändert",
+            tr(
+                "Tagänderung vor der ersten Wirkung abgebrochen; unverändert",
+                "Tag change cancelled before first effect; unchanged",
+            ),
         ));
     }
     let mut touched = false;
@@ -161,9 +180,10 @@ pub(crate) fn edit_interactive_finder_tags_beneath(
         }
         if let Err(error) = write_attribute(&fd, name, value.as_deref()) {
             if !touched && error.raw_os_error() == Some(libc::ENOATTR) {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Finder-Attribut vor der Entfernung verändert; keine eigene Wirkung",
-                ));
+                    "Finder attribute changed before removal; no effect applied",
+                )));
             }
             let unchanged = matches!(
                 error.raw_os_error(),
@@ -188,9 +208,10 @@ pub(crate) fn edit_interactive_finder_tags_beneath(
     }
     let checked = (|| {
         if read_raw(&fd)? != wanted {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Finder-Attribute nach der Änderung abweichend",
-            ));
+                "Finder attributes differ after modification",
+            )));
         }
         check_identity(root, path, expected, &before, &fd)?;
         Ok((desired, touched))

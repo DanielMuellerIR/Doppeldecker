@@ -1,11 +1,12 @@
+import { t, tn } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
-import { isEntryNameSafe, joinPath } from "./ui-utils.js";
+import { escapeHtml, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 /** @typedef {{ids: string[], outcomes: Map<string, boolean>, ready: boolean, version: string | null, consuming?: boolean}} ClipboardMove */
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 export function isTextTarget(target) {
-  return Boolean(target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+  return Boolean(target?.closest?.('#inspector, input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
 }
 
 /** Die Zwischenablage bleibt nativ. Ein Move verbraucht nur genau den gelesenen
@@ -26,7 +27,7 @@ export function createFileClipboard({ panes, activeSide, selectedEntries, fileAc
     /** @type {{name: string}[]} */
     const entries = selectedEntries(side);
     if (pane.provider !== "local") {
-      showDock('<span class="pill none">Datei-Zwischenablage</span>Diese Aktion unterstützt lokale Dateien. Remote-Dateien über F5/F6 übertragen.', { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("ws.clipboard.title"))}</span>${escapeHtml(t("ws.clipboard.localOnly"))}`, { closable: true });
       return;
     }
     if (!entries.length || entries.some(entry => !isEntryNameSafe(entry))) return;
@@ -37,8 +38,12 @@ export function createFileClipboard({ panes, activeSide, selectedEntries, fileAc
       pendingCopy = writing;
       const published = await writing;
       if (published === false || owner !== copyRevision) return;
-      showDock(`<span class="pill copy">${cut ? "Zum Verschieben vorgemerkt" : "Kopiert"}</span>${entries.length} Datei(en)/Ordner in der Systemzwischenablage${isMac && !cut ? " · ⌘V kopiert, ⌥⌘V verschiebt ins aktive Pane" : ""}.`, { closable: true });
-    } catch (error) { if (owner === copyRevision) showError("Datei-Zwischenablage", error); }
+      const pill = cut ? t("ws.clipboard.cutPill") : t("ws.clipboard.copiedPill");
+      const body = isMac && !cut
+        ? tn("ws.clipboard.copiedMacHint", entries.length, { count: entries.length })
+        : tn("ws.clipboard.copiedDefault", entries.length, { count: entries.length });
+      showDock(`<span class="pill copy">${escapeHtml(pill)}</span>${escapeHtml(body)}`, { closable: true });
+    } catch (error) { if (owner === copyRevision) showError(t("ws.clipboard.title"), error); }
     finally { if (pendingCopy === writing) pendingCopy = null; }
   }
 
@@ -49,7 +54,7 @@ export function createFileClipboard({ panes, activeSide, selectedEntries, fileAc
     if (!move.ids.every(id => move.outcomes.get(id))) return;
     move.consuming = true;
     try { await invoke("clear_file_clipboard_if_unchanged", { version: move.version }); }
-    catch (error) { showError("Datei-Zwischenablage", error); }
+    catch (error) { showError(t("ws.clipboard.title"), error); }
   }
 
   async function paste(forceMove = false, side = activeSide()) {
@@ -72,7 +77,7 @@ export function createFileClipboard({ panes, activeSide, selectedEntries, fileAc
       }
       const clipboard = await invoke("read_file_clipboard");
       if (!clipboard.paths.length) {
-        showDock('<span class="pill none">Keine Dateien</span>Die Systemzwischenablage enthält keine lokalen Dateien.', { closable: true });
+        showDock(`<span class="pill none">${escapeHtml(t("ws.clipboard.emptyPill"))}</span>${escapeHtml(t("ws.clipboard.emptyBody"))}`, { closable: true });
         return;
       }
       const moving = forceMove || clipboard.cut;
@@ -93,7 +98,7 @@ export function createFileClipboard({ panes, activeSide, selectedEntries, fileAc
       if (moving) await consume(move);
     } catch (error) {
       moves.delete(move);
-      showError("Datei-Zwischenablage", error);
+      showError(t("ws.clipboard.title"), error);
     } finally { preparing = false; }
   }
 

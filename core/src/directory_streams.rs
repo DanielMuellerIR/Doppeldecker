@@ -1,5 +1,6 @@
 //! Einzelwirkungen benannter Verzeichnisströme. Der Ordner selbst wird nie als
 //! Tempdatei behandelt; abgeschlossene Teilwirkungen bleiben nach Fehlern sichtbar.
+use crate::i18n::tr;
 use crate::metadata::{validate_named_stream_name, NamedBlobSummary};
 use std::io::{self, Write};
 
@@ -45,7 +46,10 @@ impl DirectoryStreamEffect {
             if before.name != after.name || before == after {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Ungültige Verzeichnisstream-Ersetzung",
+                    tr(
+                        "Ungültige Verzeichnisstream-Ersetzung",
+                        "Invalid directory stream replacement",
+                    ),
                 ));
             }
         }
@@ -133,7 +137,10 @@ pub fn plan_effects(
             if map.insert(value.name.clone(), value).is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Doppelter Verzeichnisstreamname",
+                    tr(
+                        "Doppelter Verzeichnisstreamname",
+                        "Duplicate directory stream name",
+                    ),
                 ));
             }
         }

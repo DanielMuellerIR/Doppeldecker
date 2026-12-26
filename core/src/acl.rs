@@ -4,8 +4,12 @@
 //! noch Textdarstellungen mit Nutzer- oder Gruppennamen gehören zum Vertrag.
 
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 
+use crate::i18n::tr;
 use crate::metadata::Acl;
 
 #[cfg(target_os = "linux")]
@@ -50,13 +54,19 @@ mod platform {
             Some(Acl::Nfs4(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "NFSv4-ACL ist mit Linux-POSIX-ACL nicht kompatibel",
+                    tr(
+                        "NFSv4-ACL ist mit Linux-POSIX-ACL nicht kompatibel",
+                        "NFSv4 ACL is not compatible with Linux POSIX ACL",
+                    ),
                 ))
             }
             Some(Acl::WindowsDacl(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Windows-DACL wird nicht in eine lokale POSIX-ACL übersetzt",
+                    tr(
+                        "Windows-DACL wird nicht in eine lokale POSIX-ACL übersetzt",
+                        "Windows DACL is not translated into a local POSIX ACL",
+                    ),
                 ))
             }
             None => (&[][..], &[][..]),
@@ -69,7 +79,10 @@ mod platform {
         if read(fd)?.as_ref() != acl {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "POSIX-ACL stimmt nach dem Schreiben nicht exakt überein",
+                tr(
+                    "POSIX-ACL stimmt nach dem Schreiben nicht exakt überein",
+                    "POSIX ACL does not match exactly after writing",
+                ),
             ));
         }
         Ok(())
@@ -105,7 +118,10 @@ mod platform {
         if read as usize != bytes.len() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "POSIX-ACL änderte sich während des Lesens",
+                tr(
+                    "POSIX-ACL änderte sich während des Lesens",
+                    "POSIX ACL changed while reading",
+                ),
             ));
         }
         Ok(Some(bytes))
@@ -148,7 +164,10 @@ mod platform {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültiges Linux-POSIX-ACL-Binärformat",
+                tr(
+                    "Ungültiges Linux-POSIX-ACL-Binärformat",
+                    "Invalid Linux POSIX ACL binary format",
+                ),
             ));
         }
         bytes[4..]
@@ -159,7 +178,10 @@ mod platform {
                 if permissions > 7 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "POSIX-ACL enthält unbekannte Rechtebits",
+                        tr(
+                            "POSIX-ACL enthält unbekannte Rechtebits",
+                            "POSIX ACL contains unknown permission bits",
+                        ),
                     ));
                 }
                 let raw_id = u32::from_le_bytes(item[4..8].try_into().unwrap());
@@ -173,7 +195,10 @@ mod platform {
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "POSIX-ACL enthält unbekannten Tag",
+                            tr(
+                                "POSIX-ACL enthält unbekannten Tag",
+                                "POSIX ACL contains an unknown tag",
+                            ),
                         ))
                     }
                 };
@@ -220,6 +245,7 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
+    use crate::i18n::is_en;
     use crate::metadata::{Nfs4AceKind, Nfs4Acl, Nfs4AclEntry};
     use std::ffi::c_void;
 
@@ -306,7 +332,10 @@ mod platform {
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "macOS-ACL enthält unbekannten Allow/Deny-Typ",
+                        tr(
+                            "macOS-ACL enthält unbekannten Allow/Deny-Typ",
+                            "macOS ACL contains an unknown allow/deny type",
+                        ),
                     ))
                 }
             };
@@ -370,13 +399,19 @@ mod platform {
             Some(Acl::Posix(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "POSIX-ACL ist mit macOS-NFSv4-ACL nicht kompatibel",
+                    tr(
+                        "POSIX-ACL ist mit macOS-NFSv4-ACL nicht kompatibel",
+                        "POSIX ACL is not compatible with macOS NFSv4 ACL",
+                    ),
                 ))
             }
             Some(Acl::WindowsDacl(_)) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Windows-DACL wird nicht in eine lokale NFSv4-ACL übersetzt",
+                    tr(
+                        "Windows-DACL wird nicht in eine lokale NFSv4-ACL übersetzt",
+                        "Windows DACL is not translated into a local NFSv4 ACL",
+                    ),
                 ))
             }
             None => &[],
@@ -448,7 +483,11 @@ mod platform {
         if actual.as_ref() != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("NFSv4-ACL stimmt nach dem Schreiben nicht exakt überein: erwartet {expected:?}, gelesen {actual:?}"),
+                if is_en() {
+                    format!("NFSv4 ACL does not match exactly after writing: expected {expected:?}, read {actual:?}")
+                } else {
+                    format!("NFSv4-ACL stimmt nach dem Schreiben nicht exakt überein: erwartet {expected:?}, gelesen {actual:?}")
+                },
             ));
         }
         Ok(())
@@ -463,15 +502,146 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+    use crate::windows_security::parse_security_descriptor;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorLength, MakeSelfRelativeSD, DACL_SECURITY_INFORMATION,
+        GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+
+    pub(super) fn read_handle(handle: &OwnedHandle) -> io::Result<Option<Acl>> {
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: Das Handle bleibt für den synchronen Aufruf offen; GetSecurityInfo
+        // allokiert den Sicherheitsdeskriptor über LocalAlloc.
+        let status = unsafe {
+            GetSecurityInfo(
+                handle.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if sd.is_null() {
+            return Ok(None);
+        }
+        struct LocalSd(PSECURITY_DESCRIPTOR);
+        impl Drop for LocalSd {
+            fn drop(&mut self) {
+                // SAFETY: sd wurde von GetSecurityInfo via LocalAlloc zugewiesen.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+        let sd = LocalSd(sd);
+        use windows_sys::Win32::Security::{
+            GetSecurityDescriptorControl, SECURITY_DESCRIPTOR_CONTROL,
+        };
+        const SE_SELF_RELATIVE: u16 = 0x8000;
+        let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
+        let mut revision = 0u32;
+        // SAFETY: sd.0 ist der gültige von GetSecurityInfo gelieferte Sicherheitsdeskriptor;
+        // control und revision sind gültige Stack-Ausgabevariablen.
+        if unsafe { GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: GetSecurityDescriptorLength liest die gültige Deskriptorstruktur.
+        let mut length = unsafe { GetSecurityDescriptorLength(sd.0) };
+        if length == 0 || length > 65_536 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr(
+                    "Windows-Sicherheitsdeskriptor überschreitet das Leselimit",
+                    "Windows security descriptor exceeds the read limit",
+                ),
+            ));
+        }
+        let mut self_relative = vec![0u8; length as usize];
+        if control & SE_SELF_RELATIVE != 0 {
+            // GetSecurityInfo liefert bereits ein selbstrelatives MS-DTYP-Format;
+            // ein weiterer MakeSelfRelativeSD-Aufruf schlägt mit ERROR 1361 fehl.
+            // SAFETY: sd.0 besitzt mindestens length lesbare Bytes und self_relative
+            // besitzt length beschreibbare Bytes; beide Puffer überlappen sich nicht.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    sd.0.cast::<u8>(),
+                    self_relative.as_mut_ptr(),
+                    length as usize,
+                );
+            }
+        } else {
+            // SAFETY: self_relative bietet length beschreibbare Bytes; MakeSelfRelativeSD
+            // wandelt in das selbstrelative MS-DTYP-Drahtformat für windows_security um.
+            let ok =
+                unsafe { MakeSelfRelativeSD(sd.0, self_relative.as_mut_ptr().cast(), &mut length) };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self_relative.truncate(length as usize);
+        }
+        let ns_hash = blake3::hash(b"doppeldecker-local-windows-ntfs-v1");
+        let namespace: [u8; 16] = ns_hash.as_bytes()[..16].try_into().unwrap();
+        let parsed = parse_security_descriptor(&self_relative, namespace)?;
+        Ok(Some(Acl::WindowsDacl(parsed.dacl)))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn write_handle_exact(
+        _handle: &OwnedHandle,
+        expected: Option<&Acl>,
+    ) -> io::Result<()> {
+        match expected {
+            Some(Acl::Posix(_)) | Some(Acl::Nfs4(_)) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr(
+                    "Unix-ACL ist nicht mit Windows-NTFS-DACLs kompatibel",
+                    "Unix ACL is not compatible with Windows NTFS DACLs",
+                ),
+            )),
+            Some(Acl::WindowsDacl(_)) | None => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                tr(
+                    "Lokales exaktes NTFS-DACL-Schreiben benötigt einen gebundenen Windows-DACL-Kontext",
+                    "Local exact NTFS DACL writing requires a bound Windows DACL context",
+                ),
+            )),
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(crate) fn read_fd(fd: &OwnedFd) -> io::Result<Option<Acl>> {
     platform::read(fd)
 }
+#[cfg(unix)]
 pub(crate) fn write_fd_exact(fd: &OwnedFd, acl: Option<&Acl>) -> io::Result<()> {
     platform::write_exact(fd, acl)
+}
+#[cfg(windows)]
+pub(crate) fn read_handle(handle: &OwnedHandle) -> io::Result<Option<Acl>> {
+    platform::read_handle(handle)
+}
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) fn write_handle_exact(handle: &OwnedHandle, acl: Option<&Acl>) -> io::Result<()> {
+    platform::write_handle_exact(handle, acl)
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[cfg(target_os = "macos")]

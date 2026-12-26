@@ -37,6 +37,13 @@ interface LocalSyncRootIdentityWire {
   identity: { display_path: string; mount: { fs_type: string } };
 }
 
+export interface LocalSyncExecutionWire {
+  new_file_commit: "assured" | "best_effort";
+  file_flush: boolean;
+  directory_flush: boolean;
+  irreversible_replacements: number;
+}
+
 export interface LocalSyncPreviewWire {
   source_identity: LocalSyncRootIdentityWire;
   target_identity: LocalSyncRootIdentityWire;
@@ -54,11 +61,6 @@ export interface LocalSyncPreviewWire {
   };
   scope_warnings: string[];
   restore_probe_ok: boolean;
-  local_execution?: {
-    new_file_commit: "assured" | "best_effort";
-    file_flush: boolean;
-    directory_flush: boolean;
-    irreversible_replacements: number;
-  };
+  local_execution?: LocalSyncExecutionWire;
   plan_digest: LocalSyncPreparationDigestWire;
 }

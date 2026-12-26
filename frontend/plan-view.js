@@ -1,6 +1,7 @@
 // Darstellung einer bereits vom Kern gebundenen Sync-Vorschau. Dieses Modul plant
 // und mutiert nichts; es übersetzt nur DTOs in die sichtbare Bilanz.
 
+import { t } from "./i18n.js";
 import { $, escapeHtml, fmtBytes, fmtTransferBytes } from "./ui-utils.js";
 import { createSyncComparisonView } from "./sync-comparison.js";
 
@@ -8,14 +9,37 @@ export function syncExclusionReportHtml(plan) {
   const report = plan.exclusions;
   if (!report?.source_count && !report?.target_count) return "";
   const entries = (role, count, paths) => !count ? "" :
-    `<p>${role}</p><ul>` +
+    `<p>${escapeHtml(role)}</p><ul>` +
     paths.map(path => `<li><code>${escapeHtml(path)}</code></li>`).join("") +
-    (count > paths.length ? `<li>${count - paths.length} weitere</li>` : "") + "</ul>";
+    (count > paths.length ? `<li>${escapeHtml(t("syncui.plan.exclusionsMore", { count: count - paths.length }))}</li>` : "") + "</ul>";
   return `<details class="sync-exclusion-report"><summary>` +
-    `Ausgelassen · Quelle ${report.source_count} · Ziel ${report.target_count}</summary>` +
-    `<p>Ausschlussmuster und Arbeitsordner von Teilkopien sind ausgenommen. Ausgeschlossene Ordner stehen für ihren gesamten Inhalt. Treffer im Ziel bleiben erhalten.</p>` +
-    entries("Quelle", report.source_count, report.source_paths) +
-    entries("Ziel", report.target_count, report.target_paths) + "</details>";
+    `${escapeHtml(t("syncui.plan.exclusionsSummary", { source: report.source_count, target: report.target_count }))}</summary>` +
+    `<p>${escapeHtml(t("syncui.plan.exclusionsBody"))}</p>` +
+    entries(t("syncui.common.source"), report.source_count, report.source_paths) +
+    entries(t("syncui.common.target"), report.target_count, report.target_paths) + "</details>";
+}
+
+function planActionTagLabel(type, permanentRemovals) {
+  switch (type) {
+    case "CopyFile": return t("syncui.plan.tag.copy");
+    case "UpdateFile": return t("syncui.plan.tag.update");
+    case "CreateHardlink": return t("syncui.plan.tag.hardlink");
+    case "DeleteFile":
+    case "DeleteDir":
+      return permanentRemovals === null
+        ? t("syncui.plan.tag.remove")
+        : permanentRemovals
+          ? t("syncui.plan.tag.removePermanent")
+          : t("syncui.plan.tag.quarantine");
+    case "CreateDir": return t("syncui.plan.tag.createDir");
+    case "SetMode": return t("syncui.plan.tag.setMode");
+    case "SetDirectoryMetadata": return t("syncui.plan.tag.setDirMeta");
+    case "SetFileDacl": return t("syncui.plan.tag.setFileDacl");
+    case "SkipSymlink": return t("syncui.plan.tag.skipSymlink");
+    case "SkipConflict": return t("syncui.plan.tag.skipConflict");
+    case "SkipUnsupported": return t("syncui.plan.tag.skipUnsupported");
+    default: return type;
+  }
 }
 
 export function createPlanView({ metadataClassLabels, metadataReportHtml, updateMetadataNote, showDock }) {
@@ -28,32 +52,25 @@ export function createPlanView({ metadataClassLabels, metadataReportHtml, update
 
   function planSummaryHtml(plan) {
     const parts = [];
-    if (plan.copy_count) parts.push(`<span class="pill copy">${plan.copy_count} kopieren</span>`);
-    if (plan.update_count) parts.push(`<span class="pill update">${plan.update_count} aktualisieren</span>`);
-    if (plan.metadata_count) parts.push(`<span class="pill update">${plan.metadata_count} Metadaten anpassen</span>`);
-    if (plan.delete_count) parts.push(`<span class="pill delete">${plan.delete_count} entfernen · ${fmtBytes(plan.delete_bytes)}</span>`);
-    if (plan.skip_count) parts.push(`<span class="pill none">${plan.skip_count} sicher ausgelassen</span>`);
+    if (plan.copy_count) parts.push(`<span class="pill copy">${escapeHtml(t("syncui.plan.pill.copy", { count: plan.copy_count }))}</span>`);
+    if (plan.update_count) parts.push(`<span class="pill update">${escapeHtml(t("syncui.plan.pill.update", { count: plan.update_count }))}</span>`);
+    if (plan.metadata_count) parts.push(`<span class="pill update">${escapeHtml(t("syncui.plan.pill.metadata", { count: plan.metadata_count }))}</span>`);
+    if (plan.delete_count) parts.push(`<span class="pill delete">${escapeHtml(t("syncui.plan.pill.delete", { count: plan.delete_count, bytes: fmtBytes(plan.delete_bytes) }))}</span>`);
+    if (plan.skip_count) parts.push(`<span class="pill none">${escapeHtml(t("syncui.plan.pill.skip", { count: plan.skip_count }))}</span>`);
     const hashPart = plan.hashed_files
-      ? `<span class="pill none">${plan.hashed_files} Hash-Lesevorgänge · ${fmtTransferBytes(plan.bytes_hashed)}</span>`
+      ? `<span class="pill none">${escapeHtml(t("syncui.plan.pill.hash", { count: plan.hashed_files, bytes: fmtTransferBytes(plan.bytes_hashed) }))}</span>`
       : "";
     const metadataPart = metadataReportHtml(plan.metadata_report);
-    if (parts.length === 0) return `<span class="pill none">Bereits synchron</span>${hashPart}${metadataPart}`;
+    if (parts.length === 0) return `<span class="pill none">${escapeHtml(t("syncui.plan.alreadySynced"))}</span>${hashPart}${metadataPart}`;
     if (hashPart) parts.push(hashPart);
     if (metadataPart) parts.push(metadataPart);
     const transfer = plan.bytes_to_transfer === 0 && plan.metadata_count
-      ? "ohne Datenübertragung"
-      : `${fmtTransferBytes(plan.bytes_to_transfer)} zu übertragen`;
-    return parts.join("") + `<span class="dim">${transfer}</span>`;
+      ? t("syncui.plan.noDataTransfer")
+      : t("syncui.plan.bytesToTransfer", { bytes: fmtTransferBytes(plan.bytes_to_transfer) });
+    return parts.join("") + `<span class="dim">${escapeHtml(transfer)}</span>`;
   }
 
   function renderActionList(actions, report = null, list = $("#actions-list"), { permanentRemovals = false } = {}) {
-    const label = {
-      CopyFile: "kopieren", UpdateFile: "aktual.", CreateHardlink: "Hardlink",
-      DeleteFile: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern", DeleteDir: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern", CreateDir: "Ordner+",
-      SetMode: "Rechte", SetDirectoryMetadata: "Metadaten", SetFileDacl: "Objektweite Dateirechte",
-      SkipSymlink: "Symlink ausgelassen", SkipConflict: "Konflikt ausgelassen",
-      SkipUnsupported: "Spezialdatei ausgelassen",
-    };
     const cssClass = {
       CopyFile: "copy", UpdateFile: "update", CreateHardlink: "link",
       DeleteFile: "delete", DeleteDir: "delete", CreateDir: "copy",
@@ -73,13 +90,13 @@ export function createPlanView({ metadataClassLabels, metadataReportHtml, update
       const suffix = classes
         ? `<small class="metadata-detail">${escapeHtml(classes)}</small>`
         : "";
-      return `<li><span class="tag ${cssClass[action.type] || "skip"}">${label[action.type] || action.type}</span>` +
+      return `<li><span class="tag ${cssClass[action.type] || "skip"}">${escapeHtml(planActionTagLabel(action.type, permanentRemovals))}</span>` +
         `<span class="a-path">${escapeHtml(action.path)}${suffix}</span></li>`;
     }).join("") + (actions.length > 500
-      ? `<li><span class="a-path">… und ${actions.length - 500} weitere</span></li>`
+      ? `<li><span class="a-path">${escapeHtml(t("syncui.plan.andMore", { count: actions.length - 500 }))}</span></li>`
       : "");
     const issueHtml = (report?.issues || []).map((issue) =>
-      `<li><span class="tag skip">ausgelassen</span><span class="a-path">${escapeHtml(issue.path)}` +
+      `<li><span class="tag skip">${escapeHtml(t("syncui.plan.tag.skipped"))}</span><span class="a-path">${escapeHtml(issue.path)}` +
       `<small class="metadata-detail">${escapeHtml(metadataClassLabels[issue.class] || issue.class)} · ${escapeHtml(issue.reason)}</small></span></li>`
     ).join("");
     list.innerHTML = actionHtml + issueHtml;

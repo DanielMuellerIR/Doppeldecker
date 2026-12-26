@@ -1,19 +1,20 @@
+import { t } from "./i18n.js";
 import { escapeHtml } from "./ui-utils.js";
 
-const itemHtml = item => `<li><code>${escapeHtml(item.directory || "(unbekannt)")}</code></li>`;
+const itemHtml = item => `<li><code>${escapeHtml(item.directory || t("syncui.common.unknownParen"))}</code></li>`;
 
 export function createdDirectoryDaclEffectsHtml(effects = []) {
   if (!effects.length) return "";
-  return `<div class="real-card"><strong>Rechte neuer leerer Ordner · ${effects.length} Ordner</strong>` +
-    `<p>Nur tatsächlich neu angelegte, vollständig leere Ordner erhalten die bestätigten Quellrechte. Die Änderung ist dauerhaft und kann nicht automatisch rückgängig gemacht werden. Fehlen zusätzliche Zugriffe oder passende Beobachtungen, wird nur die Rechteänderung ausgelassen; die normale Anlage bleibt erhalten.</p>` +
-    `<details class="operation-error-details"><summary>Betroffene neue Ordner anzeigen (${effects.length})</summary><ul>${effects.map(itemHtml).join("")}</ul></details></div>`;
+  return `<div class="real-card"><strong>${escapeHtml(t("syncui.createdDacl.emptyTitle", { count: effects.length }))}</strong>` +
+    `<p>${escapeHtml(t("syncui.createdDacl.emptyBody"))}</p>` +
+    `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.createdDacl.showAffected", { count: effects.length }))}</summary><ul>${effects.map(itemHtml).join("")}</ul></details></div>`;
 }
 
 export function createdDirectoryBeforeChildrenEffectsHtml(effects = []) {
   if (!effects.length) return "";
-  return `<div class="real-card"><strong>Rechte vor den Kindern · ${effects.length} neue nichtleere Ordner</strong>` +
-    `<p>Bestätigte Quellrechte werden vor den Kinderaktionen gesetzt und bleiben bei einem späteren Kind- oder Metadatenfehler bestehen. Kinder und gewöhnliche Ordner-Metadaten sind danach noch auszuführen. Keine automatische Wiederherstellung; technisch nicht mögliche Rechte werden konkret ausgelassen.</p>` +
-    `<details class="operation-error-details"><summary>Betroffene neue Ordner anzeigen (${effects.length})</summary><ul>${effects.map(itemHtml).join("")}</ul></details></div>`;
+  return `<div class="real-card"><strong>${escapeHtml(t("syncui.createdDacl.beforeChildrenTitle", { count: effects.length }))}</strong>` +
+    `<p>${escapeHtml(t("syncui.createdDacl.beforeChildrenBody"))}</p>` +
+    `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.createdDacl.showAffected", { count: effects.length }))}</summary><ul>${effects.map(itemHtml).join("")}</ul></details></div>`;
 }
 
 const beforeChildrenOrigin = "ExclusiveMinimalCreateBeforeChildren";
@@ -23,7 +24,7 @@ export function createdDirectoryBeforeChildrenPendingHtml(operation, recovery) {
   const planned = operation?.type === "ContentSync" && operation.expected_plan?.actions?.some(action =>
     action.type === "CreateDir" && action.metadata?.windows_dacl?.CreatedDirectoryBeforeChildrenExact);
   if (!recovery || !planned) return "";
-  return `<div class="created-directory-dacl-report quarantine-meta"><strong>Früher Rechteabschluss noch zu prüfen</strong><p>Die Anlageabsicht gehört zu einem neuen nichtleeren Ordner. Ein vollständiger Kinder- oder Metadatenabschluss ist damit nicht bestätigt. Die Prüfung setzt keine Rechte erneut und setzt keine Kinderarbeit fort.</p></div>`;
+  return `<div class="created-directory-dacl-report quarantine-meta"><strong>${escapeHtml(t("syncui.createdDacl.pendingTitle"))}</strong><p>${escapeHtml(t("syncui.createdDacl.pendingBody"))}</p></div>`;
 }
 
 export function createdDirectoryDaclReportHtml(...reports) {
@@ -46,12 +47,12 @@ function reportHtml(reports, beforeChildren) {
   }
   for (const key of completed.keys()) uncertain.delete(key);
   if (!created.size && !completed.size && !uncertain.size) return "";
-  const group = (items, label) => items.size ? `<details class="operation-error-details"><summary>${label}: ${items.size} Ordner</summary><ul>${[...items.values()].map(itemHtml).join("")}</ul></details>` : "";
+  const group = (items, label) => items.size ? `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.dacl.folderGroupSummary", { label, count: items.size }))}</summary><ul>${[...items.values()].map(itemHtml).join("")}</ul></details>` : "";
   const normalConfirmed = [...created.values()].filter(item => item.ordinary_metadata_applied).length;
-  const heading = beforeChildren ? "Ordnerrechte vor den Kindern" : "Rechte neuer Ordner";
+  const heading = beforeChildren ? t("syncui.createdDacl.reportBeforeChildrenHeading") : t("syncui.createdDacl.reportNewHeading");
   const explanation = beforeChildren
-    ? "Kinderinhalte und der gewöhnliche Ordnerabschluss werden getrennt bilanziert. Bestätigte Rechte bleiben bei Abbruch oder späteren Fehlern bestehen. Die Prüfung liest nur Identität und Rechtezustand; sie setzt keine Rechte erneut, stellt keinen früheren Zustand wieder her und setzt keine Kinderarbeit fort."
-    : "Bestätigte Änderungen bleiben bei Abbruch bestehen. Es werden nur Identität und aktueller Rechtezustand geprüft. Doppeldecker setzt keine Rechte erneut und stellt keinen früheren Zustand wieder her.";
-  return `<div class="created-directory-dacl-report quarantine-meta">${created.size ? `<details class="operation-error-details"><summary>${created.size} neue Ordner angelegt · gewöhnliche Metadaten bei ${normalConfirmed} bestätigt</summary><ul>${[...created.values()].map(item => itemHtml(item.effect_key)).join("")}</ul></details>` : ""}<strong>${heading}: ${completed.size} bestätigt · ${uncertain.size} Ausgang unklar</strong>` +
-    `<p>${explanation}</p>` + group(completed, "Bestätigte Rechteänderungen") + group(uncertain, "Ungeklärte Rechteänderungen") + `</div>`;
+    ? t("syncui.createdDacl.reportBeforeChildrenBody")
+    : t("syncui.createdDacl.reportNewBody");
+  return `<div class="created-directory-dacl-report quarantine-meta">${created.size ? `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.createdDacl.createdSummary", { created: created.size, confirmed: normalConfirmed }))}</summary><ul>${[...created.values()].map(item => itemHtml(item.effect_key)).join("")}</ul></details>` : ""}<strong>${escapeHtml(t("syncui.createdDacl.reportStatus", { heading, completed: completed.size, uncertain: uncertain.size }))}</strong>` +
+    `<p>${escapeHtml(explanation)}</p>` + group(completed, t("syncui.dacl.confirmedChanges")) + group(uncertain, t("syncui.dacl.uncertainChanges")) + `</div>`;
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use doppeldecker_core::i18n::{is_en, tr};
 use doppeldecker_core::name_search::{
     search_names, NameSearchLimits, NameSearchOptions, NameSearchStatus, NameSearchUpdate,
     SftpNameSearchReader, VfsNameSearchReader,
@@ -32,7 +33,10 @@ impl NameSearchRuntime {
         if runs.contains_key(window) {
             return Err(AppError::new(
                 "busy",
-                "Die vorige Suche endet noch. Bitte deren Abschluss abwarten.",
+                tr(
+                    "Die vorige Suche endet noch. Bitte deren Abschluss abwarten.",
+                    "The previous search is still finishing. Please wait for it to complete.",
+                ),
             ));
         }
         let run_id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
@@ -127,7 +131,10 @@ fn run_search(
     let app = window.app_handle();
     let state = app.state::<AppState>();
     if cancel.is_cancelled() {
-        return Err(AppError::new("interrupted", "Suche abgebrochen"));
+        return Err(AppError::new(
+            "interrupted",
+            tr("Suche abgebrochen", "Search cancelled"),
+        ));
     }
     let context =
         resolve_read_endpoint(app, &state, &request.endpoint, request.session_generation)?;
@@ -180,7 +187,13 @@ fn run_search(
     }
     .map_err(AppError::from)?;
     if drift {
-        Err(AppError::new("plan_drift", "Die Verbindung wechselte während der Suche. Bisherige Treffer bleiben eine unvollständige Beobachtung."))
+        Err(AppError::new(
+            "plan_drift",
+            tr(
+                "Die Verbindung wechselte während der Suche. Bisherige Treffer bleiben eine unvollständige Beobachtung.",
+                "The connection changed during the search. Results so far remain an incomplete observation.",
+            ),
+        ))
     } else {
         Ok(())
     }
@@ -194,7 +207,10 @@ pub(crate) fn start_name_search(
 ) -> Result<NameSearchStarted, AppError> {
     request.options.validate().map_err(AppError::from)?;
     if !matches!(request.side.as_str(), "left" | "right") {
-        return Err(AppError::new("invalid_input", "Ungültige Suchpane"));
+        return Err(AppError::new(
+            "invalid_input",
+            tr("Ungültige Suchpane", "Invalid search pane"),
+        ));
     }
     let (run_id, cancel) = state
         .name_searches
@@ -209,7 +225,10 @@ pub(crate) fn start_name_search(
             .unwrap_or_else(|_| {
                 Err(AppError::new(
                     "io",
-                    "Der Suchworker wurde unerwartet beendet",
+                    tr(
+                        "Der Suchworker wurde unerwartet beendet",
+                        "The search worker terminated unexpectedly",
+                    ),
                 ))
             });
             window
@@ -233,7 +252,11 @@ pub(crate) fn start_name_search(
         state.name_searches.finish(&label, run_id);
         return Err(AppError::new(
             "io",
-            format!("Suchworker konnte nicht gestartet werden: {error}"),
+            if is_en() {
+                format!("Search worker could not be started: {error}")
+            } else {
+                format!("Suchworker konnte nicht gestartet werden: {error}")
+            },
         ));
     }
     Ok(NameSearchStarted { run_id })

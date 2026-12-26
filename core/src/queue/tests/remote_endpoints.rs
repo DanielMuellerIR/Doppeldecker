@@ -279,6 +279,7 @@
             max_delete_fraction: 1.0,
         };
         let make_entry = |operation_id: &str, operation| QueueEntry {
+                effect_free: None,
             file_incomplete: false,
             generated_source: None,
             directory_stream_report: Default::default(),
@@ -367,6 +368,7 @@
         let queue = OperationQueue::open(root.join("state/queue.json")).unwrap();
         let resolves = Arc::new(AtomicUsize::new(0));
         let entry = QueueEntry {
+                effect_free: None,
             file_incomplete: false,
             generated_source: None,
             directory_stream_report: Default::default(),
@@ -414,6 +416,7 @@
         assert_eq!(resolves.load(Ordering::SeqCst), 0);
 
         let entry = QueueEntry {
+                effect_free: None,
             file_incomplete: false,
             generated_source: None,
             directory_stream_report: Default::default(),

@@ -1,5 +1,6 @@
 //! Vor dem DACL-SET gewährter FLUSH-Zugriff eigener Temps; keine neue Schreibfreigabe.
 use super::{windows_dacl as wire, *};
+use crate::i18n::tr;
 use crate::windows_dacl::WindowsDaclWriteContext;
 use crate::windows_security::WindowsDacl;
 
@@ -57,9 +58,17 @@ impl TempDaclFlush {
             .file
             .as_ref()
             .and_then(|f| lock(&f.temp).clone())
-            .ok_or_else(|| invalid("FLUSH benötigt eine eigene Temp-ID"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "FLUSH benötigt eine eigene Temp-ID",
+                    "FLUSH requires a dedicated temporary file ID",
+                ))
+            })?;
         if temp != path {
-            return Err(invalid("FLUSH-Temp liegt außerhalb seiner Besitzbindung"));
+            return Err(invalid(tr(
+                "FLUSH-Temp liegt außerhalb seiner Besitzbindung",
+                "FLUSH temporary file is outside its ownership binding",
+            )));
         }
         if scope.sparse_dacl_handle(path)?.is_some() {
             return Ok(Self::SparsePending(Box::new(Proof {
@@ -134,9 +143,12 @@ impl GrantedFlush {
             scope.check_flush_proof(&self.proof.path, &self.proof)?;
             let remote = self.provider.remote_path(&self.proof.path)?;
             let root = self.provider.remote_path(&scope.root)?;
-            let id = self
-                .id
-                .ok_or_else(|| invalid("FLUSH-Handle wurde bereits verbraucht"))?;
+            let id = self.id.ok_or_else(|| {
+                invalid(tr(
+                    "FLUSH-Handle wurde bereits verbraucht",
+                    "FLUSH handle has already been consumed",
+                ))
+            })?;
             self.provider.runtime.block_on(async {
                 wire::parents(&mut self.connection, &self.tree, &remote, &root, &mut held).await?;
                 // Ein frisches DELETE-Handle bindet den Namen während FLUSH,
@@ -214,9 +226,10 @@ impl OrdinarySmb {
             || path != proof.path
             || owned != Some((proof.path.clone(), proof.inode))
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Temp-FLUSH-Bindung änderte sich",
-            ));
+                "SMB temporary file binding for FLUSH changed",
+            )));
         }
         Ok(())
     }
@@ -234,7 +247,7 @@ impl OrdinarySmb {
             TempDaclFlush::Pending(granted) => Ok(Some(granted.proof.inode)),
             TempDaclFlush::SparsePending(proof) => Ok(Some(proof.inode)),
             _ => Err(self.dacl_unclear(path, self.staging_recovery_path(), invalid(
-                "SMB-Tempmetadaten dürfen nach verbrauchtem FLUSH nicht erneut geschrieben werden",
+                tr("SMB-Tempmetadaten dürfen nach verbrauchtem FLUSH nicht erneut geschrieben werden", "SMB temporary file metadata cannot be rewritten after FLUSH has been consumed"),
             ))),
         }
     }
@@ -254,7 +267,10 @@ impl OrdinarySmb {
             Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("SMB-DACL-Temp besitzt noch keinen geprüften FLUSH-/CLOSE-Abschluss"),
+                invalid(tr(
+                    "SMB-DACL-Temp besitzt noch keinen geprüften FLUSH-/CLOSE-Abschluss",
+                    "SMB DACL temporary file has no verified FLUSH/CLOSE completion yet",
+                )),
             ))
         }
     }
@@ -262,9 +278,13 @@ impl OrdinarySmb {
     fn finish_sparse_dacl(&self, proof: &Proof) -> io::Result<()> {
         self.check(&proof.path, true)?;
         self.check_flush_proof(&proof.path, proof)?;
-        let (tree, mut connection, id) = self
-            .sparse_dacl_handle(&proof.path)?
-            .ok_or_else(|| invalid("Gemeinsamer Sparse-/DACL-Abschluss fehlt"))?;
+        let (tree, mut connection, id) =
+            self.sparse_dacl_handle(&proof.path)?.ok_or_else(|| {
+                invalid(tr(
+                    "Gemeinsamer Sparse-/DACL-Abschluss fehlt",
+                    "Shared sparse and DACL completion is missing",
+                ))
+            })?;
         let remote = self.provider.remote_path(&proof.path)?;
         let root = self.provider.remote_path(&self.root)?;
         let mut held = Vec::new();
@@ -329,7 +349,7 @@ impl OrdinarySmb {
                 return Err(self.dacl_unclear(
                     path,
                     self.staging_recovery_path(),
-                    invalid("SMB-DACL-Temp mit unklarem Effekt wird nicht weiter ausgeführt"),
+                    invalid(tr("SMB-DACL-Temp mit unklarem Effekt wird nicht weiter ausgeführt", "Processing cannot continue for an SMB DACL temporary file with an unclear outcome")),
                 ));
             }
             self.check_flush_proof(path, current.proof())?;
@@ -340,7 +360,7 @@ impl OrdinarySmb {
                 return Err(self.dacl_unclear(
                     path,
                     self.staging_recovery_path(),
-                    invalid("SMB-Temp-FLUSH ist bereits verbraucht und wird nicht wiederholt"),
+                    invalid(tr("SMB-Temp-FLUSH ist bereits verbraucht und wird nicht wiederholt", "SMB temporary file FLUSH has already been consumed and will not be retried")),
                 ));
             }
             let failed = TempDaclFlush::Failed(Box::new(current.proof().clone()));

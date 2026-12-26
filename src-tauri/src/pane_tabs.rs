@@ -47,6 +47,7 @@ pub(crate) struct TabViewOptions {
     folders_alphabetical: bool,
     bold_folders: bool,
     zebra_rows: bool,
+    icon_previews: bool,
     relative_dates: bool,
     show_hidden: bool,
     density: String,
@@ -87,6 +88,7 @@ impl Default for TabViewOptions {
             folders_alphabetical: true,
             bold_folders: true,
             zebra_rows: false,
+            icon_previews: true,
             relative_dates: false,
             show_hidden: false,
             density: "compact".into(),
@@ -135,27 +137,37 @@ impl PaneTabs {
     }
 
     fn validate(&self, active: &PaneStartLocation) -> Result<(), AppError> {
+        use doppeldecker_core::i18n::tr;
         if self.tabs.is_empty() || self.tabs.len() > 32 {
-            return Err(invalid("Eine Pane braucht zwischen einem und 32 Tabs"));
+            return Err(invalid(tr(
+                "Eine Pane braucht zwischen einem und 32 Tabs",
+                "A pane must have between 1 and 32 tabs",
+            )));
         }
         let mut ids = BTreeSet::new();
         for tab in &self.tabs {
             tab.validate()?;
             if !ids.insert(&tab.id) {
-                return Err(invalid("Doppelte Tab-ID in einer Pane"));
+                return Err(invalid(tr(
+                    "Doppelte Tab-ID in einer Pane",
+                    "Duplicate tab ID in a pane",
+                )));
             }
         }
         let tab = self
             .tabs
             .iter()
             .find(|tab| tab.id == self.active_id)
-            .ok_or_else(|| invalid("Aktive Tab fehlt"))?;
+            .ok_or_else(|| invalid(tr("Aktive Tab fehlt", "Active tab is missing")))?;
         if tab.location.provider != active.provider
             || tab.location.profile_id != active.profile_id
             || tab.location.profile_revision != active.profile_revision
             || tab.location.path != active.path
         {
-            return Err(invalid("Aktive Tab und Pane-Endpunkt widersprechen sich"));
+            return Err(invalid(tr(
+                "Aktive Tab und Pane-Endpunkt widersprechen sich",
+                "Active tab and pane endpoint do not match",
+            )));
         }
         Ok(())
     }
@@ -164,10 +176,15 @@ impl PaneTabs {
 impl SavedTab {
     fn validate(&self) -> Result<(), AppError> {
         self.location.validate()?;
+        let is_local = self.location.provider == "local";
         let path = |value: &str| {
             value.len() <= 4096
                 && !value.contains('\0')
-                && std::path::Path::new(value).is_absolute()
+                && if is_local {
+                    std::path::Path::new(value).is_absolute()
+                } else {
+                    doppeldecker_core::path::is_remote_absolute(std::path::Path::new(value))
+                }
         };
         let name = |value: &str| {
             !value.is_empty()
@@ -210,7 +227,10 @@ impl SavedTab {
             || !matches!(self.view_options.density.as_str(), "compact" | "normal")
             || !matches!(self.view_options.text_size.as_str(), "s" | "m" | "l")
         {
-            return Err(invalid("Ungültiger oder zu großer Tab-Navigationsstand"));
+            return Err(invalid(doppeldecker_core::i18n::tr(
+                "Ungültiger oder zu großer Tab-Navigationsstand",
+                "Invalid or oversized tab navigation state",
+            )));
         }
         Ok(())
     }
@@ -279,6 +299,7 @@ mod tests {
         tab["viewOptions"]["columns"]["owner"] = true.into();
         tab["viewOptions"]["foldersFirst"] = false.into();
         tab["viewOptions"]["showHidden"] = true.into();
+        tab["viewOptions"]["iconPreviews"] = false.into();
         json["right"]["tabs"]
             .as_array_mut()
             .unwrap()

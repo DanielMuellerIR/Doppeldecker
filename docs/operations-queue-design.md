@@ -180,7 +180,7 @@ bleiben im Hauptjournal nachvollziehbar.
   sperrt `outcome_unclear` weitere Journaländerungen bis zum Neustart mit Recovery.
 - Nach Prozessabbruch wird `Running` zu `Interrupted`; vorhandene Quarantäne- und
   Papierkorb-Journale werden zuerst recovered.
-- Umordnen und Entfernen ist nur für `Pending` erlaubt.
+- Nur wartende Aufträge (`Pending`) können umgeordnet oder vor der Ausführung entfernt werden.
   Ein Umordnen darf keinen laufenden, unterbrochenen oder auf Bestätigung wartenden
   Eintrag überholen. Terminale Historie zwischen zwei Pending-Einträgen ist zulässig.
 - Pause bedeutet: keine neue Operation starten. Ein laufender Kopierstrom kann nur
@@ -201,6 +201,29 @@ sich denselben Rootvalidator. Identische Konfiguration und derselbe Servernamesp
 reichen für die gemeinsame Sitzung nicht aus: Die beobachtete kanonische
 FTP-/FTPS-Profilroot-Abbildung muss ebenfalls übereinstimmen. Andernfalls bleibt
 die unabhängig verbundene Zielsitzung erhalten, auch vor Capability-Proben.
+
+## Übertragungen im Fenster
+
+„Übertragungen“ zeigt die Arbeit dieses Fensters. Der Zähler umfasst laufende
+und wartende Aufträge, Rückfragen, Fehler und offene Abschlussprüfungen. Der
+Fensterkopf nennt die jeweiligen Anzahlen. „Pausieren“ hält nur neue Starts an.
+Regulär beendete Aufträge stehen eingeklappt unter „In dieser Sitzung beendet“.
+
+„Schließen“ entfernt eine gewöhnliche Fehlermeldung. Mehrere solcher Meldungen
+lassen sich gemeinsam schließen. Der Core prüft die ausgewählten IDs, offene
+Wiederherstellungsdaten und die angezeigte Journalrevision. Bei einer Änderung
+bleibt die ganze Auswahl erhalten. Schließen startet keinen Worker und macht
+keine Dateiänderung rückgängig. „Erneut versuchen“ reiht den Auftrag dagegen
+erneut zur Prüfung und gegebenenfalls Ausführung ein.
+
+Beim Öffnen eines Fensterjournals prüft die Oberfläche über den Core zuerst
+Migration und Wiederherstellung. Erst dann entfernt sie einfache Ergebnisse
+der vorherigen Sitzung einschließlich gewöhnlicher Fehler ohne verbuchten
+Fortschritt. Bei Teilfortschritt bleiben Fehler bis zum bewussten Schließen
+sichtbar. Unterbrochene Aufträge, unklare Auswirkungen, Sicherungen,
+Teilkopien mit Checkpoint und besondere Wiederherstellungsfälle behalten
+ihre eigenen Prüfwege. Das Öffnen über die CLI und das getrennte Auditprotokoll
+bleiben unverändert.
 
 ## Aufbewahrung von Fensterjournalen und Schreibresten
 

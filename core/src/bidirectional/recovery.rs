@@ -8,6 +8,7 @@ use super::{
     BidirectionalBaseline, BidirectionalProjectionState, BidirectionalRunJournal,
     BidirectionalRunState, EndpointBinding, SnapshotLimits,
 };
+use crate::i18n::tr;
 use crate::metadata::MetadataProfile;
 
 pub(super) fn reject_completed_run_recovery(journal: &BidirectionalRunJournal) -> io::Result<()> {
@@ -17,7 +18,10 @@ pub(super) fn reject_completed_run_recovery(journal: &BidirectionalRunJournal) -
     ) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Datenwirkung ist bereits abgeschlossen; Journal braucht ausschließlich Abschluss-Recovery",
+            tr(
+                "Datenwirkung ist bereits abgeschlossen; Journal braucht ausschließlich Abschluss-Recovery",
+                "Data effect is already complete; journal only requires completion recovery",
+            ),
         ));
     }
     Ok(())
@@ -152,16 +156,22 @@ pub(super) fn finish_bidirectional_run_completion_using(
     if !completion_is_bound {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Laufjournal besitzt keinen vollständig gebundenen Baselineabschluss",
+            tr(
+                "Laufjournal besitzt keinen vollständig gebundenen Baselineabschluss",
+                "Run journal has no fully bound baseline completion",
+            ),
         ));
     }
     // Der Digest beweist nur Sichtbarkeit. Das noch vorhandene Journal bleibt
     // erhalten, bis auch die Baseline nach einem früheren Savefehler dauerhaft ist.
     sync(
         &store,
-        baseline
-            .as_ref()
-            .ok_or_else(|| invalid_data("Abschluss-Baseline fehlt"))?,
+        baseline.as_ref().ok_or_else(|| {
+            invalid_data(tr(
+                "Abschluss-Baseline fehlt",
+                "Completion baseline is missing",
+            ))
+        })?,
     )
     .map_err(|error| {
         bidirectional_effect_error(error, &[&store.path, &store.run_journal_path()])
@@ -185,7 +195,10 @@ pub fn finish_bidirectional_rollback_completion(baseline_path: &Path) -> io::Res
     if !rollback_completion_is_bound {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Laufjournal besitzt keinen vollständig gebundenen Rollbackabschluss",
+            tr(
+                "Laufjournal besitzt keinen vollständig gebundenen Rollbackabschluss",
+                "Run journal has no fully bound rollback completion",
+            ),
         ));
     }
     store.remove_run_journal_reconciled(&journal)
@@ -200,9 +213,12 @@ pub fn discard_unchanged_bidirectional_run(
     right: &Path,
 ) -> io::Result<()> {
     let store = BaselineStore::open(baseline_path)?;
-    let journal = store
-        .load_run_journal()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Kein Laufjournal vorhanden"))?;
+    let journal = store.load_run_journal()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("Kein Laufjournal vorhanden", "No run journal present"),
+        )
+    })?;
     if matches!(
         journal.state,
         BidirectionalRunState::BaselineCommitted | BidirectionalRunState::RollbackCommitted
@@ -213,41 +229,67 @@ pub fn discard_unchanged_bidirectional_run(
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Teilcommits dürfen nicht als unveränderter Lauf verworfen werden",
+            tr(
+                "Teilcommits dürfen nicht als unveränderter Lauf verworfen werden",
+                "Partial commits must not be discarded as an unchanged run",
+            ),
         ));
     }
     let baseline_digest = store.load()?.map(|baseline| baseline.body_digest);
     if baseline_digest != journal.baseline_digest {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Baseline änderte sich seit dem unterbrochenen Lauf",
+            tr(
+                "Baseline änderte sich seit dem unterbrochenen Lauf",
+                "Baseline changed since the interrupted run",
+            ),
         ));
     }
     let (left_root, right_root) = crate::sync::validate_local_sync_roots(left, right)?;
-    let left_parent = std::fs::canonicalize(
-        left_root
-            .parent()
-            .ok_or_else(|| invalid_input("Linker Root besitzt keinen Elternordner"))?,
-    )?;
-    let right_parent = std::fs::canonicalize(
-        right_root
-            .parent()
-            .ok_or_else(|| invalid_input("Rechter Root besitzt keinen Elternordner"))?,
-    )?;
+    let left_parent = std::fs::canonicalize(left_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Linker Root besitzt keinen Elternordner",
+            "Left root has no parent folder",
+        ))
+    })?)?;
+    let right_parent = std::fs::canonicalize(right_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rechter Root besitzt keinen Elternordner",
+            "Right root has no parent folder",
+        ))
+    })?)?;
     let left_vfs = crate::LocalVfs::rooted(&left_parent)?;
     let right_vfs = crate::LocalVfs::rooted(&right_parent)?;
-    let left_snapshot = build_tree_snapshot(
-        &left_vfs,
-        &left_root,
-        MetadataProfile::Portable,
-        SnapshotLimits::default(),
-    )?;
-    let right_snapshot = build_tree_snapshot(
-        &right_vfs,
-        &right_root,
-        MetadataProfile::Portable,
-        SnapshotLimits::default(),
-    )?;
+    let left_snapshot = if super::snapshot_has_legacy_quarantine_entries(&journal.left_snapshot) {
+        super::build_tree_snapshot_with_quarantine(
+            &left_vfs,
+            &left_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )?
+    } else {
+        build_tree_snapshot(
+            &left_vfs,
+            &left_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )?
+    };
+    let right_snapshot = if super::snapshot_has_legacy_quarantine_entries(&journal.right_snapshot) {
+        super::build_tree_snapshot_with_quarantine(
+            &right_vfs,
+            &right_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )?
+    } else {
+        build_tree_snapshot(
+            &right_vfs,
+            &right_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )?
+    };
     if EndpointBinding::local(&left_snapshot.root_identity)? != journal.left_binding
         || EndpointBinding::local(&right_snapshot.root_identity)? != journal.right_binding
         || left_snapshot.snapshot_digest != journal.left_snapshot_digest
@@ -255,7 +297,10 @@ pub fn discard_unchanged_bidirectional_run(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Aktuelle Bäume entsprechen nicht dem unveränderten Journal-Ausgang",
+            tr(
+                "Aktuelle Bäume entsprechen nicht dem unveränderten Journal-Ausgang",
+                "Current trees do not match the unchanged journal starting state",
+            ),
         ));
     }
     store.remove_run_journal()

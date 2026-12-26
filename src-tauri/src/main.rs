@@ -21,6 +21,7 @@ mod duplicate_commands;
 mod favorites_commands;
 mod file_clipboard;
 mod file_commands;
+mod file_icons;
 mod file_intents;
 mod file_property_commands;
 #[cfg(target_os = "macos")]
@@ -87,7 +88,13 @@ fn report_exit_blockers(app: &tauri::AppHandle, activity: &app_commands::ExitAct
     let active_windows = activity.active_windows.len();
     if active_windows > 0 {
         let reason = if active_windows == 1 {
-            "Eine Dateioperation oder Bereinigung läuft noch.".into()
+            doppeldecker_core::i18n::tr(
+                "Eine Dateioperation oder Bereinigung läuft noch.",
+                "A file operation or cleanup is still running.",
+            )
+            .into()
+        } else if doppeldecker_core::i18n::is_en() {
+            format!("File operations are still running in {active_windows} windows.")
         } else {
             format!("In {active_windows} Fenstern laufen noch Dateioperationen.")
         };
@@ -97,14 +104,20 @@ fn report_exit_blockers(app: &tauri::AppHandle, activity: &app_commands::ExitAct
         let _ = crate::emit_to_window(
             &target,
             "window-close-blocked",
-            "Ein Verbindungsprofil wird gerade sicher gespeichert.",
+            doppeldecker_core::i18n::tr(
+                "Ein Verbindungsprofil wird gerade sicher gespeichert.",
+                "A connection profile is currently being saved securely.",
+            ),
         );
     }
     if activity.cli_install_active {
         let _ = crate::emit_to_window(
             &target,
             "window-close-blocked",
-            "Die Einrichtung des Terminalbefehls läuft noch.",
+            doppeldecker_core::i18n::tr(
+                "Die Einrichtung des Terminalbefehls läuft noch.",
+                "Terminal command setup is still running.",
+            ),
         );
     }
 }
@@ -145,11 +158,22 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<(), AppError> {
         .windows
         .iter()
         .find(|window| window.label == "main")
-        .ok_or_else(|| AppError::new("window", "Die Hauptfensterkonfiguration fehlt"))?;
+        .ok_or_else(|| {
+            AppError::new(
+                "window",
+                doppeldecker_core::i18n::tr(
+                    "Die Hauptfensterkonfiguration fehlt",
+                    "The main window configuration is missing",
+                ),
+            )
+        })?;
     if config.create {
         return Err(AppError::new(
             "window",
-            "Das Hauptfenster muss bis nach ProcessLock und Recovery deaktiviert bleiben",
+            doppeldecker_core::i18n::tr(
+                "Das Hauptfenster muss bis nach ProcessLock und Recovery deaktiviert bleiben",
+                "The main window must remain disabled until after ProcessLock and recovery",
+            ),
         ));
     }
     // `from_config` übernimmt URL, Größen und plattformspezifische Titelleiste aus
@@ -161,6 +185,7 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<(), AppError> {
     if let Err(error) = desktop_settings::apply_window_icon(&window) {
         let _ = app_support::record_app_error(app, "Fenstericon", Some(&error.code));
     }
+    window_commands::configure_platform_webview(&window);
     window_commands::apply_restored_geometry(&window);
     Ok(())
 }
@@ -244,6 +269,7 @@ macro_rules! with_frontend_commands {
             queue_commands::move_queue_entry,
             queue_commands::remove_queue_entry,
             queue_commands::discard_resumable_copy,
+            queue_commands::dismiss_queue_failures,
             queue_commands::retry_queue_entry,
             queue_commands::discard_replan_required_queue_entry,
             queue_commands::close_failed_remote_edit_queue_entry,
@@ -341,6 +367,7 @@ macro_rules! with_frontend_commands {
             quarantine_commands::list_quarantine_runs,
             quarantine_commands::list_quarantine_entries,
             quarantine_commands::restore_quarantine_entry,
+            quarantine_commands::quarantine_purge_phrase,
             quarantine_commands::purge_quarantine_run,
             quarantine_commands::list_provider_quarantine_runs,
             quarantine_commands::list_provider_quarantine_entries,
@@ -392,6 +419,8 @@ macro_rules! with_frontend_commands {
             connection_state_commands::list_active_connections,
             connection_state_commands::disconnect_remote_profile,
             app_commands::app_version,
+            file_icons::file_type_icons,
+            file_icons::local_file_icons,
             app_commands::record_app_error,
             update_commands::check_for_update,
             update_commands::prepared_update_status,
@@ -452,9 +481,15 @@ fn ipc_registry_matches_the_frontend_command_manifest() {
 }
 
 fn main() {
+    // Schon Fehler beim Laden der Einstellungen oder Sperren der Queue
+    // müssen ohne lesbare Sprachpräferenz in der Systemsprache erscheinen.
+    desktop_settings::resolve_ui_language(
+        desktop_settings::UiLanguage::Auto,
+        desktop_settings::detect_system_ui_language().as_deref(),
+    )
+    .activate();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .menu(menu::build_menu)
         .on_menu_event(menu::handle_menu_event)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -509,7 +544,10 @@ fn main() {
                     app,
                     window.label(),
                     "window-close-blocked",
-                    "In diesem Fenster läuft noch die CLI-Einrichtung.",
+                    doppeldecker_core::i18n::tr(
+                        "In diesem Fenster läuft noch die CLI-Einrichtung.",
+                        "CLI setup is still running in this window.",
+                    ),
                 );
                 return;
             }
@@ -520,7 +558,10 @@ fn main() {
                     app,
                     window.label(),
                     "window-close-blocked",
-                    "In diesem Fenster läuft noch eine Dateioperation oder Bereinigung.",
+                    doppeldecker_core::i18n::tr(
+                        "In diesem Fenster läuft noch eine Dateioperation oder Bereinigung.",
+                        "A file operation or cleanup is still running in this window.",
+                    ),
                 );
                 return;
             }
@@ -531,7 +572,10 @@ fn main() {
                     app,
                     window.label(),
                     "window-close-blocked",
-                    "Dieses Fenster speichert gerade ein Verbindungsprofil.",
+                    doppeldecker_core::i18n::tr(
+                        "Dieses Fenster speichert gerade ein Verbindungsprofil.",
+                        "This window is currently saving a connection profile.",
+                    ),
                 );
                 return;
             }
@@ -555,10 +599,17 @@ fn main() {
                     app,
                     window.label(),
                     "window-close-blocked",
-                    format!(
-                        "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
-                        error.message
-                    ),
+                    if doppeldecker_core::i18n::is_en() {
+                        format!(
+                            "Bidirectional preview could not be discarded: {}",
+                            error.message
+                        )
+                    } else {
+                        format!(
+                            "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
+                            error.message
+                        )
+                    },
                 );
                 return;
             }
@@ -588,7 +639,14 @@ fn main() {
                     #[cfg(target_os = "macos")]
                     menu::install_native_exit_gate(app.handle())?;
                     queue_runtime::initialize_queue_process_lock(app.handle())?;
-                    desktop_settings::initialize(app.handle())
+                    desktop_settings::initialize(app.handle())?;
+                    let active_lang = desktop_settings::active_language(app.handle());
+                    active_lang.activate();
+                    let app_menu = menu::build_menu(app.handle(), active_lang)
+                        .map_err(|error| AppError::new("window", error.to_string()))?;
+                    app.set_menu(app_menu)
+                        .map_err(|error| AppError::new("window", error.to_string()))?;
+                    Ok(())
                 },
                 || {
                     // Erst die Recovery-Planung: Sie weiß, welche Nebenfenster noch
@@ -607,10 +665,17 @@ fn main() {
                 },
             )
             .map_err(|error| {
-                std::io::Error::other(format!(
-                    "Doppeldecker wurde vor der Fenstererzeugung sicher gestoppt: {}",
-                    error.message
-                ))
+                std::io::Error::other(if doppeldecker_core::i18n::is_en() {
+                    format!(
+                        "Doppeldecker stopped safely before creating windows: {}",
+                        error.message
+                    )
+                } else {
+                    format!(
+                        "Doppeldecker wurde vor der Fenstererzeugung sicher gestoppt: {}",
+                        error.message
+                    )
+                })
             })?;
             // Linux setzt das Icon bereits beim Bau jedes Fensters. Nur macOS hat
             // stattdessen ein prozessweites Dockicon, das einmal nach dem Start
@@ -620,7 +685,11 @@ fn main() {
                 if let Err(error) = desktop_settings::apply_icon(app.handle()) {
                     window_commands::append_startup_app_error(
                         &app.state::<AppState>(),
-                        format!("App-Icon konnte nicht gesetzt werden: {}", error.message),
+                        if doppeldecker_core::i18n::is_en() {
+                            format!("App icon could not be set: {}", error.message)
+                        } else {
+                            format!("App-Icon konnte nicht gesetzt werden: {}", error.message)
+                        },
                     );
                 }
             }
@@ -678,10 +747,17 @@ fn main() {
                         let _ = crate::emit_to_window(
                             &target,
                             "window-close-blocked",
-                            format!(
-                                "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
-                                error.message
-                            ),
+                            if doppeldecker_core::i18n::is_en() {
+                                format!(
+                                    "Bidirectional preview could not be discarded: {}",
+                                    error.message
+                                )
+                            } else {
+                                format!(
+                                    "Bidirektionale Vorschau konnte nicht verworfen werden: {}",
+                                    error.message
+                                )
+                            },
                         );
                     }
                     return;

@@ -29,33 +29,53 @@ impl PaneStartLocation {
         ) {
             return Err(AppError::new(
                 "invalid_input",
-                "Unbekannter Provider für den Fensterstart",
+                doppeldecker_core::i18n::tr(
+                    "Unbekannter Provider für den Fensterstart",
+                    "Unknown provider for window startup",
+                ),
             ));
         }
-        if self.path.is_empty() || !std::path::Path::new(&self.path).is_absolute() {
+        let valid_path = if self.provider == "local" {
+            std::path::Path::new(&self.path).is_absolute()
+        } else {
+            doppeldecker_core::path::is_remote_absolute(std::path::Path::new(&self.path))
+        };
+        if self.path.is_empty() || !valid_path {
             return Err(AppError::new(
                 "invalid_input",
-                "Ein neues Fenster braucht absolute Pane-Pfade",
+                doppeldecker_core::i18n::tr(
+                    "Ein neues Fenster braucht absolute Pane-Pfade",
+                    "A new window requires absolute pane paths",
+                ),
             ));
         }
         if self.provider == "local" {
             if self.profile_id.is_some() || self.profile_revision.is_some() {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Ein lokaler Fensterstart darf keine Profil-ID enthalten",
+                    doppeldecker_core::i18n::tr(
+                        "Ein lokaler Fensterstart darf keine Profil-ID enthalten",
+                        "A local window startup must not include a profile ID",
+                    ),
                 ));
             }
         } else {
             if self.profile_id.as_deref().is_none_or(str::is_empty) {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Ein Remote-Fensterstart braucht eine Profil-ID",
+                    doppeldecker_core::i18n::tr(
+                        "Ein Remote-Fensterstart braucht eine Profil-ID",
+                        "A remote window startup requires a profile ID",
+                    ),
                 ));
             }
             if self.profile_revision.is_none() {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Ein Remote-Fensterstart braucht eine Profilrevision",
+                    doppeldecker_core::i18n::tr(
+                        "Ein Remote-Fensterstart braucht eine Profilrevision",
+                        "A remote window startup requires a profile revision",
+                    ),
                 ));
             }
         }
@@ -83,11 +103,12 @@ fn build_window(app: &tauri::AppHandle, label: &str) -> Result<WebviewWindow, Ap
         .inner_size(1180.0, 760.0)
         .min_inner_size(760.0, 480.0);
     // Die Overlay-Titelleiste entspricht dem statisch konfigurierten macOS-Fenster.
-    // Auf Linux existieren diese beiden Builder-Methoden nicht; dort bleibt die
+    // Auf Linux existieren diese Builder-Methoden nicht; dort bleibt die
     // native Fenstertitelleiste sichtbar.
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
     let window = builder
         .build()
@@ -98,8 +119,56 @@ fn build_window(app: &tauri::AppHandle, label: &str) -> Result<WebviewWindow, Ap
     if let Err(error) = crate::desktop_settings::apply_window_icon(&window) {
         let _ = crate::app_support::record_app_error(app, "Fenstericon", Some(&error.code));
     }
+    configure_platform_webview(&window);
     apply_restored_geometry(&window);
     Ok(window)
+}
+
+/// Deaktiviert unter Windows die eingebauten Browserkürzel der WebView2
+/// (etwa Strg+Umschalt+P für Drucken, F5 für Reload, F3/Strg+F für Suche,
+/// Strg+J für Downloads und Alt+Pfeile für den Browserverlauf), damit alle
+/// Dateimanager-Tastaturkürzel zuverlässig das Frontend erreichen.
+/// Textbearbeitungskürzel in Eingabefeldern (Strg+C/V/X/A/Z) bleiben aktiv.
+pub(crate) fn configure_platform_webview(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows::core::Interface;
+
+        let app = window.app_handle().clone();
+        let result = window.with_webview(move |webview| {
+            let controller = webview.controller();
+            let applied = (|| -> windows::core::Result<()> {
+                // SAFETY: `with_webview` führt den Callback auf dem UI-/STA-Thread der
+                // WebView2-Instanz aus. `controller` ist ein gültiger COM-Zeiger der
+                // laufenden WebView2; `CoreWebView2()`, `Settings()` und
+                // `SetAreBrowserAcceleratorKeysEnabled(false)` rufen ausschließlich
+                // gültige COM-Vtable-Methoden ohne eigene Rohzeiger auf.
+                unsafe {
+                    let core = controller.CoreWebView2()?;
+                    let settings = core.Settings()?;
+                    let settings3: ICoreWebView2Settings3 = settings.cast()?;
+                    settings3.SetAreBrowserAcceleratorKeysEnabled(false)
+                }
+            })();
+            if applied.is_err() {
+                let _ = crate::app_support::record_app_error(
+                    &app,
+                    "WebView2-Browserkürzel",
+                    Some("webview2_accelerator_keys"),
+                );
+            }
+        });
+        if result.is_err() {
+            let _ = crate::app_support::record_app_error(
+                window.app_handle(),
+                "WebView2-Browserkürzel",
+                Some("window"),
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
 }
 
 /// Logisches Rechteck (x, y, Breite, Höhe) eines Monitors oder Fensters.
@@ -168,7 +237,15 @@ pub(crate) fn apply_restored_geometry(window: &WebviewWindow) {
 fn next_window_label(app: &tauri::AppHandle) -> Result<String, AppError> {
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| AppError::new("window", "Systemzeit liegt vor der Unix-Epoche"))?
+        .map_err(|_| {
+            AppError::new(
+                "window",
+                doppeldecker_core::i18n::tr(
+                    "Systemzeit liegt vor der Unix-Epoche",
+                    "System clock is before the Unix epoch",
+                ),
+            )
+        })?
         .as_millis();
     let config = app_config_dir(app)?;
     loop {
@@ -296,10 +373,14 @@ pub(crate) fn show_session_windows(app: &tauri::AppHandle, labels: &[String]) {
         if let Err(error) = build_window(app, label) {
             append_startup_app_error(
                 &app.state::<AppState>(),
-                format!(
-                    "Gespeichertes Fenster {label} konnte nicht angezeigt werden: {}",
-                    error.message
-                ),
+                if doppeldecker_core::i18n::is_en() {
+                    format!("Saved window {label} could not be shown: {}", error.message)
+                } else {
+                    format!(
+                        "Gespeichertes Fenster {label} konnte nicht angezeigt werden: {}",
+                        error.message
+                    )
+                },
             );
             // Das Fenster wurde vor dem Bau in die lebende Sitzung eingetragen.
             // Bliebe es dort, schriebe jede Fensteränderung es erneut in die Datei
@@ -476,27 +557,34 @@ pub(crate) fn prepare_incomplete_queue_windows(
 pub(crate) fn show_incomplete_queue_windows(app: &tauri::AppHandle, plan: IncompleteQueueRecovery) {
     let state = app.state::<AppState>();
     if !plan.journal_errors.is_empty() {
+        let details = plan
+            .journal_errors
+            .iter()
+            .map(|(label, message)| format!("{label}: {message}"))
+            .collect::<Vec<_>>()
+            .join("; ");
         append_startup_queue_error(
             &state,
-            format!(
-                "Diese Fensterjournale ließen sich nicht öffnen und brauchen Recovery: {}",
-                plan.journal_errors
-                    .iter()
-                    .map(|(label, message)| format!("{label}: {message}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
+            if doppeldecker_core::i18n::is_en() {
+                format!("These window journals could not be opened and need recovery: {details}")
+            } else {
+                format!(
+                    "Diese Fensterjournale ließen sich nicht öffnen und brauchen Recovery: {details}"
+                )
+            },
         );
     }
     let build_errors =
         show_recovery_windows_using(&plan, |label| build_window(app, label).map(|_| ()));
     if !build_errors.is_empty() {
+        let details = build_errors.join("; ");
         append_startup_app_error(
             &state,
-            format!(
-                "Diese Recovery-Fenster konnten nicht angezeigt werden: {}",
-                build_errors.join("; ")
-            ),
+            if doppeldecker_core::i18n::is_en() {
+                format!("These recovery windows could not be shown: {details}")
+            } else {
+                format!("Diese Recovery-Fenster konnten nicht angezeigt werden: {details}")
+            },
         );
     }
 }

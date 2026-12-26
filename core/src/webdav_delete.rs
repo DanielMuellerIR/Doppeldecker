@@ -1,6 +1,7 @@
 //! Gewöhnliches dauerhaftes Löschen: vollständiger Plan, frische ETags und genau
 //! ein bedingtes DELETE je bestätigter Datei; Collection-DELETE bleibt ausgespart.
 use super::*;
+use crate::i18n::tr;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -16,7 +17,10 @@ impl WebDavVfs {
         let (binding, _) = self.bind_mutation(
             root,
             |_| true,
-            "WebDAV-Löschen benötigt eine gebundene Sitzung",
+            tr(
+                "WebDAV-Löschen benötigt eine gebundene Sitzung",
+                "WebDAV deletion requires a bound session",
+            ),
         )?;
         let parents = interactive_namespace::directory_chain(
             &binding,
@@ -35,9 +39,10 @@ impl OrdinaryDelete {
     fn check(&self, path: &Path, mutation: bool) -> io::Result<Vec<WebDavResourceIdentity>> {
         interactive_namespace::validate_path(path)?;
         if !path.starts_with(&self.root) || (mutation && path == self.root) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Löschpfad liegt außerhalb des gewählten Roots",
-            ));
+                "The WebDAV deletion path is outside the selected root",
+            )));
         }
         self.provider
             .ensure_mutation_binding_current(&self.binding)?;
@@ -52,9 +57,10 @@ impl OrdinaryDelete {
             Instant::now() + interactive_namespace::PREPARATION_LIMIT,
         )?;
         if !parents.starts_with(&lock(&self.parents)) {
-            return Err(interactive_namespace::drift(
+            return Err(interactive_namespace::drift(tr(
                 "WebDAV-Löschroot änderte sich",
-            ));
+                "The WebDAV deletion root changed",
+            )));
         }
         Ok(parents)
     }
@@ -68,7 +74,7 @@ impl OrdinaryDelete {
             return Err(coded_error(
                 io::ErrorKind::Unsupported,
                 ErrorCode::Unsupported,
-                COLLECTION_DELETE_LIMITATION,
+                collection_delete_limitation(),
             ));
         }
         let parents = self.check(path, true)?;
@@ -78,26 +84,36 @@ impl OrdinaryDelete {
             || proof.entry.is_dir != directory
             || (!directory && !proof.entry.is_file)
         {
-            return Err(interactive_namespace::drift(
+            return Err(interactive_namespace::drift(tr(
                 "WebDAV-Löschobjekt änderte seinen Typ",
-            ));
+                "The WebDAV object to delete changed type",
+            )));
         }
         if expected.is_some_and(|expected| proof.provider_token != expected.provider_token) {
-            return Err(interactive_namespace::drift(
+            return Err(interactive_namespace::drift(tr(
                 "WebDAV-Löschobjekt änderte seine bestätigte Version",
-            ));
+                "The WebDAV object to delete changed from its confirmed version",
+            )));
         }
         if directory && !self.list_complete(path)?.entries.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::DirectoryNotEmpty,
-                "WebDAV-Collection ist nicht leer",
+                tr(
+                    "WebDAV-Collection ist nicht leer",
+                    "The WebDAV collection is not empty",
+                ),
             ));
         }
         let token = expected.map_or(&proof.provider_token, |expected| &expected.provider_token);
         let etag = token
             .as_deref()
             .and_then(|v| std::str::from_utf8(v).ok())
-            .ok_or_else(|| invalid("WebDAV-Löschobjekt besitzt keine starke ETag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Löschobjekt besitzt keine starke ETag",
+                    "The WebDAV object to delete has no strong ETag",
+                ))
+            })?;
         self.check(path, true)?;
         // If-Match bindet die konkrete Datei. Frische Elternprüfungen vor und
         // nach dem Request beobachten die Pfadbindung ohne atomare Elterngarantie.
@@ -111,19 +127,20 @@ impl OrdinaryDelete {
             WebDavRequestClass::OrdinaryFile,
         )?;
         if response.status() == StatusCode::PRECONDITION_FAILED {
-            return Err(interactive_namespace::drift(
+            return Err(interactive_namespace::drift(tr(
                 "WebDAV-DELETE wegen geänderter Version abgelehnt",
-            ));
+                "WebDAV DELETE was rejected because the version changed",
+            )));
         }
         require_status(
             response.status(),
             &[StatusCode::NO_CONTENT, StatusCode::OK],
-            "WebDAV-Dauerlöschen",
+            tr("WebDAV-Dauerlöschen", "WebDAV permanent deletion"),
         )?;
         require_absent_after_delete_readback(
             stat_proof_in_session(&self.binding.session, &remote),
             &remote,
-            "WebDAV-Dauerlöschen",
+            tr("WebDAV-Dauerlöschen", "WebDAV permanent deletion"),
         )?;
         // Eine eigene Kindentfernung darf die Collection-ETag verändern. Nach
         // belegter Abwesenheit die frische Kette als nächsten Versionsstand
@@ -219,9 +236,10 @@ impl Vfs for OrdinaryDelete {
         self.remove(path, true, None)
     }
     fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "WebDAV entfernt Bäume ausschließlich über bestätigte Einzelrecords",
-        ))
+            "WebDAV removes trees only through individually confirmed records",
+        )))
     }
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(read_only())

@@ -2,6 +2,7 @@
 #[path = "copy_metadata_attributes.rs"]
 pub(crate) mod attributes;
 use super::*;
+use crate::i18n::{is_en, tr};
 use crate::vfs::FileCreationTime;
 
 fn open_entry(root: Option<&RootHandle>, path: &Path) -> io::Result<OwnedFd> {
@@ -13,7 +14,10 @@ fn open_entry(root: Option<&RootHandle>, path: &Path) -> io::Result<OwnedFd> {
     ) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Erstellungszeit benötigt eine reguläre Datei oder einen Ordner",
+            tr(
+                "Erstellungszeit benötigt eine reguläre Datei oder einen Ordner",
+                "Creation time requires a regular file or folder",
+            ),
         ));
     }
     Ok(fd)
@@ -21,8 +25,9 @@ fn open_entry(root: Option<&RootHandle>, path: &Path) -> io::Result<OwnedFd> {
 fn value(stat: &Stat) -> io::Result<FileCreationTime> {
     let time = FileCreationTime {
         seconds: stat.st_birthtime,
-        nanoseconds: u32::try_from(stat.st_birthtime_nsec)
-            .map_err(|_| io::Error::other("Ungültige Erstellungszeit"))?,
+        nanoseconds: u32::try_from(stat.st_birthtime_nsec).map_err(|_| {
+            io::Error::other(tr("Ungültige Erstellungszeit", "Invalid creation time"))
+        })?,
     };
     time.validate()?;
     Ok(time)
@@ -32,15 +37,17 @@ fn check_visible(root: Option<&RootHandle>, path: &Path, fd: &OwnedFd) -> io::Re
     let visible = stat_from(root, path)?;
     if let Some(held) = root {
         if !held.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Wurzel während der Erstellungszeitaktion verändert",
-            ));
+                "Root changed during creation time operation",
+            )));
         }
     }
     if visible.device != Some(current.st_dev as u64) || visible.inode != Some(current.st_ino) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt oder Wurzel während der Erstellungszeitaktion verändert",
-        ));
+            "Object or root changed during creation time operation",
+        )));
     }
     if let Some(root) = root {
         root.current_mount_identity()?;
@@ -57,9 +64,10 @@ pub(crate) fn read_copy_creation_time(
     let before = check_visible(root, path, &fd)?;
     let actual = entry_from_stat(expected.name.clone(), &before, None);
     if !crate::batch_rename::same_source(expected, &actual) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Quelle vor dem Lesen der Erstellungszeit verändert",
-        ));
+            "Source changed before reading creation time",
+        )));
     }
     Ok(Some(value(&before)?))
 }
@@ -107,16 +115,21 @@ pub(crate) fn set_copy_creation_time(
         ) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("Das Ziel kann diese Erstellungszeit nicht übernehmen: {error}"),
+                if is_en() {
+                    format!("The target cannot preserve this creation time: {error}")
+                } else {
+                    format!("Das Ziel kann diese Erstellungszeit nicht übernehmen: {error}")
+                },
             ));
         }
         return Err(error);
     }
     let after = check_visible(root, path, &fd)?;
     if after.st_dev != before.st_dev || after.st_ino != before.st_ino || value(&after)? != time {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Erstellungszeit nach der Änderung abweichend",
-        ));
+            "Creation time differs after modification",
+        )));
     }
     Ok(())
 }

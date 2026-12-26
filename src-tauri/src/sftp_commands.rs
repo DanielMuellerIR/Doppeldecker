@@ -45,7 +45,10 @@ fn random_opaque_id(prefix: &str) -> Result<String, AppError> {
     getrandom::fill(&mut random).map_err(|_| {
         AppError::new(
             "randomness",
-            "Kryptografischer Systemzufall ist momentan nicht verfügbar",
+            doppeldecker_core::i18n::tr(
+                "Kryptografischer Systemzufall ist momentan nicht verfügbar",
+                "Cryptographic system randomness is currently unavailable",
+            ),
         )
     })?;
     let mut id = String::with_capacity(prefix.len() + random.len() * 2);
@@ -73,13 +76,19 @@ fn store_captured_secret_using(
     let Some(secret) = capture()? else {
         return Err(AppError::new(
             "cancelled",
-            "Die sichere Passworteingabe wurde abgebrochen",
+            doppeldecker_core::i18n::tr(
+                "Die sichere Passworteingabe wurde abgebrochen",
+                "Secure password entry was cancelled",
+            ),
         ));
     };
     if secret.is_empty() {
         return Err(AppError::new(
             "invalid_input",
-            "Das Secret darf nicht leer sein",
+            doppeldecker_core::i18n::tr(
+                "Das Secret darf nicht leer sein",
+                "Secret must not be empty",
+            ),
         ));
     }
     let window = state.window(owner);
@@ -95,7 +104,10 @@ fn store_captured_secret_using(
     {
         return Err(AppError::new(
             "cancelled",
-            "Das zugehörige Fenster oder die App wird bereits geschlossen",
+            doppeldecker_core::i18n::tr(
+                "Das zugehörige Fenster oder die App wird bereits geschlossen",
+                "The associated window or app is already closing",
+            ),
         ));
     }
     pending.retain(|_, captured| captured.captured_at.elapsed() <= PENDING_SECRET_LIFETIME);
@@ -114,7 +126,10 @@ fn store_captured_secret_using(
     }
     Err(AppError::new(
         "randomness",
-        "Es konnte keine freie Secret-Einmal-ID erzeugt werden",
+        doppeldecker_core::i18n::tr(
+            "Es konnte keine freie Secret-Einmal-ID erzeugt werden",
+            "Could not generate a free one-time secret ID",
+        ),
     ))
 }
 
@@ -125,32 +140,45 @@ fn take_pending_connection_secret(
     profile_id: &str,
     secret_id: Option<String>,
 ) -> Result<Option<Zeroizing<String>>, AppError> {
+    use doppeldecker_core::i18n::tr;
     secret_id
         .map(|secret_id| {
             let mut pending = state.pending_connection_secrets.lock_recover();
             let captured = pending.get(&secret_id).ok_or_else(|| {
                 AppError::new(
                     "secret_expired",
-                    "Die sichere Passworteingabe fehlt oder wurde bereits verbraucht",
+                    tr(
+                        "Die sichere Passworteingabe fehlt oder wurde bereits verbraucht",
+                        "Secure password entry is missing or has already been used",
+                    ),
                 )
             })?;
             if captured.owner != owner {
                 return Err(AppError::new(
                     "secret_owner_mismatch",
-                    "Die sichere Passworteingabe gehört zu einem anderen Fenster",
+                    tr(
+                        "Die sichere Passworteingabe gehört zu einem anderen Fenster",
+                        "Secure password entry belongs to another window",
+                    ),
                 ));
             }
             if captured.protocol != protocol || captured.profile_id != profile_id {
                 return Err(AppError::new(
                     "secret_purpose_mismatch",
-                    "Die sichere Passworteingabe gehört zu einem anderen Profil oder Protokoll",
+                    tr(
+                        "Die sichere Passworteingabe gehört zu einem anderen Profil oder Protokoll",
+                        "Secure password entry belongs to another profile or protocol",
+                    ),
                 ));
             }
             if captured.captured_at.elapsed() > PENDING_SECRET_LIFETIME {
                 pending.remove(&secret_id);
                 return Err(AppError::new(
                     "secret_expired",
-                    "Die sichere Passworteingabe ist abgelaufen",
+                    tr(
+                        "Die sichere Passworteingabe ist abgelaufen",
+                        "Secure password entry has expired",
+                    ),
                 ));
             }
             Ok(pending
@@ -203,28 +231,53 @@ fn begin_secret_capture(state: &AppState) -> Result<SecretCaptureGuard<'_>, AppE
         .map_err(|_| {
             AppError::new(
                 "busy",
-                "In einem anderen Fenster ist bereits die sichere Passworteingabe geöffnet",
+                doppeldecker_core::i18n::tr(
+                    "In einem anderen Fenster ist bereits die sichere Passworteingabe geöffnet",
+                    "Secure password entry is already open in another window",
+                ),
             )
         })?;
     Ok(SecretCaptureGuard(&state.secret_capture_active))
 }
 
 #[cfg(target_os = "macos")]
-fn native_connection_secret() -> Result<Option<Zeroizing<String>>, AppError> {
+fn native_connection_secret(
+    language: crate::desktop_settings::ResolvedLanguage,
+) -> Result<Option<Zeroizing<String>>, AppError> {
+    use crate::desktop_settings::ResolvedLanguage;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSSecureTextField};
     use objc2_foundation::{NSSize, NSString};
 
-    let mtm = MainThreadMarker::new()
-        .ok_or_else(|| AppError::new("app", "Die sichere Eingabe muss auf dem UI-Thread laufen"))?;
+    let mtm = MainThreadMarker::new().ok_or_else(|| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Die sichere Eingabe muss auf dem UI-Thread laufen",
+                "Secure input must run on the UI thread",
+            ),
+        )
+    })?;
+    let (title, info, accept, cancel) = match language {
+        ResolvedLanguage::De => (
+            "Passwort sicher eingeben",
+            "Die Eingabe bleibt außerhalb der Weboberfläche und wird nur einmal im Backend verwendet.",
+            "Sicher übernehmen",
+            "Abbrechen",
+        ),
+        ResolvedLanguage::En => (
+            "Enter Password Securely",
+            "Your input stays outside the web UI and is used once in the backend.",
+            "Use Securely",
+            "Cancel",
+        ),
+    };
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Informational);
-    alert.setMessageText(&NSString::from_str("Passwort sicher eingeben"));
-    alert.setInformativeText(&NSString::from_str(
-        "Die Eingabe bleibt außerhalb der Weboberfläche und wird nur einmal im Backend verwendet.",
-    ));
-    alert.addButtonWithTitle(&NSString::from_str("Sicher übernehmen"));
-    alert.addButtonWithTitle(&NSString::from_str("Abbrechen"));
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(info));
+    alert.addButtonWithTitle(&NSString::from_str(accept));
+    alert.addButtonWithTitle(&NSString::from_str(cancel));
     let field = NSSecureTextField::new(mtm);
     field.setFrameSize(NSSize::new(340.0, 24.0));
     alert.setAccessoryView(Some(&field));
@@ -240,17 +293,24 @@ fn native_connection_secret() -> Result<Option<Zeroizing<String>>, AppError> {
 }
 
 #[cfg(target_os = "linux")]
-fn native_connection_secret() -> Result<Option<Zeroizing<String>>, AppError> {
+fn native_connection_secret(
+    language: crate::desktop_settings::ResolvedLanguage,
+) -> Result<Option<Zeroizing<String>>, AppError> {
+    use crate::desktop_settings::ResolvedLanguage;
     use gtk::prelude::*;
     use gtk::{DialogFlags, ResponseType};
 
+    let (title, cancel, accept) = match language {
+        ResolvedLanguage::De => ("Passwort sicher eingeben", "Abbrechen", "Sicher übernehmen"),
+        ResolvedLanguage::En => ("Enter Password Securely", "Cancel", "Use Securely"),
+    };
     let dialog = gtk::Dialog::with_buttons(
-        Some("Passwort sicher eingeben"),
+        Some(title),
         None::<&gtk::Window>,
         DialogFlags::MODAL,
         &[
-            ("Abbrechen", ResponseType::Cancel),
-            ("Sicher übernehmen", ResponseType::Accept),
+            (cancel, ResponseType::Cancel),
+            (accept, ResponseType::Accept),
         ],
     );
     let entry = gtk::Entry::new();
@@ -270,11 +330,169 @@ fn native_connection_secret() -> Result<Option<Zeroizing<String>>, AppError> {
     Ok(result)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn native_connection_secret() -> Result<Option<Zeroizing<String>>, AppError> {
+#[cfg(target_os = "windows")]
+fn native_connection_secret(
+    language: crate::desktop_settings::ResolvedLanguage,
+) -> Result<Option<Zeroizing<String>>, AppError> {
+    use crate::desktop_settings::ResolvedLanguage;
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::Security::Credentials::{
+        CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW, CREDUIWIN_GENERIC,
+        CREDUI_INFOW,
+    };
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+
+    let (caption_text, message_text) = match language {
+        ResolvedLanguage::De => (
+            "Doppeldecker — Passwort sicher eingeben",
+            "Die Eingabe bleibt außerhalb der Weboberfläche und wird nur einmal im Backend verwendet.",
+        ),
+        ResolvedLanguage::En => (
+            "Doppeldecker — Enter Password Securely",
+            "Your input stays outside the web UI and is used once in the backend.",
+        ),
+    };
+    let caption: Vec<u16> = caption_text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let message: Vec<u16> = message_text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let info = CREDUI_INFOW {
+        cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
+        hwndParent: std::ptr::null_mut(),
+        pszMessageText: message.as_ptr(),
+        pszCaptionText: caption.as_ptr(),
+        hbmBanner: std::ptr::null_mut(),
+    };
+    let mut auth_package: u32 = 0;
+    let mut out_buf: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mut out_size: u32 = 0;
+    let mut save: i32 = 0;
+    // SAFETY: info enthält gültige nullterminierte UTF-16-Zeiger; alle Ausgabeparameter sind gültig.
+    let err = unsafe {
+        CredUIPromptForWindowsCredentialsW(
+            &info,
+            0,
+            &mut auth_package,
+            std::ptr::null(),
+            0,
+            &mut out_buf,
+            &mut out_size,
+            &mut save,
+            CREDUIWIN_GENERIC,
+        )
+    };
+    if err == ERROR_CANCELLED {
+        return Ok(None);
+    }
+    if err != 0 || out_buf.is_null() {
+        let os_err = std::io::Error::from_raw_os_error(err as i32);
+        return Err(AppError::new(
+            "app",
+            if doppeldecker_core::i18n::is_en() {
+                format!("Windows password dialog failed ({os_err})")
+            } else {
+                format!("Windows-Passwortdialog fehlgeschlagen ({os_err})")
+            },
+        ));
+    }
+    struct AuthBufGuard(*mut core::ffi::c_void, usize);
+    impl Drop for AuthBufGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: self.0 wurde von CredUIPromptForWindowsCredentialsW via CoTaskMemAlloc
+                // mit self.1 Bytes reserviert; write_volatile verhindert Wegoptimierung der Löschung.
+                unsafe {
+                    let ptr = self.0.cast::<u8>();
+                    for i in 0..self.1 {
+                        std::ptr::write_volatile(ptr.add(i), 0);
+                    }
+                    CoTaskMemFree(self.0);
+                }
+            }
+        }
+    }
+    let _guard = AuthBufGuard(out_buf, out_size as usize);
+
+    let mut user_len = 0u32;
+    let mut domain_len = 0u32;
+    let mut pass_len = 0u32;
+    // SAFETY: out_buf ist gültig mit out_size Bytes; bei Null-Zielpuffern ermittelt Win32 die Längen.
+    let ok = unsafe {
+        CredUnPackAuthenticationBufferW(
+            0,
+            out_buf,
+            out_size,
+            std::ptr::null_mut(),
+            &mut user_len,
+            std::ptr::null_mut(),
+            &mut domain_len,
+            std::ptr::null_mut(),
+            &mut pass_len,
+        )
+    };
+    if ok == 0
+        && std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32)
+    {
+        return Err(AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Windows-Anmeldedaten konnten nicht entpackt werden",
+                "Windows credentials could not be unpacked",
+            ),
+        ));
+    }
+    let mut user_buf = Zeroizing::new(vec![0u16; user_len.max(1) as usize]);
+    let mut domain_buf = Zeroizing::new(vec![0u16; domain_len.max(1) as usize]);
+    let mut pass_buf = Zeroizing::new(vec![0u16; pass_len.max(1) as usize]);
+    // SAFETY: Alle Zielpuffer besitzen die zuvor ermittelte Kapazität in UTF-16-Einheiten.
+    let ok = unsafe {
+        CredUnPackAuthenticationBufferW(
+            0,
+            out_buf,
+            out_size,
+            user_buf.as_mut_ptr(),
+            &mut user_len,
+            domain_buf.as_mut_ptr(),
+            &mut domain_len,
+            pass_buf.as_mut_ptr(),
+            &mut pass_len,
+        )
+    };
+    let end = pass_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(pass_buf.len());
+    let password = if ok != 0 {
+        Some(Zeroizing::new(String::from_utf16_lossy(&pass_buf[..end])))
+    } else {
+        None
+    };
+    if ok == 0 {
+        return Err(AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Windows-Anmeldedaten konnten nicht gelesen werden",
+                "Windows credentials could not be read",
+            ),
+        ));
+    }
+    Ok(password)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn native_connection_secret(
+    _language: crate::desktop_settings::ResolvedLanguage,
+) -> Result<Option<Zeroizing<String>>, AppError> {
     Err(AppError::new(
         "unavailable",
-        "Sichere native Passworteingabe wird auf dieser Plattform nicht unterstützt",
+        doppeldecker_core::i18n::tr(
+            "Sichere native Passworteingabe wird auf dieser Plattform nicht unterstützt",
+            "Secure native password entry is not supported on this platform",
+        ),
     ))
 }
 
@@ -285,28 +503,52 @@ pub(crate) async fn capture_connection_secret(
     protocol: String,
     profile_id: String,
 ) -> Result<CapturedConnectionSecret, AppError> {
+    use doppeldecker_core::i18n::tr;
     if !matches!(protocol.as_str(), "sftp" | "ftps" | "webdav" | "smb") || profile_id.is_empty() {
         return Err(AppError::new(
             "invalid_input",
-            "Sichere Eingabe braucht Protokoll und Profil-ID",
+            tr(
+                "Sichere Eingabe braucht Protokoll und Profil-ID",
+                "Secure input requires a protocol and profile ID",
+            ),
         ));
     }
     let app_state = app.state::<AppState>();
     let _capture = begin_secret_capture(&app_state)?;
     let owner = window.label().to_owned();
+    let language = crate::desktop_settings::active_language(&app);
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     app.run_on_main_thread(move || {
-        let _ = sender.send(native_connection_secret());
+        let _ = sender.send(native_connection_secret(language));
     })
     .map_err(|error| AppError::new("app", error.to_string()))?;
     let captured = tauri::async_runtime::spawn_blocking(move || receiver.recv())
         .await
-        .map_err(|_| AppError::new("app", "Sichere Eingabe wurde unerwartet beendet"))?
-        .map_err(|_| AppError::new("app", "Sichere Eingabe lieferte keine Antwort"))?;
+        .map_err(|_| {
+            AppError::new(
+                "app",
+                tr(
+                    "Sichere Eingabe wurde unerwartet beendet",
+                    "Secure input terminated unexpectedly",
+                ),
+            )
+        })?
+        .map_err(|_| {
+            AppError::new(
+                "app",
+                tr(
+                    "Sichere Eingabe lieferte keine Antwort",
+                    "Secure input returned no response",
+                ),
+            )
+        })?;
     if app.get_webview_window(&owner).is_none() {
         return Err(AppError::new(
             "cancelled",
-            "Das zugehörige Fenster wurde vor Abschluss der sicheren Eingabe geschlossen",
+            tr(
+                "Das zugehörige Fenster wurde vor Abschluss der sicheren Eingabe geschlossen",
+                "The associated window was closed before secure input completed",
+            ),
         ));
     }
     let captured =
@@ -325,17 +567,24 @@ pub(crate) fn discard_connection_secret(
     state: State<AppState>,
     secret_id: String,
 ) -> Result<(), AppError> {
+    use doppeldecker_core::i18n::tr;
     let mut pending = state.pending_connection_secrets.lock_recover();
     let captured = pending.get(&secret_id).ok_or_else(|| {
         AppError::new(
             "secret_expired",
-            "Die sichere Passworteingabe fehlt oder wurde bereits verbraucht",
+            tr(
+                "Die sichere Passworteingabe fehlt oder wurde bereits verbraucht",
+                "Secure password entry is missing or has already been used",
+            ),
         )
     })?;
     if captured.owner != window.label() {
         return Err(AppError::new(
             "secret_owner_mismatch",
-            "Die sichere Passworteingabe gehört zu einem anderen Fenster",
+            tr(
+                "Die sichere Passworteingabe gehört zu einem anderen Fenster",
+                "Secure password entry belongs to another window",
+            ),
         ));
     }
     pending.remove(&secret_id);
@@ -361,8 +610,15 @@ struct SystemProfileSecretStore;
 
 impl SystemProfileSecretStore {
     fn entry(reference: &KeychainSecretReference) -> Result<keyring::Entry, AppError> {
-        keyring::Entry::new(&reference.service, &reference.account)
-            .map_err(|_| AppError::new("keyring", "Schlüsselbundzugriff nicht verfügbar"))
+        keyring::Entry::new(&reference.service, &reference.account).map_err(|_| {
+            AppError::new(
+                "keyring",
+                doppeldecker_core::i18n::tr(
+                    "Schlüsselbundzugriff nicht verfügbar",
+                    "Keychain access is not available",
+                ),
+            )
+        })
     }
 }
 
@@ -376,7 +632,10 @@ impl ProfileSecretStore for SystemProfileSecretStore {
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err(AppError::new(
                 "keyring",
-                "Vorhandener Schlüsselbundwert konnte nicht gelesen werden",
+                doppeldecker_core::i18n::tr(
+                    "Vorhandener Schlüsselbundwert konnte nicht gelesen werden",
+                    "Existing keychain item could not be read",
+                ),
             )),
         }
     }
@@ -385,7 +644,10 @@ impl ProfileSecretStore for SystemProfileSecretStore {
         Self::entry(reference)?.set_password(secret).map_err(|_| {
             AppError::new(
                 "keyring",
-                "Schlüsselbundwert konnte nicht gespeichert werden",
+                doppeldecker_core::i18n::tr(
+                    "Schlüsselbundwert konnte nicht gespeichert werden",
+                    "Keychain item could not be saved",
+                ),
             )
         })
     }
@@ -394,7 +656,10 @@ impl ProfileSecretStore for SystemProfileSecretStore {
         Self::entry(reference)?.delete_credential().map_err(|_| {
             AppError::new(
                 "keyring",
-                "Neu angelegter Schlüsselbundwert konnte nicht zurückgesetzt werden",
+                doppeldecker_core::i18n::tr(
+                    "Neu angelegter Schlüsselbundwert konnte nicht zurückgesetzt werden",
+                    "Newly created keychain item could not be rolled back",
+                ),
             )
         })
     }
@@ -417,7 +682,10 @@ fn fresh_secret_reference(
     }
     Err(AppError::new(
         "keyring",
-        "Es konnte kein freier Schlüsselbundverweis reserviert werden",
+        doppeldecker_core::i18n::tr(
+            "Es konnte kein freier Schlüsselbundverweis reserviert werden",
+            "Could not reserve a free keychain reference",
+        ),
     ))
 }
 
@@ -544,13 +812,19 @@ where
     let Some(reference) = reference else {
         return ProfileSaveAttempt::failed_before_profile(AppError::new(
             "invalid_input",
-            "Das Profil besitzt keinen Schlüsselbundverweis für das übergebene Secret",
+            doppeldecker_core::i18n::tr(
+                "Das Profil besitzt keinen Schlüsselbundverweis für das übergebene Secret",
+                "The profile has no keychain reference for the provided secret",
+            ),
         ));
     };
     if secret.is_empty() {
         return ProfileSaveAttempt::failed_before_profile(AppError::new(
             "invalid_input",
-            "Das Secret darf nicht leer sein",
+            doppeldecker_core::i18n::tr(
+                "Das Secret darf nicht leer sein",
+                "Secret must not be empty",
+            ),
         ));
     }
 
@@ -569,7 +843,10 @@ where
             // unlesbare Wert bleibt deshalb unangetastet und wird als unklar gemeldet.
             Ok(Some(_)) | Err(_) => AppError::new(
                 "outcome_unclear",
-                "Der Schlüsselbund meldete beim Schreiben einen Fehler; der mögliche neue Eintrag konnte nicht sicher zurückgesetzt werden",
+                doppeldecker_core::i18n::tr(
+                    "Der Schlüsselbund meldete beim Schreiben einen Fehler; der mögliche neue Eintrag konnte nicht sicher zurückgesetzt werden",
+                    "The keychain reported a write error; the possible new entry could not be safely rolled back",
+                ),
             ),
         });
     }
@@ -588,7 +865,10 @@ where
             if store.remove(&fresh_reference).is_err() {
                 return ProfileSaveAttempt::failed_before_profile(AppError::new(
                     "outcome_unclear",
-                    "Das veraltete Profil wurde nicht gespeichert, aber der neue Schlüsselbundwert konnte nicht sicher entfernt werden",
+                    doppeldecker_core::i18n::tr(
+                        "Das veraltete Profil wurde nicht gespeichert, aber der neue Schlüsselbundwert konnte nicht sicher entfernt werden",
+                        "The outdated profile was not saved, but the new keychain item could not be safely removed",
+                    ),
                 ));
             }
             ProfileSaveAttempt::failed_before_profile(profile_error)
@@ -597,23 +877,32 @@ where
             Ok(current) if current == previous_profile => {
                 if store.remove(&fresh_reference).is_err() {
                     return ProfileSaveAttempt::failed_before_profile(AppError::new(
-                            "outcome_unclear",
+                        "outcome_unclear",
+                        doppeldecker_core::i18n::tr(
                             "Profil konnte nicht gespeichert und der neue Schlüsselbundwert nicht sicher entfernt werden; Profil und Zugangsdaten müssen geprüft werden",
-                        ));
+                            "Profile could not be saved and the new keychain item could not be safely removed; check profile and credentials",
+                        ),
+                    ));
                 }
                 ProfileSaveAttempt::failed_before_profile(profile_error)
             }
             Ok(current) if current.as_ref().is_some_and(|current| current.profile == desired_profile) => ProfileSaveAttempt {
                 result: Err(AppError::new(
                     "outcome_unclear",
-                    "Das Profil ist trotz Speicherfehler mit dem neuen Schlüsselbundverweis sichtbar; die Dauerhaftigkeit muss geprüft werden",
+                    doppeldecker_core::i18n::tr(
+                        "Das Profil ist trotz Speicherfehler mit dem neuen Schlüsselbundverweis sichtbar; die Dauerhaftigkeit muss geprüft werden",
+                        "Despite the save error, the profile is visible with the new keychain reference; verify persistence",
+                    ),
                 )),
                 profile_effect_possible: true,
             },
             Ok(_) | Err(_) => ProfileSaveAttempt {
                 result: Err(AppError::new(
                     "outcome_unclear",
-                    "Nach dem Profilspeicherfehler war kein eindeutiger Readback möglich; der neue Schlüsselbundwert bleibt für die Recovery erhalten",
+                    doppeldecker_core::i18n::tr(
+                        "Nach dem Profilspeicherfehler war kein eindeutiger Readback möglich; der neue Schlüsselbundwert bleibt für die Recovery erhalten",
+                        "No unambiguous readback was possible after the profile save error; the new keychain item is kept for recovery",
+                    ),
                 )),
                 profile_effect_possible: true,
             },
@@ -648,14 +937,20 @@ where
             Ok(current) if current.as_ref().is_some_and(|current| current.profile == desired_profile) => ProfileSaveAttempt {
                 result: Err(AppError::new(
                     "outcome_unclear",
-                    "Das Profil ist trotz Speicherfehler sichtbar; die Dauerhaftigkeit muss geprüft werden",
+                    doppeldecker_core::i18n::tr(
+                        "Das Profil ist trotz Speicherfehler sichtbar; die Dauerhaftigkeit muss geprüft werden",
+                        "Despite the save error, the profile is visible; verify persistence",
+                    ),
                 )),
                 profile_effect_possible: true,
             },
             Ok(_) | Err(_) => ProfileSaveAttempt {
                 result: Err(AppError::new(
                     "outcome_unclear",
-                    "Nach dem Profilspeicherfehler war kein eindeutiger Readback möglich",
+                    doppeldecker_core::i18n::tr(
+                        "Nach dem Profilspeicherfehler war kein eindeutiger Readback möglich",
+                        "No unambiguous readback was possible after the profile save error",
+                    ),
                 )),
                 profile_effect_possible: true,
             },
@@ -706,7 +1001,10 @@ where
             Ok(_) | Err(_) => ProfileSaveAttempt {
                 result: Err(AppError::new(
                     "outcome_unclear",
-                    "Das Profil kann trotz Entfernen-Fehler bereits verschwunden sein; Verbindungen und Panes werden vorsorglich verworfen",
+                    doppeldecker_core::i18n::tr(
+                        "Das Profil kann trotz Entfernen-Fehler bereits verschwunden sein; Verbindungen und Panes werden vorsorglich verworfen",
+                        "Despite the removal error, the profile may already be gone; connections and panes are discarded as a precaution",
+                    ),
                 )),
                 profile_effect_possible: true,
             },
@@ -728,21 +1026,35 @@ pub(crate) fn load_profile_for_readback<P>(
 
 impl SecretResolver for KeyringResolver {
     fn resolve(&self, reference: &KeychainSecretReference) -> io::Result<SecretString> {
+        use doppeldecker_core::i18n::tr;
         reference.validate()?;
         let entry = keyring::Entry::new(&reference.service, &reference.account).map_err(|_| {
-            keyring_io(io::ErrorKind::Other, "Schlüsselbundzugriff nicht verfügbar")
+            keyring_io(
+                io::ErrorKind::Other,
+                tr(
+                    "Schlüsselbundzugriff nicht verfügbar",
+                    "Keychain access is not available",
+                ),
+            )
         })?;
         let secret = entry.get_password().map_err(|error| match error {
-            keyring::Error::NoEntry => {
-                keyring_io(io::ErrorKind::NotFound, "Schlüsselbund-Eintrag fehlt")
-            }
+            keyring::Error::NoEntry => keyring_io(
+                io::ErrorKind::NotFound,
+                tr("Schlüsselbund-Eintrag fehlt", "Keychain entry is missing"),
+            ),
             keyring::Error::NoStorageAccess(_) => keyring_io(
                 io::ErrorKind::PermissionDenied,
-                "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                tr(
+                    "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                    "Access to the system keychain was denied",
+                ),
             ),
             _ => keyring_io(
                 io::ErrorKind::Other,
-                "Schlüsselbundwert konnte nicht gelesen werden",
+                tr(
+                    "Schlüsselbundwert konnte nicht gelesen werden",
+                    "Keychain item could not be read",
+                ),
             ),
         })?;
         SecretString::new(secret)
@@ -769,7 +1081,15 @@ pub(crate) fn find_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "SFTP-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "SFTP-Profil wurde nicht gefunden",
+                    "SFTP profile was not found",
+                ),
+            )
+        })
 }
 
 pub(crate) fn find_versioned_profile(
@@ -780,7 +1100,15 @@ pub(crate) fn find_versioned_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "SFTP-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "SFTP-Profil wurde nicht gefunden",
+                    "SFTP profile was not found",
+                ),
+            )
+        })
 }
 
 fn connect_fresh_bound(
@@ -847,7 +1175,15 @@ pub(crate) async fn discover_sftp_host_key(
         doppeldecker_core::discover_sftp_host_key(&host, port).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("io", "Hostkey-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            doppeldecker_core::i18n::tr(
+                "Hostkey-Worker wurde unterbrochen",
+                "Host key worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -1060,7 +1396,15 @@ pub(crate) async fn connect_sftp_profile(
         Ok(status)
     })
     .await
-    .map_err(|_| AppError::new("app", "SFTP-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SFTP-Worker wurde unterbrochen",
+                "SFTP worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -1140,7 +1484,15 @@ pub(crate) async fn scan_sftp_dir(
         sftp_listing_response(binding.revision, path, show_hidden, listing)
     })
     .await
-    .map_err(|_| AppError::new("app", "SFTP-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "SFTP-Worker wurde unterbrochen",
+                "SFTP worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -1259,13 +1611,11 @@ pub(crate) async fn purge_sftp_quarantine_run(
 ) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let expected = format!("LEEREN {run_id}");
-        if confirmation != expected {
-            return Err(AppError::new(
-                "confirmation_mismatch",
-                format!("Zum endgültigen Leeren exakt „{expected}“ eingeben"),
-            ));
-        }
+        crate::quarantine_commands::verify_quarantine_purge_confirmation(
+            &app,
+            &run_id,
+            &confirmation,
+        )?;
         let label = window.label();
         let window_state = state.window(label);
         operation_queue(&app, &window_state, label)?;
@@ -1331,7 +1681,10 @@ pub(crate) fn prevalidate_remote_sync_roots(
     if normalized != remote {
         return Err(AppError::new(
             "invalid_input",
-            "Remote-Sync-Root muss absolut und lexikalisch normalisiert sein",
+            doppeldecker_core::i18n::tr(
+                "Remote-Sync-Root muss absolut und lexikalisch normalisiert sein",
+                "Remote sync root must be absolute and lexically normalized",
+            ),
         ));
     }
     Ok((local_root, remote_root.to_owned()))
@@ -1444,7 +1797,10 @@ pub(crate) fn run_sftp_sync(
         &state,
         &window_state,
         &window_state.pending_sftp_real,
-        "Keine SFTP-Vorbereitung vorhanden",
+        doppeldecker_core::i18n::tr(
+            "Keine SFTP-Vorbereitung vorhanden",
+            "No SFTP preparation available",
+        ),
         |pending| {
             crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
             validate_run_confirmation(pending.prepared.preview(), effects_confirmed)
@@ -1476,7 +1832,10 @@ fn validate_run_confirmation(
     if !effects_confirmed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+            doppeldecker_core::i18n::tr(
+                "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+                "The displayed sync effects were not confirmed",
+            ),
         ));
     }
     Ok(())
@@ -1544,7 +1903,10 @@ pub(crate) fn prepare_remote_queue_entry(
                 "sync-error",
                 AppError::new(
                     "app",
-                    "SFTP-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                    doppeldecker_core::i18n::tr(
+                        "SFTP-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                        "SFTP run is verified; open the queue and confirm the displayed effects",
+                    ),
                 ),
             )
         }
@@ -1583,7 +1945,10 @@ pub(crate) fn approve_sftp_queue_entry(
         &state,
         &window_state,
         &window_state.pending_sftp_queue,
-        "SFTP-Queue-Vorbereitung fehlt im RAM",
+        doppeldecker_core::i18n::tr(
+            "SFTP-Queue-Vorbereitung fehlt im RAM",
+            "SFTP queue preparation is missing in RAM",
+        ),
         |prepared| {
             crate::queue_runtime::ensure_profile_bindings_current(
                 &app,
@@ -1592,7 +1957,10 @@ pub(crate) fn approve_sftp_queue_entry(
             if prepared.prepared.operation_id() != operation_id {
                 return Err(AppError::new(
                     "app",
-                    "SFTP-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                    doppeldecker_core::i18n::tr(
+                        "SFTP-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        "SFTP queue preparation belongs to another entry",
+                    ),
                 ));
             }
             validate_run_confirmation(prepared.prepared.preview(), effects_confirmed)
@@ -1647,7 +2015,13 @@ pub(crate) fn approve_sftp_queue_entry(
                     let _ = crate::emit_to_window(
                         &window,
                         "sync-error",
-                        AppError::new("app", "SFTP-Queue lieferte einen unerwarteten Ergebnistyp"),
+                        AppError::new(
+                            "app",
+                            doppeldecker_core::i18n::tr(
+                                "SFTP-Queue lieferte einen unerwarteten Ergebnistyp",
+                                "SFTP queue returned an unexpected result type",
+                            ),
+                        ),
                     );
                 }
                 Err(error) => {

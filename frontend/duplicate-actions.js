@@ -1,5 +1,6 @@
 import { invoke } from "./tauri-api.js";
 import { duplicateDialog } from "./duplicate-dialog.js";
+import { t } from "./i18n.js";
 import { escapeHtml, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 /** @typedef {"left" | "right"} PaneSide */
@@ -20,7 +21,7 @@ export function createDuplicateActions({ panes, activeSide, selectedEntries, blo
     const entries = selectedEntries(side);
     if (!entries.length) return;
     if (!pane.path || entries.some(entry => !isEntryNameSafe(entry))) {
-      showDock('<span class="pill warn">Duplizieren nicht vorbereitet</span>Bitte eine sicher benannte Auswahl in einem geöffneten Ordner verwenden.', { closable: true });
+      showDock(`<span class="pill warn">${escapeHtml(t("tools.duplicate.notPreparedPill"))}</span>${escapeHtml(t("tools.duplicate.notPreparedBody"))}`, { closable: true });
       return;
     }
     const scope = { provider: pane.provider, profileId: pane.profileId, profileRevision: pane.profileRevision,
@@ -30,25 +31,25 @@ export function createDuplicateActions({ panes, activeSide, selectedEntries, blo
     /** @type {string | null} */
     let preparationId = null;
     try {
-      showDock('<span class="pill copy">Duplizieren vorbereiten</span>Quellen und freie Namen werden geprüft.', { closable: true });
+      showDock(`<span class="pill copy">${escapeHtml(t("tools.duplicate.preparingPill"))}</span>${escapeHtml(t("tools.duplicate.preparingBody"))}`, { closable: true });
       const request = /** @satisfies {import("./duplicate-wire.js").DuplicateRequestWire} */ ({
-        provider: scope.provider, root: scope.path, items: entries.map(entry => joinPath(scope.path, entry.name)),
+        provider: scope.provider, root: scope.path, items: entries.map(entry => joinPath(scope.path, entry.name, scope.provider)),
       });
       const preview = await invoke("prepare_duplicate", { request });
       preparationId = preview.preparationId;
       if (!current()) return;
       if (!preview.supported) {
-        showDock(`<span class="pill warn">Duplizieren nicht verfügbar</span>${escapeHtml(preview.blockers.join(" "))}`, { closable: true });
+        showDock(`<span class="pill warn">${escapeHtml(t("tools.duplicate.unavailablePill"))}</span>${escapeHtml(preview.blockers.join(" "))}`, { closable: true });
         return;
       }
       if (!preparationId || preview.mappings.length !== entries.length) {
-        throw new Error("Das Backend lieferte keine vollständig gebundene Duplizierauswahl.");
+        throw new Error(t("tools.duplicate.unboundError"));
       }
       if (!await duplicateDialog(preview) || !current()) return;
       await invoke("confirm_duplicate", { preparationId });
-      showDock(`<span class="pill copy">Duplizieren eingereiht</span>${preview.mappings.length} Kopie(n) im Ordner ${escapeHtml(preview.parent)}. Fortschritt und Ergebnis stehen in der Queue.`, { closable: true });
+      showDock(`<span class="pill copy">${escapeHtml(t("tools.duplicate.queuedPill"))}</span>${escapeHtml(t("tools.duplicate.queuedBody", { count: preview.mappings.length, parent: preview.parent }))}`, { closable: true });
     } catch (error) {
-      if (current()) showError("Duplizieren", error);
+      if (current()) showError(t("tools.duplicate.errorTitle"), error);
     } finally {
       if (preparationId) {
         try { await invoke("discard_duplicate", { preparationId }); } catch { /* Fensterabbau gibt den Plan ebenfalls frei. */ }

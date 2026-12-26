@@ -1,5 +1,6 @@
 import { confirmContentSync, contentSyncPlanPresentation, identityDisplay } from "./content-sync-ui.js";
 import { fingerprint } from "./connections-ui.js";
+import { t } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { syncExclusionReportHtml } from "./plan-view.js";
 import { remoteSyncCommands } from "./provider-command-names.js";
@@ -18,21 +19,22 @@ function stableKey(value) {
 function mountSummary(identity) {
   if (!identity?.mount) {
     const server = identity?.server || {};
+    const session = identity?.session_generation || "?";
     if (server.transport_security === "plaintext") {
-      return `FTP unverschlüsselt · Sitzung ${identity?.session_generation || "?"}`;
+      return t("syncui.realMode.mount.ftpPlaintext", { session });
     }
     if (server.certificate) {
       const label = server.origin ? "WebDAV" : "FTPS";
-      return `${label} · Zertifikat ${fingerprint(server.certificate.sha256)} · Sitzung ${identity?.session_generation || "?"}`;
+      return t("syncui.realMode.mount.tls", { label, fingerprint: fingerprint(server.certificate.sha256), session });
     }
     if (server.server_guid) {
-      return `SMB ${Number(server.dialect || 0).toString(16)} · GUID ${digestHex(server.server_guid)} · Signing + Verschlüsselung aktiv · Sitzung ${identity?.session_generation || "?"}`;
+      return t("syncui.realMode.mount.smb", { dialect: Number(server.dialect || 0).toString(16), guid: digestHex(server.server_guid), session });
     }
-    return `SFTP ${server.sftp_version || "?"} · Hostkey ${server.host_key ? fingerprint(server.host_key.sha256) : "?"} · Sitzung ${identity?.session_generation || "?"}`;
+    return t("syncui.realMode.mount.sftp", { version: server.sftp_version || "?", hostKey: server.host_key ? fingerprint(server.host_key.sha256) : "?", session });
   }
   const mount = identity.mount;
   const volume = mount.volume_id ? ` · Volume ${digestHex(mount.volume_id)}` : "";
-  return `${mount.fs_type} · Mount ${mount.mount_id}${volume} · Flags 0x${Number(mount.mount_flags).toString(16)}`;
+  return t("syncui.realMode.mount.local", { fs: mount.fs_type, mountId: mount.mount_id, volume, flags: Number(mount.mount_flags).toString(16) });
 }
 
 /** @typedef {import("./real-mode-wire.js").RemoteSyncContext} RemoteSyncContext */
@@ -187,13 +189,15 @@ export function createRealModeUi({
     const render = () => {
       const remaining = Math.max(0, Math.ceil((Number(preview.expires_unix_ms ?? preview.expires_at_unix_ms) - Date.now()) / 1000));
       const time = active
-        ? "Permit wird einmalig verbraucht"
-        : `noch ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
-      banner.textContent = `REALMODUS ${active ? "AKTIV" : "VORBEREITET"} · ${preview.options.mode} · Ziel ${target} · ${time}`;
+        ? t("syncui.realMode.banner.permitConsumed")
+        : t("syncui.realMode.banner.remaining", { minutes: Math.floor(remaining / 60), seconds: String(remaining % 60).padStart(2, "0") });
+      banner.textContent = active
+        ? t("syncui.realMode.banner.active", { mode: preview.options.mode, target, time })
+        : t("syncui.realMode.banner.prepared", { mode: preview.options.mode, target, time });
       banner.hidden = false;
       if (!active && remaining === 0) {
         discard();
-        showDock("<span class=\"pill delete\">Realmodus abgelaufen</span>Bitte vollständige Vorprüfung wiederholen.", { closable: true });
+        showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.expiredPill"))}</span>${escapeHtml(t("syncui.realMode.expiredDetail"))}`, { closable: true });
       }
     };
     render();
@@ -205,7 +209,7 @@ export function createRealModeUi({
     available = Boolean(value);
     const button = $("#btn-real");
     button.disabled = !available;
-    if (!available) button.title = "Im markierten Testmodus absichtlich getrennt und deaktiviert";
+    if (!available) button.title = t("syncui.realMode.disabledTitle");
   }
 
   function finishActive() {
@@ -230,7 +234,7 @@ export function createRealModeUi({
     return withPreparation(async () => {
       if (!current()) return;
       await discardPrepared();
-      if (prepared) throw new Error("Die vorige Backendvorbereitung konnte nicht verworfen werden");
+      if (prepared) throw new Error(t("syncui.realMode.previousDiscardFailed"));
       if (!current()) return;
       const scope = syncScope();
       const request = remotePreparationRequest(remote, syncOptions());
@@ -259,17 +263,17 @@ export function createRealModeUi({
     if (running() || !current()) return;
     const protocol = remote.protocol;
     const scope = syncScope();
-    const label = protocol === "content" ? "Dateisync" : protocol === "provider" ? "REMOTE↔REMOTE" : protocol.toUpperCase();
+    const label = protocol === "content" ? t("syncui.common.fileSync") : protocol === "provider" ? "REMOTE↔REMOTE" : protocol.toUpperCase();
     const identityCheck = protocol === "sftp"
-      ? "Hostkey"
+      ? t("syncui.realMode.identity.sftp")
       : protocol === "ftps"
-        ? "FTP-/FTPS-Transportstatus, Provideridentität und Datenkanal"
+        ? t("syncui.realMode.identity.ftps")
         : protocol === "webdav"
-          ? "Zertifikat-Pin, HTTPS-Origin und starke ETags"
+          ? t("syncui.realMode.identity.webdav")
           : protocol === "smb"
-            ? "Server-GUID-Pin, SMB 3.1.1, Signing und Verschlüsselung"
-            : "beide öffentlichen Provideridentitäten, Capabilities und vollständige Listings";
-    showDock(`<span class="pill delete">${label}-Sicherheitsprüfung</span>${identityCheck}, Provideridentität und vollständige Listings werden gebunden …`, {});
+            ? t("syncui.realMode.identity.smb")
+            : t("syncui.realMode.identity.other");
+    showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.securityCheckPill", { label }))}</span>${escapeHtml(t("syncui.realMode.securityCheckDetail", { identityCheck }))}`, {});
     const request = remotePreparationRequest(remote, syncOptions());
     const actionKey = stableKey(request);
     let next = preparedKey === actionKey && prepared?.protocol === protocol
@@ -277,13 +281,13 @@ export function createRealModeUi({
     if (!next) {
       await discardPrepared();
       if (prepared) {
-        return showError(`${label} gesperrt`, new Error("Die vorige Backendvorbereitung konnte nicht verworfen werden"));
+        return showError(t("syncui.realMode.remoteBlockedTitle", { label }), new Error(t("syncui.realMode.previousDiscardFailed")));
       }
       if (!current()) return;
       try {
         next = await prepareRemote(request);
       } catch (error) {
-        return showError(`${label} gesperrt`, error);
+        return showError(t("syncui.realMode.remoteBlockedTitle", { label }), error);
       }
       prepared = next;
       preparedKey = actionKey;
@@ -298,11 +302,11 @@ export function createRealModeUi({
     }
     const confirmation = next.protocol === "content"
       ? { protocol: next.protocol, effects: await confirmContentSync(next.preview), digest: next.preview.digest }
-      : { protocol: next.protocol, effects: await confirmationModal(next.preview, `${label}-Sync ausführen`) };
+      : { protocol: next.protocol, effects: await confirmationModal(next.preview, t("syncui.realMode.remoteSyncTitle", { label })) };
     if (!await checkCurrent(current)) return;
     if (!confirmation.effects) {
       await discardPrepared();
-      return showDock(`<span class="pill none">${label}-Lauf verworfen</span>Es wurde nichts verändert.`, { closable: true });
+      return showDock(`<span class="pill none">${escapeHtml(t("syncui.realMode.remoteDiscardedPill", { label }))}</span>${escapeHtml(t("syncui.realMode.nothingChanged"))}`, { closable: true });
     }
     if (confirmation.protocol === "content") {
       try {
@@ -310,10 +314,10 @@ export function createRealModeUi({
         await invoke("enqueue_content_sync", { ...confirmation.effects, preparationDigest: confirmation.digest });
         prepared = null; preparedKey = null; preparedScope = null; hideBanner();
         if (current() && dockRevision() === presentation) {
-          showDock('<span class="pill copy">Eingereiht</span>Dateisync wartet in der Fensterqueue.', { closable: true });
+          showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueued"))}</span>${escapeHtml(t("syncui.realMode.contentEnqueuedDetail"))}`, { closable: true });
         }
         return true;
-      } catch (error) { showError("Dateisync", error); return; }
+      } catch (error) { showError(t("syncui.common.fileSync"), error); return; }
     }
     runActive = true;
     showBanner(next.preview, true);
@@ -328,7 +332,7 @@ export function createRealModeUi({
       showBanner(next.preview);
       endProgress();
       $("#progress").hidden = true;
-      showError(`${label}-Fehler`, error);
+      showError(t("syncui.realMode.remoteErrorTitle", { label }), error);
     }
   }
 
@@ -336,7 +340,7 @@ export function createRealModeUi({
    * @param {RealRunPreviewWire} preview
    * @returns {Promise<{effectsConfirmed: true} | null>}
    */
-  function confirmationModal(preview, title = "Sync ausführen") {
+  function confirmationModal(preview, title = t("syncui.common.runSyncTitle")) {
     return new Promise(resolve => {
       showOwnedModal("real-mode", leaseToken => {
       const modal = $("#modal .modal");
@@ -347,45 +351,50 @@ export function createRealModeUi({
       const target = preview.target_identity.identity;
       const impact = preview.impact;
       const restoreText = preview.restore_probe_ok
-        ? "bestanden"
-        : (preview.options.mode === "AddOnly" ? "für AddOnly nicht nötig" : "fehlgeschlagen");
+        ? t("syncui.realMode.restore.passed")
+        : (preview.options.mode === "AddOnly" ? t("syncui.realMode.restore.notNeeded") : t("syncui.realMode.restore.failed"));
       const spaceText = impact.available_bytes_known
-        ? `${fmtTransferBytes(impact.required_available_bytes)} benötigt / ${fmtTransferBytes(impact.available_bytes)} verfügbar`
-        : `${fmtTransferBytes(impact.required_available_bytes)} benötigt / Provider meldet keine verlässliche Quota`;
+        ? t("syncui.realMode.space.known", { required: fmtTransferBytes(impact.required_available_bytes), available: fmtTransferBytes(impact.available_bytes) })
+        : t("syncui.realMode.space.unknown", { required: fmtTransferBytes(impact.required_available_bytes) });
       const warningsHtml = (preview.scope_warnings || []).map(warning => `<p class="real-warning">${escapeHtml(warning)}</p>`).join("");
       const capabilities = preview.provider_capabilities;
       const capabilityHtml = capabilities
-        ? `<div class="real-card"><strong>Verbindungsfähigkeiten</strong><small>` +
-          `AddOnly ${capabilities.add_only ? "verfügbar" : "gesperrt"} · ` +
-          `Update ${capabilities.update ? "verfügbar" : "gesperrt"} · ` +
-          `Mirror ${capabilities.mirror ? "verfügbar" : "gesperrt"} · ` +
-          `Sicherung ${capabilities.quarantine_verified ? "geprüft" : "nicht geprüft"} · ` +
-          `Verzeichnis-Dauerhaftigkeit ${capabilities.durable_directory_flush ? "geprüft" : "nicht belegt"}` +
+        ? `<div class="real-card"><strong>${escapeHtml(t("syncui.realMode.capabilitiesTitle"))}</strong><small>` +
+          escapeHtml(t("syncui.realMode.capabilitiesDetail", {
+            addOnly: capabilities.add_only ? t("syncui.realMode.cap.available") : t("syncui.realMode.cap.blocked"),
+            update: capabilities.update ? t("syncui.realMode.cap.available") : t("syncui.realMode.cap.blocked"),
+            mirror: capabilities.mirror ? t("syncui.realMode.cap.available") : t("syncui.realMode.cap.blocked"),
+            quarantine: capabilities.quarantine_verified ? t("syncui.realMode.cap.verified") : t("syncui.realMode.cap.notVerified"),
+            dirFlush: capabilities.durable_directory_flush ? t("syncui.realMode.cap.verified") : t("syncui.realMode.cap.notProven"),
+          })) +
           `</small></div>`
         : "";
       $("#modal-body").innerHTML = `
-        <p>Dieser Sync verändert Dateien. Richtung, Bestand und Plan werden unmittelbar vor dem Start erneut geprüft.</p>
+        <p>${escapeHtml(t("syncui.realMode.confirmIntro"))}</p>
         ${warningsHtml}
         <div class="real-grid">
-          <div class="real-card"><strong>Quelle</strong><code title="${escapeHtml(identityDisplay(preview.source_identity))}">${escapeHtml(identityDisplay(preview.source_identity))}</code><small>${escapeHtml(mountSummary(source))} · ${preview.source_listing.entries_seen} Einträge vollständig</small></div>
-          <div class="real-card"><strong>Ziel</strong><code title="${escapeHtml(identityDisplay(preview.target_identity))}">${escapeHtml(identityDisplay(preview.target_identity))}</code><small>${escapeHtml(mountSummary(target))} · ${preview.target_listing.entries_seen} Einträge vollständig</small></div>
-          <div class="real-card"><strong>Wirkung</strong><small>${impact.new_files} neu (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} ersetzen (${fmtTransferBytes(impact.replacement_old_bytes)} gesichert) · ${impact.quarantine_entries} entfernen und sichern (${fmtTransferBytes(impact.quarantine_bytes)})</small></div>
-          <div class="real-card"><strong>Schutzprüfungen</strong><small>Listing Quelle/Ziel vollständig · Restore-Probe ${restoreText} · Platz ${spaceText}</small></div>
+          <div class="real-card"><strong>${escapeHtml(t("syncui.common.source"))}</strong><code title="${escapeHtml(identityDisplay(preview.source_identity))}">${escapeHtml(identityDisplay(preview.source_identity))}</code><small>${escapeHtml(t("syncui.realMode.listingComplete", { mount: mountSummary(source), count: preview.source_listing.entries_seen }))}</small></div>
+          <div class="real-card"><strong>${escapeHtml(t("syncui.common.target"))}</strong><code title="${escapeHtml(identityDisplay(preview.target_identity))}">${escapeHtml(identityDisplay(preview.target_identity))}</code><small>${escapeHtml(t("syncui.realMode.listingComplete", { mount: mountSummary(target), count: preview.target_listing.entries_seen }))}</small></div>
+          <div class="real-card"><strong>${escapeHtml(t("syncui.realMode.impactTitle"))}</strong><small>${escapeHtml(t("syncui.realMode.impactDetail", { newFiles: impact.new_files, newBytes: fmtTransferBytes(impact.new_bytes), replacements: impact.replacements, oldBytes: fmtTransferBytes(impact.replacement_old_bytes), quarantineEntries: impact.quarantine_entries, quarantineBytes: fmtTransferBytes(impact.quarantine_bytes) }))}</small></div>
+          <div class="real-card"><strong>${escapeHtml(t("syncui.realMode.checksTitle"))}</strong><small>${escapeHtml(t("syncui.realMode.checksDetail", { restore: restoreText, space: spaceText }))}</small></div>
           ${capabilityHtml}
         </div>
         ${syncExclusionReportHtml(preview.plan)}
-        <div class="real-card"><strong>Plan-Digest</strong><code>${digestHex(preview.plan_digest)}</code></div>
+        <div class="real-card"><strong>${escapeHtml(t("syncui.realMode.planDigest"))}</strong><code>${digestHex(preview.plan_digest)}</code></div>
 `;
       $("#modal-body").onclick = null;
       const bar = $("#modal .modal-buttons");
       bar.innerHTML = "";
       const cancel = document.createElement("button");
       cancel.className = "btn ghost";
-      cancel.textContent = "Vorbereitung verwerfen";
+      cancel.textContent = t("syncui.realMode.btnDiscard");
       const start = document.createElement("button");
       start.className = "btn danger";
-      start.textContent = preview.plan.delete_count > 0 ? "Entfernen und Sichern bestätigen"
-        : impact.replacements > 0 ? "Ersetzungen bestätigen und starten" : "Sync starten";
+      start.textContent = preview.plan.delete_count > 0
+        ? t("syncui.realMode.btnConfirmRemove")
+        : impact.replacements > 0
+          ? t("syncui.localSync.btnConfirmReplacements")
+          : t("syncui.common.startSync");
       bar.append(cancel, start);
       let finished = false;
       const finish = value => {
@@ -404,7 +413,7 @@ export function createRealModeUi({
   function run() {
     if (running()) return;
     const remote = remoteSyncContext();
-    if (remote?.error) return showError("Remote gesperrt", new Error(remote.error));
+    if (remote?.error) return showError(t("syncui.common.remoteBlocked"), new Error(remote.error));
     if (remote) {
       return runRemote(remote);
     }
@@ -417,28 +426,28 @@ export function createRealModeUi({
     if (running() || !current()) return;
     const scope = syncScope();
     if (!available) {
-      return showDock("<span class=\"pill delete\">Realmodus nicht verfügbar</span>Der markierte Testmodus und der echte Datenmodus sind technisch getrennt.", { closable: true });
+      return showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.unavailablePill"))}</span>${escapeHtml(t("syncui.realMode.unavailableDetail"))}`, { closable: true });
     }
     const { source, target } = currentSourceTarget();
     if (!source || !target || source === target) {
-      return showDock("<span class=\"pill delete\">Ungültige Wurzeln</span>Quelle und Ziel müssen verschiedene vorhandene Ordner sein.", { closable: true });
+      return showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.invalidRootsPill"))}</span>${escapeHtml(t("syncui.realMode.invalidRootsDetail"))}`, { closable: true });
     }
     const request = { source, target, options: syncOptions() };
-    const compare = request.options.compare === "ContentHash" ? "BLAKE3" : "Größe und Änderungszeit";
-    showDock(`<span class="pill delete">Realmodus-Prüfung</span>Vergleich: ${compare}. Prüfe Mounts, Bestand, Speicher und Wiederherstellung …`, {});
+    const compare = request.options.compare === "ContentHash" ? "BLAKE3" : t("syncui.common.compareSizeAndTime");
+    showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.checkPill"))}</span>${escapeHtml(t("syncui.realMode.checkDetail", { compare }))}`, {});
     const actionKey = stableKey({ protocol: "local", request });
     let next = preparedKey === actionKey && prepared?.protocol === null
       && preparedScope === syncScope() ? prepared.preview : null;
     if (!next) {
       await discardPrepared();
       if (prepared) {
-        return showError("Realmodus gesperrt", new Error("Die vorige Backendvorbereitung konnte nicht verworfen werden"));
+        return showError(t("syncui.realMode.blockedTitle"), new Error(t("syncui.realMode.previousDiscardFailed")));
       }
       if (!current()) return;
       try {
         next = await invoke("prepare_real_sync", request);
       } catch (error) {
-        return showError("Realmodus gesperrt", error);
+        return showError(t("syncui.realMode.blockedTitle"), error);
       }
       prepared = { protocol: null, preview: next };
       preparedKey = actionKey;
@@ -451,7 +460,7 @@ export function createRealModeUi({
     if (!await checkCurrent(current)) return;
     if (!confirmation) {
       await discardPrepared();
-      return showDock("<span class=\"pill none\">Realmodus verworfen</span>Es wurde nichts an Nutzerdaten verändert.", { closable: true });
+      return showDock(`<span class="pill none">${escapeHtml(t("syncui.realMode.discardedPill"))}</span>${escapeHtml(t("syncui.realMode.discardedDetail"))}`, { closable: true });
     }
     runActive = true;
     showBanner(next, true);
@@ -466,7 +475,7 @@ export function createRealModeUi({
       showBanner(next);
       endProgress();
       $("#progress").hidden = true;
-      showError("Realmodus-Fehler", error);
+      showError(t("syncui.realMode.errorTitle"), error);
     }
   }
 

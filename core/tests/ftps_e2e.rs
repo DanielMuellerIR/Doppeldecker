@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Lokale FTP-/FTPS-Gegenläufe mit künstlichem Bestand und kurzlebigen Zertifikaten.
 //!
 //! Die Server binden nur Loopback; ihr Bestand liegt in `tempfile` oder im Speicher.

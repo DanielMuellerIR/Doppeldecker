@@ -1,4 +1,6 @@
+import { t, tn } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
+import { isBestEffortLocalExecution, isReplacingHardlink, localExecutionWarningsHtml } from "./local-execution-ui.js";
 import { syncExclusionReportHtml } from "./plan-view.js";
 import { invoke } from "./tauri-api.js";
 import { $, escapeHtml, fmtTransferBytes } from "./ui-utils.js";
@@ -14,47 +16,48 @@ export function confirmLocalSync(preview) {
     showOwnedModal("local-sync", token => {
       const modal = $("#modal .modal");
       modal.classList.add("local-sync-modal");
-      $("#modal-title").textContent = "Lokalen Sync ausführen";
       const impact = preview.impact;
       const execution = preview.local_execution;
-      const bestEffort = execution && (execution.new_file_commit === "best_effort" || !execution.file_flush || !execution.directory_flush);
+      const bestEffort = isBestEffortLocalExecution(execution);
       const irreversible = execution?.irreversible_replacements || 0;
-      $("#modal-title").textContent = bestEffort ? "Lokalen Sync als Best Effort ausführen" : "Lokalen Sync ausführen";
+      $("#modal-title").textContent = bestEffort
+        ? t("syncui.localSync.titleBestEffort")
+        : t("syncui.localSync.title");
       const changesExisting = impact.replacements > 0 || impact.metadata_changes > 0;
-      const root = (role, identity, listing) => `<div class="real-card"><strong>${role}</strong>` +
+      const root = (role, identity, listing) => `<div class="real-card"><strong>${escapeHtml(role)}</strong>` +
         `<code>${escapeHtml(identity.identity.display_path)}</code>` +
-        `<small>${listing.entries_seen} ${listing.entries_seen === 1 ? 'Eintrag' : 'Einträge'} geprüft · ${escapeHtml(identity.identity.mount?.fs_type || "lokales Dateisystem")}</small></div>`;
+        `<small>${escapeHtml(tn("syncui.localSync.entriesChecked", listing.entries_seen, { fs: identity.identity.mount?.fs_type || t("syncui.localSync.localFs") }))}</small></div>`;
       const changes = preview.plan.actions.filter(action => ["UpdateFile", "SetMode", "SetDirectoryMetadata"].includes(action.type)
-        || (action.type === "CreateHardlink" && action.target_size != null));
-      const content = `<p>Vor dem Start prüft Doppeldecker beide Ordner und die geplanten Änderungen erneut.</p>` +
-        `<p><strong>${bestEffort ? "Best-Effort-Ausführung" : "Abgesicherte Ausführung"}</strong></p>` +
+        || isReplacingHardlink(action));
+      const content = `<p>${escapeHtml(t("syncui.localSync.recheckIntro"))}</p>` +
+        `<p><strong>${escapeHtml(bestEffort ? t("syncui.localSync.execBestEffort") : t("syncui.localSync.execProtected"))}</strong></p>` +
         (preview.scope_warnings || []).map(warning => `<p class="real-warning">${escapeHtml(warning)}</p>`).join("") +
-        (irreversible ? `<p><strong>${irreversible} vorhandene ${irreversible === 1 ? 'Dateiversion wird' : 'Dateiversionen werden'} dauerhaft ersetzt. Doppeldecker kann die bisherigen Versionen nicht wiederherstellen. Auch eine gleichzeitige Änderung im kurzen Commitfenster kann verloren gehen.</strong></p>` : "") +
-        (execution?.new_file_commit === "best_effort" ? `<p>Dieses Ziel bietet kein atomar kollisionsfreies Rename. Vor dem Commit wird der Bestand geprüft, danach Zielname und Größe. Ein gleichzeitig neu angelegtes Ziel kann im kurzen Fenster dazwischen trotzdem ersetzt werden. Bei unklarem Ausgang wird nicht automatisch wiederholt.</p>` : "") +
-        (execution && !execution.file_flush ? `<p>Das Ziel garantiert keinen dauerhaften Datei-Flush. Bei Stromausfall können bereits bestätigte Inhalte verloren gehen.</p>` : "") +
-        (execution && !execution.directory_flush ? `<p>Das Ziel garantiert keinen dauerhaften Verzeichnis-Flush. Bei Stromausfall können bereits sichtbare neue Namen oder Ersetzungen verloren gehen.</p>` : "") +
-        `<div class="real-grid">${root("Quelle", preview.source_identity, preview.source_listing)}${root("Ziel", preview.target_identity, preview.target_listing)}</div>` +
-        `<div class="real-card"><strong>${preview.options.mode === "AddOnly" ? "Fehlendes hinzufügen" : "Hinzufügen und aktualisieren"}</strong>` +
-        `<small>${impact.new_files} neu (${fmtTransferBytes(impact.new_bytes)}) · ${impact.replacements} ersetzen · ${impact.metadata_changes} mit geänderten Metadaten. Zusätzliche Dateien bleiben am Ziel.</small></div>` +
+        (irreversible ? `<p><strong>${escapeHtml(tn("syncui.localSync.irreversibleReplacements", irreversible))}</strong></p>` : "") +
+        localExecutionWarningsHtml(execution) +
+        `<div class="real-grid">${root(t("syncui.common.source"), preview.source_identity, preview.source_listing)}${root(t("syncui.common.target"), preview.target_identity, preview.target_listing)}</div>` +
+        `<div class="real-card"><strong>${escapeHtml(preview.options.mode === "AddOnly" ? t("syncui.localSync.modeAddOnly") : t("syncui.localSync.modeUpdate"))}</strong>` +
+        `<small>${escapeHtml(t("syncui.localSync.impactSummary", { newFiles: impact.new_files, newBytes: fmtTransferBytes(impact.new_bytes), replacements: impact.replacements, metadataChanges: impact.metadata_changes }))}</small></div>` +
         syncExclusionReportHtml(preview.plan) +
-        (!irreversible && impact.replacements > 0 ? `<p>Doppeldecker sichert die bisherigen Dateiversionen vor dem Ersetzen. Sie finden sie unter „Gehe zu → Frühere Versionen wiederherstellen“.</p>` : "") +
-        (impact.metadata_changes > 0 ? `<p>Bestehende Metadaten werden wie in der Vorschau angepasst.</p>` : "") +
+        (!irreversible && impact.replacements > 0 ? `<p>${escapeHtml(t("syncui.localSync.backupNotice"))}</p>` : "") +
+        (impact.metadata_changes > 0 ? `<p>${escapeHtml(t("syncui.localSync.metadataNotice"))}</p>` : "") +
         (changes.length ? `<ul>${changes.map(action => `<li><code>${escapeHtml(action.path)}</code></li>`).join("")}</ul>` : "") +
-        `<p>Platz: ${fmtTransferBytes(impact.required_available_bytes)} benötigt · ${fmtTransferBytes(impact.available_bytes)} verfügbar.</p>` +
-        (preview.plan.skip_count ? `<p>${preview.plan.skip_count} Einträge werden ausgelassen; die Gründe stehen in der Vorschau.</p>` : "") +
-        ((preview.plan.metadata_report?.issues || []).length ? `<p>${preview.plan.metadata_report.issues.length} nicht darstellbare Metadatenmerkmale werden gemäß dem gewählten Profil ausgelassen und im Ergebnis bilanziert.</p>` : "");
-      $("#modal-body").innerHTML = `<section class="local-sync-content" tabindex="0" aria-label="Wirkung und gebundene Wurzeln">${content}</section>`;
+        `<p>${escapeHtml(t("syncui.localSync.spaceSummary", { required: fmtTransferBytes(impact.required_available_bytes), available: fmtTransferBytes(impact.available_bytes) }))}</p>` +
+        (preview.plan.skip_count ? `<p>${escapeHtml(t("syncui.common.skippedEntriesNote", { count: preview.plan.skip_count }))}</p>` : "") +
+        ((preview.plan.metadata_report?.issues || []).length ? `<p>${escapeHtml(t("syncui.localSync.metadataIssuesNote", { count: preview.plan.metadata_report.issues.length }))}</p>` : "");
+      $("#modal-body").innerHTML = `<section class="local-sync-content" tabindex="0" aria-label="${escapeHtml(t("syncui.localSync.sectionAria"))}">${content}</section>`;
       $("#modal-body").onclick = null;
       const buttons = $("#modal .modal-buttons");
       buttons.replaceChildren();
       const cancel = document.createElement("button");
       cancel.className = "btn ghost";
-      cancel.textContent = "Abbrechen";
+      cancel.textContent = t("syncui.common.cancel");
       const start = document.createElement("button");
       start.className = changesExisting ? "btn danger" : "btn primary";
-      start.textContent = irreversible ? "Dauerhaftes Ersetzen bestätigen"
-        : impact.replacements > 0 ? "Ersetzungen bestätigen und starten"
-        : changesExisting ? "Metadatenänderungen bestätigen" : bestEffort ? "Best Effort bestätigen und hinzufügen" : "Dateien hinzufügen";
+      start.textContent = irreversible ? t("syncui.localSync.btnConfirmPermanent")
+        : impact.replacements > 0 ? t("syncui.localSync.btnConfirmReplacements")
+        : changesExisting ? t("syncui.localSync.btnConfirmMetadata")
+        : bestEffort ? t("syncui.localSync.btnConfirmBestEffort")
+        : t("syncui.localSync.btnAddFiles");
       buttons.append(cancel, start);
       let finished = false;
       const finish = value => {
@@ -97,23 +100,23 @@ export function createLocalSyncUi({ currentSourceTarget, syncOptions,
         if (!current()) return;
         const { source, target } = currentSourceTarget();
         const options = syncOptions();
-        const compare = options.compare === "ContentHash" ? "BLAKE3" : "Größe und Änderungszeit";
-        showDock(`<span class="pill copy">Sync-Prüfung</span>Vergleich: ${compare}. Prüfe Bestand, Speicher und Wiederherstellung …`, {});
+        const compare = options.compare === "ContentHash" ? "BLAKE3" : t("syncui.common.compareSizeAndTime");
+        showDock(`<span class="pill copy">${escapeHtml(t("syncui.localSync.dockCheckPill"))}</span>${escapeHtml(t("syncui.localSync.dockCheckDetail", { compare }))}`, {});
         const preview = await invoke("prepare_local_sync", { source, target, options });
         if (!current()) return;
         showPlan(preview.plan);
         if (!preview.plan.actions.some(action => action.type !== "Skip")) return;
         if (!await confirmLocalSync(preview) || !current()) return;
-        showDock('<span class="pill copy">Einreihen</span>Bestätigte lokale Ausführung wird eingereiht.', { closable: true });
+        showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueuing"))}</span>${escapeHtml(t("syncui.localSync.dockEnqueuingDetail"))}`, { closable: true });
         const presentation = dockRevision();
         await invoke("enqueue_local_sync", { preparationDigest: preview.plan_digest, replacementsConfirmed: true });
         transferred = true;
         if (current() && dockRevision() === presentation) {
-          showDock('<span class="pill copy">Eingereiht</span>Lokaler Sync wartet auf die echte Ausführung in der Fensterqueue.', { closable: true });
+          showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueued"))}</span>${escapeHtml(t("syncui.localSync.dockEnqueuedDetail"))}`, { closable: true });
         }
         return true;
       } catch (error) {
-        if (current()) showError("Lokaler Sync", error);
+        if (current()) showError(t("syncui.localSync.errorTitle"), error);
       } finally {
         if (!transferred) await invoke("discard_local_sync").catch(() => {});
       }

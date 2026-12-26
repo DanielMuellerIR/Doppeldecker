@@ -3,8 +3,10 @@ import { invoke } from "./tauri-api.js";
 import { scanDir } from "./scan-dir-api.js";
 import { scanRemoteDir } from "./scan-remote-dir-api.js";
 import { createPaneTabs } from "./pane-tabs.js";
+import { isMac } from "./file-clipboard.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { createPaneDirectorySizes } from "./pane-directory-sizes.js";
+import { renderLocation } from "./pane-location.js";
 import { createPaneTabsView } from "./pane-tabs-ui.js";
 import {
   directorySizeDisplayText,
@@ -15,7 +17,7 @@ import {
   VIRTUALIZE_AFTER,
 } from "./pane-rows.js";
 import {
-  DATE_WIDEST_SAMPLE,
+  dateWidestSample,
   entrySizeSample,
   initPaneColumns,
   measureText,
@@ -23,8 +25,9 @@ import {
 import { FOLDER_DRAG_TYPE } from "./favorites-ui.js";
 import {
   $, $$, escapeHtml, fmtEntryKind, fmtEntryPermissions, fmtEntrySize,
-  isEntryNameSafe, joinPath,
+  baseName, isEntryNameSafe, isWindowsLocalPath, joinPath, pathWithin,
 } from "./ui-utils.js";
+import { compareNames, normalizeSearchText, t, tn } from "./i18n.js";
 import {
   defaultViewOptions,
   initViewOptionsPopover,
@@ -38,7 +41,6 @@ const TYPE_RESET_MS = 500;
 const SORT_KEYS = new Set([
   "name", "size", "kind", "modified", "created", "owner", "group", "permissions",
 ]);
-const NAME_COLLATOR = new Intl.Collator("de-DE", { numeric: true, sensitivity: "base" });
 
 function makePane() {
   return {
@@ -53,6 +55,7 @@ function makePane() {
     parent: null,
     entries: [],
     allEntries: [],
+    filterOpen: false,
     filterText: "",
     filterKind: "all",
     listingOmissions: [],
@@ -100,10 +103,13 @@ export function createPaneController({
   changeByteUnits,
   discardRealPreparation,
   direction,
+  targetSide = () => (direction() === "rl" ? "left" : "right"),
   hideContextMenu,
   invalidateQuarantineBadge,
   onDirectorySizeChange = () => {},
+  onPanesChanged = () => {},
   onStateChanged = () => {},
+  onSelectionChanged = () => {},
   onGlobalPreferenceChange = () => {},
   running = () => false,
   resolveProfile = () => null,
@@ -114,6 +120,9 @@ export function createPaneController({
   showContextMenu,
 }) {
   const panes = { left: makePane(), right: makePane() };
+  function invalidateTargetBadge(side) {
+    if (side === targetSide()) invalidateQuarantineBadge();
+  }
   const {
     cancelDirectorySizeRun,
     startDirectorySizes,
@@ -149,6 +158,7 @@ export function createPaneController({
     tab.sort = { ...pane.sort };
     tab.viewOptions = structuredClone(pane.viewOptions);
     tab.runtime.entries = pane.allEntries;
+    tab.runtime.displayName = pane.displayNames?.get(pane.path);
   }
 
   function renderTabs(side) {
@@ -188,7 +198,8 @@ export function createPaneController({
     render(side);
     renderTabs(side);
     renderConnections();
-    invalidateQuarantineBadge();
+    invalidateTargetBadge(side);
+    onPanesChanged();
     if (location.provider !== "local" && (!profile || profile.unavailable)) {
       try {
         await discardRealPreparation();
@@ -197,12 +208,12 @@ export function createPaneController({
         if (sequence !== pane.loadSeq) return;
         tab.runtime.status = "failed";
         renderTabs(side);
-        showError("Tab öffnen", profile?.unavailable
-          ? { code: "plan_drift", message: "Das Verbindungsprofil dieses Tabs wird aktualisiert. Bitte erneut öffnen." }
-          : { code: "not_found", message: "Das Verbindungsprofil dieses Tabs ist nicht mehr vorhanden." });
+        showError(t("ws.pane.openTabError"), profile?.unavailable
+          ? { code: "plan_drift", message: t("ws.pane.tabProfileUpdating") }
+          : { code: "not_found", message: t("ws.pane.tabProfileMissing") });
         onStateChanged();
       } finally {
-        if (sequence === pane.loadSeq) pane.navigationPending = false;
+        if (sequence === pane.loadSeq) { pane.navigationPending = false; onSelectionChanged(side); }
       }
       return;
     }
@@ -241,7 +252,7 @@ export function createPaneController({
       return;
     }
     if (pane.tabs.tabs.length === 32) {
-      showError("Zwischenstand", "Bitte zuerst einen Tab dieser Dateiliste schließen.");
+      showError(t("ws.pane.generatedSourceError"), t("ws.pane.closeTabFirst"));
       return;
     }
     const location = { provider: "local", path };
@@ -361,9 +372,11 @@ export function createPaneController({
    */
   function clearPaneContents(pane) {
     pane.path = "";
+    pane.displayNames = null;
     pane.parent = null;
     pane.entries = [];
     pane.allEntries = [];
+    pane.filterOpen = false;
     pane.filterText = "";
     pane.filterKind = "all";
     pane.listingOmissions = [];
@@ -385,7 +398,7 @@ export function createPaneController({
   }
 
   function sortValue(entry, key) {
-    if (key === "name") return entry.name;
+    if (key === "name") return entry.displayName || entry.name;
     if (key === "size") {
       // Nur eine abgeschlossene Bilanz ohne Auslassungen wird nach Bytes sortiert.
       // Beobachtete SFTP-Größen bleiben dabei sichtbar als Best Effort markiert; laufende,
@@ -407,6 +420,11 @@ export function createPaneController({
     return null;
   }
 
+  function compareEntryNames(a, b) {
+    return compareNames(a.displayName || a.name, b.displayName || b.name)
+      || compareNames(a.name, b.name);
+  }
+
   function sortEntries(entries, pane) {
     const { key, dir } = pane.sort;
     return entries.slice().sort((a, b) => {
@@ -417,7 +435,7 @@ export function createPaneController({
         // Ordnerblocks. Ohne diesen Block muss dieselbe Spaltensortierung für alle
         // gemischten Paare gelten; sonst kann der Comparator Zyklen bilden.
         if (options.foldersAlphabetical && a.is_dir && b.is_dir) {
-          return NAME_COLLATOR.compare(a.name, b.name);
+          return compareEntryNames(a, b);
         }
       }
       const left = sortValue(a, key);
@@ -432,9 +450,9 @@ export function createPaneController({
       if (!leftMissing) {
         cmp = typeof left === "number"
           ? left - right
-          : NAME_COLLATOR.compare(String(left), String(right));
+          : compareNames(String(left), String(right));
       }
-      if (cmp === 0) cmp = NAME_COLLATOR.compare(a.name, b.name);
+      if (cmp === 0) cmp = compareEntryNames(a, b);
       return cmp * dir;
     });
   }
@@ -450,7 +468,8 @@ export function createPaneController({
     if (opts.push !== false || path !== pane.path || opts.historyPosition != null) {
       pane.navigationRevision += 1;
     }
-    if (path !== pane.path) invalidateQuarantineBadge();
+    if (path !== pane.path) invalidateTargetBadge(side);
+    onPanesChanged();
     // Der gesamte Abruf gehört zu genau dem Endpunkt, der beim Start sichtbar war.
     // Während die beiden Vorbereitungs-Awaits laufen, kann ein anderes Fensterereignis
     // dieselbe Pane bereits auf ein anderes Profil umstellen. Deshalb lesen wir die
@@ -467,7 +486,7 @@ export function createPaneController({
     const activeTab = pane.tabs?.active;
     const inspection = activeTab?.runtime.generatedSource;
     const inspectionPath = inspection && requestedProvider === "local"
-      && (requestedPath === inspection.path || requestedPath.startsWith(inspection.path + "/"));
+      && pathWithin(requestedPath, inspection.path);
     const leaveInspection = inspection && !inspectionPath && !opts.passive;
     const sameTabLocation = activeTab?.location.provider === requestedProvider
       && activeTab.location.profileId === requestedProfileId
@@ -510,7 +529,7 @@ export function createPaneController({
             || listing.profile_revision !== requestedProfileRevision)) {
         throw {
           code: "plan_drift",
-          message: "Das Listing gehört nicht mehr zur sichtbaren Profilrevision.",
+          message: t("ws.pane.listingProfileDrift"),
         };
       }
       const quarantineCapabilities = requestedProvider !== "local"
@@ -533,6 +552,14 @@ export function createPaneController({
         pane.hpos = pane.history.length - 1;
       }
       pane.path = listing.path;
+      pane.displayNames = requestedProvider === "local" ? new Map(listing.display_names) : null;
+      if (pane.displayNames?.size) {
+        for (const entry of listing.entries) {
+          if (!entry.is_dir || entry.is_symlink || !isEntryNameSafe(entry)) continue;
+          const label = pane.displayNames.get(joinPath(pane.path, entry.name, pane.provider));
+          if (label) entry.displayName = label;
+        }
+      }
       pane.parent = listing.parent;
       pane.profileRevision = requestedProvider === "local"
         ? null
@@ -557,6 +584,7 @@ export function createPaneController({
           scrollTop: pane.listing?.scrollTop || 0 }
         : null);
       if (!refreshingVisibleLocation) {
+        pane.filterOpen = false;
         pane.filterText = "";
         pane.filterKind = "all";
       }
@@ -591,7 +619,7 @@ export function createPaneController({
           && pane.securityNoticeKey !== sftpNoticeKey) {
         pane.securityNoticeKey = sftpNoticeKey;
         showDock(
-          `<span class="pill update">SFTP</span>Serveränderungen können Dateien umleiten. <details class="sftp-details"><summary>Details</summary>Wenn jemand gleichzeitig einen Ordner auf dem Server umleitet, kann eine Aktion eine andere Datei treffen. Doppeldecker prüft den Pfad vor und das Ergebnis nach der Aktion. Einweg- und Zwei-Wege-Sync sind verfügbar. Ersetzte und gelöschte Dateien lassen sich auf diesem Server nicht über Doppeldecker wiederherstellen.</details>`,
+          `<span class="pill update">SFTP</span>${escapeHtml(t("ws.pane.sftpNoticeLead"))} <details class="sftp-details"><summary>${escapeHtml(t("ws.common.details"))}</summary>${escapeHtml(t("ws.pane.sftpNoticeDetails"))}</details>`,
           { closable: true },
         );
       } else if (pane.provider === "ftps"
@@ -604,29 +632,35 @@ export function createPaneController({
         const ftpsNoticeKey = `${pane.profileId || ""}\u0000${pane.securityStatus}`;
         if (pane.securityNoticeKey !== ftpsNoticeKey) {
           pane.securityNoticeKey = ftpsNoticeKey;
+          const connectionName = pane.profileName || t("ws.pane.thisConnection");
           showDock(
             pane.securityStatus === "plaintext"
-              ? `<span class="pill update">FTP unverschlüsselt</span>${escapeHtml(pane.profileName || "Diese Verbindung")} überträgt auch Zugangsdaten und Dateiinhalte ohne TLS.`
-              : `<span class="pill update">FTPS · Identität ungeprüft</span>${escapeHtml(pane.profileName || "Diese Verbindung")} ist verschlüsselt und gepinnt; das Zertifikat bestätigt den Servernamen nicht.`,
+              ? `<span class="pill update">${escapeHtml(t("ws.pane.ftpPlaintextPill"))}</span>${escapeHtml(t("ws.pane.ftpPlaintextBody", { name: connectionName }))}`
+              : `<span class="pill update">${escapeHtml(t("ws.pane.ftpsUnverifiedPill"))}</span>${escapeHtml(t("ws.pane.ftpsUnverifiedBody", { name: connectionName }))}`,
             { closable: true },
           );
         }
       }
-      const dstSide = direction() === "lr" ? "right" : "left";
-      if (side === dstSide && panes.left.path && panes.right.path) refreshQuarantineBadge();
+      if (side === targetSide() && panes.left.path && panes.right.path) refreshQuarantineBadge();
+      if (seq === pane.loadSeq) pane.navigationPending = false;
+      onPanesChanged();
       return true;
     } catch (error) {
       if (seq !== pane.loadSeq) return false;
       if (tabRead) pane.tabs.finishRead(tabRead, tab => { tab.runtime.status = "failed"; });
       renderTabs(side);
       $(".path", pane.el).value = pane.path;
+      if (seq === pane.loadSeq) pane.navigationPending = false;
+      onPanesChanged();
       if (opts.throwOnError) throw error;
-      const provider = pane.provider === "local"
-        ? "Lokales"
-        : pane.provider === "ftps" && pane.securityStatus === "plaintext"
+      if (pane.provider === "local") {
+        showError(t("ws.pane.localListingError"), error);
+      } else {
+        const provider = pane.provider === "ftps" && pane.securityStatus === "plaintext"
           ? "FTP"
           : pane.provider.toUpperCase();
-      showError(`${provider}-Listing`, error);
+        showError(t("ws.pane.remoteListingError", { provider }), error);
+      }
       return false;
     } finally {
       if (seq === pane.loadSeq) pane.navigationPending = false;
@@ -645,7 +679,11 @@ export function createPaneController({
   function restoreCursor(pane, keepSelName) {
     let index = 0;
     if (keepSelName) {
-      const found = pane.entries.findIndex(entry => entry.name === keepSelName);
+      let found = pane.entries.findIndex(entry => entry.name === keepSelName);
+      if (found < 0 && isWindowsLocalPath(pane.path, pane.provider)) {
+        const name = keepSelName.toLowerCase();
+        found = pane.entries.findIndex(entry => entry.name.toLowerCase() === name);
+      }
       if (found >= 0) index = found;
     }
     pane.cursor = pane.entries.length ? Math.min(index, pane.entries.length - 1) : 0;
@@ -667,7 +705,7 @@ export function createPaneController({
    */
   function fitColumnWidth(side, key) {
     const pane = panes[side];
-    if (key === "date" || key === "created") return measureText(DATE_WIDEST_SAMPLE, pane.el);
+    if (key === "date" || key === "created") return measureText(dateWidestSample(), pane.el);
     // Zwei Formen kommen vor: ganzzahlige Bytes und Werte mit zwei Nachkommastellen.
     // Innerhalb einer Form ist die längste Zeichenkette auch die breiteste (alle
     // Einheitskürzel sind gleich lang, Ziffern sind tabellarisch); zwischen den
@@ -680,7 +718,7 @@ export function createPaneController({
           ? directorySizeDisplayText(entry.directorySize)
           : (entry.is_file && entry.size == null ? "—" : fmtEntrySize(entry.size));
         if (!text) continue;
-        if (text.includes(",")) {
+        if (text.includes(",") || text.includes(".")) {
           if (text.length > longestScaled.length) longestScaled = text;
         } else if (text.length > longestBytes.length) {
           longestBytes = text;
@@ -718,9 +756,10 @@ export function createPaneController({
   }
 
   function filteredEntries(pane) {
-    const query = pane.filterText.trim().normalize("NFC").toLocaleLowerCase("de-DE");
+    const query = normalizeSearchText(pane.filterText.trim());
     return pane.allEntries.filter(entry =>
-      (!query || entry.name.normalize("NFC").toLocaleLowerCase("de-DE").includes(query))
+      (!query || normalizeSearchText(entry.name).includes(query)
+        || (entry.displayName != null && normalizeSearchText(entry.displayName).includes(query)))
       && (pane.filterKind === "all"
         || (pane.filterKind === "files" && entry.is_file)
         || (pane.filterKind === "folders" && entry.is_dir)));
@@ -747,6 +786,22 @@ export function createPaneController({
       render(side);
       onStateChanged();
     }
+  }
+
+  function showFilter(pane, visible) {
+    pane.filterOpen = visible;
+    $(".pane-filter", pane.el).hidden = !visible;
+    const toggle = $(".filter-toggle", pane.el);
+    toggle.setAttribute("aria-expanded", String(visible));
+    toggle.title = visible ? t("ws.pane.filterCloseTitle") : t("ws.pane.filterOpenTitle");
+  }
+
+  function focusFilter(side) {
+    const pane = panes[side];
+    showFilter(pane, true);
+    const input = $(".pane-filter-text", pane.el);
+    input.focus();
+    input.select();
   }
 
   function clearFilter(side) {
@@ -809,9 +864,10 @@ export function createPaneController({
 
   function updatePaneFooter(pane) {
     const dirs = pane.entries.filter(entry => entry.is_dir).length;
-    $(".count", pane.el).textContent = `${dirs} Ordner · ${pane.entries.length - dirs} Dateien`
-      + (pane.filterText.trim() || pane.filterKind !== "all" ? ` · ${pane.entries.length} von ${pane.allEntries.length} Einträgen` : "")
-      + (pane.sel.size > 1 ? ` · ${pane.sel.size} ausgewählt` : "");
+    const files = pane.entries.length - dirs;
+    $(".count", pane.el).textContent = `${tn("ws.pane.footer.dirs", dirs, { count: dirs })} · ${tn("ws.pane.footer.files", files, { count: files })}`
+      + (pane.filterText.trim() || pane.filterKind !== "all" ? ` · ${t("ws.pane.footer.filtered", { shown: pane.entries.length, total: pane.allEntries.length })}` : "")
+      + (pane.sel.size > 1 ? ` · ${t("ws.pane.footer.selected", { count: pane.sel.size })}` : "");
     const button = $(".listing-omissions-toggle", pane.el);
     const reportField = $(".listing-omissions-text", pane.el);
     const omissions = pane.listingOmissions;
@@ -821,8 +877,8 @@ export function createPaneController({
       button.focus();
     }
     button.hidden = !omissions.length;
-    button.textContent = `${omissions.length} ausgelassen`;
-    button.setAttribute("aria-label", `${omissions.length} ausgelassene Einträge anzeigen`);
+    button.textContent = t("ws.pane.omissionsCount", { count: omissions.length });
+    button.setAttribute("aria-label", tn("ws.pane.omissionsAria", omissions.length, { count: omissions.length }));
     button.setAttribute("aria-expanded", String(pane.listingOmissionsExpanded && omissions.length > 0));
     reportField.hidden = !pane.listingOmissionsExpanded || !omissions.length;
     if (reportField.value !== pane.listingOmissionText) reportField.value = pane.listingOmissionText;
@@ -831,6 +887,7 @@ export function createPaneController({
   function render(side) {
     const pane = panes[side];
     $(".path", pane.el).value = pane.path;
+    showFilter(pane, pane.filterOpen || Boolean(pane.filterText) || pane.filterKind !== "all");
     $(".pane-filter-text", pane.el).value = pane.filterText;
     $(".pane-filter-kind", pane.el).value = pane.filterKind;
     $(".pane-filter-clear", pane.el).disabled = !pane.filterText && pane.filterKind === "all";
@@ -838,10 +895,20 @@ export function createPaneController({
       ? "FTP"
       : pane.provider.toUpperCase();
     $(".path", pane.el).title = pane.provider !== "local"
-      ? `${providerLabel} · ${pane.profileName || pane.profileId} · Sitzung ${pane.sessionGeneration || "–"}${pane.provider === "sftp" && pane.securityStatus === "sftp_path_best_effort"
-        ? " · SFTP-Pane-Listing · pfadbasiertes Best Effort"
+      ? `${t("ws.pane.remotePathTitle", {
+        provider: providerLabel,
+        profile: pane.profileName || pane.profileId,
+        session: pane.sessionGeneration || "–",
+      })}${pane.provider === "sftp" && pane.securityStatus === "sftp_path_best_effort"
+        ? ` · ${t("ws.pane.sftpListingBestEffort")}`
         : ""}`
       : pane.path;
+    renderLocation(pane, path => {
+      if (!running()) {
+        pane.listing.focus();
+        void loadPane(side, path);
+      }
+    }, () => focusPath(side));
     renderRows(side);
     $$(".list-header .col[data-sort]", pane.el).forEach((column) => {
       const selected = column.dataset.sort === pane.sort.key;
@@ -852,11 +919,12 @@ export function createPaneController({
       column.setAttribute(
         "aria-label",
         selected
-          ? `${label}, ${pane.sort.dir === 1 ? "aufsteigend" : "absteigend"} sortiert`
-          : `${label}, sortieren`,
+          ? (pane.sort.dir === 1 ? t("column.sort.asc", { label }) : t("column.sort.desc", { label }))
+          : t("column.sort.action", { label }),
       );
     });
     updatePaneFooter(pane);
+    onSelectionChanged(side);
   }
 
   function refreshSelection(side) {
@@ -886,6 +954,7 @@ export function createPaneController({
       pane.listing.removeAttribute("aria-activedescendant");
     }
     updatePaneFooter(pane);
+    onSelectionChanged(side);
     onStateChanged();
   }
 
@@ -958,17 +1027,17 @@ export function createPaneController({
     const entry = pane.entries[pane.cursor];
     if (!entry) return;
     if (!isEntryNameSafe(entry)) {
-      return showDock('<span class="pill delete">Unsicherer Dateiname</span>Der angezeigte Name ist keine eindeutige UTF-8-Abbildung. Öffnen und Dateiaktionen bleiben gesperrt.', { closable: true });
+      return showDock(`<span class="pill delete">${escapeHtml(t("ws.common.unsafeFilenamePill"))}</span>${escapeHtml(t("ws.pane.unsafeNameOpenBody"))}`, { closable: true });
     }
-    const path = joinPath(pane.path, entry.name);
+    const path = joinPath(pane.path, entry.name, pane.provider);
     if (entry.is_dir) return loadPane(side, path);
     if (!entry.is_file || entry.is_symlink) {
-      return showDock(`<span class="pill none">Nicht geöffnet</span>Nur reguläre Dateien ohne Symlink werden an die System-App übergeben.`, { closable: true });
+      return showDock(`<span class="pill none">${escapeHtml(t("ws.pane.notOpenedPill"))}</span>${escapeHtml(t("ws.pane.notOpenedBody"))}`, { closable: true });
     }
     try {
       if (pane.provider === "local") {
         await invoke("open_path", { path });
-        showDock(`<span class="pill ok">Geöffnet</span>${escapeHtml(entry.name)} wurde an die System-App übergeben.`, { closable: true });
+        showDock(`<span class="pill ok">${escapeHtml(t("ws.pane.openedPill"))}</span>${escapeHtml(t("ws.pane.openedBody", { name: entry.name }))}`, { closable: true });
       } else {
         const request = /** @satisfies {import("./file-opening-wire.js").OpenRemoteSnapshotRequestWire} */ ({
           endpoint: paneEndpoint(pane), path, mode, verification,
@@ -976,14 +1045,14 @@ export function createPaneController({
         await invoke("open_remote_snapshot", { request });
       }
     } catch (error) {
-      showError("Öffnen fehlgeschlagen", error);
+      showError(t("ws.common.openFailed"), error);
     }
   }
 
   function goUp(side) {
     const pane = panes[side];
     if (pane.parent) {
-      const cameFrom = pane.path.split("/").pop();
+      const cameFrom = baseName(pane.path, pane.provider);
       loadPane(side, pane.parent, { keepSelName: cameFrom });
     }
   }
@@ -997,15 +1066,16 @@ export function createPaneController({
     // Antwort wieder vom Home-Pfad überschrieben werden.
     const request = ++pane.loadSeq;
     pane.navigationPending = true;
+    onSelectionChanged(side);
     invoke("default_dirs")
       .then(defaults => {
         if (request === pane.loadSeq) return loadPane(side, defaults[side]);
       })
       .catch(error => {
-        if (request === pane.loadSeq) showError("Fehler", error);
+        if (request === pane.loadSeq) showError(t("ws.common.error"), error);
       })
       .finally(() => {
-        if (request === pane.loadSeq) pane.navigationPending = false;
+        if (request === pane.loadSeq) { pane.navigationPending = false; onSelectionChanged(side); }
       });
   }
 
@@ -1067,17 +1137,17 @@ export function createPaneController({
 
   function setPaneLocation(side, location, opts) {
     const pane = panes[side];
-    invalidateQuarantineBadge();
     // Zielpfad VOR dem Leeren bestimmen: der lokale Fallback nutzt den bisherigen Pfad.
     const provider = location.provider || "local";
     if (provider !== "local"
         && (!Number.isSafeInteger(location.profileRevision) || location.profileRevision < 0)) {
-      showError("Remote-Pane", {
+      showError(t("ws.pane.remotePaneError"), {
         code: "plan_drift",
-        message: "Das gewählte Profil besitzt keine aktuelle Revision.",
+        message: t("ws.pane.profileMissingRevision"),
       });
       return Promise.resolve(false);
     }
+    invalidateTargetBadge(side);
     const targetPath = location.path || (provider !== "local" ? "/" : pane.path);
     pane.navigationRevision += 1;
     pane.provider = provider;
@@ -1122,7 +1192,8 @@ export function createPaneController({
     clearPaneContents(pane);
     pane.history = [];
     pane.hpos = -1;
-    invalidateQuarantineBadge();
+    invalidateTargetBadge(side);
+    onPanesChanged();
     if (pane.el) render(side);
   }
 
@@ -1181,7 +1252,8 @@ export function createPaneController({
     }
     for (let offset = 0; offset < pane.entries.length; offset += 1) {
       const index = (start + offset) % pane.entries.length;
-      if (pane.entries[index].name.toLowerCase().startsWith(prefix)) {
+      const entry = pane.entries[index];
+      if (entry.name.toLowerCase().startsWith(prefix) || entry.displayName?.toLowerCase().startsWith(prefix)) {
         moveCursorTo(side, index, false);
         return;
       }
@@ -1226,8 +1298,18 @@ export function createPaneController({
       // benötigt ihn auch nach nativer AX-/Mausbedienung ausdrücklich zurück.
       event.currentTarget.focus();
     });
-    pane.el.addEventListener("mousedown", () => activate(side));
+    pane.el.addEventListener("mousedown", event => {
+      // Eingabefelder behalten beim Markieren den Fokus. Sonst legt sich die
+      // Pfadanzeige während des Mausklicks wieder über das Textfeld.
+      activate(side, { focus: !event.target.closest("input, select, textarea") });
+    });
     pane.el.addEventListener("focusin", () => activate(side, { focus: false }));
+    $(".filter-toggle", pane.el).addEventListener("click", () => {
+      if (!pane.filterOpen) return focusFilter(side);
+      if (pane.filterText || pane.filterKind !== "all") clearFilter(side);
+      showFilter(pane, false);
+      pane.listing.focus();
+    });
     const filter = $(".pane-filter-text", pane.el);
     filter.addEventListener("input", () => {
       pane.filterText = filter.value;
@@ -1242,8 +1324,10 @@ export function createPaneController({
       filter.focus();
     });
     pane.el.addEventListener("keydown", event => {
-      if (event.key === "Escape" && (pane.filterText || pane.filterKind !== "all")) {
-        clearFilter(side);
+      if (event.key === "Escape" && pane.filterOpen && !event.defaultPrevented && !event.isComposing
+          && !$(".view-options-popover:not([hidden])", pane.el)) {
+        if (pane.filterText || pane.filterKind !== "all") clearFilter(side);
+        showFilter(pane, false);
         pane.listing.focus();
         event.preventDefault();
         event.stopPropagation();
@@ -1272,7 +1356,7 @@ export function createPaneController({
       if (event.shiftKey) {
         pane.cursor = index;
         pane.sel = rangeSet(pane.anchor, index);
-      } else if (event.metaKey || event.ctrlKey) {
+      } else if (isMac ? event.metaKey : event.ctrlKey) {
         if (pane.sel.has(index)) pane.sel.delete(index);
         else pane.sel.add(index);
         pane.cursor = index;
@@ -1333,7 +1417,7 @@ export function createPaneController({
         return;
       }
       if (entry.is_dir && !entry.is_symlink) event.dataTransfer.setData(FOLDER_DRAG_TYPE, JSON.stringify({
-        path: joinPath(pane.path, entry.name),
+        path: joinPath(pane.path, entry.name, pane.provider),
         name: entry.name,
         provider: pane.provider,
         profileId: pane.profileId,
@@ -1349,13 +1433,15 @@ export function createPaneController({
     $(".up", pane.el).addEventListener("click", () => goUp(side));
     $(".nav-back", pane.el).addEventListener("click", () => back(side));
     $(".nav-fwd", pane.el).addEventListener("click", () => forward(side));
+    $(".path", pane.el).addEventListener("blur", event => { event.target.value = pane.path; });
     $(".path", pane.el).addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         loadPane(side, event.target.value.trim());
         pane.listing.focus();
       } else if (event.key === "Escape") {
         event.target.value = pane.path;
-        event.target.blur();
+        event.preventDefault();
+        pane.listing.focus();
       }
     });
     $$(".list-header .col[data-sort]", pane.el).forEach((column) => {
@@ -1380,6 +1466,7 @@ export function createPaneController({
     clearSelection,
     changeLocalFolderSizes,
     disablePane,
+    focusFilter,
     focusPath,
     forward,
     goHome,
@@ -1402,6 +1489,7 @@ export function createPaneController({
     refreshSelection,
     startDirectorySizes,
     renderRows,
+    scrollCursorIntoView,
     selectAll,
     setPaneLocation,
     showGeneratedSource,

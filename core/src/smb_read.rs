@@ -2,12 +2,18 @@
 //! und Dateifakten am gehaltenen Inhalts-Handle.
 
 use super::*;
+use crate::i18n::tr;
 use crate::vfs::{InteractiveSourceTree, SourceReadOmission};
 use crate::{coded_error, Cancel, ErrorCode};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub(crate) const SMB_CONTENT_READ_LIMITATION: &str = "Additive SMB-Kopien zum lokalen Ziel binden vollständige Listings und ausgelassene Namensgruppen. Dateisystem-ID, ChangeTime und Dateifakten werden am geöffneten Handle vor dem Lesen und nach echtem EOF geprüft. Fehlt eine Dateisystem-ID (ID 0), bleibt die Kopie ausschließlich an die gemeldeten Attribute gebunden; ein Austausch mit identischen Attributen kann dann unbemerkt bleiben; vor dem lokalen Commit werden die benötigten Eltern frisch geprüft. Gleichzeitige Pfadänderungen zwischen diesen Prüfungen bleiben eine Best-Effort-Grenze. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.";
+pub(crate) fn smb_content_read_limitation() -> &'static str {
+    tr(
+        "Additive SMB-Kopien zum lokalen Ziel binden vollständige Listings und ausgelassene Namensgruppen. Dateisystem-ID, ChangeTime und Dateifakten werden am geöffneten Handle vor dem Lesen und nach echtem EOF geprüft. Fehlt eine Dateisystem-ID (ID 0), bleibt die Kopie ausschließlich an die gemeldeten Attribute gebunden; ein Austausch mit identischen Attributen kann dann unbemerkt bleiben; vor dem lokalen Commit werden die benötigten Eltern frisch geprüft. Gleichzeitige Pfadänderungen zwischen diesen Prüfungen bleiben eine Best-Effort-Grenze. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.",
+        "Additive SMB copies to a local destination bind complete listings and skipped groups of equivalent names. The open handle is checked for file system ID, ChangeTime, and file attributes before reading and after reaching EOF. If the file system ID is unavailable (ID 0), the copy is bound only to the reported attributes, so a replacement with identical attributes may go undetected. The required parent directories are checked again before the local commit. Concurrent path changes between those checks remain a best-effort limitation. Tree proofs require memory proportional to the number of observed entries.",
+    )
+}
 
 #[derive(Clone)]
 struct InteractiveFiles {
@@ -34,7 +40,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "SMB-Kopie abgebrochen",
+            tr("SMB-Kopie abgebrochen", "SMB copy cancelled"),
         ));
     }
     Ok(())
@@ -48,18 +54,23 @@ impl SmbVfs {
         cancel: &Cancel,
     ) -> io::Result<Arc<dyn Vfs>> {
         let _ = virtual_components(root)?;
-        if !root.is_absolute() || items.is_empty() {
-            return Err(invalid(
+        if !crate::path::is_remote_absolute(root) || items.is_empty() {
+            return Err(invalid(tr(
                 "SMB-Inhaltsauswahl benötigt einen absoluten Pane-Root und direkte Einträge",
-            ));
+                "SMB content selection requires an absolute pane root and direct entries",
+            )));
         }
         let mut seen = BTreeSet::new();
         for path in items {
             let _ = virtual_components(path)?;
-            if !path.is_absolute() || path.parent() != Some(root) || !seen.insert(path) {
-                return Err(invalid(
+            if !crate::path::is_remote_absolute(path)
+                || path.parent() != Some(root)
+                || !seen.insert(path)
+            {
+                return Err(invalid(tr(
                     "SMB-Inhaltsauswahl benötigt eindeutige direkte Einträge des Pane-Roots",
-                ));
+                    "SMB content selection requires unique direct entries of the pane root",
+                )));
             }
         }
         let mut boundary_names = BTreeMap::<PathBuf, BTreeSet<String>>::new();
@@ -71,7 +82,12 @@ impl SmbVfs {
                         .or_default()
                         .insert(
                             name.to_str()
-                                .ok_or_else(|| invalid("SMB-Pfad ist nicht UTF-8"))?
+                                .ok_or_else(|| {
+                                    invalid(tr(
+                                        "SMB-Pfad ist nicht UTF-8",
+                                        "SMB path is not valid UTF-8",
+                                    ))
+                                })?
                                 .into(),
                         );
                 }
@@ -108,11 +124,17 @@ impl SmbVfs {
         let mut current = PathBuf::from("/");
         for component in virtual_components(root)? {
             result.observe(&current)?;
-            let entry = result.listings[&current]
-                .get(component)
-                .ok_or_else(|| drift("SMB-Pane-Elternkomponente fehlt"))?;
+            let entry = result.listings[&current].get(component).ok_or_else(|| {
+                drift(tr(
+                    "SMB-Pane-Elternkomponente fehlt",
+                    "SMB pane parent component is missing",
+                ))
+            })?;
             if !entry.entry.is_dir || entry.entry.is_symlink {
-                return Err(drift("SMB-Pane-Elternkomponente ist kein echter Ordner"));
+                return Err(drift(tr(
+                    "SMB-Pane-Elternkomponente ist kein echter Ordner",
+                    "SMB pane parent component is not a real directory",
+                )));
             }
             current.push(component);
         }
@@ -122,7 +144,12 @@ impl SmbVfs {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("SMB-Auswahlname ist nicht UTF-8"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "SMB-Auswahlname ist nicht UTF-8",
+                        "Selected SMB name is not valid UTF-8",
+                    ))
+                })?;
             *direct_counts
                 .entry(crate::remote_rename::folded_name(name))
                 .or_default() += 1;
@@ -133,14 +160,19 @@ impl SmbVfs {
             let _ = virtual_components(&path)?;
             let parent = path
                 .parent()
-                .ok_or_else(|| invalid("SMB-Elternpfad fehlt"))?;
+                .ok_or_else(|| invalid(tr("SMB-Elternpfad fehlt", "SMB parent path is missing")))?;
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("SMB-Name fehlt"))?;
+                .ok_or_else(|| invalid(tr("SMB-Name fehlt", "SMB name is missing")))?;
             let entry = result.listings[parent]
                 .get(name)
-                .ok_or_else(|| drift("SMB-Auswahl fehlt im vollständigen Elternlisting"))?
+                .ok_or_else(|| {
+                    drift(tr(
+                        "SMB-Auswahl fehlt im vollständigen Elternlisting",
+                        "SMB selection is missing from the complete parent listing",
+                    ))
+                })?
                 .entry
                 .clone();
             Arc::make_mut(&mut result.tree).entries += 1;
@@ -151,7 +183,7 @@ impl SmbVfs {
             };
             if grouped || entry.is_symlink || !(entry.is_file || entry.is_dir) {
                 Arc::make_mut(&mut result.tree).omitted.push(SourceReadOmission {
-                    path: path.to_str().ok_or_else(|| invalid("SMB-Pfad ist nicht UTF-8"))?.into(),
+                    path: path.to_str().ok_or_else(|| invalid(tr("SMB-Pfad ist nicht UTF-8", "SMB path is not valid UTF-8")))?.into(),
                     reason: if grouped {
                         "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen"
                     } else { "Symlink oder Spezialdatei nicht übertragen" }.into(),
@@ -169,11 +201,12 @@ impl SmbVfs {
                 Arc::make_mut(&mut result.tree).directories += 1;
             } else {
                 Arc::make_mut(&mut result.tree).files += 1;
-                let bytes = result
-                    .tree
-                    .bytes
-                    .checked_add(entry.size)
-                    .ok_or_else(|| invalid("SMB-Gesamtgröße ist nicht darstellbar"))?;
+                let bytes = result.tree.bytes.checked_add(entry.size).ok_or_else(|| {
+                    invalid(tr(
+                        "SMB-Gesamtgröße ist nicht darstellbar",
+                        "SMB total size cannot be represented",
+                    ))
+                })?;
                 Arc::make_mut(&mut result.tree).bytes = bytes;
             }
             Arc::make_mut(&mut result.nodes).insert(path, entry);
@@ -198,6 +231,8 @@ impl SmbVfs {
         Arc::make_mut(&mut result.tree)
             .omitted
             .sort_by(|a, b| a.path.cmp(&b.path));
+        // Die Auslassungsgründe sind Teil des gespeicherten Baumbelegs. Für
+        // kompatible Digests bleiben sie fest und werden erst angezeigt übersetzt.
         // Die Generation schützt nur den aktiven Versuch. Der Queue-Digest muss
         // nach Neustart dieselbe Auswahl mit denselben Fakten wiedererkennen.
         let observations = result
@@ -259,9 +294,10 @@ impl InteractiveFiles {
         check_cancel(&self.cancel)?;
         let state = lock(&self.provider.state);
         if state.generation != self.generation || state.session.identity != self.identity {
-            return Err(drift(
+            return Err(drift(tr(
                 "SMB-Sitzung oder Serveridentität änderte sich; Kopie frisch vorbereiten",
-            ));
+                "SMB session or server identity changed; prepare the copy again",
+            )));
         }
         Ok(())
     }
@@ -269,7 +305,10 @@ impl InteractiveFiles {
         self.check_session()?;
         let (entries, generation) = self.provider.complete_list_unchecked(path)?;
         if generation != self.generation {
-            return Err(drift("SMB-Sitzung wechselte vor Listing"));
+            return Err(drift(tr(
+                "SMB-Sitzung wechselte vor Listing",
+                "SMB session changed before listing",
+            )));
         }
         self.check_session()?;
         Ok(entries
@@ -309,14 +348,17 @@ impl InteractiveFiles {
         self.verify_for(None)
     }
     fn verify_listing(&self, path: &Path) -> io::Result<()> {
-        let observed = self
-            .listings
-            .get(path)
-            .ok_or_else(|| invalid("SMB-Ordnerbeleg fehlt"))?;
+        let observed = self.listings.get(path).ok_or_else(|| {
+            invalid(tr(
+                "SMB-Ordnerbeleg fehlt",
+                "SMB directory proof is missing",
+            ))
+        })?;
         if self.bound_facts(path, &self.listing(path)?) != self.bound_facts(path, observed) {
-            return Err(drift(
+            return Err(drift(tr(
                 "SMB-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-            ));
+                "SMB source tree or a skipped name group changed",
+            )));
         }
         self.check_session()
     }
@@ -337,9 +379,10 @@ impl InteractiveFiles {
                 continue;
             }
             if self.bound_facts(path, &self.listing(path)?) != self.bound_facts(path, observed) {
-                return Err(drift(
+                return Err(drift(tr(
                     "SMB-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-                ));
+                    "SMB source tree or a skipped name group changed",
+                )));
             }
         }
         self.check_session()
@@ -382,7 +425,10 @@ fn verify_content_facts(observed: &SmbListedEntry, proof: &ProofListEntry) -> io
         != serde_json::to_vec(&expected).map_err(io::Error::other)?
         || Some(observed.provider_token()) != proof.provider_token
     {
-        return Err(drift("SMB-Dateifakten am geöffneten Handle änderten sich"));
+        return Err(drift(tr(
+            "SMB-Dateifakten am geöffneten Handle änderten sich",
+            "SMB file attributes changed on the open handle",
+        )));
     }
     Ok(actual)
 }
@@ -414,9 +460,10 @@ impl Read for ContentReader {
             return Ok(0);
         }
         if self.failed {
-            return Err(drift(
+            return Err(drift(tr(
                 "SMB-Inhaltsstrom ist nach einem Fehler nicht wiederverwendbar",
-            ));
+                "SMB content stream cannot be reused after an error",
+            )));
         }
         if self.finished {
             return Ok(0);
@@ -461,13 +508,17 @@ impl Read for ContentReader {
                     .data
             };
             if data.len() > length as usize {
-                return Err(drift("SMB-READ überschreitet die angeforderte Größe"));
+                return Err(drift(tr(
+                    "SMB-READ überschreitet die angeforderte Größe",
+                    "SMB READ exceeded the requested size",
+                )));
             }
             if data.is_empty() {
                 if remaining != 0 {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "SMB-Inhalt wurde vor der gebundenen Größe abgeschnitten",
-                    ));
+                        "SMB content ended before the bound size",
+                    )));
                 }
                 self.verify_handle()?;
                 self.files.verify_for(Some(&self.path))?;
@@ -476,7 +527,10 @@ impl Read for ContentReader {
                 return Ok(0);
             }
             if remaining == 0 {
-                return Err(drift("SMB-Inhalt überschreitet die gebundene Größe"));
+                return Err(drift(tr(
+                    "SMB-Inhalt überschreitet die gebundene Größe",
+                    "SMB content exceeds the bound size",
+                )));
             }
             // MinimumCount 0 erlaubt positive Kurzblöcke. Erst ein separater
             // EOF entscheidet, ob der vollständig gebundene Inhalt gelesen wurde.
@@ -535,22 +589,30 @@ impl Vfs for InteractiveFiles {
     }
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         self.verify_omissions()?;
-        self.nodes
-            .get(path)
-            .cloned()
-            .ok_or_else(|| invalid("Pfad gehört nicht zur SMB-Inhaltsauswahl"))
+        self.nodes.get(path).cloned().ok_or_else(|| {
+            invalid(tr(
+                "Pfad gehört nicht zur SMB-Inhaltsauswahl",
+                "Path is outside the SMB content selection",
+            ))
+        })
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
         let entry = self.stat(path)?;
         if !entry.is_file {
-            return Err(invalid("SMB-Inhaltsstrom benötigt eine reguläre Datei"));
+            return Err(invalid(tr(
+                "SMB-Inhaltsstrom benötigt eine reguläre Datei",
+                "SMB content stream requires a regular file",
+            )));
         }
         self.verify_for(Some(path))?;
         let remote = self.provider.remote_path(path)?;
         let (tree, mut connection, max_read) = {
             let state = lock(&self.provider.state);
             if state.generation != self.generation || state.session.identity != self.identity {
-                return Err(drift("SMB-Sitzung wechselte vor OPEN"));
+                return Err(drift(tr(
+                    "SMB-Sitzung wechselte vor OPEN",
+                    "SMB session changed before OPEN",
+                )));
             }
             (
                 state.session.tree.clone(),
@@ -575,7 +637,8 @@ impl Vfs for InteractiveFiles {
         ))?;
         let proof = self.listings[path
             .parent()
-            .ok_or_else(|| invalid("SMB-Elternpfad fehlt"))?][&entry.name]
+            .ok_or_else(|| invalid(tr("SMB-Elternpfad fehlt", "SMB parent path is missing")))?]
+            [&entry.name]
             .clone();
         let mut reader = ContentReader {
             files: self.clone(),
@@ -607,7 +670,10 @@ impl Vfs for InteractiveFiles {
     fn list(&self, _: &Path) -> io::Result<Vec<Entry>> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn exists(&self, path: &Path) -> bool {
@@ -616,73 +682,109 @@ impl Vfs for InteractiveFiles {
     fn create_dir_all(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn open_write(&self, _: &Path) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn remove_file(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn create_dir(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn open_write_new(&self, _: &Path) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn sync_file(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn sync_dir(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn rename_noreplace(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
     fn set_mtime(&self, _: &Path, _: i64) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Inhaltsquelle ist schreibgeschützt",
+            tr(
+                "SMB-Inhaltsquelle ist schreibgeschützt",
+                "SMB content source is read-only",
+            ),
         ))
     }
 }

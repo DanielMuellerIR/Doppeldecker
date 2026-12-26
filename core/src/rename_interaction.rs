@@ -1,5 +1,6 @@
 //! Anzeige- und Klassenvertrag der gewöhnlichen Umbenennung vor der Namenseingabe.
 
+use crate::i18n::tr;
 use crate::{coded_error, ErrorCode, ProviderKind, RenameExecutionClass};
 use std::io;
 use std::path::Path;
@@ -16,7 +17,10 @@ pub fn validate_ordinary_rename_request(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Der neue Name ist mit dem bisherigen identisch",
+            tr(
+                "Der neue Name ist mit dem bisherigen identisch",
+                "The new name is identical to the existing one",
+            ),
         ));
     }
     validate_ordinary_rename_class(provider, expected)?;
@@ -68,16 +72,25 @@ pub fn ordinary_rename_contract(provider: ProviderKind) -> RenameInteractionCont
         ProviderKind::WebDav => RenameInteractionContract::Confirmed {
             execution_class: RenameExecutionClass::BestEffort,
             limitations: vec![
-                "Genau ein MOVE verwendet Overwrite: F für den Zielnamen. Bei Dateien bindet If-Match die Quellversion; bei Collections werden der vollständige Quellbestand und die Eltern frisch geprüft. Das Ergebnis wird unabhängig zurückgelesen, ohne künstliche Schreib- oder Löschprobe.".into(),
-                "Die Serverbedingungen sind nicht verhaltensgeprüft: Missachtet der Server Overwrite: F, könnte ein gerade entstandenes Ziel unwiederbringlich ersetzt werden. Dauerhafte Speicherung ist nicht bewiesen. Bei unklarem Ausgang beide Namen prüfen; kein automatisches Wiederholen oder Entfernen.".into(),
-                crate::SOURCE_PATH_BINDING_LIMITATION.into(),
-                crate::webdav::NAMESPACE_BINDING_LIMITATION.into(),
-                "Ein gleichzeitiger Austausch desselben Serverpfads mit identischen beobachtbaren Belegen ist nicht ausschließbar. Collection-ETags sind Versionsbelege und keine stabilen Ordneridentitäten; nur die vollständig belegte eigene Namensänderung erlaubt eine neue unmittelbare Elternversion.".into(),
+                tr(
+                    "Genau ein MOVE verwendet Overwrite: F für den Zielnamen. Bei Dateien bindet If-Match die Quellversion; bei Collections werden der vollständige Quellbestand und die Eltern frisch geprüft. Das Ergebnis wird unabhängig zurückgelesen, ohne künstliche Schreib- oder Löschprobe.",
+                    "A single MOVE uses Overwrite: F for the target name. For files, If-Match binds the source version; for collections, the complete source listing and parents are freshly verified. The result is read back independently without synthetic write or delete probes.",
+                ).into(),
+                tr(
+                    "Die Serverbedingungen sind nicht verhaltensgeprüft: Missachtet der Server Overwrite: F, könnte ein gerade entstandenes Ziel unwiederbringlich ersetzt werden. Dauerhafte Speicherung ist nicht bewiesen. Bei unklarem Ausgang beide Namen prüfen; kein automatisches Wiederholen oder Entfernen.",
+                    "Server preconditions are not behavior-tested: if the server ignores Overwrite: F, a newly created target could be irrecoverably replaced. Durable storage is not proven. On an unclear outcome, check both names; no automatic retry or deletion.",
+                ).into(),
+                crate::remote_rename::source_path_binding_limitation().into(),
+                crate::webdav::namespace_binding_limitation().into(),
+                tr(
+                    "Ein gleichzeitiger Austausch desselben Serverpfads mit identischen beobachtbaren Belegen ist nicht ausschließbar. Collection-ETags sind Versionsbelege und keine stabilen Ordneridentitäten; nur die vollständig belegte eigene Namensänderung erlaubt eine neue unmittelbare Elternversion.",
+                    "Concurrent replacement of the same server path with identical observable proofs cannot be excluded. Collection ETags are version proofs rather than stable folder identities; only a fully verified rename permits a new immediate parent version.",
+                ).into(),
             ],
         },
         ProviderKind::Sftp => RenameInteractionContract::Confirmed {
             execution_class: RenameExecutionClass::BestEffort,
-            limitations: vec![crate::sftp::SFTP_WRITE_LIMITATION.into()],
+            limitations: vec![crate::sftp::sftp_write_limitation().into()],
         },
         _ => RenameInteractionContract::Existing,
     }
@@ -99,7 +112,10 @@ pub fn validate_ordinary_rename_class(
         _ => Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "Die angezeigte Ausführungsklasse der Umbenennung stimmt nicht überein; erneut vorbereiten",
+            tr(
+                "Die angezeigte Ausführungsklasse der Umbenennung stimmt nicht überein; erneut vorbereiten",
+                "The displayed rename execution class does not match; prepare again",
+            ),
         )),
     }
 }

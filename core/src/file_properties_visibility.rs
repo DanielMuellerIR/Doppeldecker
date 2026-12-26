@@ -1,7 +1,8 @@
 //! Native Verstecktmarkierung; Punktnamen bleiben ein eigener Sichtbarkeitsgrund.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::check_cancel;
 use super::{invalid, validate_local_selection};
+use crate::i18n::tr;
 use std::{io, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -38,19 +39,23 @@ pub fn read_local_visibility(
 ) -> io::Result<Vec<VisibilityReadRow>> {
     validate(root, names, sandbox)?;
     if names.len() > 40 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Sichtbarkeitsansicht benötigt höchstens 40 Objekte je Seite",
-        ));
+            "Visibility view requires at most 40 items per page",
+        )));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = cancel;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Native Verstecktmarkierungen werden nur auf macOS bearbeitet",
+            tr(
+                "Native Verstecktmarkierungen werden nur auf macOS und Windows bearbeitet",
+                "Native hidden flags are only edited on macOS and Windows",
+            ),
         ))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let held = crate::local_fs::RootHandle::open_nofollow(root)?;
         Ok(names
@@ -88,15 +93,18 @@ pub fn change_local_visibility(
     cancel: &crate::Cancel,
 ) -> io::Result<Vec<VisibilityEditRow>> {
     validate(root, names, sandbox)?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (hidden, cancel);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Native Verstecktmarkierungen werden nur auf macOS bearbeitet",
+            tr(
+                "Native Verstecktmarkierungen werden nur auf macOS und Windows bearbeitet",
+                "Native hidden flags are only edited on macOS and Windows",
+            ),
         ))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let held = crate::local_fs::RootHandle::open_nofollow(root)?;
         Ok(names
@@ -115,11 +123,20 @@ pub fn change_local_visibility(
                         changed,
                         code: None,
                         message: if state.by_name && !state.marked {
-                            "Markierung entfernt; Punktname bleibt ausgeblendet"
+                            tr(
+                                "Markierung entfernt; Punktname bleibt ausgeblendet",
+                                "Flag removed; dot-prefixed name remains hidden",
+                            )
                         } else if changed {
-                            "Verstecktmarkierung am geöffneten Objekt bestätigt"
+                            tr(
+                                "Verstecktmarkierung am geöffneten Objekt bestätigt",
+                                "Hidden flag confirmed on the opened object",
+                            )
                         } else {
-                            "Markierung bereits passend; unverändert"
+                            tr(
+                                "Markierung bereits passend; unverändert",
+                                "Flag already matches; unchanged",
+                            )
                         }
                         .into(),
                     },

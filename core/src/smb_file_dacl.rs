@@ -3,6 +3,7 @@ use super::windows_dacl as wire;
 use super::*;
 use crate::file_dacl::{FileDaclPlan, FileDaclReport, FileDaclTransaction};
 use crate::file_dacl_registry::{Intent as RemoteFileDaclIntent, Phase};
+use crate::i18n::{is_en, tr};
 use crate::windows_dacl::{WindowsDaclTargetIssue as Issue, WindowsDaclWriteSupport as Support};
 use crate::windows_security::WindowsDacl;
 
@@ -39,21 +40,26 @@ impl SmbVfs {
         expected_root: &crate::RootIdentity,
     ) -> io::Result<crate::file_dacl::FileDaclRecoveryObservation> {
         let crate::RootIdentity::Smb(expected) = expected_root else {
-            return Err(invalid("SMB-DACL-Readback benötigt einen SMB-Root"));
+            return Err(invalid(tr(
+                "SMB-DACL-Readback benötigt einen SMB-Root",
+                "SMB DACL readback requires an SMB root",
+            )));
         };
         expected.validate()?;
         let root = Path::new(&expected.virtual_root);
         let normalized = normalize_virtual_path(path)?;
         let path = Path::new(&normalized);
         if !path.starts_with(root) || path == root {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "DACL-Recovery ist nur für einen bestehenden Unterdatei zulässig",
-            ));
+                "DACL recovery requires an existing file below the root",
+            )));
         }
         if self.root_identity(root)? != *expected_root {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-DACL-Recoveryroot änderte sich",
-            ));
+                "SMB DACL recovery root changed",
+            )));
         }
         let remote = self.remote_path(path)?;
         let selected = self.remote_path(root)?;
@@ -81,7 +87,10 @@ impl SmbVfs {
                     wire::query(&mut connection, &tree, id, expected.server.server_guid).await?;
                 let context = wire::context(&observed)?;
                 let Some(crate::metadata::Acl::WindowsDacl(dacl)) = observed.acl else {
-                    return Err(invalid("SMB-DACL-Recovery besitzt keine vollständige DACL"));
+                    return Err(invalid(tr(
+                        "SMB-DACL-Recovery besitzt keine vollständige DACL",
+                        "SMB DACL recovery has no complete DACL",
+                    )));
                 };
                 let fresh = query_handle_entry(&mut connection, &tree, id, String::new()).await?;
                 if entry.file_id == 0
@@ -89,9 +98,10 @@ impl SmbVfs {
                     || fresh.is_dir
                     || fresh.is_symlink
                 {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-DACL-Recoverybasis änderte sich",
-                    ));
+                        "SMB DACL recovery base object changed",
+                    )));
                 }
                 Ok(crate::file_dacl::FileDaclRecoveryObservation {
                     file_id: entry.file_id,
@@ -110,9 +120,10 @@ impl SmbVfs {
             // Ein fremder Roottausch kann deshalb nicht zwischen Readback und
             // Identitätsvergleich unbemerkt zurückgetauscht werden.
             if self.root_identity(root)? != *expected_root {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-DACL-Recoveryroot änderte sich beim Readback",
-                ));
+                    "SMB DACL recovery root changed during readback",
+                )));
             }
             Ok(observation)
         })();
@@ -145,15 +156,17 @@ impl OrdinarySmb {
         self.check(path, true)?;
         plan.validate()?;
         if plan.object_namespace != crate::file_dacl_registry::object_namespace(&self.identity)? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Datei-DACL-Objektnamensraum änderte sich",
-            ));
+                "File DACL object namespace changed",
+            )));
         }
         if !matches!(self.file_dacl_support()?, Support::Ready(context) if context.namespace == plan.context.namespace)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Datei-DACL-Kontext ist nicht vorbereitet",
-            ));
+                "SMB file DACL context is not prepared",
+            )));
         }
         let owner = self
             .owner
@@ -195,18 +208,20 @@ impl OrdinarySmb {
                 || entry.file_id != plan.file_id
                 || !plan.target_proof.matches_identity(&entry.entry())
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Datei-DACL-Basis wurde ausgetauscht",
-                ));
+                    "SMB file DACL base object was replaced",
+                )));
             }
             let observed = wire::query(&mut connection, &tree, id, plan.context.namespace).await?;
             if wire::context(&observed)? != plan.context
                 || observed.acl.as_ref()
                     != Some(&crate::metadata::Acl::WindowsDacl(plan.before.clone()))
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Datei-DACL oder Owner-/Group-Kontext änderte sich",
-                ));
+                    "SMB file DACL, owner, or group context changed",
+                )));
             }
             Ok((id, entry.file_id))
         });
@@ -262,9 +277,10 @@ impl FileTransaction {
                 query_handle_entry(&mut self.connection, &self.tree, self.base, String::new())
                     .await?;
             if entry.file_id != self.inode || entry.is_symlink || entry.is_dir {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Datei-DACL-ID änderte sich",
-                ));
+                    "SMB file DACL object ID changed",
+                )));
             }
             let (content, streams) = super::super::named_streams::file_dacl_content_proof(
                 &mut self.connection,
@@ -276,9 +292,10 @@ impl FileTransaction {
             )
             .await?;
             if content != self.plan.content || streams != self.plan.streams {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Dateiinhalt oder ADS änderten sich bei DACL-Wirkung",
-                ));
+                    "SMB file contents or alternate data streams changed during the DACL operation",
+                )));
             }
             wire::exact(
                 &wire::query(
@@ -303,7 +320,11 @@ impl FileTransaction {
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Datei-DACL-Wirkung oder Abschluss unklar: {error}"),
+                if is_en() {
+                    format!("SMB file DACL operation or completion is unclear: {error}")
+                } else {
+                    format!("SMB-Datei-DACL-Wirkung oder Abschluss unklar: {error}")
+                },
             ),
             &[&error],
             &[&self.path, self.intent.path()],
@@ -321,12 +342,18 @@ impl FileTransaction {
 impl FileDaclTransaction for FileTransaction {
     fn apply(&mut self) -> io::Result<FileDaclReport> {
         if self.attempted {
-            return Err(self.unclear(invalid("Datei-DACL-SET wurde bereits versucht")));
+            return Err(self.unclear(invalid(tr(
+                "Datei-DACL-SET wurde bereits versucht",
+                "Setting the file DACL has already been attempted",
+            ))));
         }
         self.scope.check(&self.path, true)?;
         self.verify(&self.plan.before.clone()).map_err(|error| {
             if crate::windows_dacl::known_write_omission(&error) == Some(Issue::Normalized) {
-                crate::real_mode::plan_drift("SMB-Datei-DACL änderte sich vor SET")
+                crate::real_mode::plan_drift(tr(
+                    "SMB-Datei-DACL änderte sich vor SET",
+                    "SMB file DACL changed before SET",
+                ))
             } else {
                 error
             }
@@ -398,7 +425,10 @@ impl FileDaclTransaction for FileTransaction {
     }
     fn finish(mut self: Box<Self>) -> io::Result<FileDaclReport> {
         if !self.applied {
-            return Err(self.unclear(invalid("Datei-DACL-Wirkung ist nicht bestätigt")));
+            return Err(self.unclear(invalid(tr(
+                "Datei-DACL-Wirkung ist nicht bestätigt",
+                "File DACL operation could not be confirmed",
+            ))));
         }
         if let Err(error) = self.close().and_then(|()| self.intent.finish(true)) {
             return Err(self.unclear(error));
@@ -454,7 +484,7 @@ impl OrdinarySmb {
                 id,
                 match &self.identity {
                     crate::RootIdentity::Smb(root) => root.server.server_guid,
-                    _ => return Err(invalid("Kein SMB-Root")),
+                    _ => return Err(invalid(tr("Kein SMB-Root", "No SMB root"))),
                 },
             )
             .await

@@ -6,6 +6,7 @@ use crate::{
 use doppeldecker_core::archive_pack::{
     ArchivePackBinding, ArchivePackOptions, ArchivePackRequest, PreparedArchivePack,
 };
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{Cancel, QueueOperation};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -31,7 +32,10 @@ impl ArchivePackCache {
         if self.closed {
             return Err(AppError::new(
                 "interrupted",
-                "Archivfenster wurde geschlossen",
+                tr(
+                    "Archivfenster wurde geschlossen",
+                    "Archive window was closed",
+                ),
             ));
         }
         if let Some((_, cancel)) = self.preparing.take() {
@@ -80,7 +84,10 @@ impl ArchivePackCache {
         {
             return Err(AppError::new(
                 "interrupted",
-                "ZIP-Vorbereitung wurde abgebrochen oder durch eine neuere Auswahl ersetzt",
+                tr(
+                    "ZIP-Vorbereitung wurde abgebrochen oder durch eine neuere Auswahl ersetzt",
+                    "ZIP preparation was cancelled or replaced by a newer selection",
+                ),
             ));
         }
         self.preparing = None;
@@ -88,8 +95,18 @@ impl ArchivePackCache {
         Ok(())
     }
     fn bound(&self, id: &str) -> Result<&Pending, AppError> {
-        self.pending.as_ref().filter(|pending| pending.id == id && pending.created.elapsed() < Duration::from_secs(600))
-            .ok_or_else(|| AppError::new("plan_drift", "ZIP-Vorschau ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten"))
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.id == id && pending.created.elapsed() < Duration::from_secs(600))
+            .ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr(
+                        "ZIP-Vorschau ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten",
+                        "ZIP preview has expired or belongs to another window; please prepare again",
+                    ),
+                )
+            })
     }
 }
 #[derive(serde::Deserialize)]
@@ -119,12 +136,18 @@ pub(crate) async fn prepare_archive_pack(
     request: ArchivePackPrepareRequest,
 ) -> Result<ArchivePackPrepared, AppError> {
     if request.provider != "local" {
-        return Err(AppError::new("unsupported", "ZIP-Erzeugung ist derzeit für lokale Panes verfügbar. Entfernte Archive können hier noch nicht erstellt werden."));
+        return Err(AppError::new(
+            "unsupported",
+            tr(
+                "ZIP-Erzeugung ist derzeit für lokale Panes verfügbar. Entfernte Archive können hier noch nicht erstellt werden.",
+                "ZIP creation is currently available for local panes. Remote archives cannot be created here yet.",
+            ),
+        ));
     }
     if request.request_id.is_empty() || request.request_id.len() > 128 {
         return Err(AppError::new(
             "invalid_input",
-            "Ungültige ZIP-Anfragekennung",
+            tr("Ungültige ZIP-Anfragekennung", "Invalid ZIP request ID"),
         ));
     }
     let label = window.label().to_owned();
@@ -336,7 +359,7 @@ mod tests {
                 },
             },
             upload_target: Some("SFTP · example.invalid:22 · /remote/Archivziel".into()),
-            upload_notice: Some(doppeldecker_core::sftp::SFTP_WRITE_LIMITATION.into()),
+            upload_notice: Some(doppeldecker_core::sftp::sftp_write_limitation().into()),
         };
         assert_eq!(
             serde_json::to_value(response).unwrap(),

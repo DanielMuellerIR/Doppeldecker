@@ -120,7 +120,10 @@ fn trash_with_context(
             if items.iter().any(|path| auxiliary.starts_with(path)) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Papierkorb oder Journal liegt im ausgewählten Teilbaum",
+                    tr(
+                        "Papierkorb oder Journal liegt im ausgewählten Teilbaum",
+                        "Trash or journal lies inside the selected subtree",
+                    ),
                 ));
             }
         }
@@ -151,7 +154,10 @@ fn trash_with_context(
         if files.current_mount_identity()? != item.parent.current_mount_identity()? {
             return Err(io::Error::new(
                 io::ErrorKind::CrossesDevices,
-                "Papierkorb und Quelle liegen auf unterschiedlichen Mounts",
+                tr(
+                    "Papierkorb und Quelle liegen auf unterschiedlichen Mounts",
+                    "Trash and source are on different mounts",
+                ),
             ));
         }
         groups.push(Group {
@@ -177,7 +183,10 @@ fn trash_with_context(
             Ok(run) => runs.push((run, group.items, group.origin_mount)),
             Err(mut error) => {
                 for (run, _, _) in &mut runs {
-                    let pending = run.unclear(io::Error::other("Stapelvorbereitung abgebrochen"));
+                    let pending = run.unclear(io::Error::other(tr(
+                        "Stapelvorbereitung abgebrochen",
+                        "Batch preparation cancelled",
+                    )));
                     error = crate::error::with_recovery_paths(
                         error,
                         &crate::error::recovery_paths(&pending),
@@ -194,9 +203,10 @@ fn trash_with_context(
             stats.failed += paths.len();
             record_error(
                 &mut stats,
-                run.unclear(io::Error::other(
+                run.unclear(io::Error::other(tr(
                     "Nicht begonnene Gruppe bleibt zur Recovery erhalten",
-                )),
+                    "Unstarted group retained for recovery",
+                ))),
             );
             continue;
         }
@@ -209,10 +219,17 @@ fn trash_with_context(
                 Ok(Some(TransferOutcome::Durable)) => stats.trashed += 1,
                 Ok(None) => {
                     stats.failed += 1;
-                    stats.errors.push(format!(
-                        "{} wurde vor dem Claim ausgetauscht und exklusiv zurückgesetzt",
-                        path.display()
-                    ));
+                    stats.errors.push(if is_en() {
+                        format!(
+                            "{} was replaced before claim and exclusively restored",
+                            path.display()
+                        )
+                    } else {
+                        format!(
+                            "{} wurde vor dem Claim ausgetauscht und exklusiv zurückgesetzt",
+                            path.display()
+                        )
+                    });
                 }
                 Ok(Some(TransferOutcome::Observed(error))) => {
                     stats.trashed += 1;
@@ -233,9 +250,13 @@ fn trash_with_context(
                 let remaining = paths.len() - index - 1;
                 stats.failed += remaining;
                 if remaining > 0 {
-                    stats.errors.push(format!(
-                        "{remaining} weitere Einträge wegen ungeklärtem Lauf nicht begonnen"
-                    ));
+                    stats.errors.push(if is_en() {
+                        format!("{remaining} further item(s) not started due to unclear outcome")
+                    } else {
+                        format!(
+                            "{remaining} weitere Einträge wegen ungeklärtem Lauf nicht begonnen"
+                        )
+                    });
                 }
                 break;
             }
@@ -352,7 +373,10 @@ fn directory_at(
     if parent_proof(parent, shared_volume_parent)? != before {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Papierkorb-Eltern änderten sich während der Anlage",
+            tr(
+                "Papierkorb-Eltern änderten sich während der Anlage",
+                "Trash parent changed during creation",
+            ),
         ));
     }
     let root = RootHandle::open_beneath(parent, path)?;
@@ -389,7 +413,10 @@ fn parent_proof(
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Gemeinsamer Volume-Papierkorb ist nicht sicher gebunden",
+                tr(
+                    "Gemeinsamer Volume-Papierkorb ist nicht sicher gebunden",
+                    "Shared volume trash is not safely bound",
+                ),
             ));
         }
     } else {

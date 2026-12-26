@@ -12,10 +12,11 @@ mod transport_tests;
 
 #[path = "ftps_read.rs"]
 mod content_read;
-pub(crate) use content_read::FTP_CONTENT_READ_LIMITATION;
+pub(crate) use content_read::ftp_content_read_limitation;
 #[path = "ftps_resume.rs"]
 pub(crate) mod resume;
 
+use crate::i18n::{is_en, tr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -137,7 +138,7 @@ impl FtpsVfs {
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "FTP-Stapel abgebrochen",
+                tr("FTP-Stapel abgebrochen", "FTP batch canceled"),
             ));
         }
         let entry = self.stat(path)?;
@@ -146,7 +147,7 @@ impl FtpsVfs {
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "FTP-Stapel abgebrochen",
+                tr("FTP-Stapel abgebrochen", "FTP batch canceled"),
             ));
         }
         Ok((entry, *digest.as_bytes()))
@@ -172,9 +173,10 @@ impl FtpsVfs {
             }
             let (entry, full) = self.batch_rename_source(&current, cancel)?;
             if !entry.is_dir || entry.is_symlink {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "FTP-Stapeleltern sind kein regulärer Ordner",
-                ));
+                    "The FTP batch parent is not a regular directory",
+                )));
             }
             // Nur erwartbare Größe/Zeit des selbst umbenannten Paneordners dürfen
             // nach einem belegten Erfolg nachgeführt werden; andere Fakten bleiben.
@@ -238,9 +240,10 @@ impl FtpsVfs {
         let normalized = normalize_virtual_path(path)?;
         let path = Path::new(&normalized);
         if !path.starts_with(root) || (mutation && path == root) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "FTP-/FTPS-Wirkung liegt außerhalb des gewählten Roots",
-            ));
+                "The FTP/FTPS operation goes outside the selected root",
+            )));
         }
         if mutation {
             self.operation()?;
@@ -259,9 +262,10 @@ impl FtpsVfs {
             }
             let entry = self.stat(&current)?;
             if !entry.is_dir || entry.is_symlink {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "FTP-/FTPS-Elternpfad ist kein echter Ordner mehr",
-                ));
+                    "The FTP/FTPS parent path is no longer a real directory",
+                )));
             }
         }
         if mutation {
@@ -342,7 +346,10 @@ impl FtpsVfs {
             }
         }
         if roots.len() > 2 {
-            return Err(invalid("FTPS-Operation besitzt mehr als zwei Pane-Roots"));
+            return Err(invalid(tr(
+                "FTPS-Operation besitzt mehr als zwei Pane-Roots",
+                "The FTPS operation has more than two pane roots",
+            )));
         }
         let mut value = self.clone();
         value.operation = Some(Arc::new(FtpsOperation {
@@ -391,9 +398,10 @@ impl FtpsVfs {
             return Ok(());
         }
         if !Arc::ptr_eq(&self.state, &target.state) || self.config != target.config {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Move-Belege stammen nicht aus derselben gebundenen Sitzung",
-            ));
+                "The FTPS move proofs are not from the same bound session",
+            )));
         }
         let state = lock(&self.state);
         let source_owner = self.operation_in_state(&state)?;
@@ -410,9 +418,10 @@ impl FtpsVfs {
                         .join(root.virtual_root.trim_start_matches('/')),
                 )
             }) {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "FTPS-Move-Zielbeleg liegt außerhalb der gebundenen Pane-Roots",
-                ));
+                    "The FTPS move destination proof is outside the bound pane roots",
+                )));
             }
             if proof.no_replace {
                 self.validate_rename_proof(&state, directory, proof)?;
@@ -427,25 +436,28 @@ impl FtpsVfs {
 
     fn operation_in_state(&self, state: &ProviderState) -> io::Result<&FtpsOperation> {
         let operation = self.operation.as_deref().ok_or_else(|| {
-            capability_probe_required(
+            capability_probe_required(tr(
                 "FTPS-Wirkung benötigt vor dem ersten Befehl einen dauerhaften Queueowner",
-            )
+                "The FTPS operation requires a persistent queue owner before the first command",
+            ))
         })?;
         if !operation.config.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Queueordner wurde ausgetauscht",
-            ));
+                "The FTPS queue directory was replaced",
+            )));
         }
         if !operation.config.has_exclusive_namespace()? {
             return Err(coded_error(io::ErrorKind::PermissionDenied, ErrorCode::PermissionDenied,
-                "FTPS-Proben und Schreibwirkungen benötigen einen gegen fremdes Schreiben geschützten Queueordner"));
+                tr("FTPS-Proben und Schreibwirkungen benötigen einen gegen fremdes Schreiben geschützten Queueordner", "FTPS probes and writes require a queue directory protected against writes by others")));
         }
         if operation.roots.iter().any(|root| {
             root.server != state.session.identity || root.session_generation != state.generation
         }) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Intentbindung änderte sich vor der Wirkung",
-            ));
+                "The FTPS intent binding changed before the operation",
+            )));
         }
         Ok(operation)
     }
@@ -486,10 +498,12 @@ impl FtpsVfs {
     }
 
     pub(crate) fn finish_operation_intents(&self) -> io::Result<()> {
-        let operation = self
-            .operation
-            .as_deref()
-            .ok_or_else(|| capability_probe_required("FTPS-Intentowner fehlt"))?;
+        let operation = self.operation.as_deref().ok_or_else(|| {
+            capability_probe_required(tr(
+                "FTPS-Intentowner fehlt",
+                "The FTPS intent owner is missing",
+            ))
+        })?;
         let mut intents = lock(&operation.intents);
         while let Some(intent) = intents.last() {
             intent
@@ -517,9 +531,13 @@ impl FtpsVfs {
             coded_error(
                 error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!("Open FTPS operation intents were kept for manual review: {error}")
+                } else {
+                    format!(
                     "Offene FTPS-Wirkungsintents bleiben zur manuellen Prüfung erhalten: {error}"
-                ),
+                )
+                },
             ),
             &all_paths,
         )
@@ -537,7 +555,10 @@ impl FtpsVfs {
                 let error = self.operation_error(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::Interrupted,
-                    "FTPS-Lauf endete mit Abbruch oder erhaltenen Zwischenständen",
+                    tr(
+                        "FTPS-Lauf endete mit Abbruch oder erhaltenen Zwischenständen",
+                        "The FTPS run was canceled or left intermediate results in place",
+                    ),
                 ));
                 if crate::error_code(&error) == ErrorCode::OutcomeUnclear {
                     return Err(error);
@@ -606,7 +627,7 @@ impl FtpsVfs {
             &self
                 .operation
                 .as_deref()
-                .expect("Probe ist an einen Owner gebunden")
+                .expect("The probe is bound to an owner")
                 .capabilities,
         )
     }
@@ -623,7 +644,10 @@ impl FtpsVfs {
         if state.generation != expected_generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "FTPS-Sitzung wechselte während der Quarantäneprobe",
+                tr(
+                    "FTPS-Sitzung wechselte während der Quarantäneprobe",
+                    "The FTPS session changed during the quarantine probe",
+                ),
             ));
         }
         if !state.capabilities.permits_add_only()
@@ -633,7 +657,10 @@ impl FtpsVfs {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "FTPS-Quarantäne benötigt zusätzlich atomare Manifest-Ersetzungen",
+                tr(
+                    "FTPS-Quarantäne benötigt zusätzlich atomare Manifest-Ersetzungen",
+                    "FTPS quarantine also requires atomic manifest replacement",
+                ),
             ));
         }
         state.capabilities.quarantine = true;
@@ -647,7 +674,10 @@ impl FtpsVfs {
         if session.identity != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "FTPS-Identität änderte sich beim Reconnect",
+                tr(
+                    "FTPS-Identität änderte sich beim Reconnect",
+                    "The FTPS identity changed on reconnect",
+                ),
             ));
         }
         let mut state = lock(&self.state);
@@ -691,7 +721,10 @@ impl FtpsVfs {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Zufälliger FTPS-MKD-Probename existiert bereits",
+                    tr(
+                        "Zufälliger FTPS-MKD-Probename existiert bereits",
+                        "The randomly generated FTPS MKD probe name already exists",
+                    ),
                 ))
             }
             Err(error) => return Err(error),
@@ -701,7 +734,10 @@ impl FtpsVfs {
         let result = (|| {
             let entry = stat_remote(&mut session.stream, &base)?;
             if !entry.is_dir || entry.is_symlink {
-                return Err(invalid("FTPS-MKD-Readback meldet kein echtes Verzeichnis"));
+                return Err(invalid(tr(
+                    "FTPS-MKD-Readback meldet kein echtes Verzeichnis",
+                    "FTPS MKD readback did not report a real directory",
+                )));
             }
             Ok(())
         })();
@@ -718,7 +754,10 @@ impl FtpsVfs {
         if !proof.matches(&state) || state.session.identity != session.identity {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "FTPS-Sitzung oder Probenrevision wechselte während der mkdir-Probe",
+                tr(
+                    "FTPS-Sitzung oder Probenrevision wechselte während der mkdir-Probe",
+                    "The FTPS session or probe revision changed during the mkdir probe",
+                ),
             ));
         }
         let mut observed = *self.bound_capabilities();
@@ -770,7 +809,10 @@ impl FtpsVfs {
                     Err(error) if error.kind() == io::ErrorKind::NotFound
                 )
             {
-                return Err(invalid("FTPS-Rename-Readback ist unvollständig"));
+                return Err(invalid(tr(
+                    "FTPS-Rename-Readback ist unvollständig",
+                    "FTPS rename readback is incomplete",
+                )));
             }
             session.stream.mkdir(&source).map_err(ftp_error)?;
             session.stream.mkdir(&collision).map_err(ftp_error)?;
@@ -790,7 +832,10 @@ impl FtpsVfs {
             if !stat_remote(&mut session.stream, &source)?.is_dir
                 || !stat_remote(&mut session.stream, &collision)?.is_dir
             {
-                return Err(invalid("FTPS-Rename-Kollision veränderte den Bestand"));
+                return Err(invalid(tr(
+                    "FTPS-Rename-Kollision veränderte den Bestand",
+                    "The FTPS rename collision changed the directory contents",
+                )));
             }
             Ok(true)
         })();
@@ -814,7 +859,10 @@ impl FtpsVfs {
         if !proof.matches(&state) || state.session.identity != session.identity {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "FTPS-Sitzung oder Probenrevision wechselte während der Rename-Probe",
+                tr(
+                    "FTPS-Sitzung oder Probenrevision wechselte während der Rename-Probe",
+                    "The FTPS session or probe revision changed during the rename probe",
+                ),
             ));
         }
         let mut observed = *self.bound_capabilities();
@@ -859,7 +907,10 @@ impl FtpsVfs {
             if read_remote_hash(&mut session.stream, &file)? != blake3::hash(b"delete-probe") {
                 return Err(probe_cleanup_recovery(
                     &join_server_path(&base, &file),
-                    "Löschprobe erhielt nicht ihren eigenen vollständigen Inhalt",
+                    tr(
+                        "Löschprobe erhielt nicht ihren eigenen vollständigen Inhalt",
+                        "The deletion probe did not receive its own complete contents",
+                    ),
                 ));
             }
             session.stream.rm(&file).map_err(ftp_error)?;
@@ -877,7 +928,7 @@ impl FtpsVfs {
             cleanup_probe_entries(&mut session.stream, &root, &base, &owned, &directories);
         self.finish_probe(
             &session,
-            "FTPS-Löschprobe",
+            tr("FTPS-Löschprobe", "FTPS deletion probe"),
             &root,
             &base,
             &intent,
@@ -887,7 +938,10 @@ impl FtpsVfs {
         if !proof.matches(&state) || state.session.identity != session.identity {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "FTPS-Sitzung oder Probenrevision wechselte während der Löschprobe",
+                tr(
+                    "FTPS-Sitzung oder Probenrevision wechselte während der Löschprobe",
+                    "The FTPS session or probe revision changed during the deletion probe",
+                ),
             ));
         }
         let mut observed = *self.bound_capabilities();
@@ -918,7 +972,10 @@ impl FtpsVfs {
         if session.identity != self.identity() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "FTPS-Identität änderte sich für den Datenstrom",
+                tr(
+                    "FTPS-Identität änderte sich für den Datenstrom",
+                    "The FTPS identity changed for the data stream",
+                ),
             ));
         }
         if self.content_sync_metadata {
@@ -1005,9 +1062,10 @@ impl FtpsVfs {
             )?;
             let first_hash = read_remote_hash(&mut session.stream, &first)?;
             if first_hash != blake3::hash(b"eins") {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "FTPS-STOU-Readback stimmt nicht mit den Schreibdaten überein",
-                ));
+                    "FTPS STOU readback does not match the written data",
+                )));
             }
             session
                 .stream
@@ -1043,9 +1101,10 @@ impl FtpsVfs {
                 // entsteht die schwächere Best-Effort-Commit-Fähigkeit.
                 require_names(&mut session.stream, ".", &["collision"], &[&source])?;
                 if read_remote_hash(&mut session.stream, "collision")? != blake3::hash(b"quelle") {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "FTPS-Kollisionsprobe hinterließ einen unerwarteten Inhalt",
-                    ));
+                        "The FTPS collision probe left unexpected contents",
+                    )));
                 }
                 // Genau diese Probe belegt zugleich, dass eine ausdrücklich
                 // bestätigte vorhandene Datei fachlich ersetzt werden kann. Eine
@@ -1054,9 +1113,10 @@ impl FtpsVfs {
             }
             require_names(&mut session.stream, ".", &[&source, "collision"], &[])?;
             if read_remote_hash(&mut session.stream, "collision")? != blake3::hash(b"ziel") {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "FTPS-Kollisionsprobe veränderte das vorhandene Ziel",
-                ));
+                    "The FTPS collision probe changed the existing destination",
+                )));
             }
             Ok(true)
         })();
@@ -1075,7 +1135,10 @@ impl FtpsVfs {
         if !proof.matches(&state) || state.session.identity != session.identity {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "FTPS-Sitzung oder Probenrevision wechselte während der Capability-Probe",
+                tr(
+                    "FTPS-Sitzung oder Probenrevision wechselte während der Capability-Probe",
+                    "The FTPS session or probe revision changed during the capability probe",
+                ),
             ));
         }
         let mut observed = *self.bound_capabilities();
@@ -1112,14 +1175,18 @@ impl FtpsVfs {
             let state = lock(&self.state);
             let operation = self.operation_in_state(&state)?;
             let proof = lock(&operation.rename_proofs)[0].clone().ok_or_else(|| {
-                capability_probe_required("FTPS-Dateiwirkung besitzt keinen eigenen Dateibeleg")
+                capability_probe_required(tr(
+                    "FTPS-Dateiwirkung besitzt keinen eigenen Dateibeleg",
+                    "The FTPS file operation has no file proof of its own",
+                ))
             })?;
             self.validate_file_proof(&state, &proof, &target)?;
             Ok(proof)
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "FTPS-Datei-Commit wurde für diese Sitzung nicht geprüft",
-            ))
+                "FTPS file commit was not verified for this session",
+            )))
         }
     }
 
@@ -1130,9 +1197,10 @@ impl FtpsVfs {
         if self.capabilities().permits_directory_create() {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "FTPS-MKD wurde für diese Sitzung noch nicht sicher geprüft",
-            ))
+                "FTPS MKD has not yet been verified safely for this session",
+            )))
         }
     }
 
@@ -1161,7 +1229,10 @@ impl FtpsVfs {
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "FTP-/FTPS-Vorbereitung wurde abgebrochen",
+                tr(
+                    "FTP-/FTPS-Vorbereitung wurde abgebrochen",
+                    "FTP/FTPS preparation was canceled",
+                ),
             ));
         }
         Ok(())
@@ -1179,12 +1250,16 @@ impl FtpsVfs {
         let state = lock(&self.state);
         let operation = self.operation_in_state(&state)?;
         let proof = lock(&operation.directory_proof).clone().ok_or_else(|| {
-            capability_probe_required("FTPS-Ordnerwirkung benötigt einen eigenen MKD-/RMD-Beleg")
+            capability_probe_required(tr(
+                "FTPS-Ordnerwirkung benötigt einen eigenen MKD-/RMD-Beleg",
+                "The FTPS directory operation requires its own MKD/RMD proof",
+            ))
         })?;
         if remote == proof.root || !Path::new(&remote).starts_with(&proof.root) {
-            return Err(capability_probe_required(
+            return Err(capability_probe_required(tr(
                 "FTPS-Ordnerbeleg gilt nicht für diesen Root",
-            ));
+                "The FTPS directory proof does not apply to this root",
+            )));
         }
         Ok(proof)
     }
@@ -1192,7 +1267,7 @@ impl FtpsVfs {
     fn reject_directory_content(&self) -> io::Result<()> {
         if self.directories_only() {
             return Err(crate::real_mode::plan_drift(
-                "Die vorbereitete FTP-/FTPS-Auswahl erlaubt nur Ordner; Dateiinhalt benötigt eine neue Vorbereitung"));
+                tr("Die vorbereitete FTP-/FTPS-Auswahl erlaubt nur Ordner; Dateiinhalt benötigt eine neue Vorbereitung", "The prepared FTP/FTPS selection allows only directories. Prepare again to transfer file contents")));
         }
         Ok(())
     }
@@ -1201,9 +1276,10 @@ impl FtpsVfs {
         if self.capabilities().complete_listing && self.capabilities().permanent_delete {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "FTPS-Dauerlöschen wurde für diese Sitzung nicht geprüft",
-            ))
+                "FTPS permanent deletion was not verified for this session",
+            )))
         }
     }
 
@@ -1227,18 +1303,20 @@ impl FtpsVfs {
         let operation = self.operation_in_state(state)?;
         let proofs = lock(&operation.rename_proofs);
         let proof = proofs[usize::from(directory)].as_ref().ok_or_else(|| {
-            capability_probe_required(
+            capability_probe_required(tr(
                 "FTPS-No-Replace benötigt einen Beleg für den tatsächlichen Eintragstyp",
-            )
+                "FTPS no-replace requires proof for the actual entry type",
+            ))
         })?;
         if !proof.no_replace
             || !Path::new(target)
                 .parent()
                 .is_some_and(|parent| parent.starts_with(&proof.root))
         {
-            return Err(capability_probe_required(
+            return Err(capability_probe_required(tr(
                 "FTPS-No-Replace ist für diesen Eintragstyp und Zielroot nicht bewiesen",
-            ));
+                "FTPS no-replace was not proven for this entry type and destination root",
+            )));
         }
         self.validate_rename_proof(state, directory, proof)?;
         Ok(proof.clone())
@@ -1255,9 +1333,10 @@ impl FtpsVfs {
             .parent()
             .is_some_and(|parent| parent.starts_with(&proof.root))
         {
-            return Err(capability_probe_required(
+            return Err(capability_probe_required(tr(
                 "FTPS-Dateibeleg gilt nicht für diesen Zielroot",
-            ));
+                "The FTPS file proof does not apply to this destination root",
+            )));
         }
         if proof.no_replace {
             self.validate_rename_proof(state, false, proof)?;
@@ -1281,9 +1360,10 @@ impl FtpsVfs {
                         || Path::new(&proof.root).starts_with(root))
             })
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Frischer FTPS-Gegenbeleg widerspricht dem bestätigten No-Replace-Vertrag",
-            ));
+                "Fresh FTPS evidence contradicts the confirmed no-replace contract",
+            )));
         }
         Ok(())
     }
@@ -1295,9 +1375,10 @@ impl FtpsVfs {
         if capabilities.best_effort_rename || capabilities.atomic_noreplace_rename {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "FTPS-Rename wurde für diese Sitzung noch nicht geprüft",
-            ))
+                "FTPS rename has not yet been verified for this session",
+            )))
         }
     }
 
@@ -1305,9 +1386,10 @@ impl FtpsVfs {
         if self.capabilities().best_effort_file_replace {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "FTPS-Ersetzen wurde für diese Sitzung nicht geprüft",
-            ))
+                "FTPS replacement was not verified for this session",
+            )))
         }
     }
 }
@@ -1359,7 +1441,10 @@ impl FtpsVfs {
         directory: bool,
         no_replace: bool,
     ) {
-        let operation = self.operation.as_deref().expect("Owner vor Probe geprüft");
+        let operation = self
+            .operation
+            .as_deref()
+            .expect("The owner was verified before the probe");
         lock(&operation.rename_proofs)[usize::from(directory)] = Some(RenameProof {
             root: root.into(),
             revision: proof.revision,
@@ -1393,9 +1478,10 @@ impl FtpsVfs {
     fn begin_probe(&self, kind: ProbeKind, root: &Path) -> io::Result<ProbeTicket> {
         self.check_preparation_cancel()?;
         if self.directories_only() && !matches!(kind, ProbeKind::Directory) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Die reine FTPS-Ordnerwirkung benötigt für andere Proben eine neue Vorbereitung",
-            ));
+                "This FTPS directory-only operation requires a new preparation for other probes",
+            )));
         }
         let root = self.remote_path(root)?;
         let mut state = lock(&self.state);
@@ -1405,9 +1491,15 @@ impl FtpsVfs {
             ProbeKind::Rename | ProbeKind::File => 1,
             ProbeKind::Delete => 2,
         };
-        state.probe_revisions[family] = state.probe_revisions[family]
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("FTPS-Probenrevision ist erschöpft"))?;
+        state.probe_revisions[family] =
+            state.probe_revisions[family]
+                .checked_add(1)
+                .ok_or_else(|| {
+                    io::Error::other(tr(
+                        "FTPS-Probenrevision ist erschöpft",
+                        "The FTPS probe revision reached its limit",
+                    ))
+                })?;
         let proof = ProbeTicket {
             state: self.state.clone(),
             generation: state.generation,
@@ -1418,7 +1510,11 @@ impl FtpsVfs {
         // neuere überlappende Probe oder eine Neuprobe derselben Operationssicht
         // verdrängt das ältere Ticket dauerhaft, auch wenn sie selbst scheitert.
         // Getrennte Vorbereitungen verschiedener Pane-Roots bleiben unabhängig.
-        let operation = Arc::downgrade(self.operation.as_ref().expect("Owner vor Probe geprüft"));
+        let operation = Arc::downgrade(
+            self.operation
+                .as_ref()
+                .expect("The owner was verified before the probe"),
+        );
         for ((active_family, _), probe) in &mut state.active_probes {
             if *active_family == family
                 && (probe.operation.ptr_eq(&operation)
@@ -1440,7 +1536,10 @@ impl FtpsVfs {
         // eigenen alten Belege. Bereits laufende andere Fenster behalten ihre
         // erfolgreich gebundene Klasse bis zum Abschluss derselben Operation.
         revoke_probe_capabilities(&mut state.capabilities, kind);
-        let operation = self.operation.as_deref().expect("Owner vor Probe geprüft");
+        let operation = self
+            .operation
+            .as_deref()
+            .expect("The owner was verified before the probe");
         match kind {
             ProbeKind::Directory => *lock(&operation.directory_proof) = None,
             ProbeKind::Rename => lock(&operation.rename_proofs)[1] = None,
@@ -1500,7 +1599,7 @@ fn revoke_probe_capabilities(capabilities: &mut RemoteCapabilities, kind: ProbeK
 impl Vfs for FtpsVfs {
     fn interactive_write_limitations(&self) -> Vec<String> {
         if self.content_sync_metadata {
-            vec!["FTP/FTPS versucht normale rwx-Rechte mit SITE CHMOD zu setzen und über unix.mode exakt zurückzulesen. Konkrete Serverablehnung oder fehlender/abweichender Modusreadback wird je Eintrag als Metadatenauslassung bilanziert; Sonderbits besitzen einen getrennten Vertrag.".into(), "FTP/FTPS versucht Dateizeiten am eigenen Uploadtemp und an bestätigten neuen oder vorhandenen Ordnern mit MFMT zu setzen und exakt zurückzulesen. Nur tatsächlich bestätigte Zeitwerte gelten als übertragen; konkrete Serverablehnung oder Zeitrundung wird je Eintrag als Metadatenauslassung bilanziert.".into()]
+            vec![tr("FTP/FTPS versucht normale rwx-Rechte mit SITE CHMOD zu setzen und über unix.mode exakt zurückzulesen. Konkrete Serverablehnung oder fehlender/abweichender Modusreadback wird je Eintrag als Metadatenauslassung bilanziert; Sonderbits besitzen einen getrennten Vertrag.", "FTP/FTPS tries to set ordinary rwx permissions with SITE CHMOD and read them back exactly through unix.mode. A server rejection, missing mode or mismatched mode is reported as a metadata omission for that entry. Special bits have a separate contract.").into(), tr("FTP/FTPS versucht Dateizeiten am eigenen Uploadtemp und an bestätigten neuen oder vorhandenen Ordnern mit MFMT zu setzen und exakt zurückzulesen. Nur tatsächlich bestätigte Zeitwerte gelten als übertragen; konkrete Serverablehnung oder Zeitrundung wird je Eintrag als Metadatenauslassung bilanziert.", "FTP/FTPS tries to set file times with MFMT on its temporary upload and on confirmed new or existing directories, then reads them back exactly. Only verified times count as transferred. Server rejection or time rounding is reported as a metadata omission for that entry.").into()]
         } else {
             Vec::new()
         }
@@ -1598,22 +1697,36 @@ impl Vfs for FtpsVfs {
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             });
         }
-        let parent = Path::new(&normalized)
-            .parent()
-            .ok_or_else(|| invalid("FTPS-Pfad besitzt keinen Elternpfad"))?;
+        let parent = Path::new(&normalized).parent().ok_or_else(|| {
+            invalid(tr(
+                "FTPS-Pfad besitzt keinen Elternpfad",
+                "The FTPS path has no parent",
+            ))
+        })?;
         let name = Path::new(&normalized)
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("FTPS-Pfadname ist nicht UTF-8"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "FTPS-Pfadname ist nicht UTF-8",
+                    "The FTPS path name is not UTF-8",
+                ))
+            })?;
         self.complete_list(parent)?
             .0
             .into_iter()
             .find(|item| item.entry.name == name)
             .map(|item| item.entry)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "FTPS-Pfad fehlt"))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    tr("FTPS-Pfad fehlt", "The FTPS path is missing"),
+                )
+            })
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -1630,7 +1743,12 @@ impl Vfs for FtpsVfs {
             };
             match self.stat(Path::new(&current)) {
                 Ok(entry) if entry.is_dir && !entry.is_symlink => {}
-                Ok(_) => return Err(invalid("FTPS-Pfadkomponente ist kein echtes Verzeichnis")),
+                Ok(_) => {
+                    return Err(invalid(tr(
+                        "FTPS-Pfadkomponente ist kein echtes Verzeichnis",
+                        "The FTPS path component is not a real directory",
+                    )))
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     self.create_dir(Path::new(&current))?;
                 }
@@ -1654,7 +1772,10 @@ impl Vfs for FtpsVfs {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "FTPS-Zielname existiert bereits",
+                    tr(
+                        "FTPS-Zielname existiert bereits",
+                        "The FTPS destination name already exists",
+                    ),
                 ))
             }
             Err(error) => return Err(error),
@@ -1669,9 +1790,10 @@ impl Vfs for FtpsVfs {
                 .as_ref()
                 .is_some_and(|proof| lock(&operation.directory_proof).as_ref() != Some(proof))
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Ordnerbeleg wechselte vor MKD",
-            ));
+                "The FTPS directory proof changed before MKD",
+            )));
         }
         state
             .session
@@ -1694,7 +1816,10 @@ impl Vfs for FtpsVfs {
         } else {
             Err(intent_unclear(
                 &intent,
-                invalid("FTPS-MKD-Readback meldet kein echtes Verzeichnis"),
+                invalid(tr(
+                    "FTPS-MKD-Readback meldet kein echtes Verzeichnis",
+                    "FTPS MKD readback did not report a real directory",
+                )),
             ))
         }
     }
@@ -1733,7 +1858,10 @@ impl Vfs for FtpsVfs {
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        "FTPS-Zielname für den neuen Datenstrom ist bereits belegt",
+                        tr(
+                            "FTPS-Zielname für den neuen Datenstrom ist bereits belegt",
+                            "The FTPS destination name for the new data stream is already in use",
+                        ),
                     ))
                 }
                 Err(error) => return Err(error),
@@ -1782,7 +1910,10 @@ impl Vfs for FtpsVfs {
         let mut session = self.fresh_session()?;
         let entry = stat_remote(&mut session.stream, &remote)?;
         if !entry.is_file || entry.is_symlink {
-            return Err(invalid("FTPS-Datei-Readback meldet keine reguläre Datei"));
+            return Err(invalid(tr(
+                "FTPS-Datei-Readback meldet keine reguläre Datei",
+                "FTPS file readback did not report a regular file",
+            )));
         }
         // FTP kann kein fsync zusagen. In der gewöhnlichen Sicht bestätigt der
         // Writer den Datenkanal bereits beim Flush. Ein weiterer RETR an eine
@@ -1803,7 +1934,10 @@ impl Vfs for FtpsVfs {
         if entry.is_dir && !entry.is_symlink {
             Ok(())
         } else {
-            Err(invalid("FTPS-Namespace-Readback benötigt ein Verzeichnis"))
+            Err(invalid(tr(
+                "FTPS-Namespace-Readback benötigt ein Verzeichnis",
+                "FTPS namespace readback requires a directory",
+            )))
         }
     }
 
@@ -1817,13 +1951,14 @@ impl Vfs for FtpsVfs {
         let mut session = self.fresh_session()?;
         let before = stat_remote(&mut session.stream, &remote)?;
         if before.is_symlink || (!before.is_file && !before.is_dir) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "FTP-Dateizeit benötigt eine reguläre Datei oder einen Ordner",
-            ));
+                "Setting FTP file times requires a regular file or directory",
+            )));
         }
         if before.is_file && !lock(&self.owned_files).contains(&remote) {
             return Err(invalid(
-                "FTP-Dateizeit regulärer Dateien darf nur am eigenen Uploadtemp geändert werden",
+                tr("FTP-Dateizeit regulärer Dateien darf nur am eigenen Uploadtemp geändert werden", "FTP file times for regular files can only be changed on the temporary upload created by this operation"),
             ));
         }
         // MFMT setzt UTC nach dem MFxx-Vertrag (u. a. ProFTPD mod_facts).
@@ -1854,12 +1989,19 @@ impl Vfs for FtpsVfs {
             || after.size != before.size
         {
             return Err(mfmt_unclear(
-                invalid("FTP-Zeitreadback meldet einen geänderten Eintrag"),
+                invalid(tr(
+                    "FTP-Zeitreadback meldet einen geänderten Eintrag",
+                    "FTP time readback reported a changed entry",
+                )),
                 &remote,
             ));
         }
         if after.mtime != Some(mtime) {
-            return Err(crate::content_sync::mtime_omission(format!("FTP/FTPS akzeptierte MFMT, liest die angeforderte Dateizeit {mtime} aber als {:?} zurück; der Server stellt diesen Zeitwert nicht exakt dar", after.mtime)));
+            return Err(crate::content_sync::mtime_omission(if is_en() {
+                format!("FTP/FTPS accepted MFMT for the requested file time {mtime} but returned {:?} on readback. The server cannot represent this time exactly", after.mtime)
+            } else {
+                format!("FTP/FTPS akzeptierte MFMT, liest die angeforderte Dateizeit {mtime} aber als {:?} zurück; der Server stellt diesen Zeitwert nicht exakt dar", after.mtime)
+            }));
         }
         Ok(())
     }
@@ -1869,16 +2011,17 @@ impl Vfs for FtpsVfs {
             return Err(read_only());
         }
         if mode & !0o777 != 0 {
-            return Err(crate::content_sync::normal_mode_omission("SITE CHMOD überträgt hier ausschließlich normale rwx-Rechte; setuid, setgid und sticky benötigen ihren getrennten Sonderbitvertrag"));
+            return Err(crate::content_sync::normal_mode_omission(tr("SITE CHMOD überträgt hier ausschließlich normale rwx-Rechte; setuid, setgid und sticky benötigen ihren getrennten Sonderbitvertrag", "SITE CHMOD sets only ordinary rwx permissions here. Setuid, setgid and sticky bits require their separate contract")));
         }
         self.check_ordinary_path(path, true)?;
         let remote = self.remote_path(path)?;
         let mut session = self.fresh_session()?;
         let before = stat_remote(&mut session.stream, &remote)?;
         if before.is_symlink || (!before.is_file && !before.is_dir) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "FTP-Rechte benötigen eine reguläre Datei oder einen Ordner",
-            ));
+                "Setting FTP permissions requires a regular file or directory",
+            )));
         }
         // Neue Dateien sind eigene Temps, neue Ordner werden postorder gesetzt.
         // Bestehende Ziele erreichen diesen privaten Setter nur über SetMode mit
@@ -1906,14 +2049,17 @@ impl Vfs for FtpsVfs {
             || after.size != before.size
         {
             return Err(chmod_unclear(
-                invalid("FTP-Rechtereadback meldet einen geänderten Eintrag"),
+                invalid(tr(
+                    "FTP-Rechtereadback meldet einen geänderten Eintrag",
+                    "FTP permission readback reported a changed entry",
+                )),
                 &remote,
             ));
         }
         if after.mode != Some(mode) {
             return Err(crate::content_sync::normal_mode_omission(match after.mode {
-                None => "FTP/FTPS bestätigte SITE CHMOD, liefert aber kein unix.mode im vollständigen MLSD-Readback; normale Rechte sind nicht exakt überprüfbar".into(),
-                Some(actual) => format!("FTP/FTPS bestätigte SITE CHMOD {mode:03o}, liest aber unix.mode={actual:03o} zurück; der Server stellt die angeforderten normalen Rechte nicht exakt dar"),
+                None => tr("FTP/FTPS bestätigte SITE CHMOD, liefert aber kein unix.mode im vollständigen MLSD-Readback; normale Rechte sind nicht exakt überprüfbar", "FTP/FTPS confirmed SITE CHMOD but did not return unix.mode in the complete MLSD readback. Ordinary permissions cannot be verified exactly").into(),
+                Some(actual) => if is_en() { format!("FTP/FTPS confirmed SITE CHMOD {mode:03o} but returned unix.mode={actual:03o} on readback. The server cannot represent the requested ordinary permissions exactly") } else { format!("FTP/FTPS bestätigte SITE CHMOD {mode:03o}, liest aber unix.mode={actual:03o} zurück; der Server stellt die angeforderten normalen Rechte nicht exakt dar") },
             }));
         }
         Ok(())
@@ -1925,7 +2071,10 @@ impl Vfs for FtpsVfs {
 
     fn set_interactive_mode(&self, path: &Path, expected: &Entry, mode: u32) -> io::Result<Entry> {
         if !self.supports_mode_write() || mode & !0o777 != 0 {
-            return Err(invalid("Ungültige gewöhnliche FTP-/FTPS-Rechteänderung"));
+            return Err(invalid(tr(
+                "Ungültige gewöhnliche FTP-/FTPS-Rechteänderung",
+                "Invalid interactive FTP/FTPS permission change",
+            )));
         }
         self.check_ordinary_path(path, true)?;
         let remote = self.remote_path(path)?;
@@ -1935,9 +2084,10 @@ impl Vfs for FtpsVfs {
             || (!before.is_file && !before.is_dir)
             || !crate::file_properties::same_observation(expected, &before)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTP-Objekt änderte sich vor SITE CHMOD",
-            ));
+                "The FTP object changed before SITE CHMOD",
+            )));
         }
         let requested = full_mode & 0o7000 | mode;
         let attempted = requested != full_mode;
@@ -1967,9 +2117,10 @@ impl Vfs for FtpsVfs {
             if actual_mode != requested
                 || !crate::file_properties::same_observation(&changed, &actual)
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "FTP-Rechte oder Objektfakten nach SITE CHMOD abweichend",
-                ));
+                    "FTP permissions or object facts differ after SITE CHMOD",
+                )));
             }
             Ok(actual)
         })();
@@ -2000,7 +2151,10 @@ impl Vfs for FtpsVfs {
         if !lock(&self.owned_files).contains(&remote) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "FTPS-Cleanup darf nur eine in diesem Prozess angelegte Temp-Datei entfernen",
+                tr(
+                    "FTPS-Cleanup darf nur eine in diesem Prozess angelegte Temp-Datei entfernen",
+                    "FTPS cleanup may only remove a temporary file created by this process",
+                ),
             ));
         }
         let mut session = self.fresh_session()?;
@@ -2025,9 +2179,10 @@ impl Vfs for FtpsVfs {
             } else if listed.entry.is_file && !listed.entry.is_symlink {
                 self.remove_file(&child)?;
             } else {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "FTPS-Dauerlöschen traf einen Symlink oder Spezialeintrag",
-                ));
+                    "FTPS permanent deletion encountered a symbolic link or special entry",
+                )));
             }
         }
         self.remove_dir(path)
@@ -2055,14 +2210,18 @@ impl Vfs for FtpsVfs {
         let mut session = self.fresh_session()?;
         let entry = stat_remote(&mut session.stream, &remote)?;
         if !entry.is_dir || entry.is_symlink {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Move-Quelle ist kein echter Ordner mehr",
-            ));
+                "The FTPS move source is no longer a real directory",
+            )));
         }
         if !list_remote_directory(&mut session.stream, &remote)?.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::DirectoryNotEmpty,
-                "FTPS-Move-Quellordner ist nicht mehr leer",
+                tr(
+                    "FTPS-Move-Quellordner ist nicht mehr leer",
+                    "The FTPS move source directory is no longer empty",
+                ),
             ));
         }
         let intent = self.intent(&remote, "delete", &[&remote])?;
@@ -2070,9 +2229,10 @@ impl Vfs for FtpsVfs {
         let state = lock(&self.state);
         let operation = self.operation_in_state(&state)?;
         if lock(&operation.directory_proof).as_ref() != Some(&proof) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "FTPS-Ordnerbeleg wechselte vor RMD",
-            ));
+                "The FTPS directory proof changed before RMD",
+            )));
         }
         session
             .stream
@@ -2107,7 +2267,10 @@ impl Vfs for FtpsVfs {
             if collision_at(&mut state.session.stream, &to).unwrap_or(false) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "FTPS-Zielname entstand zwischen Vorschau und Umbenennung",
+                    tr(
+                        "FTPS-Zielname entstand zwischen Vorschau und Umbenennung",
+                        "The FTPS destination name appeared between preview and rename",
+                    ),
                 ));
             }
             return Err(error);
@@ -2163,7 +2326,12 @@ impl Vfs for FtpsVfs {
                 self.check_ordinary_path(&target_path, true)?;
                 match self.stat(&source_path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Ok(_) => return Err(invalid("FTP-Movequelle ist nach Rename noch sichtbar")),
+                    Ok(_) => {
+                        return Err(invalid(tr(
+                            "FTP-Movequelle ist nach Rename noch sichtbar",
+                            "The FTP move source is still visible after rename",
+                        )))
+                    }
                     Err(error) => return Err(error),
                 }
                 let actual = self.stat(&target_path)?;
@@ -2174,9 +2342,10 @@ impl Vfs for FtpsVfs {
                     || (self.content_sync_metadata
                         && (actual.mtime != expected.mtime || actual.mode != expected.mode))
                 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "FTP-Moveziel stimmt nicht mit dem Quellbeleg überein",
-                    ));
+                        "The FTP move destination does not match the source proof",
+                    )));
                 }
                 Ok(())
             })();
@@ -2222,7 +2391,10 @@ impl Vfs for FtpsVfs {
             if (actual.mtime, actual.mode) != expected {
                 return Err(intent_unclear(
                     &intent,
-                    invalid("FTP-Zeitwert oder Rechte änderten sich beim abschließenden Rename"),
+                    invalid(tr(
+                        "FTP-Zeitwert oder Rechte änderten sich beim abschließenden Rename",
+                        "The FTP time or permissions changed during the final rename",
+                    )),
                 ));
             }
         }
@@ -2260,7 +2432,10 @@ impl Vfs for FtpsVfs {
     fn root_identity(&self, path: &Path) -> io::Result<crate::real_mode::RootIdentity> {
         let entry = self.stat(path)?;
         if !entry.is_dir || entry.is_symlink {
-            return Err(invalid("FTPS-Root-Identität benötigt ein Verzeichnis"));
+            return Err(invalid(tr(
+                "FTPS-Root-Identität benötigt ein Verzeichnis",
+                "The FTPS root identity requires a directory",
+            )));
         }
         Ok(crate::real_mode::RootIdentity::Ftps(FtpsRootIdentity {
             server: self.identity(),
@@ -2281,12 +2456,20 @@ impl FtpsRead {
         if self.finished {
             return Ok(());
         }
-        let data = self
-            .data
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Datenstrom fehlt"))?;
+        let data = self.data.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr("FTPS-Datenstrom fehlt", "The FTPS data stream is missing"),
+            )
+        })?;
         let session = self.session.as_mut().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Kontrollsitzung fehlt")
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr(
+                    "FTPS-Kontrollsitzung fehlt",
+                    "The FTPS control session is missing",
+                ),
+            )
         })?;
         session.finalize_retr_stream(data).map_err(ftp_error)?;
         self.finished = true;
@@ -2302,7 +2485,12 @@ impl Read for FtpsRead {
         let count = self
             .data
             .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Datenstrom fehlt"))?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr("FTPS-Datenstrom fehlt", "The FTPS data stream is missing"),
+                )
+            })?
             .read(buffer)?;
         if count == 0 {
             self.finish()?;
@@ -2335,17 +2523,28 @@ impl FtpsWrite {
     fn unclear(&self, error: io::Error) -> io::Error {
         let parent = Path::new(&self.owned_path)
             .parent()
-            .expect("geprüfter Zielpfad");
+            .expect("Verified destination path");
         let unique = parent.join(&self.unique).to_string_lossy().into_owned();
         let mut paths = vec![unique.clone(), self.owned_path.clone()];
         if let Some(intent) = &self.intent {
             paths.push(intent.path().to_string_lossy().into_owned());
         }
         crate::error::with_recovery_paths(
-            coded_error(error.kind(), ErrorCode::OutcomeUnclear, format!(
+            coded_error(
+                error.kind(),
+                ErrorCode::OutcomeUnclear,
+                if is_en() {
+                    format!(
+                "FTPS upload completion was not confirmed; remaining STOU entry {unique}, requested name {}: {error}",
+                self.owned_path
+            )
+                } else {
+                    format!(
                 "FTPS-Uploadabschluss nicht bestätigt; STOU-Rest {unique}, angeforderter Name {}: {error}",
                 self.owned_path
-            )),
+            )
+                },
+            ),
             &paths,
         )
     }
@@ -2354,17 +2553,28 @@ impl FtpsWrite {
         if self.finished {
             return Ok(());
         }
-        let data = self
-            .data
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Datenstrom fehlt"))?;
+        let data = self.data.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr("FTPS-Datenstrom fehlt", "The FTPS data stream is missing"),
+            )
+        })?;
         let session = self.session.as_mut().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Kontrollsitzung fehlt")
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr(
+                    "FTPS-Kontrollsitzung fehlt",
+                    "The FTPS control session is missing",
+                ),
+            )
         })?;
         if let Err(error) = finish_put(session, data) {
             return Err(self.unclear(error));
         }
-        let session = self.session.as_mut().expect("Kontrollsitzung oben geprüft");
+        let session = self
+            .session
+            .as_mut()
+            .expect("The control session was checked above");
         // Erst nach abgeschlossenem Datenkanal wird der serverseitig eindeutige
         // STOU-Name an den angeforderten Namen gehängt. Bei bewiesenem No-Replace
         // kann dieses RNTO nichts ersetzen; auf Best-Effort-Servern hat
@@ -2375,7 +2585,10 @@ impl FtpsWrite {
             let state = lock(&binding.state);
             binding.operation_in_state(&state).and_then(|_| {
                 let proof = self.file_proof.as_ref().ok_or_else(|| {
-                    capability_probe_required("FTPS-Datenstrom verlor seinen Dateibeleg")
+                    capability_probe_required(tr(
+                        "FTPS-Datenstrom verlor seinen Dateibeleg",
+                        "The FTPS data stream lost its file proof",
+                    ))
                 })?;
                 binding.validate_file_proof(&state, proof, &self.owned_path)?;
                 session
@@ -2401,18 +2614,29 @@ impl FtpsWrite {
 impl Write for FtpsWrite {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         if self.failed {
-            return Err(self.unclear(io::Error::other("Schreibstrom hatte bereits einen Fehler")));
+            return Err(self.unclear(io::Error::other(tr(
+                "Schreibstrom hatte bereits einen Fehler",
+                "The write stream had already failed",
+            ))));
         }
         if self.finished {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "FTPS-Schreibstrom ist bereits abgeschlossen",
+                tr(
+                    "FTPS-Schreibstrom ist bereits abgeschlossen",
+                    "The FTPS write stream has already finished",
+                ),
             ));
         }
         let result = self
             .data
             .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "FTPS-Datenstrom fehlt"))?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr("FTPS-Datenstrom fehlt", "The FTPS data stream is missing"),
+                )
+            })?
             .write(buffer);
         match result {
             Ok(count) => Ok(count),
@@ -2425,7 +2649,10 @@ impl Write for FtpsWrite {
 
     fn flush(&mut self) -> io::Result<()> {
         if self.failed {
-            return Err(self.unclear(io::Error::other("Schreibstrom hatte bereits einen Fehler")));
+            return Err(self.unclear(io::Error::other(tr(
+                "Schreibstrom hatte bereits einen Fehler",
+                "The write stream had already failed",
+            ))));
         }
         let result = self.finish();
         self.failed |= result.is_err();
@@ -2510,8 +2737,12 @@ fn inspect_ftps_certificate(
         .into_secure(RustlsConnector::from(config), host)
         .map_err(|error| certificate_handshake_error(error, &verifier))?;
     secured.noop().map_err(ftp_error)?;
-    let digest = lock(&observed)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "FTPS-Zertifikat fehlt"))?;
+    let digest = lock(&observed).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            tr("FTPS-Zertifikat fehlt", "The FTPS certificate is missing"),
+        )
+    })?;
     Ok(FtpsCertificatePin { sha256: digest })
 }
 
@@ -2524,16 +2755,21 @@ fn connect_once(
     let (mut stream, certificate) = match config.transport_security {
         FtpTransportSecurity::Plaintext => (plain, None),
         FtpTransportSecurity::ExplicitTls => {
-            let policy = config
-                .certificate_policy
-                .ok_or_else(|| invalid("FTPS-Zertifikatsrichtlinie fehlt"))?;
+            let policy = config.certificate_policy.ok_or_else(|| {
+                invalid(tr(
+                    "FTPS-Zertifikatsrichtlinie fehlt",
+                    "The FTPS certificate policy is missing",
+                ))
+            })?;
             let verifier = Arc::new(if policy == FtpsCertificatePolicy::WebPki {
                 PinnedCertificateVerifier::public()?
             } else {
-                let certificate = config
-                    .certificate
-                    .as_ref()
-                    .ok_or_else(|| invalid("FTPS-Zertifikat fehlt"))?;
+                let certificate = config.certificate.as_ref().ok_or_else(|| {
+                    invalid(tr(
+                        "FTPS-Zertifikat fehlt",
+                        "The FTPS certificate is missing",
+                    ))
+                })?;
                 PinnedCertificateVerifier::new(certificate.sha256, policy)?
             });
             let tls = tls_config(verifier.clone())?;
@@ -2542,8 +2778,12 @@ fn connect_once(
                 .map_err(|error| certificate_handshake_error(error, &verifier))?;
             // Ein Profilpin ist Vertrauenskonfiguration. Laufende Pläne und
             // Reconnects binden dagegen das tatsächlich geprüfte Zertifikat.
-            let sha256 = lock(&verifier.observed)
-                .ok_or_else(|| invalid("FTPS-Zertifikat fehlt nach TLS-Handshake"))?;
+            let sha256 = lock(&verifier.observed).ok_or_else(|| {
+                invalid(tr(
+                    "FTPS-Zertifikat fehlt nach TLS-Handshake",
+                    "The FTPS certificate is missing after the TLS handshake",
+                ))
+            })?;
             (stream, Some(FtpsCertificatePin { sha256 }))
         }
     };
@@ -2557,7 +2797,10 @@ fn connect_once(
     if !features.contains_key("MLST") || !features.contains_key("UTF8") {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "FTPS-Server muss MLST/MLSD und UTF8 über FEAT ausweisen",
+            tr(
+                "FTPS-Server muss MLST/MLSD und UTF8 über FEAT ausweisen",
+                "The FTPS server must advertise MLST/MLSD and UTF8 through FEAT",
+            ),
         ));
     }
     // RFC 2640 weist UTF-8 über FEAT aus. Server mit bereits aktivem UTF-8
@@ -2641,7 +2884,12 @@ fn connect_plain<'host>(
             }
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "FTPS-Host fehlt")))
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("FTPS-Host fehlt", "The FTPS host is missing"),
+        )
+    }))
 }
 
 /// Liest die erste vollständige FTP-Antwort mit `MSG_PEEK`, also ohne Bytes aus
@@ -2655,7 +2903,10 @@ fn peek_welcome_response(stream: &TcpStream) -> io::Result<Vec<u8>> {
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "FTP-Server schloss die Verbindung vor dem Willkommenstext",
+                tr(
+                    "FTP-Server schloss die Verbindung vor dem Willkommenstext",
+                    "The FTP server closed the connection before sending its welcome message",
+                ),
             ));
         }
         if let Some(end) = ftp_response_end(&buffer[..read]) {
@@ -2664,13 +2915,19 @@ fn peek_welcome_response(stream: &TcpStream) -> io::Result<Vec<u8>> {
         if read == buffer.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "FTP-Willkommenstext überschreitet die Größenbegrenzung",
+                tr(
+                    "FTP-Willkommenstext überschreitet die Größenbegrenzung",
+                    "The FTP welcome message exceeds the size limit",
+                ),
             ));
         }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "FTP-Willkommenstext blieb unvollständig",
+                tr(
+                    "FTP-Willkommenstext blieb unvollständig",
+                    "The FTP welcome message was incomplete",
+                ),
             ));
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -2723,13 +2980,21 @@ fn start_stou(stream: &mut RustlsFtpStream) -> io::Result<(String, Box<dyn FtpsD
                 coded_error(
                     io::ErrorKind::Unsupported,
                     ErrorCode::Unsupported,
-                    "FTP-/FTPS-Server lehnte STOU vor der Datenwirkung ab",
+                    tr(
+                        "FTP-/FTPS-Server lehnte STOU vor der Datenwirkung ab",
+                        "The FTP/FTPS server rejected STOU before any data was written",
+                    ),
                 )
             }
             other => ftp_error(other),
         })?;
     let body = std::str::from_utf8(&response.body)
-        .map_err(|_| invalid("FTPS-STOU-Antwort ist nicht UTF-8"))?
+        .map_err(|_| {
+            invalid(tr(
+                "FTPS-STOU-Antwort ist nicht UTF-8",
+                "The FTPS STOU response is not UTF-8",
+            ))
+        })?
         .trim();
     // Manche Server liefern im Response-Body zusätzlich den dreistelligen FTP-
     // Statuscode. Er gehört nicht zum ausgehandelten eindeutigen Dateinamen.
@@ -2791,18 +3056,25 @@ fn write_unique_contents(
 ) -> io::Result<()> {
     let write = data.write_all(bytes).and_then(|_| data.flush());
     let close = finish_put(stream, data);
-    let errors = [("Schreiben/Flush", write), ("Abschluss", close)]
-        .into_iter()
-        .filter_map(|(phase, result)| {
-            result.err().map(|error| {
-                coded_error(
-                    error.kind(),
-                    crate::error_code(&error),
-                    format!("FTPS-STOU {phase}, Recoveryname {name}: {error}"),
-                )
-            })
+    let errors = [
+        (tr("Schreiben/Flush", "write/flush"), write),
+        (tr("Abschluss", "completion"), close),
+    ]
+    .into_iter()
+    .filter_map(|(phase, result)| {
+        result.err().map(|error| {
+            coded_error(
+                error.kind(),
+                crate::error_code(&error),
+                if is_en() {
+                    format!("FTPS STOU {phase}, recovery name {name}: {error}")
+                } else {
+                    format!("FTPS-STOU {phase}, Recoveryname {name}: {error}")
+                },
+            )
         })
-        .collect();
+    })
+    .collect();
     crate::remote::fold_cleanup_errors(errors)
 }
 
@@ -2811,18 +3083,25 @@ fn read_remote_hash(stream: &mut RustlsFtpStream, path: &str) -> io::Result<blak
     let mut hasher = blake3::Hasher::new();
     let read = io::copy(&mut data, &mut hasher_writer(&mut hasher));
     let close = stream.finalize_retr_stream(data).map_err(ftp_error);
-    let errors = [("Inhalt", read.map(|_| ())), ("Abschluss", close)]
-        .into_iter()
-        .filter_map(|(phase, result)| {
-            result.err().map(|error| {
-                coded_error(
-                    error.kind(),
-                    crate::error_code(&error),
-                    format!("FTPS-RETR {phase}, Pfad {path}: {error}"),
-                )
-            })
+    let errors = [
+        (tr("Inhalt", "content"), read.map(|_| ())),
+        (tr("Abschluss", "completion"), close),
+    ]
+    .into_iter()
+    .filter_map(|(phase, result)| {
+        result.err().map(|error| {
+            coded_error(
+                error.kind(),
+                crate::error_code(&error),
+                if is_en() {
+                    format!("FTPS RETR {phase}, path {path}: {error}")
+                } else {
+                    format!("FTPS-RETR {phase}, Pfad {path}: {error}")
+                },
+            )
         })
-        .collect();
+    })
+    .collect();
     crate::remote::fold_cleanup_errors(errors)?;
     Ok(hasher.finalize())
 }
@@ -2854,20 +3133,33 @@ fn require_names(
     if present.iter().any(|name| !names.contains(*name))
         || absent.iter().any(|name| names.contains(*name))
     {
-        return Err(invalid(format!(
-            "FTPS-Namespace-Readback widerspricht dem erwarteten Ergebnis \
+        return Err(invalid(if is_en() {
+            format!(
+            "FTPS namespace readback contradicts the expected result (present: {present:?}, absent: {absent:?}, read back: {names:?})"
+        )
+        } else {
+            format!(
+                "FTPS-Namespace-Readback widerspricht dem erwarteten Ergebnis \
              (vorhanden: {present:?}, abwesend: {absent:?}, gelesen: {names:?})"
-        )));
+            )
+        }));
     }
     Ok(())
 }
 
 fn probe_cleanup_recovery(path: &str, error: impl std::fmt::Display) -> io::Error {
-    crate::error::with_recovery_paths(coded_error(
-        io::ErrorKind::Other,
-        ErrorCode::OutcomeUnclear,
-        format!("FTPS-Probe-Cleanup erhält nicht eindeutig eigenen Bestand; Recoverypfad {path}: {error}"),
-    ), &[path.to_owned()])
+    crate::error::with_recovery_paths(
+        coded_error(
+            io::ErrorKind::Other,
+            ErrorCode::OutcomeUnclear,
+            if is_en() {
+                format!("FTPS probe cleanup could not confirm the contents belonged to this operation; recovery path {path}: {error}")
+            } else {
+                format!("FTPS-Probe-Cleanup erhält nicht eindeutig eigenen Bestand; Recoverypfad {path}: {error}")
+            },
+        ),
+        &[path.to_owned()],
+    )
 }
 
 fn intent_unclear(intent: &crate::local_staging::RemoteTempIntent, error: io::Error) -> io::Error {
@@ -2878,10 +3170,17 @@ fn intent_unclear(intent: &crate::local_staging::RemoteTempIntent, error: io::Er
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!(
-                "FTPS-Wirkung oder Intentabschluss nicht bestätigt{}: {error}",
-                if unknown { "; STOU-Name unbekannt" } else { "" }
-            ),
+            if is_en() {
+                format!(
+                    "The FTPS operation or intent completion was not confirmed{}: {error}",
+                    if unknown { " (STOU name unknown)" } else { "" }
+                )
+            } else {
+                format!(
+                    "FTPS-Wirkung oder Intentabschluss nicht bestätigt{}: {error}",
+                    if unknown { "; STOU-Name unbekannt" } else { "" }
+                )
+            },
         ),
         &paths,
     )
@@ -2896,7 +3195,10 @@ fn plan_probe_cleanup(
         if !item.entry.is_file || item.entry.is_symlink || !owned.contains_key(&item.entry.name) {
             return Err(probe_cleanup_recovery(
                 &join_server_path(base, &item.entry.name),
-                "Unerwarteter Name oder Typ wurde nicht entfernt",
+                tr(
+                    "Unerwarteter Name oder Typ wurde nicht entfernt",
+                    "An unexpected name or type was left in place",
+                ),
             ));
         }
     }
@@ -2972,7 +3274,10 @@ impl FtpsVfs {
         let mut errors = Vec::new();
         // Beide Listings werden unabhängig versucht. Ein Stat-/Listingfehler ist
         // kein Abwesenheitsbeweis, und Reste im Profilroot werden niemals blind gelöscht.
-        for (label, path) in [("gewählter Root", root), ("Profilroot", profile_root)] {
+        for (label, path) in [
+            (tr("gewählter Root", "selected root"), root),
+            (tr("Profilroot", "profile root"), profile_root),
+        ] {
             // Eine abgelehnte Datenverbindung kann den alten Kontrollkanal versetzen.
             // Jede Wurzel erhält deshalb eine eigene identitätsgebundene Lesesitzung.
             let listing = (|| {
@@ -2980,7 +3285,10 @@ impl FtpsVfs {
                 if readback.identity != *identity {
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
-                        "FTPS-Identität wechselte vor der Restprüfung",
+                        tr(
+                            "FTPS-Identität wechselte vor der Restprüfung",
+                            "The FTPS identity changed before the check for leftovers",
+                        ),
                     ));
                 }
                 list_remote_directory(&mut readback.stream, path)
@@ -2990,10 +3298,17 @@ impl FtpsVfs {
                     errors.push(coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
-                            "FTPS-Probenrest im {label}: {}",
-                            join_server_path(path, name)
-                        ),
+                        if is_en() {
+                            format!(
+                                "An FTPS probe entry remains in the {label}: {}",
+                                join_server_path(path, name)
+                            )
+                        } else {
+                            format!(
+                                "FTPS-Probenrest im {label}: {}",
+                                join_server_path(path, name)
+                            )
+                        },
                     ));
                 }
                 Ok(_) => {}
@@ -3037,7 +3352,10 @@ fn cleanup_probe_entries(
         if Some(&actual) != owned.get(&item.entry.name) {
             return Err(probe_cleanup_recovery(
                 &join_server_path(base, &item.entry.name),
-                "Probeinhalt wurde ausgetauscht; nichts entfernt",
+                tr(
+                    "Probeinhalt wurde ausgetauscht; nichts entfernt",
+                    "The probe contents were replaced. Nothing was removed",
+                ),
             ));
         }
     }
@@ -3046,7 +3364,10 @@ fn cleanup_probe_entries(
         if !list_remote_directory(stream, &path)?.is_empty() {
             return Err(probe_cleanup_recovery(
                 &path,
-                "Probeordner enthält fremden Bestand",
+                tr(
+                    "Probeordner enthält fremden Bestand",
+                    "The probe directory contains entries created by another operation",
+                ),
             ));
         }
     }
@@ -3073,7 +3394,12 @@ fn stat_remote(stream: &mut RustlsFtpStream, path: &str) -> io::Result<Entry> {
         .into_iter()
         .find(|item| item.entry.name == name)
         .map(|item| item.entry)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "FTPS-Pfad fehlt"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("FTPS-Pfad fehlt", "The FTPS path is missing"),
+            )
+        })
 }
 
 fn stat_remote_full_mode(stream: &mut RustlsFtpStream, path: &str) -> io::Result<(Entry, u32)> {
@@ -3082,36 +3408,54 @@ fn stat_remote_full_mode(stream: &mut RustlsFtpStream, path: &str) -> io::Result
     let item = raw_mlsd_current_for(stream, true)?
         .into_iter()
         .find(|item| item.entry.name == name)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "FTP-Rechteziel fehlt"))?;
-    let facts: BTreeMap<String, String> = serde_json::from_slice(
-        item.provider_token
-            .as_deref()
-            .ok_or_else(|| invalid("FTP-Rechtefakten fehlen"))?,
-    )
-    .map_err(io::Error::other)?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr(
+                    "FTP-Rechteziel fehlt",
+                    "The FTP permissions target is missing",
+                ),
+            )
+        })?;
+    let facts: BTreeMap<String, String> =
+        serde_json::from_slice(item.provider_token.as_deref().ok_or_else(|| {
+            invalid(tr(
+                "FTP-Rechtefakten fehlen",
+                "The FTP permission facts are missing",
+            ))
+        })?)
+        .map_err(io::Error::other)?;
     let full_mode = facts
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case("unix.mode"))
         .and_then(|(_, value)| u32::from_str_radix(value, 8).ok())
         .filter(|mode| mode & !0o7777 == 0)
         .ok_or_else(|| {
-            invalid(
+            invalid(tr(
                 "FTP-Server meldet keine vollständigen Unix-Rechte; noch keine Änderung begonnen",
-            )
+                "The FTP server does not report complete Unix permissions. No change was started",
+            ))
         })?;
     Ok((item.entry, full_mode))
 }
 
 fn split_server_path(path: &str) -> io::Result<(String, String)> {
     let path = Path::new(path);
-    let parent = path
-        .parent()
-        .and_then(Path::to_str)
-        .ok_or_else(|| invalid("FTPS-Pfad besitzt keinen Elternpfad"))?;
+    let parent = path.parent().and_then(Path::to_str).ok_or_else(|| {
+        invalid(tr(
+            "FTPS-Pfad besitzt keinen Elternpfad",
+            "The FTPS path has no parent",
+        ))
+    })?;
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| invalid("FTPS-Pfad besitzt keinen UTF-8-Namen"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "FTPS-Pfad besitzt keinen UTF-8-Namen",
+                "The FTPS path has no UTF-8 name",
+            ))
+        })?;
     validate_name(name)?;
     Ok((
         if parent.is_empty() { "/" } else { parent }.into(),
@@ -3150,7 +3494,10 @@ fn require_absent_after_delete(stream: &mut RustlsFtpStream, remote: &str) -> io
         None => ("/", trimmed),
     };
     if name.is_empty() {
-        return Err(invalid("FTPS-Abwesenheitsbeweis braucht einen Namen"));
+        return Err(invalid(tr(
+            "FTPS-Abwesenheitsbeweis braucht einen Namen",
+            "FTPS proof of absence requires a name",
+        )));
     }
     require_names(stream, parent, &[], &[name])
 }
@@ -3201,13 +3548,19 @@ fn raw_mlsd_current_for(
     if bytes.len() > MAX_MLSD_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "FTPS-MLSD überschreitet die Größenbegrenzung",
+            tr(
+                "FTPS-MLSD überschreitet die Größenbegrenzung",
+                "The FTPS MLSD listing exceeds the size limit",
+            ),
         ));
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "FTPS-MLSD enthält trotz UTF8-Aushandlung ungültige Bytes",
+            tr(
+                "FTPS-MLSD enthält trotz UTF8-Aushandlung ungültige Bytes",
+                "The FTPS MLSD listing contains invalid bytes despite UTF8 negotiation",
+            ),
         )
     })?;
     let mut names = BTreeSet::new();
@@ -3219,11 +3572,16 @@ fn raw_mlsd_current_for(
         }
         let (name, entry) = mlsd_line_entry(line)?;
         if !names.insert(name) {
-            return Err(invalid("FTPS-MLSD enthält einen doppelten Namen"));
+            return Err(invalid(tr(
+                "FTPS-MLSD enthält einen doppelten Namen",
+                "The FTPS MLSD listing contains a duplicate name",
+            )));
         }
         if let Some(mut entry) = entry {
             if bind_facts {
-                let (facts, name) = line.split_once(' ').expect("MLSD bereits validiert");
+                let (facts, name) = line
+                    .split_once(' ')
+                    .expect("The MLSD listing was already validated");
                 // Private Inhaltsbelege behalten insbesondere unique und die
                 // volle modify-Präzision; der allgemeine Sync-Token bleibt gleich.
                 entry.provider_token = Some(
@@ -3245,9 +3603,12 @@ fn raw_mlsd_current_for(
 /// Serverzeilen ab (z. B. ProFTPD/Plesk mit `UNIX.mode=01777`, fünfstellig wegen
 /// Sticky-/Setuid-Bits) und war zugleich nachgiebiger als unsere Prüfungen.
 fn mlsd_line_entry(line: &str) -> io::Result<(String, Option<ProofListEntry>)> {
-    let (facts, name) = line
-        .split_once(' ')
-        .ok_or_else(|| invalid("FTPS-MLSD-Zeile trennt Fakten und Namen nicht"))?;
+    let (facts, name) = line.split_once(' ').ok_or_else(|| {
+        invalid(tr(
+            "FTPS-MLSD-Zeile trennt Fakten und Namen nicht",
+            "The FTPS MLSD line does not separate facts from the name",
+        ))
+    })?;
     let values = validate_mlsd_facts(facts, name)?;
     let kind = mlsd_entry_kind(values["type"])?;
     // RFC 3659 erlaubt für cdir/pdir echte Pfadnamen statt nur `.` und `..`.
@@ -3267,10 +3628,17 @@ fn mlsd_line_entry(line: &str) -> io::Result<(String, Option<ProofListEntry>)> {
     let size = if is_file {
         let raw = values["size"];
         if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(invalid("FTPS-Dateigröße ist nicht darstellbar"));
+            return Err(invalid(tr(
+                "FTPS-Dateigröße ist nicht darstellbar",
+                "The FTPS file size cannot be represented",
+            )));
         }
-        raw.parse::<u64>()
-            .map_err(|_| invalid("FTPS-Dateigröße ist nicht darstellbar"))?
+        raw.parse::<u64>().map_err(|_| {
+            invalid(tr(
+                "FTPS-Dateigröße ist nicht darstellbar",
+                "The FTPS file size cannot be represented",
+            ))
+        })?
     } else {
         0
     };
@@ -3301,6 +3669,7 @@ fn mlsd_line_entry(line: &str) -> io::Result<(String, Option<ProofListEntry>)> {
                 mode: mlsd_mode(facts),
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
         }),
@@ -3329,30 +3698,51 @@ fn validate_mlsd_facts<'line>(
     name: &str,
 ) -> io::Result<BTreeMap<String, &'line str>> {
     if name.is_empty() {
-        return Err(invalid("FTPS-MLSD enthält einen leeren Namen"));
+        return Err(invalid(tr(
+            "FTPS-MLSD enthält einen leeren Namen",
+            "The FTPS MLSD listing contains an empty name",
+        )));
     }
     let mut values = BTreeMap::new();
     for fact in facts.split(';').filter(|fact| !fact.is_empty()) {
-        let (key, value) = fact
-            .split_once('=')
-            .ok_or_else(|| invalid("FTPS-MLSD-Fakt besitzt kein Gleichheitszeichen"))?;
+        let (key, value) = fact.split_once('=').ok_or_else(|| {
+            invalid(tr(
+                "FTPS-MLSD-Fakt besitzt kein Gleichheitszeichen",
+                "The FTPS MLSD fact has no equals sign",
+            ))
+        })?;
         let key = key.to_ascii_lowercase();
         if values.insert(key, value).is_some() {
-            return Err(invalid("FTPS-MLSD enthält einen doppelten Fakt"));
+            return Err(invalid(tr(
+                "FTPS-MLSD enthält einen doppelten Fakt",
+                "The FTPS MLSD listing contains a duplicate fact",
+            )));
         }
     }
-    let raw_kind = values
-        .get("type")
-        .ok_or_else(|| invalid("FTPS-MLSD enthält keinen Typ"))?;
+    let raw_kind = values.get("type").ok_or_else(|| {
+        invalid(tr(
+            "FTPS-MLSD enthält keinen Typ",
+            "The FTPS MLSD listing has no type",
+        ))
+    })?;
     let kind = mlsd_entry_kind(raw_kind)?;
     if kind == MlsdEntryKind::File && !values.contains_key("size") {
-        return Err(invalid("FTPS-MLSD-Datei enthält keine Größe"));
+        return Err(invalid(tr(
+            "FTPS-MLSD-Datei enthält keine Größe",
+            "The FTPS MLSD file entry has no size",
+        )));
     }
-    let modified = values
-        .get("modify")
-        .ok_or_else(|| invalid("FTPS-MLSD enthält keine Änderungszeit"))?;
+    let modified = values.get("modify").ok_or_else(|| {
+        invalid(tr(
+            "FTPS-MLSD enthält keine Änderungszeit",
+            "The FTPS MLSD listing has no modification time",
+        ))
+    })?;
     if modified.len() < 14 || !modified.as_bytes()[..14].iter().all(u8::is_ascii_digit) {
-        return Err(invalid("FTPS-MLSD-Änderungszeit ist ungültig"));
+        return Err(invalid(tr(
+            "FTPS-MLSD-Änderungszeit ist ungültig",
+            "The FTPS MLSD modification time is invalid",
+        )));
     }
     Ok(values)
 }
@@ -3386,13 +3776,22 @@ fn mlsd_entry_kind(raw: &str) -> io::Result<MlsdEntryKind> {
     }
 
     let Some(os_type) = normalized.strip_prefix("os.") else {
-        return Err(invalid("FTPS-MLSD enthält einen unbekannten Typ"));
+        return Err(invalid(tr(
+            "FTPS-MLSD enthält einen unbekannten Typ",
+            "The FTPS MLSD listing contains an unknown type",
+        )));
     };
     let Some((os_name, os_kind)) = os_type.split_once('=') else {
-        return Err(invalid("FTPS-MLSD enthält einen unbekannten Typ"));
+        return Err(invalid(tr(
+            "FTPS-MLSD enthält einen unbekannten Typ",
+            "The FTPS MLSD listing contains an unknown type",
+        )));
     };
     if !mlsd_token(os_name) || !mlsd_token(os_kind) {
-        return Err(invalid("FTPS-MLSD enthält einen unbekannten Typ"));
+        return Err(invalid(tr(
+            "FTPS-MLSD enthält einen unbekannten Typ",
+            "The FTPS MLSD listing contains an unknown type",
+        )));
     }
     if os_name.eq_ignore_ascii_case("unix")
         && (os_kind.eq_ignore_ascii_case("slink")
@@ -3421,7 +3820,12 @@ fn mlsd_token(value: &str) -> bool {
 /// 30. Februar, Stunde 24 …) sind fail-closed ein Fehler statt einer stillen
 /// Näherung; der optionale Sekundenbruch wird verworfen.
 fn mlsd_epoch_seconds(modify: &str) -> io::Result<i64> {
-    let error = || invalid("FTPS-MLSD-Zeit ist ungültig");
+    let error = || {
+        invalid(tr(
+            "FTPS-MLSD-Zeit ist ungültig",
+            "The FTPS MLSD time is invalid",
+        ))
+    };
     // `modify` wird bereits im Pflichtfeld-Parser geprüft. `create` ist dagegen
     // optional und erreicht diese gemeinsame Funktion direkt; sie muss deshalb
     // selbst gegen kurze oder nicht-ASCII-kodierte Providerwerte abgesichert sein.
@@ -3439,7 +3843,7 @@ fn mlsd_epoch_seconds(modify: &str) -> io::Result<i64> {
         }
     }
     let number = |range: std::ops::Range<usize>| -> i64 {
-        stamp[range].parse::<i64>().expect("nur ASCII-Ziffern")
+        stamp[range].parse::<i64>().expect("ASCII digits only")
     };
     let (year, month, day) = (number(0..4), number(4..6), number(6..8));
     let (hour, minute, second) = (number(8..10), number(10..12), number(12..14));
@@ -3499,8 +3903,13 @@ fn listing_token(entries: &[ProofListEntry], generation: u64) -> io::Result<Vec<
         })
         .collect::<Vec<_>>();
     rows.sort();
-    let payload = serde_json::to_vec(&(1u32, generation, rows))
-        .map_err(|error| invalid(format!("FTPS-Listingtoken ist nicht bildbar: {error}")))?;
+    let payload = serde_json::to_vec(&(1u32, generation, rows)).map_err(|error| {
+        invalid(if is_en() {
+            format!("The FTPS listing token could not be calculated: {error}")
+        } else {
+            format!("FTPS-Listingtoken ist nicht bildbar: {error}")
+        })
+    })?;
     Ok(blake3::hash(&payload).as_bytes().to_vec())
 }
 
@@ -3515,8 +3924,13 @@ fn features_digest(features: &suppaftp::types::Features) -> io::Result<[u8; 32]>
         .map(|(key, value)| (key.to_ascii_uppercase(), value.clone()))
         .collect::<Vec<_>>();
     rows.sort();
-    let payload = serde_json::to_vec(&rows)
-        .map_err(|error| invalid(format!("FTP-Fähigkeitsdigest ist nicht bildbar: {error}")))?;
+    let payload = serde_json::to_vec(&rows).map_err(|error| {
+        invalid(if is_en() {
+            format!("The FTP capability digest could not be calculated: {error}")
+        } else {
+            format!("FTP-Fähigkeitsdigest ist nicht bildbar: {error}")
+        })
+    })?;
     Ok(*blake3::hash(&payload).as_bytes())
 }
 
@@ -3553,14 +3967,20 @@ fn mlst_facts_need_selection(features: &suppaftp::types::Features) -> bool {
 fn normalize_server_root(raw: &str) -> io::Result<String> {
     let path = normalize_virtual_path(Path::new(raw))?;
     if !path.starts_with('/') {
-        return Err(invalid("FTPS-PWD ist nicht absolut"));
+        return Err(invalid(tr(
+            "FTPS-PWD ist nicht absolut",
+            "The FTPS PWD path is not absolute",
+        )));
     }
     Ok(path)
 }
 
 fn normalize_virtual_path(path: &Path) -> io::Result<String> {
-    if !path.is_absolute() {
-        return Err(invalid("FTPS-Pfad muss absolut sein"));
+    if !crate::path::is_remote_absolute(path) {
+        return Err(invalid(tr(
+            "FTPS-Pfad muss absolut sein",
+            "The FTPS path must be absolute",
+        )));
     }
     let components = virtual_components(path)?;
     if components.is_empty() {
@@ -3576,13 +3996,21 @@ fn virtual_components(path: &Path) -> io::Result<Vec<&str>> {
         match component {
             Component::RootDir => {}
             Component::Normal(value) => {
-                let value = value
-                    .to_str()
-                    .ok_or_else(|| invalid("FTPS-Pfad ist nicht UTF-8"))?;
+                let value = value.to_str().ok_or_else(|| {
+                    invalid(tr(
+                        "FTPS-Pfad ist nicht UTF-8",
+                        "The FTPS path is not UTF-8",
+                    ))
+                })?;
                 validate_name(value)?;
                 result.push(value);
             }
-            _ => return Err(invalid("FTPS-Pfad enthält Traversal oder Präfix")),
+            _ => {
+                return Err(invalid(tr(
+                    "FTPS-Pfad enthält Traversal oder Präfix",
+                    "The FTPS path contains traversal or a prefix",
+                )))
+            }
         }
     }
     Ok(result)
@@ -3606,7 +4034,10 @@ fn validate_name(name: &str) -> io::Result<()> {
         || name.contains('/')
         || name.chars().any(char::is_control)
     {
-        return Err(invalid("FTPS-Name ist ungültig"));
+        return Err(invalid(tr(
+            "FTPS-Name ist ungültig",
+            "The FTPS name is invalid",
+        )));
     }
     Ok(())
 }
@@ -3614,7 +4045,10 @@ fn validate_name(name: &str) -> io::Result<()> {
 fn validate_endpoint(host: &str, port: u16) -> io::Result<()> {
     validate_host(host)?;
     if port == 0 {
-        return Err(invalid("FTPS-Endpunkt ist ungültig"));
+        return Err(invalid(tr(
+            "FTPS-Endpunkt ist ungültig",
+            "The FTPS endpoint is invalid",
+        )));
     }
     Ok(())
 }
@@ -3622,7 +4056,10 @@ fn validate_endpoint(host: &str, port: u16) -> io::Result<()> {
 fn read_only() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "Diese FTPS-VFS-Operation ist nicht verfügbar",
+        tr(
+            "Diese FTPS-VFS-Operation ist nicht verfügbar",
+            "This FTPS VFS operation is unavailable",
+        ),
     )
 }
 
@@ -3650,7 +4087,15 @@ fn select_mode_facts(session: &mut FtpsSession) -> io::Result<()> {
 
 fn chmod_error(error: FtpError) -> io::Error {
     match error {
-        FtpError::UnexpectedResponse(response) if matches!(response.status.code(),500 | 501 | 502 | 504 | 550 | 553) => crate::content_sync::normal_mode_omission(format!("FTP/FTPS verweigert SITE CHMOD für diesen Eintrag (Antwortcode {}); normale Rechte werden ausgelassen",response.status.code())),
+        FtpError::UnexpectedResponse(response)
+            if matches!(response.status.code(), 500 | 501 | 502 | 504 | 550 | 553) =>
+        {
+            crate::content_sync::normal_mode_omission(if is_en() {
+                format!("FTP/FTPS refused SITE CHMOD for this entry (response code {}). Ordinary permissions are skipped",response.status.code())
+            } else {
+                format!("FTP/FTPS verweigert SITE CHMOD für diesen Eintrag (Antwortcode {}); normale Rechte werden ausgelassen",response.status.code())
+            })
+        }
         other => ftp_error(other),
     }
 }
@@ -3659,7 +4104,11 @@ fn chmod_unclear(error: io::Error, path: &str) -> io::Error {
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!("FTP/FTPS-Rechtewirkung ist nicht bestätigt: {error}"),
+            if is_en() {
+                format!("The FTP/FTPS permission change was not confirmed: {error}")
+            } else {
+                format!("FTP/FTPS-Rechtewirkung ist nicht bestätigt: {error}")
+            },
         ),
         &[path.to_owned()],
     )
@@ -3667,14 +4116,16 @@ fn chmod_unclear(error: io::Error, path: &str) -> io::Error {
 
 fn mfmt_timestamp(mtime: i64) -> io::Result<String> {
     let time = time::OffsetDateTime::from_unix_timestamp(mtime).map_err(|_| {
-        crate::content_sync::mtime_omission(
+        crate::content_sync::mtime_omission(tr(
             "FTP-Dateizeit liegt außerhalb des darstellbaren Zeitbereichs von MFMT",
-        )
+            "The FTP file time is outside the range MFMT can represent",
+        ))
     })?;
     if !(1..=9999).contains(&time.year()) {
-        return Err(crate::content_sync::mtime_omission(
+        return Err(crate::content_sync::mtime_omission(tr(
             "FTP-Dateizeit ist mit dem vierstelligen Jahr von MFMT nicht darstellbar",
-        ));
+            "The FTP file time cannot be represented by the four-digit MFMT year",
+        )));
     }
     Ok(format!(
         "{:04}{:02}{:02}{:02}{:02}{:02}",
@@ -3692,7 +4143,11 @@ fn mfmt_error(error: FtpError) -> io::Error {
         FtpError::UnexpectedResponse(response)
             if matches!(response.status.code(), 500 | 501 | 502 | 504 | 550 | 553) =>
         {
-            crate::content_sync::mtime_omission(format!("FTP/FTPS verweigert MFMT für diesen Zeitwert oder Eintrag (Antwortcode {}); die Dateizeit wird ausgelassen", response.status.code()))
+            crate::content_sync::mtime_omission(if is_en() {
+                format!("FTP/FTPS refused MFMT for this time or entry (response code {}). The file time is skipped", response.status.code())
+            } else {
+                format!("FTP/FTPS verweigert MFMT für diesen Zeitwert oder Eintrag (Antwortcode {}); die Dateizeit wird ausgelassen", response.status.code())
+            })
         }
         other => ftp_error(other),
     }
@@ -3703,7 +4158,11 @@ fn mfmt_unclear(error: io::Error, path: &str) -> io::Error {
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!("FTP/FTPS-Dateizeitwirkung ist nicht bestätigt: {error}"),
+            if is_en() {
+                format!("The FTP/FTPS file time change was not confirmed: {error}")
+            } else {
+                format!("FTP/FTPS-Dateizeitwirkung ist nicht bestätigt: {error}")
+            },
         ),
         &[path.to_owned()],
     )
@@ -3723,14 +4182,20 @@ fn ftp_error(error: FtpError) -> io::Error {
         // erneut abgelehnt; sie wird dadurch niemals als gültiges Listing behandelt.
         FtpError::BadResponse => io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "FTP-/FTPS-Kontrollsitzung lieferte keine vollständige Antwort",
+            tr(
+                "FTP-/FTPS-Kontrollsitzung lieferte keine vollständige Antwort",
+                "The FTP/FTPS control session did not return a complete response",
+            ),
         ),
         FtpError::UnexpectedResponse(response)
             if matches!(response.status.code(), 421 | 425 | 426) =>
         {
             io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "FTP-/FTPS-Server beendete die Kontroll- oder Datenverbindung",
+                tr(
+                    "FTP-/FTPS-Server beendete die Kontroll- oder Datenverbindung",
+                    "The FTP/FTPS server closed the control or data connection",
+                ),
             )
         }
         FtpError::UnexpectedResponse(response)
@@ -3738,7 +4203,10 @@ fn ftp_error(error: FtpError) -> io::Error {
         {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "FTP-/FTPS-Anmeldung wurde abgelehnt",
+                tr(
+                    "FTP-/FTPS-Anmeldung wurde abgelehnt",
+                    "FTP/FTPS login was rejected",
+                ),
             )
         }
         // 450 heißt „Aktion nicht ausgeführt, Datei nicht verfügbar (z. B. belegt)"
@@ -3746,9 +4214,10 @@ fn ftp_error(error: FtpError) -> io::Error {
         // gerade keine Abwesenheit; als `NotFound` hätte ein Abwesenheits-Readback
         // ihn als Löschbeweis gewertet.
         FtpError::UnexpectedResponse(response) if response.status.code() == 450 => {
-            io::Error::other(
+            io::Error::other(tr(
                 "FTP-/FTPS-Aktion wurde abgelehnt; das Objekt ist vorübergehend nicht verfügbar",
-            )
+                "The FTP/FTPS operation was rejected. The object is temporarily unavailable",
+            ))
         }
         // 550 benutzen Server sowohl für „gibt es nicht" als auch für „darf ich
         // nicht". Der Stat-Weg braucht das `NotFound`, deshalb bleibt die Zuordnung —
@@ -3756,7 +4225,10 @@ fn ftp_error(error: FtpError) -> io::Error {
         // ein vollständiges Elternlisting (siehe `require_absent_after_delete`).
         FtpError::UnexpectedResponse(response) if response.status.code() == 550 => io::Error::new(
             io::ErrorKind::NotFound,
-            "FTP-/FTPS-Pfad oder Aktion wurde abgelehnt",
+            tr(
+                "FTP-/FTPS-Pfad oder Aktion wurde abgelehnt",
+                "The FTP/FTPS path or operation was rejected",
+            ),
         ),
         other => io::Error::other(other.to_string()),
     }
@@ -3847,7 +4319,7 @@ fn certificate_handshake_error(error: FtpError, verifier: &PinnedCertificateVeri
         coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::TlsIdentityUnverified,
-            "FTPS-Zertifikat ist für diesen Servernamen nicht öffentlich gültig (Name, Gültigkeitszeit oder Zertifikatskette)",
+            tr("FTPS-Zertifikat ist für diesen Servernamen nicht öffentlich gültig (Name, Gültigkeitszeit oder Zertifikatskette)", "The FTPS certificate is not publicly valid for this server name (name, validity period or certificate chain)"),
         )
     } else {
         ftp_error(error)
@@ -3867,7 +4339,11 @@ impl ServerCertVerifier for PinnedCertificateVerifier {
         *lock(&self.observed) = Some(digest);
         if self.expected.is_some_and(|expected| expected != digest) {
             return Err(rustls::Error::General(
-                "FTPS-Serverzertifikat stimmt nicht mit dem Pin überein".into(),
+                tr(
+                    "FTPS-Serverzertifikat stimmt nicht mit dem Pin überein",
+                    "The FTPS server certificate does not match the pin",
+                )
+                .into(),
             ));
         }
         if let Some(webpki) = &self.webpki {

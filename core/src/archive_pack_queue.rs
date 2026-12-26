@@ -3,6 +3,7 @@ use super::*;
 use crate::archive_pack::{
     ArchivePackBinding, ArchivePackOwner, ArchivePackPhase, ArchivePackRequest, ArchivePackStatus,
 };
+use crate::i18n::{is_en, tr};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
@@ -17,9 +18,10 @@ pub(super) fn execute(
     pending_completion: &mut Option<Box<PendingFileCompletion>>,
 ) -> io::Result<QueueExecutionResult> {
     if request.sandbox != execution.sandbox {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "ZIP-Testbereich hat sich seit der Vorschau geändert",
-        ));
+            "ZIP test sandbox changed since the preview",
+        )));
     }
     let context = ProviderAuditContext {
         source_provider: Some(crate::ProviderKind::Local),
@@ -85,7 +87,11 @@ pub(super) fn execute(
         Err(error) => return Err(error),
     };
     if current != expected {
-        let reason = "ZIP-Auswahl, Metadaten, Auslassungen oder Zielklasse haben sich geändert; noch kein Archiv erzeugt".to_string();
+        let reason = tr(
+            "ZIP-Auswahl, Metadaten, Auslassungen oder Zielklasse haben sich geändert; noch kein Archiv erzeugt",
+            "ZIP selection, metadata, omissions, or target class changed; no archive created yet",
+        )
+        .to_string();
         queue.require_confirmation(
             operation_id,
             QueueAttention::ArchivePackChanged {
@@ -126,13 +132,23 @@ pub(super) fn execute(
                 files_done: 0,
                 bytes_total: expected.preview.source_bytes,
                 bytes_done: event.source_bytes,
-                current: format!(
-                    "{} · {} Datei(en), {} Ordner verarbeitet",
-                    expected.preview.target.display(),
-                    event.files,
-                    event.directories
-                ),
+                current: if is_en() {
+                    format!(
+                        "{} · {} file(s), {} folder(s) processed",
+                        expected.preview.target.display(),
+                        event.files,
+                        event.directories
+                    )
+                } else {
+                    format!(
+                        "{} · {} Datei(en), {} Ordner verarbeitet",
+                        expected.preview.target.display(),
+                        event.files,
+                        event.directories
+                    )
+                },
                 phase: phase.into(),
+                had_effect: false,
                 directory_stream_report: Default::default(),
                 directory_dacl_report: Default::default(),
                 file_dacl_report: Default::default(),

@@ -5,11 +5,11 @@
 //! sondern ein kurzlebiges Objekt mit vollständigen Listing-Proofs, Restore-Probe,
 //! Speicherbilanz, konkreter Wirkungsbestätigung und einmaligem Permit.
 
+use crate::i18n::{is_en, tr};
 use crate::local_staging::StagingOwner;
 use crate::staging_guard::{KnownStagingRegistry, StagingEndpoint};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -137,7 +137,10 @@ impl LocalSyncExecution {
         let RootIdentity::Local(_) = vfs.root_identity(root)? else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Lokales Ausführungsprofil benötigt einen lokalen Root",
+                tr(
+                    "Lokales Ausführungsprofil benötigt einen lokalen Root",
+                    "The local execution profile requires a local root",
+                ),
             ));
         };
         // Nur die tatsächlich bekannten nativen Treiber erhalten eine Zusage.
@@ -156,6 +159,13 @@ impl LocalSyncExecution {
         self.new_file_commit == FileCommitClass::BestEffort
             || !self.file_flush
             || !self.directory_flush
+    }
+
+    /// Quarantäne und Restore-Probe hängen an atomarem No-Replace-Commit und
+    /// Dateiflush, nicht an unprivilegiertem Verzeichnis-Flush (den Windows
+    /// regulären Prozessen verweigert).
+    pub fn supports_quarantine(&self) -> bool {
+        self.new_file_commit == FileCommitClass::Assured && self.file_flush
     }
 
     fn bind_digest(&self, digest: [u8; 32]) -> io::Result<[u8; 32]> {
@@ -224,7 +234,7 @@ impl RunStagingBinding {
             self.registry.check(&self.endpoints, Some(&self.owner))?
         };
         if current != self.epoch {
-            return Err(plan_drift("Registrierte Zwischenstände änderten sich seit der bestätigten Vorschau; frisch planen"));
+            return Err(plan_drift(tr("Registrierte Zwischenstände änderten sich seit der bestätigten Vorschau; frisch planen", "Registered staging data changed after the confirmed preview. Create a new plan.")));
         }
         if !executing || complete {
             self.registry.check(&self.endpoints, None)?;
@@ -237,7 +247,7 @@ impl RunStagingBinding {
 }
 fn queue_context_required() -> io::Error {
     coded_error(io::ErrorKind::Unsupported,ErrorCode::Unsupported,
-        "Eine reale lokale Vorbereitung benötigt den privaten Registrykontext der verursachenden Fensterqueue; reine Vorschauen verwenden plan()")
+        tr("Eine reale lokale Vorbereitung benötigt den privaten Registrykontext der verursachenden Fensterqueue; reine Vorschauen verwenden plan()", "Preparing a local sync for execution requires the private registry of the initiating window’s queue. Use plan() to preview only."))
 }
 
 /// Nicht serialisierbare Vorbereitung. Die gehaltenen VFS-Deskriptoren bleiben von
@@ -291,7 +301,10 @@ pub fn prepare_local_sync_run_for_queue(
     if options.mode == SyncMode::Mirror {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Mirror benötigt weiterhin den getrennten Realmodus-Assistenten",
+            tr(
+                "Mirror benötigt weiterhin den getrennten Realmodus-Assistenten",
+                "Mirror still requires the separate execution assistant",
+            ),
         ));
     }
     let registry = KnownStagingRegistry::for_queue(queue)?;
@@ -306,9 +319,10 @@ impl PreparedLocalSyncRun {
     pub(crate) fn require_queue(&self, queue: &crate::OperationQueue) -> io::Result<()> {
         let (owner, _, _) = queue.ftps_owner(None)?;
         if owner.queue != self.0.staging.owner.queue {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Lokale Vorbereitung gehört zu einer anderen Fensterqueue",
-            ));
+                "The local preparation belongs to another window’s queue",
+            )));
         }
         self.0.staging.check(false, false)
     }
@@ -330,7 +344,7 @@ impl PreparedLocalSyncRun {
             && !replacements_confirmed
         {
             return Err(confirmation_mismatch(
-                "Die sichtbaren Ersetzungen, Metadatenänderungen oder Best-Effort-Risiken wurden nicht bestätigt",
+                tr("Die sichtbaren Ersetzungen, Metadatenänderungen oder Best-Effort-Risiken wurden nicht bestätigt", "The displayed replacements, metadata changes, or best-effort risks were not confirmed"),
             ));
         }
         // Die Zufallsphrase gehört ausschließlich zum getrennten Assistenten.
@@ -466,7 +480,10 @@ fn prepare_local_real_run_bound(
     let target_parent = target_root.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Realmodus-Ziel besitzt keinen sicheren Geschwisterbereich",
+            tr(
+                "Realmodus-Ziel besitzt keinen sicheren Geschwisterbereich",
+                "The sync destination has no safe area alongside it",
+            ),
         )
     })?;
     let target_parent = std::fs::canonicalize(target_parent)?;
@@ -483,7 +500,7 @@ fn prepare_local_real_run_bound(
             || !target_parent.starts_with(root)
         {
             return Err(coded_error(io::ErrorKind::PermissionDenied,
-                ErrorCode::SandboxViolation, "Lokaler Sync und seine Quarantäne müssen innerhalb der markierten Testsandbox bleiben"));
+                ErrorCode::SandboxViolation, tr("Lokaler Sync und seine Quarantäne müssen innerhalb der markierten Testsandbox bleiben", "The local sync and its quarantine must remain within the marked test sandbox")));
         }
         // Auch die Restore-Probe bleibt am gehaltenen Marker-Root. Ein Austausch
         // zwischen Vorabprüfung und Vorbereitung kann keine Fremdwurzel binden.
@@ -512,7 +529,10 @@ fn prepare_local_real_run_bound(
     if !source_vfs.anchor_is_current()? || !target_vfs.anchor_is_current()? {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Eine Realmodus-Wurzel änderte sich bereits während des Öffnens",
+            tr(
+                "Eine Realmodus-Wurzel änderte sich bereits während des Öffnens",
+                "A sync root changed while it was being opened",
+            ),
         ));
     }
 
@@ -540,8 +560,8 @@ fn prepare_local_real_run_bound(
     };
     let source_listing = build_listing_proof(&source_vfs, &source_root, source_identity.clone());
     let target_listing = build_listing_proof(&target_vfs, &target_root, target_identity.clone());
-    require_complete("Quelle", &source_listing)?;
-    require_complete("Ziel", &target_listing)?;
+    require_complete(tr("Quelle", "Source"), &source_listing)?;
+    require_complete(tr("Ziel", "Destination"), &target_listing)?;
 
     #[cfg(test)]
     if let Some(hook) = staging_tests::take_scan_hook() {
@@ -566,7 +586,7 @@ fn prepare_local_real_run_bound(
         .then(|| LocalSyncExecution::read(&target_vfs, &target_root))
         .transpose()?;
     if let Some(execution) = &mut local_execution {
-        if execution.is_best_effort() {
+        if !execution.supports_quarantine() {
             execution.irreversible_replacements = plan.update_count;
         }
     }
@@ -574,7 +594,7 @@ fn prepare_local_real_run_bound(
         && (plan.update_count == 0
             || local_execution
                 .as_ref()
-                .is_some_and(LocalSyncExecution::is_best_effort))
+                .is_some_and(|execution| !execution.supports_quarantine()))
         && plan.delete_count == 0
     {
         // Wie beim additiven Remoteweg bindet der unveränderte Zielroot den
@@ -587,15 +607,19 @@ fn prepare_local_real_run_bound(
             false,
         )
     } else {
-        if ordinary {
-            validate_real_target(&target_root)?;
-        }
+        crate::remote_real_mode::check_quarantine_source(
+            &source_identity,
+            &source_root,
+            &target_identity,
+            &target_root,
+            internal_quarantine,
+        )?;
         let quarantine_parent = if internal_quarantine {
             &target_root
         } else {
             &target_parent
         };
-        let root = quarantine_parent.join(".doppeldecker-quarantine");
+        let root = quarantine_parent.join(crate::sync::exclude::QUARANTINE_DIR_NAME);
         staging.check(false, false)?;
         ensure_quarantine_root(&target_vfs, quarantine_parent, &root)?;
         if internal_quarantine {
@@ -615,10 +639,17 @@ fn prepare_local_real_run_bound(
     if impact.available_bytes < impact.required_available_bytes {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
-            format!(
-                "Zu wenig freier Platz: {} Bytes benötigt, {} Bytes verfügbar",
-                impact.required_available_bytes, impact.available_bytes
-            ),
+            if is_en() {
+                format!(
+                    "Not enough free space: {} bytes required, {} bytes available",
+                    impact.required_available_bytes, impact.available_bytes
+                )
+            } else {
+                format!(
+                    "Zu wenig freier Platz: {} Bytes benötigt, {} Bytes verfügbar",
+                    impact.required_available_bytes, impact.available_bytes
+                )
+            },
         ));
     }
 
@@ -640,15 +671,19 @@ fn prepare_local_real_run_bound(
     plan_digest = staging.bind_digest(plan_digest)?;
     let confirmation_phrase = confirmation_phrase(&target_root)?;
     let backup_confirmation_required = options.mode != SyncMode::AddOnly;
-    let mut scope_warnings = sync_scope_warnings(&source_root, &target_root, &plan)?;
+    let mut scope_warnings =
+        sync_scope_warnings(&source_root, &target_root, &plan, restore_probe_ok)?;
     if let Some(root) = sandbox {
-        scope_warnings.push(format!("Echter Schreibtest: Quelle, Ziel und Sicherungsbereich bleiben innerhalb der markierten Testsandbox {}.", root.display()));
+        scope_warnings.push(if is_en() { format!("Write test: The source, destination, and backup area remain within the marked test sandbox {}.", root.display()) } else { format!("Echter Schreibtest: Quelle, Ziel und Sicherungsbereich bleiben innerhalb der markierten Testsandbox {}.", root.display()) });
     }
     if protect_quarantine {
-        scope_warnings.push(format!(
+        scope_warnings.push(if is_en() { format!(
+            "The direct subfolder .doppeldecker-quarantine is excluded from sync on both sides. Backup area for this destination: {}.",
+            if internal_quarantine { target_root.join(".doppeldecker-quarantine") } else { quarantine_root.clone() }.display()
+        ) } else { format!(
             "Der direkte Unterordner .doppeldecker-quarantine bleibt auf beiden Seiten ausdrücklich vom Sync ausgeschlossen. Sicherungsbereich für dieses Ziel: {}.",
             if internal_quarantine { target_root.join(".doppeldecker-quarantine") } else { quarantine_root.clone() }.display()
-        ));
+        ) });
     }
     let preview = RealRunPreview {
         source_identity,
@@ -696,7 +731,7 @@ impl PreparedLocalRealRun {
     pub fn confirm_effects(self, effects_confirmed: bool) -> io::Result<LocalRealRun> {
         if !effects_confirmed {
             return Err(confirmation_mismatch(
-                "Die angezeigten Ersetzungen, Metadatenänderungen oder Quarantäneverschiebungen wurden nicht bestätigt",
+                tr("Die angezeigten Ersetzungen, Metadatenänderungen oder Quarantäneverschiebungen wurden nicht bestätigt", "The displayed replacements, metadata changes, or moves to quarantine were not confirmed"),
             ));
         }
         let phrase = self.preview.confirmation_phrase.clone();
@@ -724,27 +759,39 @@ impl PreparedLocalRealRun {
     /// Mal gelesen, bevor das einmalige Permit entsteht.
     pub fn confirm(self, phrase: &str, backup_confirmed: bool) -> io::Result<LocalRealRun> {
         if phrase != self.preview.confirmation_phrase {
-            return Err(confirmation_mismatch(format!(
-                "Realmodus-Bestätigung muss exakt „{}“ lauten",
-                self.preview.confirmation_phrase
-            )));
+            return Err(confirmation_mismatch(if is_en() {
+                format!(
+                    "The confirmation phrase must be exactly “{}”",
+                    self.preview.confirmation_phrase
+                )
+            } else {
+                format!(
+                    "Realmodus-Bestätigung muss exakt „{}“ lauten",
+                    self.preview.confirmation_phrase
+                )
+            }));
         }
         if self.preview.backup_confirmation_required && !backup_confirmed {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Update/Mirror benötigt die bewusste Bestätigung eines unabhängigen Backups",
-            ));
+                "Update and Mirror require confirmation of an independent backup",
+            )));
         }
         let now = SystemTime::now();
         if now > self.expires_at {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Realmodus-Vorprüfung ist älter als zehn Minuten",
+                tr(
+                    "Realmodus-Vorprüfung ist älter als zehn Minuten",
+                    "The sync preparation is more than ten minutes old",
+                ),
             ));
         }
         if !self.source_vfs.anchor_is_current()? || !self.target_vfs.anchor_is_current()? {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Quelle oder Ziel wurde seit der Realmodus-Vorschau ausgetauscht",
-            ));
+                "The source or destination was replaced after the execution preview",
+            )));
         }
         self.staging.check(false, false)?;
         let source_identity =
@@ -757,22 +804,24 @@ impl PreparedLocalRealRun {
             || target_identity != self.preview.target_identity
             || quarantine_identity != self.preview.quarantine_identity
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Mount- oder Root-Identität änderte sich seit der Realmodus-Vorschau",
-            ));
+                "The mount or root identity changed after the execution preview",
+            )));
         }
         let source_listing =
             build_listing_proof(&self.source_vfs, &self.source_root, source_identity.clone());
         let target_listing =
             build_listing_proof(&self.target_vfs, &self.target_root, target_identity.clone());
-        require_complete("Quelle", &source_listing)?;
-        require_complete("Ziel", &target_listing)?;
+        require_complete(tr("Quelle", "Source"), &source_listing)?;
+        require_complete(tr("Ziel", "Destination"), &target_listing)?;
         if source_listing != self.preview.source_listing
             || target_listing != self.preview.target_listing
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Quelle oder Ziel änderte sich seit dem vollständigen Listing",
-            ));
+                "The source or destination changed after the complete listing",
+            )));
         }
         let fresh_plan = sync::plan(
             &self.source_vfs,
@@ -782,13 +831,19 @@ impl PreparedLocalRealRun {
             &self.preview.options,
         )?;
         if fresh_plan != self.preview.plan {
-            return Err(plan_drift("Plan änderte sich seit der Realmodus-Vorschau"));
+            return Err(plan_drift(tr(
+                "Plan änderte sich seit der Realmodus-Vorschau",
+                "The plan changed after the execution preview",
+            )));
         }
         let available = self.target_vfs.available_bytes(&self.target_root)?;
         if available < self.preview.impact.required_available_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
-                "Freier Platz reicht unmittelbar vor der Permit-Ausgabe nicht mehr aus",
+                tr(
+                    "Freier Platz reicht unmittelbar vor der Permit-Ausgabe nicht mehr aus",
+                    "There is no longer enough free space to issue the permit",
+                ),
             ));
         }
 
@@ -796,9 +851,10 @@ impl PreparedLocalRealRun {
             let mut fresh = LocalSyncExecution::read(&self.target_vfs, &self.target_root)?;
             fresh.irreversible_replacements = expected.irreversible_replacements;
             if &fresh != expected {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Lokale Zielgarantien änderten sich seit der Vorschau",
-                ));
+                    "The local destination guarantees changed after the preview",
+                )));
             }
         }
         self.staging.check(false, false)?;
@@ -832,7 +888,10 @@ impl PreparedLocalRealRun {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Ungültige Quarantäne-Lauf-ID")
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        tr("Ungültige Quarantäne-Lauf-ID", "Invalid quarantine run ID"),
+                    )
                 })?
                 .to_string(),
         };
@@ -870,11 +929,17 @@ impl LocalRealRun {
             .as_ref()
             .ok_or_else(queue_context_required)?
             .lock()
-            .map_err(|_| io::Error::other("Lokale Stagingbindung ist gesperrt"))?;
+            .map_err(|_| {
+                io::Error::other(tr(
+                    "Lokale Stagingbindung ist gesperrt",
+                    "The local staging binding is locked",
+                ))
+            })?;
         if binding.owner.queue != owner.queue {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Lokale Vorbereitung gehört zu einer anderen Fensterqueue",
-            ));
+                "The local preparation belongs to another window’s queue",
+            )));
         }
         binding.check(false, false)?;
         binding.owner = owner.clone();
@@ -1076,10 +1141,12 @@ pub(crate) fn execute_real_with_audit_detailed(
                 .real_permit()
                 .and_then(|permit| permit.staging.as_ref())
                 .map(|binding| {
-                    binding
-                        .lock()
-                        .map(|value| value.clone())
-                        .map_err(|_| io::Error::other("Lokale Stagingbindung ist gesperrt"))
+                    binding.lock().map(|value| value.clone()).map_err(|_| {
+                        io::Error::other(tr(
+                            "Lokale Stagingbindung ist gesperrt",
+                            "The local staging binding is locked",
+                        ))
+                    })
                 })
                 .transpose()?,
         }),
@@ -1106,13 +1173,22 @@ fn execution_with_failed_audit_error(error: io::Error, audit_error: io::Error) -
     // `OutcomeUnclear` muss bis zur Queue gelangen, weil nur dieser Code einen
     // blinden Wiederholungsversuch sperrt.
     let paths = crate::error::recovery_paths(&error);
-    crate::error::with_recovery_paths(crate::coded_error(
-        error.kind(),
-        crate::error_code(&error),
-        format!(
+    crate::error::with_recovery_paths(
+        crate::coded_error(
+            error.kind(),
+            crate::error_code(&error),
+            if is_en() {
+                format!(
+            "Sync execution failed ({error}), and finalizing the audit also failed ({audit_error})"
+        )
+            } else {
+                format!(
             "Realmodus fehlgeschlagen ({error}); Audit-Abschluss ebenfalls fehlgeschlagen ({audit_error})"
+        )
+            },
         ),
-    ), &paths)
+        &paths,
+    )
 }
 
 pub(crate) struct RealPermitRequest {
@@ -1181,7 +1257,12 @@ pub(crate) fn create_real_audit_context(
     let quarantine_run = quarantine_run
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Ungültige Quarantäne-Lauf-ID"))?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Ungültige Quarantäne-Lauf-ID", "Invalid quarantine run ID"),
+            )
+        })?
         .to_owned();
     Ok(RealAuditContext {
         local_execution: None,
@@ -1205,7 +1286,10 @@ fn append_audit(
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Auditpfad besitzt keinen Elternordner",
+            tr(
+                "Auditpfad besitzt keinen Elternordner",
+                "The audit path has no parent folder",
+            ),
         )
     })?;
     std::fs::create_dir_all(parent)?;
@@ -1239,11 +1323,7 @@ fn append_audit(
         } else {
             parent
         };
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(directory_path)?
-            .sync_all()?;
+        crate::os_io::sync_dir_if_supported(directory_path)?;
     }
     Ok(())
 }
@@ -1252,26 +1332,27 @@ fn append_audit(
 /// exklusiv neu an. So kann ein parallel eingesetzter Symlink oder Hardlink nicht als
 /// scheinbar harmloses append-only Ziel eine andere Nutzerdatei beschädigen.
 pub(crate) fn open_audit_append(path: &Path) -> io::Result<(std::fs::File, bool)> {
-    let expected = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.nlink() != 1 {
+    let expected = match crate::os_io::open_regular_read_nofollow(path) {
+        Ok(existing) => {
+            let identity = crate::os_io::file_handle_identity(&existing)?;
+            if identity.nlink != 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Auditpfad ist keine einzelne reguläre Datei",
+                    tr(
+                        "Auditpfad ist keine einzelne reguläre Datei",
+                        "The audit path does not point to a single regular file",
+                    ),
                 ));
             }
-            Some((metadata.dev(), metadata.ino()))
+            Some(identity)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
 
     let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
+    options.write(true).append(true);
+    crate::os_io::configure_private_write_nofollow(&mut options);
     if expected.is_some() {
         options.create(false);
     } else {
@@ -1279,16 +1360,24 @@ pub(crate) fn open_audit_append(path: &Path) -> io::Result<(std::fs::File, bool)
     }
     let file = options.open(path)?;
     let metadata = file.metadata()?;
+    let identity = crate::os_io::file_handle_identity(&file)?;
     if !metadata.is_file()
-        || metadata.nlink() != 1
-        || expected.is_some_and(|identity| identity != (metadata.dev(), metadata.ino()))
+        || identity.nlink != 1
+        || expected.is_some_and(|before| !before.same_object(identity))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Auditdatei änderte sich während des sicheren Öffnens",
+            tr(
+                "Auditdatei änderte sich während des sicheren Öffnens",
+                "The audit file changed while being opened securely",
+            ),
         ));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok((file, expected.is_none()))
 }
 
@@ -1308,7 +1397,12 @@ impl RealRunPermit {
         if let Some(binding) = &self.staging {
             return binding
                 .lock()
-                .map_err(|_| io::Error::other("Lokale Stagingbindung ist gesperrt"))?
+                .map_err(|_| {
+                    io::Error::other(tr(
+                        "Lokale Stagingbindung ist gesperrt",
+                        "The local staging binding is locked",
+                    ))
+                })?
                 .check(executing, complete);
         }
         Ok(())
@@ -1333,19 +1427,28 @@ impl RealRunPermit {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "RealRunPermit wurde bereits verbraucht",
+                tr(
+                    "RealRunPermit wurde bereits verbraucht",
+                    "The sync permit has already been used",
+                ),
             ));
         }
         if SystemTime::now() > self.expires_at {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "RealRunPermit ist abgelaufen",
+                tr(
+                    "RealRunPermit ist abgelaufen",
+                    "The sync permit has expired",
+                ),
             ));
         }
         if src_root != self.source_root || dst_root != self.target_root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "RealRunPermit wurde für andere Quell- oder Zielpfade ausgestellt",
+                tr(
+                    "RealRunPermit wurde für andere Quell- oder Zielpfade ausgestellt",
+                    "The sync permit was issued for different source or destination paths",
+                ),
             ));
         }
         self.check_staging(true, true)?;
@@ -1363,7 +1466,10 @@ impl RealRunPermit {
         if current_capabilities != self.target_capabilities_digest {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Ziel-Fähigkeiten änderten sich nach der Permit-Ausgabe",
+                tr(
+                    "Ziel-Fähigkeiten änderten sich nach der Permit-Ausgabe",
+                    "The destination capabilities changed after the permit was issued",
+                ),
             ));
         }
         let mut current_digest = bind_capabilities_digest(base_digest, current_capabilities);
@@ -1373,13 +1479,21 @@ impl RealRunPermit {
         if let Some(binding) = &self.staging {
             current_digest = binding
                 .lock()
-                .map_err(|_| io::Error::other("Lokale Stagingbindung ist gesperrt"))?
+                .map_err(|_| {
+                    io::Error::other(tr(
+                        "Lokale Stagingbindung ist gesperrt",
+                        "The local staging binding is locked",
+                    ))
+                })?
                 .bind_digest(current_digest)?;
         }
         if current_digest != self.plan_digest {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Bestätigter Realmodus-Plan wurde verändert",
+                tr(
+                    "Bestätigter Realmodus-Plan wurde verändert",
+                    "The confirmed sync plan changed",
+                ),
             ));
         }
         Ok(())
@@ -1390,7 +1504,10 @@ impl RealRunPermit {
         if !src.anchor_is_current()? || !dst.anchor_is_current()? {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Gehaltene Realmodus-Wurzel ist nicht mehr am sichtbaren Pfad",
+                tr(
+                    "Gehaltene Realmodus-Wurzel ist nicht mehr am sichtbaren Pfad",
+                    "The open sync root is no longer at the visible path",
+                ),
             ));
         }
         let source = src.root_identity(&self.source_root)?;
@@ -1402,16 +1519,20 @@ impl RealRunPermit {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Root-, Mount- oder Quarantäne-Identität des Realmodus änderte sich",
+                tr(
+                    "Root-, Mount- oder Quarantäne-Identität des Realmodus änderte sich",
+                    "The identity of the sync root, mount, or quarantine changed",
+                ),
             ));
         }
         if let Some(expected) = &self.local_execution {
             let mut fresh = LocalSyncExecution::read(dst, &self.target_root)?;
             fresh.irreversible_replacements = expected.irreversible_replacements;
             if &fresh != expected {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Die bestätigten lokalen Zielgarantien änderten sich",
-                ));
+                    "The confirmed local destination guarantees changed",
+                )));
             }
         }
         Ok(())
@@ -1443,20 +1564,38 @@ impl RealRunPermit {
         if src_root != self.source_root || dst_root != self.target_root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Mirror-Zweitscan verwendet andere Permit-Wurzeln",
+                tr(
+                    "Mirror-Zweitscan verwendet andere Permit-Wurzeln",
+                    "The second mirror scan uses different roots from those in the permit",
+                ),
             ));
         }
         self.validate_roots(src, dst)?;
         let source = build_listing_proof(src, src_root, self.source_identity.clone());
-        require_complete("Quelle beim Mirror-Zweitscan", &source)?;
+        require_complete(
+            tr(
+                "Quelle beim Mirror-Zweitscan",
+                "Source in the second mirror scan",
+            ),
+            &source,
+        )?;
         if source != self.source_listing {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Quellbestand änderte sich vor der Mirror-Entfernungsphase",
+                tr(
+                    "Quellbestand änderte sich vor der Mirror-Entfernungsphase",
+                    "The source listing changed before the mirror removal phase",
+                ),
             ));
         }
         let target = build_listing_proof(dst, dst_root, self.target_identity.clone());
-        require_complete("Ziel beim Mirror-Zweitscan", &target)?;
+        require_complete(
+            tr(
+                "Ziel beim Mirror-Zweitscan",
+                "Destination in the second mirror scan",
+            ),
+            &target,
+        )?;
         // Eine fremde Änderung auf den gewünschten Endwert kann die ausstehende
         // Aktion im frischen Plan verschwinden lassen. Deshalb ihren bestätigten
         // Vorzustand unabhängig davon erneut prüfen, bevor ein Ziel verschwindet.
@@ -1470,16 +1609,20 @@ impl RealRunPermit {
                 } => {
                     let current = dst.stat(&crate::path::checked_join(dst_root, path)?)?;
                     if current.is_symlink || !current.is_dir || current.mode != *target_mode {
-                        return Err(plan_drift(
+                        return Err(plan_drift(tr(
                             "Zielordner-Rechte änderten sich vor der Mirror-Entfernung",
-                        ));
+                            "Destination folder permissions changed before mirror removal",
+                        )));
                     }
                 }
                 Action::SetDirectoryMetadata { path, metadata, .. } => {
                     let target_manifest = metadata.target.as_ref().ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "Ordner-Metadaten besitzen keinen Ziel-Vorzustand",
+                            tr(
+                                "Ordner-Metadaten besitzen keinen Ziel-Vorzustand",
+                                "The previous state of the destination folder metadata is missing",
+                            ),
                         )
                     })?;
                     crate::metadata::verify_metadata_manifest(
@@ -1508,7 +1651,10 @@ impl RealRunPermit {
         if fresh.skip_count > 0 || has_other_changes || expected != actual {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Mirror-Zweitscan stimmt nicht mehr mit den bestätigten Entfernungen überein",
+                tr(
+                    "Mirror-Zweitscan stimmt nicht mehr mit den bestätigten Entfernungen überein",
+                    "The second mirror scan no longer matches the confirmed removals",
+                ),
             ));
         }
         Ok(())
@@ -1638,7 +1784,7 @@ pub(crate) fn build_listing_proof_with_cancel(
         if cancel.is_some_and(Cancel::is_cancelled) {
             state.errors.push(ListingError {
                 path: display_relative(relative),
-                reason: "Listing abgebrochen".into(),
+                reason: tr("Listing abgebrochen", "Listing cancelled").into(),
             });
             return;
         }
@@ -1653,7 +1799,10 @@ pub(crate) fn build_listing_proof_with_cancel(
                 return;
             }
         };
-        if let Err(error) = require_complete_safe_listing(&listing, "Realmodus-Listing") {
+        if let Err(error) = require_complete_safe_listing(
+            &listing,
+            tr("Realmodus-Listing", "Sync execution listing"),
+        ) {
             state.errors.push(ListingError {
                 path: display_relative(relative),
                 reason: error.to_string(),
@@ -1696,7 +1845,11 @@ pub(crate) fn build_listing_proof_with_cancel(
     {
         state.errors.push(ListingError {
             path: ".".into(),
-            reason: "Root-Identität änderte sich während der Auflistung".into(),
+            reason: tr(
+                "Root-Identität änderte sich während der Auflistung",
+                "The root identity changed during listing",
+            )
+            .into(),
         });
     }
     let complete = state.errors.is_empty() && state.started == state.completed;
@@ -1726,7 +1879,11 @@ pub(crate) fn require_complete_safe_listing(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!("{action} ist nicht nachweislich vollständig"),
+            if is_en() {
+                format!("Completeness could not be verified for {action}")
+            } else {
+                format!("{action} ist nicht nachweislich vollständig")
+            },
         ));
     }
     let mut raw_names = std::collections::HashSet::with_capacity(listing.entries.len());
@@ -1749,16 +1906,26 @@ pub(crate) fn require_complete_safe_listing(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!(
+                if is_en() {
+                    format!(
+                    "{action} contains an invalid or ambiguous child name, or a child name that cannot be safely decoded as UTF-8"
+                )
+                } else {
+                    format!(
                     "{action} enthält einen ungültigen, mehrdeutigen oder nicht sicher als UTF-8 dekodierbaren Kindnamen"
-                ),
+                )
+                },
             ));
         }
         if !raw_names.insert(listed.raw_name.as_slice()) {
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("{action} enthält einen doppelten rohen Kindnamen"),
+                if is_en() {
+                    format!("{action} contains a duplicate raw child name")
+                } else {
+                    format!("{action} enthält einen doppelten rohen Kindnamen")
+                },
             ));
         }
     }
@@ -1812,25 +1979,41 @@ fn require_complete(role: &str, proof: &ListingProof) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
-        format!(
-            "{role}-Auflistung ist unvollständig: {}",
-            proof
-                .errors
-                .iter()
-                .map(|error| format!("{}: {}", error.path, error.reason))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ),
+        if is_en() {
+            format!(
+                "The listing for {role} is incomplete: {}",
+                proof
+                    .errors
+                    .iter()
+                    .map(|error| format!("{}: {}", error.path, error.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        } else {
+            format!(
+                "{role}-Auflistung ist unvollständig: {}",
+                proof
+                    .errors
+                    .iter()
+                    .map(|error| format!("{}: {}", error.path, error.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        },
     ))
 }
 
 pub(crate) fn validate_real_target(target: &Path) -> io::Result<()> {
-    if target == Path::new("/") {
+    if crate::path::is_filesystem_root(target) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Dateisystemwurzel darf kein Realmodus-Ziel sein",
+            tr(
+                "Dateisystemwurzel darf kein Realmodus-Ziel sein",
+                "A filesystem root cannot be the destination for sync execution",
+            ),
         ));
     }
+    crate::sync::exclude::validate_not_quarantine_target(target)?;
     Ok(())
 }
 
@@ -1838,7 +2021,7 @@ pub(crate) fn validate_real_target(target: &Path) -> io::Result<()> {
 /// stattdessen vor der Bestätigung sichtbar; Fehler bei der Bereichsprüfung bleiben
 /// Fehler und werden nicht in eine vermeintlich harmlose Auswahl umgedeutet.
 pub(crate) fn is_home_root(root: &Path) -> io::Result<bool> {
-    std::env::var_os("HOME")
+    crate::path::home_dir_from_env()
         .map(std::fs::canonicalize)
         .transpose()
         .map(|home| home.is_some_and(|home| home == root))
@@ -1846,22 +2029,28 @@ pub(crate) fn is_home_root(root: &Path) -> io::Result<bool> {
 
 pub(crate) fn target_scope_warnings(target: &Path) -> io::Result<Vec<String>> {
     let mut warnings = Vec::new();
-    if let Some(home_raw) = std::env::var_os("HOME") {
+    if let Some(home_raw) = crate::path::home_dir_from_env() {
         let home = std::fs::canonicalize(home_raw)?;
         if target == home {
-            warnings.push(format!(
+            warnings.push(if is_en() { format!(
+                "The destination is the entire home folder {}. The selection includes personal files, configuration, and hidden items. Check exclusions before starting.",
+                target.display()
+            ) } else { format!(
                 "Ziel ist der gesamte Benutzerordner {}. Persönliche Dateien, Konfiguration und versteckte Einträge gehören zur Auswahl; Ausschlüsse vor dem Start prüfen.",
                 target.display()
-            ));
+            ) });
         }
     }
     for ancestor in target.ancestors() {
         match std::fs::symlink_metadata(ancestor.join(".git")) {
             Ok(_) => {
-                warnings.push(format!(
+                warnings.push(if is_en() { format!(
+                    "The destination {} is in the Git repository {}. The sync can change the working copy and selected Git administrative data. Check exclusions.",
+                    target.display(), ancestor.display()
+                ) } else { format!(
                     "Ziel {} liegt im Git-Repository {}. Arbeitskopie und ausgewählte Git-Verwaltungsdaten können verändert werden; Ausschlüsse prüfen.",
                     target.display(), ancestor.display()
-                ));
+                ) });
                 break;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1871,49 +2060,121 @@ pub(crate) fn target_scope_warnings(target: &Path) -> io::Result<Vec<String>> {
     Ok(warnings)
 }
 
-pub(crate) fn sync_scope_warnings(
+fn sync_scope_warnings(
     source: &Path,
     target: &Path,
     plan: &SyncPlan,
+    backup: bool,
 ) -> io::Result<Vec<String>> {
     let mut warnings = target_scope_warnings(target)?;
-    warnings.extend(sync_impact_warnings(source, target, plan));
+    warnings.extend(impact_warnings_for_backup(source, target, plan, backup));
     Ok(warnings)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SyncImpactFlags {
+    pub(crate) many_replacements: bool,
+    pub(crate) empty_source_with_removals: bool,
+    pub(crate) large_removal_share: bool,
+}
+
+pub(crate) const MANY_REPLACEMENTS_THRESHOLD: u64 = 100;
+pub(crate) const LARGE_REMOVAL_COUNT_THRESHOLD: u64 = 50;
+pub(crate) const LARGE_REMOVAL_PERCENT_THRESHOLD: u128 = 5;
+
+pub(crate) fn evaluate_sync_impact(
+    replacements: u64,
+    removals: u64,
+    source_count: u64,
+    target_count: u64,
+) -> SyncImpactFlags {
+    SyncImpactFlags {
+        many_replacements: replacements > MANY_REPLACEMENTS_THRESHOLD,
+        empty_source_with_removals: removals > 0 && source_count == 0,
+        large_removal_share: removals > 0
+            && (removals > LARGE_REMOVAL_COUNT_THRESHOLD
+                || u128::from(removals) * 100
+                    > u128::from(target_count) * LARGE_REMOVAL_PERCENT_THRESHOLD),
+    }
+}
+
 pub(crate) fn sync_impact_warnings(source: &Path, target: &Path, plan: &SyncPlan) -> Vec<String> {
+    impact_warnings_for_backup(source, target, plan, true)
+}
+
+pub(crate) fn impact_warnings_for_backup(
+    source: &Path,
+    target: &Path,
+    plan: &SyncPlan,
+    backup: bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
-    if plan.update_count > 100 {
-        warnings.push(format!(
+    let flags = evaluate_sync_impact(
+        plan.update_count,
+        plan.delete_count,
+        plan.source_count,
+        plan.target_count,
+    );
+    if !backup {
+        if flags.many_replacements {
+            warnings.push(if is_en() { format!("{} files will be permanently replaced. Check the direction {} → {} before starting.", plan.update_count, source.display(), target.display()) } else { format!("{} Dateien werden endgültig ersetzt. Prüfen Sie vor dem Start die Richtung {} → {}.", plan.update_count, source.display(), target.display()) });
+        }
+        if flags.empty_source_with_removals {
+            warnings.push(if is_en() { format!("The source has no entries included in the comparison. All {} destination entries listed for removal will be permanently deleted.", plan.delete_count) } else { format!("Die Quelle enthält nach dem Vergleich keine berücksichtigten Einträge. Alle {} zur Entfernung angezeigten Ziele werden endgültig gelöscht.", plan.delete_count) });
+        }
+        if flags.large_removal_share {
+            warnings.push(if is_en() { format!(
+                "Mirror will permanently delete {} of the {} destination entries included in the comparison.",
+                plan.delete_count, plan.target_count
+            ) } else { format!(
+                "Das Spiegeln löscht {} von {} berücksichtigten Zieleinträgen endgültig.",
+                plan.delete_count, plan.target_count
+            ) });
+        }
+        return warnings;
+    }
+    if flags.many_replacements {
+        warnings.push(if is_en() { format!(
+            "{} existing destination files will be replaced. Check the direction {} → {} and whether a backup is needed.",
+            plan.update_count, source.display(), target.display()
+        ) } else { format!(
             "{} bestehende Zieldateien werden ersetzt. Richtung {} → {} und Sicherungsbedarf prüfen.",
             plan.update_count, source.display(), target.display()
-        ));
+        ) });
     }
-    if plan.delete_count > 0 {
-        if plan.source_count == 0 {
-            let absence = if plan.exclusions.source_count > 0 {
-                "enthält nach Anwendung der Ausschlussmuster keine Einträge"
-            } else {
-                "ist leer"
-            };
-            warnings.push(format!(
-                "Die vollständig gescannte Quelle {} {absence}. Der Plan verschiebt {} Zieleinträge aus {} in Quarantäne.",
-                source.display(), plan.delete_count, target.display()
-            ));
-        }
-        if plan.delete_count > 50
-            || u128::from(plan.delete_count) * 100 > u128::from(plan.target_count) * 5
-        {
-            let target_scope = if plan.exclusions.target_count > 0 {
-                "im Abgleich berücksichtigten Zieleinträgen"
-            } else {
-                "Zieleinträgen"
-            };
-            warnings.push(format!(
-                "Mirror verschiebt {} von {} {target_scope} aus {} in Quarantäne. Platzbedarf und Wiederherstellung prüfen.",
-                plan.delete_count, plan.target_count, target.display()
-            ));
-        }
+    if flags.empty_source_with_removals {
+        let absence = if plan.exclusions.source_count > 0 {
+            tr(
+                "enthält nach Anwendung der Ausschlussmuster keine Einträge",
+                "contains no entries after exclusions",
+            )
+        } else {
+            tr("ist leer", "is empty")
+        };
+        warnings.push(if is_en() { format!(
+            "The fully scanned source {} {absence}. The plan moves {} destination entries from {} into quarantine.",
+            source.display(), plan.delete_count, target.display()
+        ) } else { format!(
+            "Die vollständig gescannte Quelle {} {absence}. Der Plan verschiebt {} Zieleinträge aus {} in Quarantäne.",
+            source.display(), plan.delete_count, target.display()
+        ) });
+    }
+    if flags.large_removal_share {
+        let target_scope = if plan.exclusions.target_count > 0 {
+            tr(
+                "im Abgleich berücksichtigten Zieleinträgen",
+                "destination entries included in the comparison",
+            )
+        } else {
+            tr("Zieleinträgen", "destination entries")
+        };
+        warnings.push(if is_en() { format!(
+            "Mirror moves {} of {} {target_scope} from {} into quarantine. Check space requirements and how to restore the items.",
+            plan.delete_count, plan.target_count, target.display()
+        ) } else { format!(
+            "Mirror verschiebt {} von {} {target_scope} aus {} in Quarantäne. Platzbedarf und Wiederherstellung prüfen.",
+            plan.delete_count, plan.target_count, target.display()
+        ) });
     }
     warnings
 }
@@ -1924,7 +2185,10 @@ pub(crate) fn validate_real_plan(plan: &SyncPlan, options: &SyncOptions) -> io::
             if plan.update_count > 0 || plan.delete_count > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Real-AddOnly darf weder ersetzen noch entfernen",
+                    tr(
+                        "Real-AddOnly darf weder ersetzen noch entfernen",
+                        "Add Only permits neither replacements nor removals",
+                    ),
                 ));
             }
         }
@@ -1932,7 +2196,10 @@ pub(crate) fn validate_real_plan(plan: &SyncPlan, options: &SyncOptions) -> io::
             if plan.delete_count > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Real-Update darf keine Mirror-Entfernungen enthalten",
+                    tr(
+                        "Real-Update darf keine Mirror-Entfernungen enthalten",
+                        "Update cannot include mirror removals",
+                    ),
                 ));
             }
         }
@@ -1944,7 +2211,10 @@ pub(crate) fn validate_real_plan(plan: &SyncPlan, options: &SyncOptions) -> io::
             if plan.delete_count > 0 && plan.skip_count > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Ausgelassene Einträge sperren sämtliche Real-Mirror-Entfernungen",
+                    tr(
+                        "Ausgelassene Einträge sperren sämtliche Real-Mirror-Entfernungen",
+                        "Skipped entries block all mirror removals",
+                    ),
                 ));
             }
         }
@@ -1964,19 +2234,23 @@ pub(crate) fn ensure_quarantine_root(
             }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Reservierter Quarantänepfad ist kein echter Ordner",
+                tr(
+                    "Reservierter Quarantänepfad ist kein echter Ordner",
+                    "The reserved quarantine path is not a real folder",
+                ),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     vfs.create_dir(quarantine)?;
-    vfs.sync_dir(parent)
+    crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(parent))
 }
 
 /// Der interne HOME-Sicherungsbereich enthält frühere persönliche Fassungen.
 /// Eigentümer, Modus und ACL werden unabhängig von den sichtbaren Syncmetadaten
 /// geprüft; eine geerbte macOS-ACL darf 0700 nicht heimlich wieder öffnen.
+#[cfg(unix)]
 pub(crate) fn protect_internal_quarantine(vfs: &dyn Vfs, root: &Path) -> io::Result<()> {
     let before = vfs.metadata_manifest(root)?;
     if before
@@ -1985,7 +2259,10 @@ pub(crate) fn protect_internal_quarantine(vfs: &dyn Vfs, root: &Path) -> io::Res
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Interner Quarantäneordner gehört nicht dem aktuellen Benutzer",
+            tr(
+                "Interner Quarantäneordner gehört nicht dem aktuellen Benutzer",
+                "The internal quarantine folder is not owned by the current user",
+            ),
         ));
     }
     if before.acl.is_some() {
@@ -1994,15 +2271,23 @@ pub(crate) fn protect_internal_quarantine(vfs: &dyn Vfs, root: &Path) -> io::Res
     if before.mode & 0o7777 != 0o700 {
         vfs.set_mode(root, 0o700)?;
     }
-    vfs.sync_dir(root)?;
+    crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(root))?;
     let after = vfs.metadata_manifest(root)?;
     if after.owner != before.owner || after.mode & 0o7777 != 0o700 || after.acl.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Interner Quarantäneordner konnte nicht privat gebunden werden",
+            tr(
+                "Interner Quarantäneordner konnte nicht privat gebunden werden",
+                "The internal quarantine folder could not be bound with private access",
+            ),
         ));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn protect_internal_quarantine(_vfs: &dyn Vfs, root: &Path) -> io::Result<()> {
+    crate::local_fs::protect_private_directory(root)
 }
 
 pub(crate) fn reserve_quarantine_run_name(vfs: &dyn Vfs, base: &Path) -> io::Result<PathBuf> {
@@ -2033,7 +2318,10 @@ pub(crate) fn reserve_quarantine_run_name(vfs: &dyn Vfs, base: &Path) -> io::Res
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein kollisionsfreier Quarantäne-Laufname verfügbar",
+        tr(
+            "Kein kollisionsfreier Quarantäne-Laufname verfügbar",
+            "No unused quarantine run name was available",
+        ),
     ))
 }
 
@@ -2061,7 +2349,7 @@ pub(crate) fn run_restore_probe(vfs: &dyn Vfs, target: &Path, quarantine: &Path)
                 coded_error(
                     error.kind(),
                     ErrorCode::OutcomeUnclear,
-                    format!("Anlage der lokalen Restore-Probe hat einen unklaren Ausgang: {error}"),
+                    if is_en() { format!("The outcome of creating the local restore probe is uncertain: {error}") } else { format!("Anlage der lokalen Restore-Probe hat einen unklaren Ausgang: {error}") },
                 ),
                 &[&error],
                 &[&first],
@@ -2074,28 +2362,34 @@ pub(crate) fn run_restore_probe(vfs: &dyn Vfs, target: &Path, quarantine: &Path)
         drop(writer);
         vfs.sync_file(&first)?;
         relocate_restore_probe(vfs, &first, &renamed, &mut active_probe)?;
-        vfs.sync_dir(target)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(target))?;
         if hash_vfs_file(vfs, &renamed)? != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Restore-Probe stimmt nach dem ersten Rename nicht überein",
+                tr(
+                    "Restore-Probe stimmt nach dem ersten Rename nicht überein",
+                    "The restore probe does not match after the first rename",
+                ),
             ));
         }
         relocate_restore_probe(vfs, &renamed, &parked, &mut active_probe)?;
-        vfs.sync_dir(target)?;
-        vfs.sync_dir(quarantine)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(target))?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(quarantine))?;
         relocate_restore_probe(vfs, &parked, &first, &mut active_probe)?;
-        vfs.sync_dir(quarantine)?;
-        vfs.sync_dir(target)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(quarantine))?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(target))?;
         if hash_vfs_file(vfs, &first)? != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Restore-Probe stimmt nach der Wiederherstellung nicht überein",
+                tr(
+                    "Restore-Probe stimmt nach der Wiederherstellung nicht überein",
+                    "The restore probe does not match after restoration",
+                ),
             ));
         }
         vfs.remove_file(&first)?;
         active_probe = None;
-        vfs.sync_dir(target)
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(target))
     })();
 
     if probe.is_err() {
@@ -2113,20 +2407,28 @@ pub(crate) fn run_restore_probe(vfs: &dyn Vfs, target: &Path, quarantine: &Path)
                 Ok(None) => {}
                 Ok(Some(_)) => {
                     if let Err(error) = vfs.remove_file(path).and_then(|()| {
-                        vfs.sync_dir(path.parent().expect("Probenname hat Elternordner"))
+                        crate::local_fs::accept_windows_dir_sync_gap(
+                            vfs.sync_dir(
+                                path.parent()
+                                    .expect("The probe name includes a parent folder"),
+                            ),
+                        )
                     }) {
                         cleanup_errors.push(crate::remote::error_with_path(path, error));
                     }
                 }
                 Err(error) => cleanup_errors.push(crate::remote::error_with_path(
                     path,
-                    crate::error::with_context(error, "Verbleib unbestätigt"),
+                    crate::error::with_context(
+                        error,
+                        tr("Verbleib unbestätigt", "Final location unconfirmed"),
+                    ),
                 )),
             }
         }
         let cleanup = crate::remote::fold_cleanup_errors(cleanup_errors);
         return crate::remote::combine_probe_outcome(
-            "Restore",
+            tr("Restore", "Restore"),
             probe,
             cleanup,
             &target.display().to_string(),
@@ -2153,7 +2455,15 @@ fn relocate_restore_probe(
                 coded_error(
                     error.kind(),
                     ErrorCode::OutcomeUnclear,
-                    format!("Rename der lokalen Restore-Probe hat einen unklaren Ausgang: {error}"),
+                    if is_en() {
+                        format!(
+                            "The outcome of renaming the local restore probe is uncertain: {error}"
+                        )
+                    } else {
+                        format!(
+                            "Rename der lokalen Restore-Probe hat einen unklaren Ausgang: {error}"
+                        )
+                    },
                 ),
                 &[&error],
                 &[from, to],
@@ -2185,7 +2495,10 @@ pub(crate) fn ensure_same_mount(
             if target.mount != quarantine.mount || target.device != quarantine.device {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "Quarantäne liegt nicht im atomaren Rename-Namespace des Ziels",
+                    tr(
+                        "Quarantäne liegt nicht im atomaren Rename-Namespace des Ziels",
+                        "Quarantine is outside the destination’s atomic rename namespace",
+                    ),
                 ));
             }
         }
@@ -2195,7 +2508,10 @@ pub(crate) fn ensure_same_mount(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "SFTP-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                    tr(
+                        "SFTP-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                        "SFTP quarantine is outside the bound session",
+                    ),
                 ));
             }
         }
@@ -2205,7 +2521,10 @@ pub(crate) fn ensure_same_mount(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "FTPS-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                    tr(
+                        "FTPS-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                        "FTPS quarantine is outside the bound session",
+                    ),
                 ));
             }
         }
@@ -2215,7 +2534,10 @@ pub(crate) fn ensure_same_mount(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "WebDAV-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                    tr(
+                        "WebDAV-Quarantäne liegt nicht in derselben gebundenen Sitzung",
+                        "WebDAV quarantine is outside the bound session",
+                    ),
                 ));
             }
         }
@@ -2226,14 +2548,20 @@ pub(crate) fn ensure_same_mount(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "SMB-Quarantäne liegt nicht in derselben gebundenen Freigabesitzung",
+                    tr(
+                        "SMB-Quarantäne liegt nicht in derselben gebundenen Freigabesitzung",
+                        "SMB quarantine is outside the bound share session",
+                    ),
                 ));
             }
         }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::CrossesDevices,
-                "Quarantäne und Ziel verwenden verschiedene Provider",
+                tr(
+                    "Quarantäne und Ziel verwenden verschiedene Provider",
+                    "Quarantine and destination use different providers",
+                ),
             ));
         }
     }
@@ -2332,7 +2660,15 @@ pub(crate) fn confirmation_phrase(target: &Path) -> io::Result<String> {
     let basename = target
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Zielname ist nicht UTF-8"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr(
+                    "Zielname ist nicht UTF-8",
+                    "The destination name is not UTF-8",
+                ),
+            )
+        })?;
     let mut random = [0u8; 4];
     fill_random(&mut random)?;
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -2349,8 +2685,13 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
-    getrandom::fill(buffer)
-        .map_err(|error| io::Error::other(format!("Betriebssystem-Zufall fehlgeschlagen: {error}")))
+    getrandom::fill(buffer).map_err(|error| {
+        io::Error::other(if is_en() {
+            format!("The operating system’s random number generator failed: {error}")
+        } else {
+            format!("Betriebssystem-Zufall fehlgeschlagen: {error}")
+        })
+    })
 }
 
 fn unix_millis(time: SystemTime) -> io::Result<u128> {
@@ -2362,6 +2703,8 @@ fn unix_millis(time: SystemTime) -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     thread_local! {static TEST_REGISTRY_ROOTS:std::cell::RefCell<Vec<tempfile::TempDir>>=const {std::cell::RefCell::new(Vec::new())};}
     fn with_test_queue<T>(
@@ -3467,6 +3810,7 @@ mod tests {
         let root = RootIdentity::Local(LocalRootIdentity {
             device: 1,
             inode: 2,
+            inode_high: None,
             is_directory: true,
             mount: crate::vfs::LocalMountIdentity {
                 mount_id: 3,
@@ -3512,6 +3856,7 @@ mod tests {
                     mode: None,
                     device: None,
                     inode: None,
+                    inode_high: None,
                     hard_links: None,
                 },
                 raw_name: raw_name.to_vec(),
@@ -3558,6 +3903,12 @@ mod tests {
         };
         let prepared = prepare_local_sync_run(&source, &target, options.clone()).unwrap();
         assert_eq!(prepared.preview().impact.replacements, 101);
+        assert!(
+            sync_scope_warnings(&source, &target, &prepared.preview().plan, false)
+                .unwrap()
+                .iter()
+                .any(|message| message.contains("101 Dateien werden endgültig ersetzt"))
+        );
         assert!(!prepared.preview().scope_warnings.is_empty());
         assert!(prepared.confirm(false).is_err());
         let stats = prepare_local_sync_run(&source, &target, options)
@@ -3930,6 +4281,48 @@ mod tests {
             .errors
             .iter()
             .any(|error| error.reason.contains("UTF-8")));
+    }
+
+    #[test]
+    fn evaluate_sync_impact_prueft_gemeinsame_schwellenwerte() {
+        let below = evaluate_sync_impact(100, 50, 10, 1000);
+        assert!(!below.many_replacements);
+        assert!(!below.empty_source_with_removals);
+        assert!(!below.large_removal_share);
+
+        let over_replace = evaluate_sync_impact(101, 0, 10, 100);
+        assert!(over_replace.many_replacements);
+        assert!(!over_replace.large_removal_share);
+
+        let over_count = evaluate_sync_impact(0, 51, 10, 2000);
+        assert!(over_count.large_removal_share);
+        assert!(!over_count.empty_source_with_removals);
+
+        let over_percent = evaluate_sync_impact(0, 6, 10, 100);
+        assert!(over_percent.large_removal_share);
+
+        let empty_source = evaluate_sync_impact(0, 1, 0, 100);
+        assert!(empty_source.empty_source_with_removals);
+    }
+
+    #[test]
+    fn real_mode_lehnt_quarantaene_ziel_gross_klein_frueh_ab() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("quelle");
+        let quarantine_target = temp.path().join(".Doppeldecker-Quarantine");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&quarantine_target).unwrap();
+        let err = prepare_local_real_run(
+            &source,
+            &quarantine_target,
+            SyncOptions {
+                mode: SyncMode::Update,
+                ..Default::default()
+            },
+        )
+        .err()
+        .expect("Quarantäne-Ziel muss abgelehnt werden");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }
 

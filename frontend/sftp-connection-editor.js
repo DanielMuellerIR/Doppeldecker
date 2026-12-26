@@ -1,4 +1,5 @@
 import { fingerprint } from "./connections-ui.js";
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { escapeHtml } from "./ui-utils.js";
 
@@ -28,35 +29,35 @@ export function createSftpEditor({
     // besitzt; so kann ihre verspätete Antwort keinen anderen Dialog verändern.
     let agentKeys = existingAuthentication?.type === "ssh_agent"
       ? [{
-        comment: "Bisher gebundener SSH-Agent-Schlüssel",
+        comment: t("tools.sftpEditor.boundAgentPlaceholder"),
         sha256: existingAuthentication.public_key_sha256,
       }]
       : [];
     const preserveUnsupportedAuthentication = editing
       && !["password", "ssh_agent"].includes(existingAuthentication?.type);
     const shell = editorShell(
-      editing ? "SFTP-Verbindung bearbeiten" : "SFTP-Verbindung hinzufügen",
+      editing ? t("tools.sftpEditor.editTitle") : t("tools.sftpEditor.addTitle"),
       `<div class="connection-form">
-        <label class="wide">Anzeigename<input id="sftp-name" autocomplete="off" /></label>
-        <label>Host<input id="sftp-host" autocomplete="off" /></label>
-        <label>Port<input id="sftp-port" type="number" min="1" max="65535" value="22" /></label>
-        <label>Nutzer<input id="sftp-user" autocomplete="username" /></label>
-        <label>Server-Root<input id="sftp-root" value="/" autocomplete="off" /></label>
-        <label class="wide">Anmeldung<select id="sftp-auth">
-          <option value="password">Passwort im System-Schlüsselbund</option>
-          ${agentKeys.length ? '<option value="agent">Gebundener SSH-Agent-Schlüssel</option>' : ""}
-          ${preserveUnsupportedAuthentication ? '<option value="existing">Vorhandene Anmeldung unverändert lassen</option>' : ""}
+        <label class="wide">${escapeHtml(t("tools.connectionForm.displayName"))}<input id="sftp-name" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.host"))}<input id="sftp-host" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.port"))}<input id="sftp-port" type="number" min="1" max="65535" value="22" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.username"))}<input id="sftp-user" autocomplete="username" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.serverRoot"))}<input id="sftp-root" value="/" autocomplete="off" /></label>
+        <label class="wide">${escapeHtml(t("tools.sftpEditor.auth"))}<select id="sftp-auth">
+          <option value="password">${escapeHtml(t("tools.sftpEditor.authPassword"))}</option>
+          ${agentKeys.length ? `<option value="agent">${escapeHtml(t("tools.sftpEditor.authAgent"))}</option>` : ""}
+          ${preserveUnsupportedAuthentication ? `<option value="existing">${escapeHtml(t("tools.sftpEditor.authExisting"))}</option>` : ""}
         </select></label>
         <div id="sftp-password-row">${secureSecretControl(editing)}</div>
-        <label class="wide" id="sftp-agent-row" hidden>SSH-Agent-Schlüssel<select id="sftp-agent">${agentKeys.map((key, index) => `<option value="${index}">${escapeHtml(key.comment || key.algorithm)} · ${escapeHtml(fingerprint(key.sha256))}</option>`).join("")}</select></label>
-        <div class="real-warning wide" id="sftp-hostkey">Noch kein Hostkey ermittelt. Der erste Schritt liest ausschließlich den öffentlichen Serverschlüssel; es erfolgt keine Anmeldung.</div>
+        <label class="wide" id="sftp-agent-row" hidden>${escapeHtml(t("tools.sftpEditor.agentKey"))}<select id="sftp-agent">${agentKeys.map((key, index) => `<option value="${index}">${escapeHtml(key.comment || key.algorithm)} · ${escapeHtml(fingerprint(key.sha256))}</option>`).join("")}</select></label>
+        <div class="real-warning wide" id="sftp-hostkey">${escapeHtml(t("tools.sftpEditor.hostkeyInitial"))}</div>
       </div>`,
-      editing ? "Änderungen speichern" : "Hostkey ermitteln",
+      editing ? t("tools.connectionForm.saveChanges") : t("tools.sftpEditor.discoverHostkey"),
     );
     shell.show(() => {
     const nameInput = shell.query("#sftp-name");
     const hostInput = shell.query("#sftp-host");
-    if (!(hostInput instanceof HTMLInputElement)) throw new Error("Eingabefeld #sftp-host fehlt.");
+    if (!(hostInput instanceof HTMLInputElement)) throw new Error(t("tools.sftpEditor.missingHostInput"));
     const portInput = shell.query("#sftp-port");
     const userInput = shell.query("#sftp-user");
     const rootInput = shell.query("#sftp-root");
@@ -69,7 +70,7 @@ export function createSftpEditor({
       if (agentKeys.length && !auth.querySelector('option[value="agent"]')) {
         const option = document.createElement("option");
         option.value = "agent";
-        option.textContent = "Gebundener SSH-Agent-Schlüssel";
+        option.textContent = t("tools.sftpEditor.authAgent");
         auth.append(option);
       }
       agentInput.innerHTML = agentKeys.map((key, index) =>
@@ -129,7 +130,7 @@ export function createSftpEditor({
             shell.setEditingDisabled(false);
             shell.close();
             showDock(
-              "<span class=\"pill none\">Profil geändert</span>Das SFTP-Profil wurde inzwischen in einem anderen Fenster geändert oder entfernt. Bitte den Editor neu öffnen.",
+              `<span class="pill none">${escapeHtml(t("tools.sftpEditor.profileChangedPill"))}</span>${escapeHtml(t("tools.sftpEditor.profileChangedBody"))}`,
               { closable: true },
             );
             return;
@@ -138,7 +139,7 @@ export function createSftpEditor({
           if (!shell.owns(agentRequest)) return;
           shell.setEditingDisabled(false);
           shell.close();
-          showError("SFTP-Profilprüfung", error);
+          showError(t("tools.sftpEditor.profileCheckErrorTitle"), error);
           return;
         }
       }
@@ -153,7 +154,7 @@ export function createSftpEditor({
         // Ein momentan nicht geladener Agent-Schlüssel darf beim bloßen
         // Umbenennen nicht verloren gehen.
         agentKeys.unshift({
-          comment: "Bisher gebundener SSH-Agent-Schlüssel",
+          comment: t("tools.sftpEditor.boundAgentPlaceholder"),
           sha256: existingAuthentication.public_key_sha256,
         });
       }
@@ -177,11 +178,11 @@ export function createSftpEditor({
         pinEndpoint = null;
       }
       if (pin) {
-        hostkeyNote.innerHTML = `<b>Gebundener Hostkey:</b><br><code>${escapeHtml(pin.algorithm)} · ${escapeHtml(fingerprint(pin.sha256))}</code><br>Bei einer Änderung von Host oder Port muss der Schlüssel neu ermittelt und geprüft werden.`;
-        shell.primary.textContent = editing ? "Änderungen speichern" : "Geprüften Hostkey binden und speichern";
+        hostkeyNote.innerHTML = `<b>${escapeHtml(t("tools.sftpEditor.pinnedHostkeyLabel"))}</b><br><code>${escapeHtml(pin.algorithm)} · ${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.sftpEditor.reDiscoverOnHostPort"))}`;
+        shell.primary.textContent = editing ? t("tools.connectionForm.saveChanges") : t("tools.sftpEditor.bindHostkeyAndSave");
       } else {
-        hostkeyNote.textContent = "Noch kein Hostkey für diesen Host und Port ermittelt. Der erste Schritt liest ausschließlich den öffentlichen Serverschlüssel; es erfolgt keine Anmeldung.";
-        shell.primary.textContent = "Hostkey ermitteln";
+        hostkeyNote.textContent = t("tools.sftpEditor.noHostkeyForEndpoint");
+        shell.primary.textContent = t("tools.sftpEditor.discoverHostkey");
       }
     };
     hostInput.addEventListener("input", updateHostkey);
@@ -192,7 +193,7 @@ export function createSftpEditor({
       const host = hostInput.value.trim();
       const port = Number(portInput.value);
       if (!host || !port) {
-        return showDock(`<span class="pill none">Unvollständig</span>Host und gültiger Port fehlen.`, { closable: true });
+        return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionForm.missingHostPort"))}`, { closable: true });
       }
       updateHostkey();
       if (!pin) {
@@ -204,11 +205,11 @@ export function createSftpEditor({
           if (!shell.owns(request) || endpoint() !== requestedEndpoint) return;
           pin = discoveredPin;
           pinEndpoint = requestedEndpoint;
-          hostkeyNote.innerHTML = `<b>Öffentlichen Hostkey außerhalb Doppeldeckers vergleichen:</b><br><code>${escapeHtml(pin.algorithm)} · ${escapeHtml(fingerprint(pin.sha256))}</code><br>Nur wenn er zum erwarteten Server gehört, im zweiten Schritt speichern.`;
-          shell.primary.textContent = "Geprüften Hostkey binden und speichern";
+          hostkeyNote.innerHTML = `<b>${escapeHtml(t("tools.sftpEditor.compareHostkeyTitle"))}</b><br><code>${escapeHtml(pin.algorithm)} · ${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.sftpEditor.saveOnlyIfExpected"))}`;
+          shell.primary.textContent = t("tools.sftpEditor.bindHostkeyAndSave");
         } catch (error) {
           if (!shell.owns(request)) return;
-          showError("Hostkey-Ermittlung", error);
+          showError(t("tools.sftpEditor.hostkeyErrorTitle"), error);
         } finally {
           if (shell.owns(request)) shell.setEditingDisabled(false);
         }
@@ -218,7 +219,7 @@ export function createSftpEditor({
       const username = userInput.value.trim();
       const requestedRoot = rootInput.value.trim();
       if (!name || !username || !requestedRoot) {
-        return showDock(`<span class="pill none">Unvollständig</span>Name, Nutzer und Server-Root fehlen.`, { closable: true });
+        return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.sftpEditor.missingFields"))}`, { closable: true });
       }
       const id = editorProfileId;
       let authentication;
@@ -231,7 +232,7 @@ export function createSftpEditor({
       } else {
         const secretId = secureSecret.id();
         if (!secretId && existingAuthentication?.type !== "password") {
-          return showDock(`<span class="pill none">Passwort fehlt</span>Es wird ausschließlich in den System-Schlüsselbund geschrieben.`, { closable: true });
+          return showDock(`<span class="pill none">${escapeHtml(t("tools.sftpEditor.passwordMissingPill"))}</span>${escapeHtml(t("tools.sftpEditor.passwordMissingBody"))}`, { closable: true });
         }
         const reference = existingAuthentication?.type === "password"
           ? existingAuthentication.secret
@@ -259,14 +260,14 @@ export function createSftpEditor({
           secureSecret.markConsumed();
           shell.endIrreversible(request);
           shell.close();
-          showDock(`<span class="pill ok">SFTP-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · nur Referenzen und öffentlicher Hostkey wurden persistiert.`, { closable: true });
+          showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.sftpEditor.dockUpdatedPill") : t("tools.sftpEditor.dockSavedPill"))}</span>${escapeHtml(t("tools.sftpEditor.dockBody", { name }))}`, { closable: true });
         } catch (error) {
           if (await closeAfterOutcomeUnclear(
-            shell, secureSecret, request, "SFTP-Profil", error,
+            shell, secureSecret, request, t("tools.sftpEditor.profileErrorTitle"), error,
           )) return;
           await discardAfterSaveFailure(secureSecret, error);
           if (!shell.endIrreversible(request)) return;
-          showError("SFTP-Profil", error);
+          showError(t("tools.sftpEditor.profileErrorTitle"), error);
         }
         return;
       }
@@ -291,13 +292,13 @@ export function createSftpEditor({
         if (!shell.owns(request)) return;
         shell.endIrreversible(request);
         shell.close();
-        showDock(`<span class="pill ok">SFTP-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · nur Referenzen und öffentlicher Hostkey wurden persistiert.`, { closable: true });
+        showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.sftpEditor.dockUpdatedPill") : t("tools.sftpEditor.dockSavedPill"))}</span>${escapeHtml(t("tools.sftpEditor.dockBody", { name }))}`, { closable: true });
       } catch (error) {
         if (await closeAfterOutcomeUnclear(
-          shell, secureSecret, request, "SFTP-Profil", error,
+          shell, secureSecret, request, t("tools.sftpEditor.profileErrorTitle"), error,
         )) return;
         if (!shell.endIrreversible(request)) return;
-        showError("SFTP-Profil", error);
+        showError(t("tools.sftpEditor.profileErrorTitle"), error);
       }
     });
     }, "#sftp-name");

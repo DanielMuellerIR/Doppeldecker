@@ -7,7 +7,6 @@
 use serde::Serialize;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
@@ -50,7 +49,10 @@ impl CliInstallGuard {
         {
             return Err(AppError::new(
                 "busy",
-                "CLI-Einrichtung, Fensterschließen oder Beenden läuft bereits",
+                doppeldecker_core::i18n::tr(
+                    "CLI-Einrichtung, Fensterschließen oder Beenden läuft bereits",
+                    "CLI setup, window closing, or app exit is already in progress",
+                ),
             ));
         }
         *owner = Some(label.to_owned());
@@ -68,13 +70,27 @@ async fn run_cli_setup<T: Send + 'static>(
     action: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = CLI_SETUP
-            .lock()
-            .map_err(|_| AppError::new("app", "Zustand der CLI-Einrichtung ist unklar"))?;
+        let _guard = CLI_SETUP.lock().map_err(|_| {
+            AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Zustand der CLI-Einrichtung ist unklar",
+                    "CLI setup state is unclear",
+                ),
+            )
+        })?;
         action()
     })
     .await
-    .map_err(|_| AppError::new("app", "Worker für die CLI-Einrichtung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Worker für die CLI-Einrichtung wurde unterbrochen",
+                "CLI setup worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -156,12 +172,8 @@ pub(crate) async fn decline_cli_install(
 fn write_declined_marker(app: &tauri::AppHandle) -> Result<(), AppError> {
     let marker = declined_marker(app)?;
     let mut options = OpenOptions::new();
-    options
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
+    options.create(true).write(true).truncate(true);
+    doppeldecker_core::os_io::configure_private_write_nofollow(&mut options);
     let mut file = options.open(marker).map_err(AppError::from)?;
     file.write_all(b"declined\n").map_err(AppError::from)?;
     file.flush().map_err(AppError::from)
@@ -189,7 +201,10 @@ fn install_cli_blocking(app: &tauri::AppHandle) -> Result<(), AppError> {
         let _ = app;
         Err(AppError::new(
             "unsupported",
-            "Die CLI-Einrichtung durch die App wird auf dieser Plattform nicht benötigt.",
+            doppeldecker_core::i18n::tr(
+                "Die CLI-Einrichtung durch die App wird auf dieser Plattform nicht benötigt.",
+                "In-app CLI setup is not required on this platform.",
+            ),
         ))
     }
 
@@ -202,13 +217,19 @@ fn install_cli_blocking(app: &tauri::AppHandle) -> Result<(), AppError> {
             CliInstallState::Conflict => {
                 return Err(AppError::new(
                     "already_exists",
-                    "Unter /usr/local/bin liegt bereits ein anderer Eintrag namens doppeldecker-cli.",
+                    doppeldecker_core::i18n::tr(
+                        "Unter /usr/local/bin liegt bereits ein anderer Eintrag namens doppeldecker-cli.",
+                        "Another entry named doppeldecker-cli already exists under /usr/local/bin.",
+                    ),
                 ));
             }
             _ => {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Das CLI kann aus diesem App-Standort nicht eingerichtet werden.",
+                    doppeldecker_core::i18n::tr(
+                        "Das CLI kann aus diesem App-Standort nicht eingerichtet werden.",
+                        "The CLI cannot be installed from this app location.",
+                    ),
                 ));
             }
         }
@@ -227,14 +248,20 @@ fn install_cli_blocking(app: &tauri::AppHandle) -> Result<(), AppError> {
         if !status.success() {
             return Err(AppError::new(
                 "permission_denied",
-                "Die CLI-Einrichtung wurde abgebrochen oder ist fehlgeschlagen.",
+                doppeldecker_core::i18n::tr(
+                    "Die CLI-Einrichtung wurde abgebrochen oder ist fehlgeschlagen.",
+                    "CLI setup was cancelled or failed.",
+                ),
             ));
         }
 
         if cli_install_state(&paths, false)? != CliInstallState::Installed {
             return Err(AppError::new(
                 "io",
-                "Der Terminalbefehl wurde nicht korrekt eingerichtet.",
+                doppeldecker_core::i18n::tr(
+                    "Der Terminalbefehl wurde nicht korrekt eingerichtet.",
+                    "The terminal command was not installed properly.",
+                ),
             ));
         }
         Ok(())
@@ -255,15 +282,32 @@ struct CliPaths {
 #[cfg(target_os = "macos")]
 fn cli_paths() -> Result<CliPaths, AppError> {
     let executable = std::env::current_exe().map_err(AppError::from)?;
-    let macos = executable
-        .parent()
-        .ok_or_else(|| AppError::new("invalid_data", "App-Binary hat keinen Elternordner"))?;
-    let contents = macos
-        .parent()
-        .ok_or_else(|| AppError::new("invalid_data", "App-Bundle ist unvollständig"))?;
+    let macos = executable.parent().ok_or_else(|| {
+        AppError::new(
+            "invalid_data",
+            doppeldecker_core::i18n::tr(
+                "App-Binary hat keinen Elternordner",
+                "App binary has no parent folder",
+            ),
+        )
+    })?;
+    let contents = macos.parent().ok_or_else(|| {
+        AppError::new(
+            "invalid_data",
+            doppeldecker_core::i18n::tr("App-Bundle ist unvollständig", "App bundle is incomplete"),
+        )
+    })?;
     let app_bundle = contents
         .parent()
-        .ok_or_else(|| AppError::new("invalid_data", "App-Bundle ist unvollständig"))?
+        .ok_or_else(|| {
+            AppError::new(
+                "invalid_data",
+                doppeldecker_core::i18n::tr(
+                    "App-Bundle ist unvollständig",
+                    "App bundle is incomplete",
+                ),
+            )
+        })?
         .to_path_buf();
     Ok(CliPaths {
         bundle_cli: macos.join(CLI_NAME),
@@ -405,7 +449,10 @@ fn install_javascript() -> &'static str {
     // `ln -s` behandelt einen spät erschienenen Ordner als Zielverzeichnis und
     // schreibt hinein. Foundation legt ausschließlich genau den benannten Link
     // an und verweigert auch Ordner und Ordner-Symlinks als Kollision.
-    "ObjC.import('Foundation'); function run(args) { const error = Ref(); if (!$.NSFileManager.defaultManager.createSymbolicLinkAtPathWithDestinationPathError(args[1], args[0], error)) throw Error('Symlink konnte nicht exklusiv angelegt werden'); }"
+    doppeldecker_core::i18n::tr(
+    "ObjC.import('Foundation'); function run(args) { const error = Ref(); if (!$.NSFileManager.defaultManager.createSymbolicLinkAtPathWithDestinationPathError(args[1], args[0], error)) throw Error('Symlink konnte nicht exklusiv angelegt werden'); }",
+    "ObjC.import('Foundation'); function run(args) { const error = Ref(); if (!$.NSFileManager.defaultManager.createSymbolicLinkAtPathWithDestinationPathError(args[1], args[0], error)) throw Error('Could not create the symbolic link exclusively'); }",
+    )
 }
 
 #[cfg(target_os = "macos")]

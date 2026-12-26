@@ -42,6 +42,12 @@ if [ ! -x "$app/Contents/MacOS/doppeldecker-cli" ]; then
   printf 'Mitgeliefertes doppeldecker-cli fehlt im App-Bundle.\n' >&2
   exit 1
 fi
+for notice in LICENSE THIRD-PARTY-NOTICES.md; do
+  if [ ! -f "$app/Contents/Resources/$notice" ] || [ -L "$app/Contents/Resources/$notice" ] || [ ! -s "$app/Contents/Resources/$notice" ]; then
+    printf 'Mitgelieferte Lizenzdatei fehlt im App-Bundle: %s\n' "$notice" >&2
+    exit 1
+  fi
+done
 signature=$(codesign -dv --verbose=4 "$app" 2>&1)
 printf '%s\n' "$signature" | grep -q 'Identifier=com.doppeldecker.desktop'
 

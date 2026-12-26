@@ -61,11 +61,16 @@ impl NativeFinderComments {
             -1744 => Err(doppeldecker_core::file_properties::finder_comment_permission_required()),
             -1743 => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Finder-Zugriff wurde in macOS abgelehnt. Die Freigabe lässt sich unter Datenschutz & Sicherheit → Automation prüfen.",
+                doppeldecker_core::i18n::tr(
+                    "Finder-Zugriff wurde in macOS abgelehnt. Die Freigabe lässt sich unter Datenschutz & Sicherheit → Automation prüfen.",
+                    "Finder access was denied by macOS. You can review this permission under Privacy & Security → Automation.",
+                ),
             )),
-            code => Err(io::Error::other(format!(
-                "Finder-Zugriff konnte nicht vorbereitet werden (macOS {code})"
-            ))),
+            code => Err(io::Error::other(if doppeldecker_core::i18n::is_en() {
+                format!("Finder access could not be prepared (macOS {code})")
+            } else {
+                format!("Finder-Zugriff konnte nicht vorbereitet werden (macOS {code})")
+            })),
         }
     }
 }
@@ -86,7 +91,10 @@ fn property_specifier(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Keine native Dateireferenz für diesen Kommentarzugriff; kein Pfad-Fallback",
+                doppeldecker_core::i18n::tr(
+                    "Keine native Dateireferenz für diesen Kommentarzugriff; kein Pfad-Fallback",
+                    "No native file reference for this comment access; no path fallback",
+                ),
             )
         })?;
     let file_reference = Descriptor::descriptorWithFileURL(&reference);
@@ -132,9 +140,11 @@ fn build_object(
         )
     };
     if status != 0 {
-        return Err(io::Error::other(format!(
-            "Native Objektkodierung fehlgeschlagen (macOS {status})"
-        )));
+        return Err(io::Error::other(if doppeldecker_core::i18n::is_en() {
+            format!("Native object encoding failed (macOS {status})")
+        } else {
+            format!("Native Objektkodierung fehlgeschlagen (macOS {status})")
+        }));
     }
     // SAFETY: CreateObjSpecifier initialisiert den Ausgabedeskriptor bei noErr.
     let mut result = unsafe { result.assume_init() };
@@ -207,7 +217,11 @@ fn native_error(code: i32) -> io::Error {
     };
     io::Error::new(
         kind,
-        format!("Finder-Kommentarzugriff fehlgeschlagen (macOS {code})"),
+        if doppeldecker_core::i18n::is_en() {
+            format!("Finder comment access failed (macOS {code})")
+        } else {
+            format!("Finder-Kommentarzugriff fehlgeschlagen (macOS {code})")
+        },
     )
 }
 impl FinderCommentAccess for NativeFinderComments {
@@ -222,20 +236,29 @@ impl FinderCommentAccess for NativeFinderComments {
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Finder lieferte keinen Kommentartext",
+                        doppeldecker_core::i18n::tr(
+                            "Finder lieferte keinen Kommentartext",
+                            "Finder did not return any comment text",
+                        ),
                     )
                 })?;
             if value.length() > MAX_FINDER_COMMENT_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Finder-Kommentar überschreitet die Textgrenze",
+                    doppeldecker_core::i18n::tr(
+                        "Finder-Kommentar überschreitet die Textgrenze",
+                        "Finder comment exceeds the text limit",
+                    ),
                 ));
             }
             let text = value.to_string();
             validate_finder_comment(&text).map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Finder-Kommentar überschreitet die Textgrenze",
+                    doppeldecker_core::i18n::tr(
+                        "Finder-Kommentar überschreitet die Textgrenze",
+                        "Finder comment exceeds the text limit",
+                    ),
                 )
             })?;
             Ok(text)

@@ -1,4 +1,5 @@
 //! Gemeinsamer lesender Schutz vor registrierten Zwischenständen aller Fenster.
+use crate::i18n::{is_en, tr};
 use crate::local_staging::StagingOwner;
 use crate::{EndpointBinding, OperationQueue, Vfs};
 use std::io;
@@ -25,18 +26,21 @@ impl KnownStagingRegistry {
         })
     }
     pub(crate) fn for_owner(owner: &StagingOwner) -> io::Result<Self> {
-        Self::at_private_root(
-            owner
-                .queue
-                .parent()
-                .ok_or_else(|| io::Error::other("Stagingowner ohne privaten Queueordner"))?,
-        )
+        Self::at_private_root(owner.queue.parent().ok_or_else(|| {
+            io::Error::other(tr(
+                "Stagingowner ohne privaten Queueordner",
+                "Staging owner has no private queue directory",
+            ))
+        })?)
     }
     pub(crate) fn at_private_root(path: &std::path::Path) -> io::Result<Self> {
         let root = crate::local_fs::RootHandle::open_nofollow(path)?;
         if !root.has_exclusive_namespace()? {
             return Err(blocked(
-                "Der Stagingbereich ist nicht mehr privat gebunden.",
+                tr(
+                    "Der Stagingbereich ist nicht mehr privat gebunden.",
+                    "The staging area is no longer privately bound.",
+                ),
                 &[],
             ));
         }
@@ -66,7 +70,13 @@ impl KnownStagingRegistry {
         both: bool,
     ) -> io::Result<[u8; 32]> {
         if !self.root.is_current()? {
-            return Err(blocked("Der Stagingbereich wurde ausgetauscht.", &[]));
+            return Err(blocked(
+                tr(
+                    "Der Stagingbereich wurde ausgetauscht.",
+                    "The staging area was replaced.",
+                ),
+                &[],
+            ));
         }
         let mut identities = Vec::new();
         for endpoint in endpoints {
@@ -81,9 +91,10 @@ impl KnownStagingRegistry {
                 }
             };
             if current != endpoint.binding {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Endpunktidentität änderte sich vor der Zwischenstandsprüfung",
-                ));
+                    "Endpoint identity changed before checking pending staging state",
+                )));
             }
             identities.push(identity);
         }
@@ -124,10 +135,12 @@ impl KnownStagingRegistry {
             crate::local_staging::namespace_staging_view_excluding
         };
         let view = read_view(self.root.path(), &scopes, ignore_target_owner).map_err(|error| {
-            blocked(
-                &format!("Bekannte Zwischenstände sind nicht vollständig prüfbar: {error}."),
-                &crate::error::recovery_paths(&error),
-            )
+            let msg = if is_en() {
+                format!("Known pending transfers cannot be fully verified: {error}.")
+            } else {
+                format!("Bekannte Zwischenstände sind nicht vollständig prüfbar: {error}.")
+            };
+            blocked(&msg, &crate::error::recovery_paths(&error))
         })?;
         for candidate in view.candidates {
             let paths = [candidate.object.recovery_hint()];
@@ -135,20 +148,38 @@ impl KnownStagingRegistry {
                 candidate.object,
                 crate::local_staging::StagingObject::DirectoryDacl(_)
             ) {
-                return Err(crate::error::with_recovery_paths(crate::coded_error(
-                    io::ErrorKind::WouldBlock, crate::ErrorCode::OutcomeUnclear,
-                    "Eine offene Verzeichnis-DACL benötigt den bewussten Recoveryabschluss mit frischer Basis-, Owner-/Group- und DACL-Prüfung. Keine automatische Wiederholung oder Änderung des Ordners."), &paths));
+                return Err(crate::error::with_recovery_paths(
+                    crate::coded_error(
+                        io::ErrorKind::WouldBlock,
+                        crate::ErrorCode::OutcomeUnclear,
+                        tr(
+                            "Eine offene Verzeichnis-DACL benötigt den bewussten Recoveryabschluss mit frischer Basis-, Owner-/Group- und DACL-Prüfung. Keine automatische Wiederholung oder Änderung des Ordners.",
+                            "An open directory DACL requires explicit recovery completion with a fresh base, owner/group, and DACL check. No automatic retry or modification of the folder will occur.",
+                        ),
+                    ),
+                    &paths,
+                ));
             }
             let side = if candidate.side == 0 {
-                "Quelle/links"
+                tr("Quelle/links", "source/left")
             } else {
-                "Ziel/rechts"
+                tr("Ziel/rechts", "target/right")
             };
             if candidate.active {
-                return Err(blocked(&format!("Ein offener Transfer auf {side} ist noch nicht als beendet belegt. Laufende Übertragung abwarten; abgebrochene Reste prüfen."), &paths));
+                let msg = if is_en() {
+                    format!("An open transfer on {side} is not yet confirmed finished. Wait for the active transfer; inspect any aborted remnants.")
+                } else {
+                    format!("Ein offener Transfer auf {side} ist noch nicht als beendet belegt. Laufende Übertragung abwarten; abgebrochene Reste prüfen.")
+                };
+                return Err(blocked(&msg, &paths));
             }
             if candidate.unknown {
-                return Err(blocked(&format!("Ein bekannter Zwischenstand auf {side} ist nicht eindeutig prüfbar; seine Abwesenheit ist nicht belegt."), &paths));
+                let msg = if is_en() {
+                    format!("A known pending transfer on {side} cannot be unambiguously verified; its absence is not proven.")
+                } else {
+                    format!("Ein bekannter Zwischenstand auf {side} ist nicht eindeutig prüfbar; seine Abwesenheit ist nicht belegt.")
+                };
+                return Err(blocked(&msg, &paths));
             }
             if !candidate.requires_absence {
                 continue;
@@ -159,26 +190,33 @@ impl KnownStagingRegistry {
             {
                 Ok(true) => {}
                 Ok(false) => {
-                    return Err(blocked(
-                        &format!(
-                        "Ein bekannter offener oder abgebrochener Transfer liegt noch auf {side}."
-                    ),
-                        &paths,
-                    ))
+                    let msg = if is_en() {
+                        format!("A known open or aborted transfer still remains on {side}.")
+                    } else {
+                        format!("Ein bekannter offener oder abgebrochener Transfer liegt noch auf {side}.")
+                    };
+                    return Err(blocked(&msg, &paths));
                 }
                 Err(error) => {
-                    return Err(blocked(
-                        &format!(
+                    let msg = if is_en() {
+                        format!(
+                            "Known pending transfer on {side} cannot be safely verified: {error}."
+                        )
+                    } else {
+                        format!(
                             "Bekannter Zwischenstand auf {side} ist nicht sicher prüfbar: {error}."
-                        ),
-                        &paths,
-                    ))
+                        )
+                    };
+                    return Err(blocked(&msg, &paths));
                 }
             }
         }
         if !self.root.is_current()? {
             return Err(blocked(
-                "Der Stagingbereich änderte sich während der Prüfung.",
+                tr(
+                    "Der Stagingbereich änderte sich während der Prüfung.",
+                    "The staging area changed during verification.",
+                ),
                 &[],
             ));
         }
@@ -203,6 +241,17 @@ impl KnownStagingRegistry {
     }
 }
 fn blocked(message: &str, paths: &[String]) -> io::Error {
-    crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::WouldBlock, crate::ErrorCode::OutcomeUnclear,
-        format!("{message} Reste am angegebenen Provider/Konto prüfen und über normale Dateiaktionen bewusst außerhalb beider Syncwurzeln sichern; danach frisch planen. Keine automatische Löschung oder Wiederholung.")), paths)
+    let text = if is_en() {
+        format!("{message} Inspect remnants on the specified provider/account and explicitly back them up outside both sync roots using normal file actions; then plan again. No automatic deletion or retry.")
+    } else {
+        format!("{message} Reste am angegebenen Provider/Konto prüfen und über normale Dateiaktionen bewusst außerhalb beider Syncwurzeln sichern; danach frisch planen. Keine automatische Löschung oder Wiederholung.")
+    };
+    crate::error::with_recovery_paths(
+        crate::coded_error(
+            io::ErrorKind::WouldBlock,
+            crate::ErrorCode::OutcomeUnclear,
+            text,
+        ),
+        paths,
+    )
 }

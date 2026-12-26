@@ -106,4 +106,6 @@ export interface QueueSnapshotWire {
   paused: boolean;
   stop_on_error: boolean;
   entries: ProjectedQueueEntryWire[];
+  dismissible_failures?: string[];
+  finished_results?: string[];
 }

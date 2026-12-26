@@ -1,7 +1,6 @@
 //! Bewusstes Remote-Bearbeiten. Lokale Arbeitsdatei und Rückupload sind getrennte
 //! Wirkungen; der Rückupload benutzt ausschließlich die normale Fensterqueue.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use doppeldecker_core::{
@@ -36,25 +35,13 @@ struct PendingSave {
 
 #[derive(Clone, PartialEq, Eq)]
 struct EditFileVersion {
-    device: u64,
-    inode: u64,
-    size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
+    stamp: doppeldecker_core::os_io::FileVersionStamp,
 }
 
 fn edit_file_version(path: &Path) -> Option<EditFileVersion> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return None;
-    }
-    Some(EditFileVersion {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        size: metadata.len(),
-        mtime: (metadata.mtime(), metadata.mtime_nsec()),
-        ctime: (metadata.ctime(), metadata.ctime_nsec()),
-    })
+    let file = doppeldecker_core::os_io::open_regular_read_nofollow(path).ok()?;
+    let stamp = doppeldecker_core::os_io::file_version_stamp(&file).ok()?;
+    Some(EditFileVersion { stamp })
 }
 
 #[derive(serde::Serialize)]
@@ -79,7 +66,9 @@ pub(crate) struct RemoteEditRequest {
 
 fn endpoint_label(endpoint: &BidirectionalEndpointRequest) -> String {
     let (protocol, profile) = match endpoint {
-        BidirectionalEndpointRequest::Local { .. } => ("Lokal", None),
+        BidirectionalEndpointRequest::Local { .. } => {
+            (doppeldecker_core::i18n::tr("Lokal", "Local"), None)
+        }
         BidirectionalEndpointRequest::Sftp { profile_id, .. } => {
             ("SFTP", Some(profile_id.as_str()))
         }
@@ -107,7 +96,7 @@ fn not_cancelled(cancel: &Cancel) -> Result<(), AppError> {
     if cancel.is_cancelled() {
         Err(AppError::new(
             "interrupted",
-            "Remote-Bearbeitung abgebrochen",
+            doppeldecker_core::i18n::tr("Remote-Bearbeitung abgebrochen", "Remote edit cancelled"),
         ))
     } else {
         Ok(())
@@ -132,15 +121,29 @@ fn edit_endpoint(
     if !source.starts_with(endpoint.root()) || source == Path::new(endpoint.root()) {
         return Err(AppError::new(
             "invalid_input",
-            "Bearbeitung verlässt den gewählten Root",
+            doppeldecker_core::i18n::tr(
+                "Bearbeitung verlässt den gewählten Root",
+                "Edit leaves the selected root",
+            ),
         ));
     }
-    let parent = source
-        .parent()
-        .ok_or_else(|| AppError::new("invalid_input", "Dateieltern fehlen"))?;
+    let parent = source.parent().ok_or_else(|| {
+        AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Dateieltern fehlen", "Parent folder is missing"),
+        )
+    })?;
     let parent = parent
         .to_str()
-        .ok_or_else(|| AppError::new("invalid_input", "Dateieltern sind nicht darstellbar"))?
+        .ok_or_else(|| {
+            AppError::new(
+                "invalid_input",
+                doppeldecker_core::i18n::tr(
+                    "Dateieltern sind nicht darstellbar",
+                    "Parent folder path is not valid UTF-8",
+                ),
+            )
+        })?
         .to_owned();
     match &mut endpoint {
         BidirectionalEndpointRequest::Local { root }
@@ -171,7 +174,10 @@ pub(crate) fn register_edit(
         .ok_or_else(|| {
             AppError::new(
                 "invalid_input",
-                "Remote-Datei braucht einen darstellbaren Originalnamen",
+                doppeldecker_core::i18n::tr(
+                    "Remote-Datei braucht einen darstellbaren Originalnamen",
+                    "Remote file requires a valid UTF-8 original filename",
+                ),
             )
         })?;
     let cache = crate::browser_commands::snapshot_cache(app, "remote-edits")?;
@@ -179,7 +185,10 @@ pub(crate) fn register_edit(
     if bytes != snapshot.bytes || hash != snapshot.blake3 {
         return Err(AppError::new(
             "plan_drift",
-            "Lokale Arbeitskopie stimmt nicht mit dem geprüften Download überein",
+            doppeldecker_core::i18n::tr(
+                "Lokale Arbeitskopie stimmt nicht mit dem geprüften Download überein",
+                "Local working copy does not match the verified download",
+            ),
         ));
     }
     let id = edit_id()?;
@@ -284,7 +293,11 @@ pub(crate) async fn list_remote_edits(
                             None,
                             caps.limitations,
                             Some(if caps.blockers.is_empty() {
-                                "Provider kann die Originaldatei gegenwärtig nicht ersetzen".into()
+                                doppeldecker_core::i18n::tr(
+                                    "Provider kann die Originaldatei gegenwärtig nicht ersetzen",
+                                    "Provider cannot replace the original file at this time",
+                                )
+                                .into()
                             } else {
                                 caps.blockers.join("; ")
                             }),
@@ -292,7 +305,13 @@ pub(crate) async fn list_remote_edits(
                         Err(error) => (None, Vec::new(), Some(error.message)),
                     };
                     if blocker.is_none() && edit.pending.is_some() {
-                        blocker = Some("Der Rückupload ist noch in der Queue. Nach seinem Abschluss die Übersicht aktualisieren.".into());
+                        blocker = Some(
+                            doppeldecker_core::i18n::tr(
+                                "Der Rückupload ist noch in der Queue. Nach seinem Abschluss die Übersicht aktualisieren.",
+                                "The upload is still in the queue. Refresh the list once it completes.",
+                            )
+                            .into(),
+                        );
                     }
                     edit.displayed_replace_class = class;
                     let dirty = edit.saved_version.is_none()
@@ -324,7 +343,15 @@ pub(crate) async fn list_remote_edits(
         )?
     })
     .await
-    .map_err(|_| AppError::new("app", "Remote-Bearbeitungsübersicht wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Remote-Bearbeitungsübersicht wurde unterbrochen",
+                "Remote edits overview was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -339,17 +366,36 @@ pub(crate) async fn save_remote_edit(
         crate::queue_runtime::with_reserved_cancellable_operation(&app, window.label(), &window_state, |cancel| {
             let queue = crate::operation_queue(&app, &window_state, window.label())?;
             let mut edit = window_state.remote_edits.lock_recover().get(&request.id).cloned()
-                .ok_or_else(|| AppError::new("not_found", "Remote-Bearbeitung gehört nicht zu diesem Fenster"))?;
+                .ok_or_else(|| AppError::new("not_found", doppeldecker_core::i18n::tr(
+                    "Remote-Bearbeitung gehört nicht zu diesem Fenster",
+                    "Remote edit does not belong to this window",
+                )))?;
             refresh_completed(&mut edit, &queue);
-            if edit.pending.is_some() { return Err(AppError::new("busy", "Der vorige Rückupload ist noch in der Queue")); }
+            if edit.pending.is_some() {
+                return Err(AppError::new(
+                    "busy",
+                    doppeldecker_core::i18n::tr(
+                        "Der vorige Rückupload ist noch in der Queue",
+                        "The previous upload is still in the queue",
+                    ),
+                ));
+            }
             let (endpoint, target_queue, profiles) = resolve_edit(&app, &state, &edit)?;
-            let name = edit.source.file_name().and_then(|name| name.to_str()).ok_or_else(|| AppError::new("invalid_input", "Originalname fehlt"))?;
+            let name = edit.source.file_name().and_then(|name| name.to_str()).ok_or_else(|| AppError::new("invalid_input", doppeldecker_core::i18n::tr("Originalname fehlt", "Original filename is missing")))?;
             let source = ProviderEndpoint::local(edit.local.parent().unwrap()).map_err(AppError::from)?;
             let target = queue.bind_provider_preparation_with_cancel(&endpoint, cancel).map_err(AppError::from)?;
             let contexts = source.interactive_file_contexts(&target, std::slice::from_ref(&edit.local), false, true, cancel).map_err(AppError::from)?;
             let caps = target.probe_file_target_capabilities().map_err(AppError::from)?;
             let class = if caps.replace { Some(false) } else if caps.replace_best_effort { Some(true) } else { None };
-            if class.is_none() || class != edit.displayed_replace_class { return Err(AppError::new("plan_drift", "Die Ersetzungsklasse hat sich geändert; Bearbeitungsübersicht erneut anzeigen")); }
+            if class.is_none() || class != edit.displayed_replace_class {
+                return Err(AppError::new(
+                    "plan_drift",
+                    doppeldecker_core::i18n::tr(
+                        "Die Ersetzungsklasse hat sich geändert; Bearbeitungsübersicht erneut anzeigen",
+                        "The replacement capability changed; reopen the remote edits overview",
+                    ),
+                ));
+            }
             let conflicts = vec![edit.source.to_string_lossy().into_owned()];
             let proofs = doppeldecker_core::remote_edit::bind_original_replacement(contexts.target_vfs.as_ref(), &edit.source, &edit.original).map_err(AppError::from)?;
             let before = edit_file_version(&edit.local);
@@ -377,7 +423,11 @@ pub(crate) async fn save_remote_edit(
                     // Die Exit-Barriere schützt nur den Journal-Eintrag. Der
                     // möglicherweise lange Readback beim Aufräumen folgt danach.
                     if let Err(cleanup) = upload.discard() {
-                        error.message = format!("{}; Bereinigung fehlgeschlagen: {cleanup}", error.message);
+                        error.message = if doppeldecker_core::i18n::is_en() {
+                            format!("{}; cleanup failed: {cleanup}", error.message)
+                        } else {
+                            format!("{}; Bereinigung fehlgeschlagen: {cleanup}", error.message)
+                        };
                         for path in doppeldecker_core::error::recovery_paths(&cleanup) {
                             if !error.recovery_paths.contains(&path) {
                                 error.recovery_paths.push(path);
@@ -394,7 +444,10 @@ pub(crate) async fn save_remote_edit(
             crate::emit_queue_snapshot(&app, window.label(), &queue);
             Ok(entry.operation_id)
         }, |_| {})?
-    }).await.map_err(|_| AppError::new("app", "Rückuploadvorbereitung wurde unterbrochen"))?
+    }).await.map_err(|_| AppError::new("app", doppeldecker_core::i18n::tr(
+        "Rückuploadvorbereitung wurde unterbrochen",
+        "Upload preparation was interrupted",
+    )))?
 }
 
 #[tauri::command]
@@ -413,7 +466,10 @@ pub(crate) fn close_remote_edit(
             .ok_or_else(|| {
                 AppError::new(
                     "not_found",
-                    "Remote-Bearbeitung gehört nicht zu diesem Fenster",
+                    doppeldecker_core::i18n::tr(
+                        "Remote-Bearbeitung gehört nicht zu diesem Fenster",
+                        "Remote edit does not belong to this window",
+                    ),
                 )
             })?;
         // Schließen beendet nur die Session. Auch ungespeicherte Arbeitsdateien

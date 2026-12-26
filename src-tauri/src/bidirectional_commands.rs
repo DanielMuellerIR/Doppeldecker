@@ -6,12 +6,13 @@
 
 use crate::frontend_payload::FrontendQueueSnapshot;
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use doppeldecker_core::bidirectional::{bind_bidirectional_endpoint, RemoteEndpointBinding};
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{
     bind_bidirectional_endpoint_compatibility, prepare_bidirectional_queue_entry,
     prepare_local_bidirectional_rollback_for_queue_operation,
@@ -54,7 +55,10 @@ impl PendingBidirectionalRun {
         if self.queue_transition_active() {
             return Err(AppError::new(
                 "busy",
-                "Der bewiesene Queueeintrag wartet noch auf den Journalübergang; Einreihen erneut versuchen",
+                tr(
+                    "Der bewiesene Queueeintrag wartet noch auf den Journalübergang; Einreihen erneut versuchen",
+                    "The verified queue entry is still waiting for its journal transition. Try adding it to the queue again.",
+                ),
             ));
         }
         self.prepared.discard().map_err(AppError::from)
@@ -113,7 +117,10 @@ fn random_recovery_preparation_id() -> Result<String, AppError> {
     getrandom::fill(&mut random).map_err(|_| {
         AppError::new(
             "app",
-            "Die Identität der Recovery-Vorbereitung konnte nicht erzeugt werden",
+            tr(
+                "Die Identität der Recovery-Vorbereitung konnte nicht erzeugt werden",
+                "Could not generate an identity for the recovery preparation",
+            ),
         )
     })?;
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
@@ -137,7 +144,10 @@ fn recovery_discard_decision(
         }
         Some(_) => Err(AppError::new(
             "conflict",
-            "Eine andere bidirektionale Recovery-Vorbereitung ist aktiv",
+            tr(
+                "Eine andere bidirektionale Recovery-Vorbereitung ist aktiv",
+                "Another bidirectional recovery preparation is active",
+            ),
         )),
     }
 }
@@ -245,37 +255,82 @@ pub(crate) struct RegisteredBidirectionalPair {
     visible_left_role: EndpointSide,
 }
 
-fn normalized_registry_root(root: &str) -> Result<String, AppError> {
-    if !root.starts_with('/') || root.contains('\0') || root.chars().any(char::is_control) {
+fn normalized_registry_root(root: &str, is_local: bool) -> Result<String, AppError> {
+    if root.contains('\0') || root.chars().any(char::is_control) {
         return Err(AppError::new(
             "invalid_input",
-            "Bidirektionale Paarregistrierung braucht einen absoluten, eindeutig kodierbaren Root",
+            tr(
+                "Bidirektionale Paarregistrierung braucht einen absoluten, eindeutig kodierbaren Root",
+                "Registering a bidirectional pair requires an absolute root with an unambiguous encoding",
+            ),
         ));
     }
-    let mut components = Vec::new();
-    for component in root.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                return Err(AppError::new(
-                    "invalid_input",
-                    "Bidirektionale Paarregistrierung erlaubt keinen Elternpfad",
-                ));
+    if root.starts_with('/') {
+        let mut components = Vec::new();
+        for component in root.split('/') {
+            match component {
+                "" | "." => {}
+                ".." => {
+                    return Err(AppError::new(
+                        "invalid_input",
+                        tr(
+                            "Bidirektionale Paarregistrierung erlaubt keinen Elternpfad",
+                            "Registering a bidirectional pair does not allow parent path components",
+                        ),
+                    ));
+                }
+                value => components.push(value),
             }
-            value => components.push(value),
         }
+        return Ok(if components.is_empty() {
+            "/".to_owned()
+        } else {
+            format!("/{}", components.join("/"))
+        });
     }
-    Ok(if components.is_empty() {
-        "/".to_owned()
-    } else {
-        format!("/{}", components.join("/"))
-    })
+    if is_local && std::path::Path::new(root).is_absolute() {
+        let mut normalized = PathBuf::new();
+        for component in std::path::Path::new(root).components() {
+            match component {
+                std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+                std::path::Component::RootDir => normalized.push(component.as_os_str()),
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    return Err(AppError::new(
+                        "invalid_input",
+                        tr(
+                            "Bidirektionale Paarregistrierung erlaubt keinen Elternpfad",
+                            "Registering a bidirectional pair does not allow parent path components",
+                        ),
+                    ));
+                }
+                std::path::Component::Normal(value) => normalized.push(value),
+            }
+        }
+        return normalized.into_os_string().into_string().map_err(|_| {
+            AppError::new(
+                "invalid_input",
+                tr(
+                    "Bidirektionale Paarregistrierung braucht einen gültigen UTF-8-Pfad",
+                    "Registering a bidirectional pair requires a valid UTF-8 path",
+                ),
+            )
+        });
+    }
+    Err(AppError::new(
+        "invalid_input",
+        tr(
+            "Bidirektionale Paarregistrierung braucht einen absoluten, eindeutig kodierbaren Root",
+            "Registering a bidirectional pair requires an absolute root with an unambiguous encoding",
+        ),
+    ))
 }
 
 pub(crate) fn normalize_registry_endpoint(
     mut endpoint: BidirectionalEndpointRequest,
 ) -> Result<(String, BidirectionalEndpointRequest), AppError> {
-    let root = normalized_registry_root(endpoint.root())?;
+    let is_local = matches!(endpoint, BidirectionalEndpointRequest::Local { .. });
+    let root = normalized_registry_root(endpoint.root(), is_local)?;
     let (kind, profile_id) = match &mut endpoint {
         BidirectionalEndpointRequest::Local { root: current } => {
             *current = root;
@@ -289,7 +344,10 @@ pub(crate) fn normalize_registry_endpoint(
             if profile_id.is_empty() || profile_id.chars().any(char::is_control) {
                 return Err(AppError::new(
                     "invalid_input",
-                    "SFTP-Paar braucht eine gültige Profil-ID",
+                    tr(
+                        "SFTP-Paar braucht eine gültige Profil-ID",
+                        "SFTP pair needs a valid profile ID",
+                    ),
                 ));
             }
             *current = root;
@@ -303,7 +361,10 @@ pub(crate) fn normalize_registry_endpoint(
             if profile_id.is_empty() || profile_id.chars().any(char::is_control) {
                 return Err(AppError::new(
                     "invalid_input",
-                    "FTPS-Paar braucht eine gültige Profil-ID",
+                    tr(
+                        "FTPS-Paar braucht eine gültige Profil-ID",
+                        "FTPS pair needs a valid profile ID",
+                    ),
                 ));
             }
             *current = root;
@@ -317,7 +378,10 @@ pub(crate) fn normalize_registry_endpoint(
             if profile_id.is_empty() || profile_id.chars().any(char::is_control) {
                 return Err(AppError::new(
                     "invalid_input",
-                    "WebDAV-Paar braucht eine gültige Profil-ID",
+                    tr(
+                        "WebDAV-Paar braucht eine gültige Profil-ID",
+                        "WebDAV pair needs a valid profile ID",
+                    ),
                 ));
             }
             *current = root;
@@ -331,7 +395,10 @@ pub(crate) fn normalize_registry_endpoint(
             if profile_id.is_empty() || profile_id.chars().any(char::is_control) {
                 return Err(AppError::new(
                     "invalid_input",
-                    "SMB-Paar braucht eine gültige Profil-ID",
+                    tr(
+                        "SMB-Paar braucht eine gültige Profil-ID",
+                        "SMB pair needs a valid profile ID",
+                    ),
                 ));
             }
             *current = root;
@@ -350,14 +417,25 @@ fn registry_binding_key(binding: &EndpointBinding) -> Result<String, AppError> {
         // physische Identität: Symlink-, Case- und Bind-Mount-Aliase desselben
         // Ordners müssen denselben Paarlock teilen. Device/Inode plus
         // Dateisystemnamespace liefern genau diese stabile lokale Gleichheit.
-        EndpointBinding::Local(identity) => serde_json::to_vec(&(
-            "local-v1",
-            identity.device,
-            identity.inode,
-            &identity.fsid,
-            identity.volume_id,
-            &identity.fs_type,
-        )),
+        EndpointBinding::Local(identity) => match identity.inode_high {
+            Some(inode_high) => serde_json::to_vec(&(
+                "local-v2",
+                identity.device,
+                identity.inode,
+                inode_high,
+                &identity.fsid,
+                identity.volume_id,
+                &identity.fs_type,
+            )),
+            None => serde_json::to_vec(&(
+                "local-v1",
+                identity.device,
+                identity.inode,
+                &identity.fsid,
+                identity.volume_id,
+                &identity.fs_type,
+            )),
+        },
         // Remote-Bindungen enthalten den kanonischen Providerroot, das Konto und
         // die kryptografisch beziehungsweise protokollseitig gebundene Server-ID.
         other => serde_json::to_vec(&("remote-v1", other)),
@@ -434,7 +512,10 @@ fn registry_pair_key(
     if first == second {
         return Err(AppError::new(
             "invalid_input",
-            "Bidirektionale Endpunkte müssen verschieden sein",
+            tr(
+                "Bidirektionale Endpunkte müssen verschieden sein",
+                "Bidirectional endpoints must be different",
+            ),
         ));
     }
     Ok(if first < second {
@@ -455,7 +536,10 @@ pub(crate) fn endpoint_with_bound_root(
             .ok_or_else(|| {
                 AppError::new(
                     "invalid_input",
-                    "Der kanonische lokale Root ist nicht eindeutig als UTF-8 darstellbar",
+                    tr(
+                        "Der kanonische lokale Root ist nicht eindeutig als UTF-8 darstellbar",
+                        "Canonical local root cannot be represented unambiguously in UTF-8",
+                    ),
                 )
             })?
             .to_owned(),
@@ -468,8 +552,11 @@ pub(crate) fn endpoint_with_bound_root(
         _ => {
             return Err(AppError::new(
                 "plan_drift",
-                "Backend-Bindung gehört zu einer anderen Providerart",
-            ))
+                tr(
+                    "Backend-Bindung gehört zu einer anderen Providerart",
+                    "Backend binding belongs to a different provider type",
+                ),
+            ));
         }
     };
     match &mut endpoint {
@@ -509,16 +596,27 @@ fn pair_display_name(
             .unwrap_or(fallback)
             .to_owned()
     }
-    format!("{} ↔ {}", name(left, "Links"), name(right, "Rechts"))
-        .chars()
-        .take(80)
-        .collect()
+    format!(
+        "{} ↔ {}",
+        name(left, tr("Links", "Left")),
+        name(right, tr("Rechts", "Right"))
+    )
+    .chars()
+    .take(80)
+    .collect()
 }
 
 fn new_pair_id() -> Result<PairId, AppError> {
     let mut random = [0_u8; 16];
-    getrandom::fill(&mut random)
-        .map_err(|_| AppError::new("app", "Bidirektionale Paar-ID konnte nicht erzeugt werden"))?;
+    getrandom::fill(&mut random).map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Bidirektionale Paar-ID konnte nicht erzeugt werden",
+                "Could not generate a bidirectional pair ID",
+            ),
+        )
+    })?;
     if random == [0; 16] {
         random[0] = 1;
     }
@@ -541,7 +639,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             return Err(AppError::new(
                 "invalid_data",
-                "Bidirektionale Paar-Registry darf kein Symlink sein",
+                tr(
+                    "Bidirektionale Paar-Registry darf kein Symlink sein",
+                    "Bidirectional pair registry must not be a symlink",
+                ),
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -551,7 +652,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
     if !metadata.is_file() || metadata.len() > MAX_PAIR_REGISTRY_BYTES {
         return Err(AppError::new(
             "invalid_data",
-            "Bidirektionale Paar-Registry muss eine reguläre Datei mit höchstens 16 MiB sein",
+            tr(
+                "Bidirektionale Paar-Registry muss eine reguläre Datei mit höchstens 16 MiB sein",
+                "Bidirectional pair registry must be a regular file of at most 16 MiB",
+            ),
         ));
     }
     // Der Bestand kann nach der Handleprüfung wachsen. Das Leselimit hält auch
@@ -563,7 +667,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
     if bytes.len() as u64 > MAX_PAIR_REGISTRY_BYTES {
         return Err(AppError::new(
             "invalid_data",
-            "Bidirektionale Paar-Registry überschreitet 16 MiB",
+            tr(
+                "Bidirektionale Paar-Registry überschreitet 16 MiB",
+                "Bidirectional pair registry exceeds 16 MiB",
+            ),
         ));
     }
     let stored: StoredBidirectionalPairRegistry = serde_json::from_slice(&bytes)
@@ -571,7 +678,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
     if stored.version != 1 {
         return Err(AppError::new(
             "invalid_data",
-            "Bidirektionale Paar-Registry besitzt eine unbekannte Version",
+            tr(
+                "Bidirektionale Paar-Registry besitzt eine unbekannte Version",
+                "Bidirectional pair registry has an unknown version",
+            ),
         ));
     }
     for (key, pair) in &stored.entries {
@@ -600,7 +710,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
                 if bound_left != pair.left || bound_right != pair.right || !key_matches {
                     return Err(AppError::new(
                         "invalid_data",
-                        "Bidirektionale Paar-Registry enthält widersprüchliche Backend-Bindungen",
+                        tr(
+                            "Bidirektionale Paar-Registry enthält widersprüchliche Backend-Bindungen",
+                            "Bidirectional pair registry contains conflicting backend bindings",
+                        ),
                     ));
                 }
                 key.clone()
@@ -609,8 +722,11 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
             _ => {
                 return Err(AppError::new(
                     "invalid_data",
-                    "Bidirektionale Paar-Registry enthält nur eine halbe Backend-Bindung",
-                ))
+                    tr(
+                        "Bidirektionale Paar-Registry enthält nur eine halbe Backend-Bindung",
+                        "Bidirectional pair registry contains an incomplete backend binding",
+                    ),
+                ));
             }
         };
         if pair.pair_id.0 == [0; 16]
@@ -620,7 +736,10 @@ fn read_pair_registry(path: &Path) -> Result<BTreeMap<String, StoredBidirectiona
         {
             return Err(AppError::new(
                 "invalid_data",
-                "Bidirektionale Paar-Registry enthält einen ungebundenen Eintrag",
+                tr(
+                    "Bidirektionale Paar-Registry enthält einen ungebundenen Eintrag",
+                    "Bidirectional pair registry contains an unbound entry",
+                ),
             ));
         }
     }
@@ -632,12 +751,25 @@ fn write_pair_registry(
     entries: &BTreeMap<String, StoredBidirectionalPair>,
 ) -> Result<(), AppError> {
     let parent = path.parent().ok_or_else(|| {
-        AppError::new("invalid_input", "Paar-Registry braucht einen Elternordner")
+        AppError::new(
+            "invalid_input",
+            tr(
+                "Paar-Registry braucht einen Elternordner",
+                "Pair registry needs a parent folder",
+            ),
+        )
     })?;
     std::fs::create_dir_all(parent).map_err(AppError::from)?;
     let mut random = [0_u8; 8];
-    getrandom::fill(&mut random)
-        .map_err(|_| AppError::new("app", "Registry-Tempname konnte nicht erzeugt werden"))?;
+    getrandom::fill(&mut random).map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Registry-Tempname konnte nicht erzeugt werden",
+                "Could not generate a temporary registry file name",
+            ),
+        )
+    })?;
     let temporary = parent.join(format!(
         ".bidirectional-pairs-{}.tmp",
         random
@@ -654,7 +786,13 @@ fn write_pair_registry_at_temporary(
     temporary: &Path,
 ) -> Result<(), AppError> {
     let parent = path.parent().ok_or_else(|| {
-        AppError::new("invalid_input", "Paar-Registry braucht einen Elternordner")
+        AppError::new(
+            "invalid_input",
+            tr(
+                "Paar-Registry braucht einen Elternordner",
+                "Pair registry needs a parent folder",
+            ),
+        )
     })?;
     let mut bytes = serde_json::to_vec(&StoredBidirectionalPairRegistryRef {
         version: 1,
@@ -665,7 +803,10 @@ fn write_pair_registry_at_temporary(
     if bytes.len() as u64 > MAX_PAIR_REGISTRY_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Bidirektionale Paar-Registry überschreitet 16 MiB; bisheriger Bestand bleibt erhalten",
+            tr(
+                "Bidirektionale Paar-Registry überschreitet 16 MiB; bisheriger Bestand bleibt erhalten",
+                "Bidirectional pair registry exceeds 16 MiB. The existing registry was preserved.",
+            ),
         ));
     }
     let mut temporary_owned = false;
@@ -681,11 +822,10 @@ fn write_pair_registry_at_temporary(
         temporary_owned = true;
         file.write_all(&bytes).map_err(AppError::from)?;
         file.sync_all().map_err(AppError::from)?;
+        drop(file);
         std::fs::rename(temporary, path).map_err(AppError::from)?;
         temporary_owned = false;
-        File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(AppError::from)
+        doppeldecker_core::os_io::sync_dir_if_supported(parent).map_err(AppError::from)
     })();
     // Ein kollidierter Name oder ein nach dem Rename neu belegter Pfad gehört uns nicht.
     if result.is_err() && temporary_owned {
@@ -718,7 +858,10 @@ pub(crate) fn register_bidirectional_pair_at(
     if first_key == second_key {
         return Err(AppError::new(
             "invalid_input",
-            "Bidirektionale Endpunkte müssen verschieden sein",
+            tr(
+                "Bidirektionale Endpunkte müssen verschieden sein",
+                "Bidirectional endpoints must be different",
+            ),
         ));
     }
     let ((left_key, left), (right_key, right)) = if first_key < second_key {
@@ -731,13 +874,19 @@ pub(crate) fn register_bidirectional_pair_at(
         let existing_left_binding = existing.left_binding.as_ref().ok_or_else(|| {
             AppError::new(
                 "invalid_data",
-                "Bidirektionale Paar-Registry enthält keine linke Bindung",
+                tr(
+                    "Bidirektionale Paar-Registry enthält keine linke Bindung",
+                    "Bidirectional pair registry has no left binding",
+                ),
             )
         })?;
         let existing_right_binding = existing.right_binding.as_ref().ok_or_else(|| {
             AppError::new(
                 "invalid_data",
-                "Bidirektionale Paar-Registry enthält keine rechte Bindung",
+                tr(
+                    "Bidirektionale Paar-Registry enthält keine rechte Bindung",
+                    "Bidirectional pair registry has no right binding",
+                ),
             )
         })?;
         let existing_left_key = registry_binding_key(existing_left_binding)?;
@@ -751,7 +900,10 @@ pub(crate) fn register_bidirectional_pair_at(
         } else {
             return Err(AppError::new(
                 "invalid_data",
-                "Bidirektionale Paar-Registry verwechselt kanonischen Schlüssel und feste Endpunktrollen",
+                tr(
+                    "Bidirektionale Paar-Registry verwechselt kanonischen Schlüssel und feste Endpunktrollen",
+                    "Bidirectional pair registry mixes up the canonical key and the fixed endpoint roles",
+                ),
             ));
         };
         if existing.left == stable_left.endpoint
@@ -805,7 +957,10 @@ pub(crate) fn register_bidirectional_pair_at(
         if matches.len() > 1 {
             return Err(AppError::new(
                 "invalid_data",
-                "Mehrere alte Registry-Einträge beanspruchen dieselbe frisch gebundene Paaridentität",
+                tr(
+                    "Mehrere alte Registry-Einträge beanspruchen dieselbe frisch gebundene Paaridentität",
+                    "Multiple old registry entries claim the same newly bound pair identity",
+                ),
             ));
         }
         matches.into_iter().next()
@@ -865,7 +1020,10 @@ pub(crate) fn register_bidirectional_pair_at(
     } else {
         return Err(AppError::new(
             "invalid_data",
-            "Sichtbarer Endpunkt gehört nach der Registrierung zu keiner festen Paarrolle",
+            tr(
+                "Sichtbarer Endpunkt gehört nach der Registrierung zu keiner festen Paarrolle",
+                "Visible endpoint does not match a fixed pair role after registration",
+            ),
         ));
     };
     Ok(RegisteredBidirectionalPair {
@@ -893,7 +1051,10 @@ pub(crate) fn validate_registered_pair_at(
     let Some(pair) = registry.entries.get(&key) else {
         return Err(AppError::new(
             "plan_drift",
-            "Das bidirektionale Paar ist nicht backendseitig registriert",
+            tr(
+                "Das bidirektionale Paar ist nicht backendseitig registriert",
+                "The bidirectional pair is not registered in the backend",
+            ),
         ));
     };
     if left != request.left
@@ -907,7 +1068,10 @@ pub(crate) fn validate_registered_pair_at(
     {
         return Err(AppError::new(
             "plan_drift",
-            "Paar-ID oder feste Endpunktrollen stimmen nicht mit der Backend-Registry überein",
+            tr(
+                "Paar-ID oder feste Endpunktrollen stimmen nicht mit der Backend-Registry überein",
+                "Pair ID or fixed endpoint roles do not match the backend registry",
+            ),
         ));
     }
     Ok(())
@@ -1550,6 +1714,7 @@ mod endpoint_request_tests {
                 canonical_root: canonical_root.into(),
                 device: 42,
                 inode,
+                inode_high: None,
                 fsid: vec![1, 2, 3, 4],
                 volume_id: Some([9; 16]),
                 fs_type: "testfs".into(),
@@ -1870,7 +2035,10 @@ pub(crate) fn validate_endpoint_request_root(
     if normalized != original {
         return Err(AppError::new(
             "invalid_input",
-            "Provider-Root muss absolut und lexikalisch normalisiert sein",
+            tr(
+                "Provider-Root muss absolut und lexikalisch normalisiert sein",
+                "Provider root must be absolute and lexically normalized",
+            ),
         ));
     }
     Ok(normalized)
@@ -2020,7 +2188,10 @@ fn ensure_requested_profile_revision(
     }
     Err(AppError::new(
         "plan_drift",
-        "Der Endpunkt verwendet keine aktuelle Profilrevision",
+        tr(
+            "Der Endpunkt verwendet keine aktuelle Profilrevision",
+            "The endpoint does not use a current profile revision",
+        ),
     ))
 }
 
@@ -2031,7 +2202,10 @@ fn ensure_profile_and_cache_match(
     if profile_revision != cached.revision {
         return Err(AppError::new(
             "plan_drift",
-            "Profil und lebende Verbindung stammen aus verschiedenen Revisionen",
+            tr(
+                "Profil und lebende Verbindung stammen aus verschiedenen Revisionen",
+                "The profile and active connection are from different revisions",
+            ),
         ));
     }
     Ok(())
@@ -2066,7 +2240,10 @@ fn ensure_bidirectional_preparation_active(
     if cancel.is_cancelled() {
         Err(AppError::new(
             "interrupted",
-            "Bidirektionale Vorbereitung wurde abgebrochen",
+            tr(
+                "Bidirektionale Vorbereitung wurde abgebrochen",
+                "Bidirectional preparation was canceled",
+            ),
         ))
     } else {
         Ok(())
@@ -2088,7 +2265,7 @@ pub(crate) async fn prepare_bidirectional_sync(
             if window_state.pending_bidirectional.lock_recover().is_some() {
                 return Err(AppError::new(
                     "busy",
-                    "Es existiert bereits eine bidirektionale Vorbereitung",
+                    tr("Es existiert bereits eine bidirektionale Vorbereitung", "A bidirectional preparation already exists"),
                 ));
             }
             // Erst beide Requests und Profile prüfen, dann Verbindungen öffnen. Die
@@ -2099,7 +2276,7 @@ pub(crate) async fn prepare_bidirectional_sync(
             if normalized_left != request.left || normalized_right != request.right {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Bidirektionaler Request verwendet nicht die registrierten kanonischen Roots",
+                    tr("Bidirektionaler Request verwendet nicht die registrierten kanonischen Roots", "Bidirectional request does not use the registered canonical roots"),
                 ));
             }
             validate_registry_profile(&app, &normalized_left)?;
@@ -2182,7 +2359,7 @@ pub(crate) async fn prepare_bidirectional_sync(
         }, |_| {})?
     })
     .await
-    .map_err(|_| AppError::new("app", "Bidirektionaler Vorbereitungsworker wurde unterbrochen"))?
+    .map_err(|_| AppError::new("app", tr("Bidirektionaler Vorbereitungsworker wurde unterbrochen", "Bidirectional preparation worker was interrupted")))?
 }
 
 fn enqueue_pending_bidirectional(
@@ -2199,13 +2376,22 @@ fn enqueue_pending_bidirectional(
 ) -> Result<std::sync::Arc<OperationQueue>, AppError> {
     with_queue_extension_access(state, window_state, |extension| {
         let mut pending = window_state.pending_bidirectional.lock_recover();
-        let prepared = pending
-            .as_mut()
-            .ok_or_else(|| AppError::new("app", "Keine bidirektionale Vorbereitung vorhanden"))?;
+        let prepared = pending.as_mut().ok_or_else(|| {
+            AppError::new(
+                "app",
+                tr(
+                    "Keine bidirektionale Vorbereitung vorhanden",
+                    "No bidirectional preparation found",
+                ),
+            )
+        })?;
         let operation = prepared.operation.clone().ok_or_else(|| {
             AppError::new(
                 "app",
-                "Eine Resume-Vorbereitung kann nicht als neuer Queue-Lauf eingereiht werden",
+                tr(
+                    "Eine Resume-Vorbereitung kann nicht als neuer Queue-Lauf eingereiht werden",
+                    "A resume preparation cannot be queued as a new run",
+                ),
             )
         })?;
         validate_profiles(&prepared.profile_bindings)?;
@@ -2220,7 +2406,10 @@ fn enqueue_pending_bidirectional(
             if !exact_pending {
                 return Err(AppError::new(
                     "outcome_unclear",
-                    "Der bereits bewiesene bidirektionale Queueeintrag besitzt nicht mehr den erwarteten Zustand",
+                    tr(
+                        "Der bereits bewiesene bidirektionale Queueeintrag besitzt nicht mehr den erwarteten Zustand",
+                        "The previously verified bidirectional queue entry is no longer in the expected state",
+                    ),
                 ));
             }
             queue
@@ -2290,6 +2479,21 @@ fn prepare_bidirectional_for_queue_test(
         },
         journal_path,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn englische_bestaetigungsphrase_bleibt_an_vorbereitung_gebunden() {
+    use doppeldecker_core::i18n::{with_language, UiLang};
+
+    let temp = tempfile::tempdir().unwrap();
+    let queue = OperationQueue::open(temp.path().join("config/operations-queue.json")).unwrap();
+    let (pending, _) = with_language(UiLang::En, || {
+        prepare_bidirectional_for_queue_test(temp.path(), &queue)
+    });
+    let phrase = pending.prepared.preview().confirmation_phrase.clone();
+    assert!(phrase.starts_with("BOTH Queue-Übergang "));
+    assert!(with_language(UiLang::De, || pending.prepared.confirm(&phrase, true)).is_ok());
 }
 
 #[cfg(test)]
@@ -2537,13 +2741,22 @@ pub(crate) fn discard_bidirectional_sync<R: tauri::Runtime>(
 ) -> Result<(), AppError> {
     let window_state = state.window(window.label());
     let mut pending = window_state.pending_bidirectional.lock_recover();
-    let prepared = pending
-        .as_ref()
-        .ok_or_else(|| AppError::new("app", "Keine bidirektionale Vorbereitung vorhanden"))?;
+    let prepared = pending.as_ref().ok_or_else(|| {
+        AppError::new(
+            "app",
+            tr(
+                "Keine bidirektionale Vorbereitung vorhanden",
+                "No bidirectional preparation found",
+            ),
+        )
+    })?;
     if prepared.operation.is_none() {
         return Err(AppError::new(
             "app",
-            "Eine Resume-Vorbereitung kann nur fortgesetzt oder zurückgerollt werden",
+            tr(
+                "Eine Resume-Vorbereitung kann nur fortgesetzt oder zurückgerollt werden",
+                "A resume preparation can only be resumed or rolled back",
+            ),
         ));
     }
     prepared.discard_new_preparation()?;
@@ -2670,7 +2883,10 @@ pub(crate) async fn prepare_bidirectional_resume(
                 if window_state.pending_bidirectional.lock_recover().is_some() {
                     return Err(AppError::new(
                         "busy",
-                        "Es existiert bereits eine bidirektionale Vorbereitung",
+                        tr(
+                            "Es existiert bereits eine bidirektionale Vorbereitung",
+                            "A bidirectional preparation already exists",
+                        ),
                     ));
                 }
                 let queue = operation_queue(&app, &window_state, label)?;
@@ -2732,7 +2948,10 @@ pub(crate) async fn prepare_bidirectional_resume(
     .map_err(|_| {
         AppError::new(
             "app",
-            "Bidirektionaler Vorbereitungsworker wurde unterbrochen",
+            tr(
+                "Bidirektionaler Vorbereitungsworker wurde unterbrochen",
+                "Bidirectional preparation worker was interrupted",
+            ),
         )
     })?
 }
@@ -2797,7 +3016,10 @@ pub(crate) fn preview_bidirectional_conflicts(
     let prepared = pending.as_ref().ok_or_else(|| {
         AppError::new(
             "plan_drift",
-            "Die Konfliktvorbereitung ist nicht mehr vorhanden",
+            tr(
+                "Die Konfliktvorbereitung ist nicht mehr vorhanden",
+                "The conflict preparation is no longer available",
+            ),
         )
     })?;
     prepared
@@ -2817,13 +3039,22 @@ pub(crate) fn run_bidirectional_sync(
     let window_state = state.window(&label);
     let (cancel, pending_run, queue_owner) = with_queue_extension(&state, &window_state, || {
         let mut pending_slot = window_state.pending_bidirectional.lock_recover();
-        let pending = pending_slot
-            .as_ref()
-            .ok_or_else(|| AppError::new("app", "Bidirektionale Vorbereitung fehlt im RAM"))?;
+        let pending = pending_slot.as_ref().ok_or_else(|| {
+            AppError::new(
+                "app",
+                tr(
+                    "Bidirektionale Vorbereitung fehlt im RAM",
+                    "Bidirectional preparation is missing from memory",
+                ),
+            )
+        })?;
         if !effects_confirmed {
             return Err(AppError::new(
                 "confirmation_mismatch",
-                "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+                tr(
+                    "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+                    "The displayed bidirectional effects were not confirmed",
+                ),
             ));
         }
         crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
@@ -2837,7 +3068,10 @@ pub(crate) fn run_bidirectional_sync(
                 || {
                     AppError::new(
                         "app",
-                        "Direkter bidirektionaler Lauf besitzt keine Queue-Absicht",
+                        tr(
+                            "Direkter bidirektionaler Lauf besitzt keine Queue-Absicht",
+                            "Direct bidirectional run has no queue intent",
+                        ),
                     )
                 },
             )?))
@@ -3030,7 +3264,10 @@ pub(crate) fn prepare_queue_entry(
             }
             QueueTerminalEvent::message(
                 "bidirectional-ready",
-                "Bidirektionaler Lauf ist geprüft; Queue öffnen und die sichtbare Wirkung bestätigen",
+                tr(
+                    "Bidirektionaler Lauf ist geprüft; Queue öffnen und die sichtbare Wirkung bestätigen",
+                    "Bidirectional run has been checked. Open the queue and confirm the effects shown.",
+                ),
             )
         }
         Ok(BidirectionalQueuePreparation::AwaitingConfirmation { reason }) => {
@@ -3123,7 +3360,10 @@ pub(crate) fn approve_bidirectional_queue_entry(
                         "bidirectional-error",
                         AppError::new(
                             "app",
-                            "Bidirektionale Queue lieferte einen unerwarteten Ergebnistyp",
+                            tr(
+                                "Bidirektionale Queue lieferte einen unerwarteten Ergebnistyp",
+                                "Bidirectional queue returned an unexpected result type",
+                            ),
                         ),
                     );
                 }
@@ -3163,18 +3403,27 @@ fn reserve_bidirectional_queue_approval(
         state,
         window,
         slot,
-        "Bidirektionale Queue-Vorbereitung fehlt im RAM",
+        tr(
+            "Bidirektionale Queue-Vorbereitung fehlt im RAM",
+            "Bidirectional queue preparation is missing from memory",
+        ),
         |prepared| {
             if prepared.prepared.operation_id() != operation_id {
                 return Err(AppError::new(
                     "app",
-                    "Bidirektionale Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                    tr(
+                        "Bidirektionale Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        "Bidirectional queue preparation belongs to another entry",
+                    ),
                 ));
             }
             if !effects_confirmed {
                 return Err(AppError::new(
                     "confirmation_mismatch",
-                    "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+                    tr(
+                        "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+                        "The displayed bidirectional effects were not confirmed",
+                    ),
                 ));
             }
             Ok(())
@@ -3374,7 +3623,10 @@ pub(crate) async fn prepare_bidirectional_rollback(
                 {
                     return Err(AppError::new(
                         "busy",
-                        "Es existiert bereits eine Rollback-Vorbereitung",
+                        tr(
+                            "Es existiert bereits eine Rollback-Vorbereitung",
+                            "A rollback preparation already exists",
+                        ),
                     ));
                 }
                 let queue = operation_queue(&app, &window_state, label)?;
@@ -3434,7 +3686,10 @@ pub(crate) async fn prepare_bidirectional_rollback(
     .map_err(|_| {
         AppError::new(
             "app",
-            "Bidirektionaler Vorbereitungsworker wurde unterbrochen",
+            tr(
+                "Bidirektionaler Vorbereitungsworker wurde unterbrochen",
+                "Bidirectional preparation worker was interrupted",
+            ),
         )
     })?
 }
@@ -3452,12 +3707,18 @@ pub(crate) fn run_bidirectional_rollback(
         &state,
         &window_state,
         &window_state.pending_bidirectional_rollback,
-        "Rollback-Vorbereitung fehlt im RAM",
+        tr(
+            "Rollback-Vorbereitung fehlt im RAM",
+            "Rollback preparation is missing from memory",
+        ),
         |pending| {
             if !effects_confirmed {
                 return Err(AppError::new(
                     "confirmation_mismatch",
-                    "Die angezeigte Wiederherstellung wurde nicht bestätigt",
+                    tr(
+                        "Die angezeigte Wiederherstellung wurde nicht bestätigt",
+                        "The displayed recovery was not confirmed",
+                    ),
                 ));
             }
             let queue = operation_queue(&app, &window_state, &label)?;
@@ -3588,17 +3849,31 @@ fn recovery_operation(
         .entries
         .iter()
         .find(|entry| entry.operation_id == operation_id)
-        .ok_or_else(|| AppError::new("app", "Bidirektionaler Queue-Eintrag fehlt"))?;
+        .ok_or_else(|| {
+            AppError::new(
+                "app",
+                tr(
+                    "Bidirektionaler Queue-Eintrag fehlt",
+                    "Bidirectional queue entry is missing",
+                ),
+            )
+        })?;
     if !matches!(entry.state, QueueState::Failed | QueueState::Interrupted) {
         return Err(AppError::new(
             "app",
-            "Bidirektionaler Queue-Eintrag benötigt kein Recovery",
+            tr(
+                "Bidirektionaler Queue-Eintrag benötigt kein Recovery",
+                "Bidirectional queue entry does not require recovery",
+            ),
         ));
     }
     if entry.bidirectional_completion_recovery.is_some() || !entry.recovery_available {
         return Err(AppError::new(
             "outcome_unclear",
-            "Die Datenwirkung ist bereits abgeschlossen; nur der persistierte Queue-Abschluss darf geprüft werden",
+            tr(
+                "Die Datenwirkung ist bereits abgeschlossen; nur der persistierte Queue-Abschluss darf geprüft werden",
+                "The data changes are complete. Only the persisted queue completion can be checked.",
+            ),
         ));
     }
     let QueueOperation::Bidirectional {
@@ -3611,7 +3886,10 @@ fn recovery_operation(
     else {
         return Err(AppError::new(
             "app",
-            "Queue-Eintrag ist kein bidirektionaler Lauf",
+            tr(
+                "Queue-Eintrag ist kein bidirektionaler Lauf",
+                "Queue entry is not a bidirectional run",
+            ),
         ));
     };
     Ok((

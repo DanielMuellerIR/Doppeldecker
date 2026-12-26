@@ -56,12 +56,22 @@ pub mod fileops;
 pub mod finder_favorites;
 pub mod ftp_batch_rename;
 pub mod ftps;
+pub mod i18n;
 mod local_fs;
+#[cfg(target_os = "windows")]
+pub use local_fs::list_icons::verify_windows_icon_file_identity;
+pub use local_fs::list_icons::{local_icon_source, LocalIconSource};
+#[cfg(target_os = "macos")]
+pub use local_fs::list_icons::{
+    macos_directory_localizations, macos_folder_localization, MacFolderLocalization,
+};
 mod local_read;
 mod local_staging;
 pub mod metadata;
 pub mod name_search;
 pub mod network_discovery;
+pub mod os_io;
+pub(crate) mod os_lock;
 pub mod path;
 pub mod preview;
 pub mod progress;
@@ -143,7 +153,8 @@ pub use connections::{
 };
 pub use content_sync::{
     prepare_content_sync, prepare_content_sync_for_queue, prepare_content_sync_with_backup_choice,
-    validate_content_sync_options, ContentSyncPreview, ContentSyncRun, PreparedContentSync,
+    validate_backup_choice, validate_content_sync_options, ContentSyncPreview, ContentSyncRun,
+    PreparedContentSync,
 };
 pub use directory_size::{
     DirectorySizeIssue, DirectorySizeIssueKind, DirectorySizeMode, DirectorySizeResult,

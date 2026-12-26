@@ -3,7 +3,8 @@
 // Identitäten und die einmalige Freigabe bleiben im fenstergebundenen Backendplan.
 import { invoke, listen } from "./tauri-api.js";
 import { hideModal, showOwnedModal } from "./modal.js";
-import { $, errText, isEntryNameSafe } from "./ui-utils.js";
+import { t } from "./i18n.js";
+import { $, errText, escapeHtml, isEntryNameSafe } from "./ui-utils.js";
 
 /** @typedef {import("./batch-rename-wire.js").BatchRenameRequestWire} BatchRenameRequest */
 /** @typedef {import("./batch-rename-wire.js").BatchRenameReportWire} BatchRenameReport */
@@ -16,7 +17,20 @@ import { $, errText, isEntryNameSafe } from "./ui-utils.js";
  * }} BatchPane */
 /** @typedef {{running: boolean, planId: string | null, progress: (payload: BatchRenameProgress) => void}} BatchSession */
 
-const STATUS = { ready: "Bereit", unchanged: "Unverändert", blocked: "Nicht ausführbar", renamed: "Umbenannt", partially_renamed: "Teilweise umbenannt", failed_unchanged: "Fehler · unverändert", outcome_unclear: "Ausgang unklar", cancelled: "Abgebrochen · unverändert" };
+/** @param {string} status */
+function statusLabel(status) {
+  switch (status) {
+    case "ready": return t("tools.batchRename.status.ready");
+    case "unchanged": return t("tools.batchRename.status.unchanged");
+    case "blocked": return t("tools.batchRename.status.blocked");
+    case "renamed": return t("tools.batchRename.status.renamed");
+    case "partially_renamed": return t("tools.batchRename.status.partiallyRenamed");
+    case "failed_unchanged": return t("tools.batchRename.status.failedUnchanged");
+    case "outcome_unclear": return t("tools.batchRename.status.outcomeUnclear");
+    case "cancelled": return t("tools.batchRename.status.cancelled");
+    default: return status;
+  }
+}
 
 /**
  * @param {{
@@ -46,7 +60,7 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
     const names = selected.filter(isEntryNameSafe).map(entry => entry.name);
     const omitted = selected.length - names.length;
     if (!names.length) {
-      showDock('<span class="pill none">Stapelumbenennen</span>Bitte Einträge mit eindeutig bedienbaren Namen auswählen.', { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("tools.batchRename.title"))}</span>${escapeHtml(t("tools.batchRename.noSafeNames"))}`, { closable: true });
       return;
     }
     const endpoint = endpointFor(pane);
@@ -74,24 +88,29 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
       /** @type {BatchRenameReport["rows"]} */
       let rows = [];
       /** @type {BatchSession} */
-      const ownSession = { running: false, planId: null, progress: payload => { status.textContent = `${payload.done} von ${payload.total} Einträgen geprüft. Bereits erfolgte Namensänderungen bleiben erhalten.`; } };
+      const ownSession = { running: false, planId: null, progress: payload => { status.textContent = t("tools.batchRename.progress", { done: payload.done, total: payload.total }); } };
       session = ownSession;
       $("#modal .modal").classList.add("batch-rename-modal");
-      $("#modal-title").textContent = "Stapelumbenennen";
+      $("#modal-title").textContent = t("tools.batchRename.title");
       const body = $("#modal-body"); body.replaceChildren();
       const description = document.createElement("p");
       description.className = "batch-rename-description";
-      description.textContent = `${names.length} ${names.length === 1 ? "ausgewählter Eintrag" : "ausgewählte Einträge"} · ${endpoint.root}. Der Stapel ist keine atomare Gesamtaktion. Bereits ausgeführte Namensänderungen bleiben bei Fehlern oder Abbruch erhalten. Mehrstufige lokale Zyklen können Einträge unter Zwischennamen hinterlassen; kein automatischer Rücktausch und keine automatische Wiederaufnahme nach Prozessende.${omitted ? ` ${omitted} nicht eindeutig dekodierte Namen werden ausgelassen.` : ""}`;
+      description.textContent = (names.length === 1
+        ? t("tools.batchRename.descriptionOne", { count: names.length, root: endpoint.root })
+        : t("tools.batchRename.descriptionOther", { count: names.length, root: endpoint.root }))
+        + (omitted ? ` ${t("tools.batchRename.omittedNote", { count: omitted })}` : "");
       body.append(description);
       const limitations = document.createElement("section"); limitations.className = "batch-rename-limitations";
-      limitations.setAttribute("aria-label", "Ausführungsgrenzen"); limitations.hidden = true; body.append(limitations);
+      limitations.setAttribute("aria-label", t("tools.batchRename.limitationsAria")); limitations.hidden = true; body.append(limitations);
       /** @param {Pick<BatchRenameReport, "executionClass" | "limitations">} value */
       const renderLimitations = value => {
         limitations.replaceChildren();
         limitations.hidden = !value.executionClass && !value.limitations?.length;
         if (value.executionClass) {
           const title = document.createElement("strong");
-          title.textContent = value.executionClass === "best_effort" ? "Ausführungsklasse: Best Effort" : "Ausführungsklasse: abgesicherter Zielschutz";
+          title.textContent = value.executionClass === "best_effort"
+            ? t("tools.batchRename.execClassBestEffort")
+            : t("tools.batchRename.execClassProtected");
           limitations.append(title);
         }
         const messages = value.limitations || [];
@@ -101,7 +120,7 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         if (messages.length > 2) {
           const details = document.createElement("details");
           const summary = document.createElement("summary"); summary.tabIndex = 0;
-          summary.textContent = `Weitere Ausführungsgrenzen (${messages.length - 2})`; details.append(summary);
+          summary.textContent = t("tools.batchRename.moreLimitations", { count: messages.length - 2 }); details.append(summary);
           for (const message of messages.slice(2)) appendMessage(details, message);
           limitations.append(details);
         }
@@ -116,25 +135,25 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         return input;
       };
       const fields = {
-        find: addTextField("Suchen"),
-        replacement: addTextField("Ersetzen durch"),
-        prefix: addTextField("Präfix"),
-        suffix: addTextField("Suffix"),
+        find: addTextField(t("tools.batchRename.field.find")),
+        replacement: addTextField(t("tools.batchRename.field.replacement")),
+        prefix: addTextField(t("tools.batchRename.field.prefix")),
+        suffix: addTextField(t("tools.batchRename.field.suffix")),
       };
       body.append(form);
       const extensionLabel = document.createElement("label"); extensionLabel.className = "batch-rename-extension";
       const extension = document.createElement("input"); extension.type = "checkbox"; extension.checked = true;
-      extensionLabel.append(extension, document.createTextNode("Dateiendung beibehalten")); body.append(extensionLabel);
+      extensionLabel.append(extension, document.createTextNode(t("tools.batchRename.field.preserveExtension"))); body.append(extensionLabel);
       const trimLabel = document.createElement("label"); trimLabel.className = "batch-rename-extension";
       const trimOuterSpaces = document.createElement("input"); trimOuterSpaces.type = "checkbox";
-      trimLabel.append(trimOuterSpaces, document.createTextNode("Äußere Leerzeichen entfernen")); body.append(trimLabel);
+      trimLabel.append(trimOuterSpaces, document.createTextNode(t("tools.batchRename.field.trimOuterSpaces"))); body.append(trimLabel);
       const trimHelp = document.createElement("p"); trimHelp.className = "batch-rename-help";
-      trimHelp.textContent = "Nur Leerzeichen am Anfang und Ende des ursprünglichen Namens."; body.append(trimHelp);
+      trimHelp.textContent = t("tools.batchRename.field.trimHelp"); body.append(trimHelp);
       const numberingGroup = document.createElement("fieldset"); numberingGroup.className = "batch-rename-numbering";
-      const numberingLegend = document.createElement("legend"); numberingLegend.textContent = "Nummerierung"; numberingGroup.append(numberingLegend);
+      const numberingLegend = document.createElement("legend"); numberingLegend.textContent = t("tools.batchRename.numbering.legend"); numberingGroup.append(numberingLegend);
       const numberingLabel = document.createElement("label"); numberingLabel.className = "batch-rename-numbering-toggle";
       const numbering = document.createElement("input"); numbering.type = "checkbox";
-      numberingLabel.append(numbering, document.createTextNode("Nummerierung verwenden")); numberingGroup.append(numberingLabel);
+      numberingLabel.append(numbering, document.createTextNode(t("tools.batchRename.numbering.enable"))); numberingGroup.append(numberingLabel);
       const numberingDetails = document.createElement("div"); numberingDetails.hidden = true;
       const numberingForm = document.createElement("div"); numberingForm.className = "batch-rename-numbering-fields";
       /** @param {string} label @param {number} value @param {number} min @param {number} max */
@@ -145,31 +164,31 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         group.append(input); numberingForm.append(group);
         return input;
       };
-      const start = addNumberField("Start", 1, 0, 4294967295);
-      const step = addNumberField("Schritt", 1, 1, 4294967295);
-      const minDigits = addNumberField("Mindeststellen", 3, 1, 20);
-      const positionLabel = document.createElement("label"); positionLabel.textContent = "Position";
+      const start = addNumberField(t("tools.batchRename.numbering.start"), 1, 0, 4294967295);
+      const step = addNumberField(t("tools.batchRename.numbering.step"), 1, 1, 4294967295);
+      const minDigits = addNumberField(t("tools.batchRename.numbering.minDigits"), 3, 1, 20);
+      const positionLabel = document.createElement("label"); positionLabel.textContent = t("tools.batchRename.numbering.position");
       const position = document.createElement("select"); position.className = "modal-input"; position.disabled = true;
-      for (const [value, title] of [["before", "Vor dem Namen"], ["after", "Nach dem Namen"]]) {
+      for (const [value, title] of [["before", t("tools.batchRename.numbering.before")], ["after", t("tools.batchRename.numbering.after")]]) {
         const option = document.createElement("option"); option.value = value; option.textContent = title; position.append(option);
       }
       const numberingFields = [start, step, minDigits, position];
       positionLabel.append(position); numberingForm.append(positionLabel); numberingDetails.append(numberingForm);
       const numberingHelp = document.createElement("p"); numberingHelp.className = "batch-rename-help";
-      numberingHelp.textContent = "Die beim Öffnen sichtbare Reihenfolge bestimmt die Nummern. Jede Vorschauzeile zählt, auch nicht ausführbare. Die Nummer steht mit _ vor oder nach dem bearbeiteten Namen; die beibehaltene Dateiendung folgt zuletzt. Mindeststellen werden mit führenden Nullen aufgefüllt.";
+      numberingHelp.textContent = t("tools.batchRename.numbering.help");
       numberingDetails.append(numberingHelp); numberingGroup.append(numberingDetails); body.append(numberingGroup);
       const help = document.createElement("p"); help.className = "batch-rename-help";
-      help.textContent = "Suchen/Ersetzen unterscheidet Groß-/Kleinschreibung und verwendet keine regulären Ausdrücke. Ein leeres Suchfeld ersetzt keinen Namensteil. Beibehalten wird bei Dateien die letzte Endung; Ordnernamen werden vollständig behandelt.";
+      help.textContent = t("tools.batchRename.help");
       body.append(help);
       const status = document.createElement("p"); status.className = "batch-rename-status"; status.setAttribute("role", "status");
-      status.textContent = "Regeln eingeben und die konkrete Vorschau erstellen."; body.append(status);
+      status.textContent = t("tools.batchRename.statusInitial"); body.append(status);
       const tableRegion = document.createElement("div"); tableRegion.className = "batch-rename-results";
-      tableRegion.setAttribute("role", "region"); tableRegion.setAttribute("aria-label", "Umbenennungen"); tableRegion.tabIndex = 0;
+      tableRegion.setAttribute("role", "region"); tableRegion.setAttribute("aria-label", t("tools.batchRename.resultsAria")); tableRegion.tabIndex = 0;
       body.append(tableRegion);
       const bar = $("#modal .modal-buttons"); bar.replaceChildren();
-      const closeButton = document.createElement("button"); closeButton.className = "btn ghost"; closeButton.textContent = "Schließen";
-      const previewButton = document.createElement("button"); previewButton.className = "btn ghost"; previewButton.textContent = "Vorschau erstellen";
-      const executeButton = document.createElement("button"); executeButton.className = "btn primary"; executeButton.textContent = "Bereite Einträge umbenennen"; executeButton.disabled = true;
+      const closeButton = document.createElement("button"); closeButton.className = "btn ghost"; closeButton.textContent = t("tools.common.close");
+      const previewButton = document.createElement("button"); previewButton.className = "btn ghost"; previewButton.textContent = t("tools.batchRename.createPreview");
+      const executeButton = document.createElement("button"); executeButton.className = "btn primary"; executeButton.textContent = t("tools.batchRename.executeReady"); executeButton.disabled = true;
       bar.append(closeButton, previewButton, executeButton);
 
       /** @param {string | null} id */
@@ -182,8 +201,9 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         executeButton.hidden = completed;
         executeButton.disabled = preparing || running || stale || !planId || !rows.some(row => row.status === "ready");
         const ready = rows.filter(row => row.status === "ready").length;
-        executeButton.textContent = ready === 1 ? "1 Eintrag umbenennen" : `${ready || "Bereite"} Einträge umbenennen`;
-        closeButton.textContent = running ? cancelling ? "Abbruch angefordert …" : "Abbrechen" : "Schließen";
+        executeButton.textContent = ready === 1 ? t("tools.batchRename.executeOne")
+          : ready ? t("tools.batchRename.executeCount", { count: ready }) : t("tools.batchRename.executeReady");
+        closeButton.textContent = running ? cancelling ? t("tools.batchRename.cancelling") : t("tools.common.cancel") : t("tools.common.close");
         closeButton.disabled = cancelling;
         // Das Sperren des gerade betätigten Knopfs kann den Browserfokus auf
         // body zurücksetzen. Escape und Tab müssen im Modal bleiben.
@@ -197,15 +217,15 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         if (!rows.length) return;
         const table = document.createElement("table");
         const head = document.createElement("thead"); const header = document.createElement("tr");
-        for (const title of ["Bisheriger Name", "Neuer Name", "Ergebnis"]) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = title; header.append(cell); }
+        for (const title of [t("tools.batchRename.col.oldName"), t("tools.batchRename.col.newName"), t("tools.batchRename.col.result")]) { const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = title; header.append(cell); }
         head.append(header); table.append(head); const content = document.createElement("tbody");
         for (const row of rows) {
           const line = document.createElement("tr"); line.dataset.status = row.status;
           for (const value of [row.oldName, row.newName]) { const cell = document.createElement("td"); cell.textContent = value; line.append(cell); }
-          const result = document.createElement("td"); const label = document.createElement("strong"); label.textContent = STATUS[row.status] || row.status;
+          const result = document.createElement("td"); const label = document.createElement("strong"); label.textContent = statusLabel(row.status);
           const detail = document.createElement("span"); detail.textContent = row.message; result.append(label);
           if (row.currentName != null && row.status !== "outcome_unclear") {
-            const current = document.createElement("span"); current.textContent = `Zuletzt bestätigter Name: ${row.currentName}`; result.append(current);
+            const current = document.createElement("span"); current.textContent = t("tools.batchRename.lastConfirmedName", { name: row.currentName }); result.append(current);
           }
           if (row.message && row.message !== label.textContent) result.append(detail);
           line.append(result); content.append(line);
@@ -214,7 +234,7 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
       };
       const invalidate = () => {
         generation += 1; discard(requestId); discard(planId); requestId = null; planId = null; completed = false; rows = []; renderRows();
-        status.textContent = "Eingaben geändert. Vor dem Umbenennen die Vorschau erneut erstellen."; updateControls();
+        status.textContent = t("tools.batchRename.inputsChanged"); updateControls();
       };
       for (const field of [...Object.values(fields), extension, trimOuterSpaces, numbering, ...numberingFields]) {
         field.addEventListener(field === position ? "change" : "input", invalidate);
@@ -222,9 +242,9 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
       const cancel = async () => {
         if (!running || !planId || cancelling) return;
         cancelling = true; updateControls();
-        status.textContent = `${stale ? "Auswahl, Pane oder Profil geändert. " : ""}Abbruch angefordert. Die gerade begonnene Einzelwirkung wird noch bilanziert; weitere Wirkungen werden gestoppt. Bereits bewegte Einträge können unter einem Zwischennamen bleiben. Die Bilanz zeigt bestätigte Namen; kein automatischer Rücktausch.`;
+        status.textContent = `${stale ? `${t("tools.batchRename.stalePrefix")} ` : ""}${t("tools.batchRename.cancelRequested")}`;
         try { await invoke("cancel_batch_rename", { planId }); }
-        catch (error) { cancelling = false; status.textContent = `Abbruch nicht bestätigt: ${errText(error)}`; updateControls(); }
+        catch (error) { cancelling = false; status.textContent = t("tools.batchRename.cancelFailed", { error: errText(error) }); updateControls(); }
       };
       const close = () => {
         if (running) { void cancel(); return; }
@@ -239,7 +259,7 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         else {
           planId = null;
           if (!completed) { rows = []; renderRows(); }
-          status.textContent += " Auswahl, Pane oder Profil geändert. Für einen neuen Stapel bitte schließen und erneut öffnen.";
+          status.textContent += ` ${t("tools.batchRename.scopeChanged")}`;
           updateControls();
         }
         return false;
@@ -250,13 +270,13 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         if (preparing || running || !checkScope()) return;
         const invalidNumber = numbering.checked && numberingFields.find(field => !field.checkValidity());
         if (invalidNumber) {
-          invalidate(); status.textContent = "Bitte die markierte Nummerierungseingabe korrigieren.";
+          invalidate(); status.textContent = t("tools.batchRename.invalidNumbering");
           invalidNumber.reportValidity(); return;
         }
         discard(requestId); discard(planId); planId = null; completed = false; rows = []; renderRows();
         const requestGeneration = ++generation;
         const ownRequestId = crypto.randomUUID(); requestId = ownRequestId;
-        preparing = true; status.textContent = "Konkrete Namen und Kollisionen werden geprüft …"; updateControls();
+        preparing = true; status.textContent = t("tools.batchRename.preparing"); updateControls();
         /** @type {BatchRenameRequest["options"]} */
         const options = {
           find: fields.find.value,
@@ -276,12 +296,14 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
           const request = /** @satisfies {BatchRenameRequest} */ ({ requestId: ownRequestId, endpoint, names, options });
           const preview = await invoke("prepare_batch_rename", { request });
           if (closed || requestGeneration !== generation || !checkScope()) { discard(preview.planId); return; }
-          if (preview.requestId !== ownRequestId) { discard(preview.planId); throw new Error("Die Stapelantwort gehört zu einer anderen Anfrage. Bitte neu vorbereiten."); }
+          if (preview.requestId !== ownRequestId) { discard(preview.planId); throw new Error(t("tools.batchRename.responseMismatch")); }
           renderLimitations(preview);
           planId = preview.planId; rows = preview.rows; renderRows();
           const ready = rows.filter(row => row.status === "ready").length;
-          status.textContent = `${ready} von ${rows.length} Einträgen ${ready === 1 ? "kann" : "können"} umbenannt werden. Nicht ausführbare und unveränderte Zeilen werden ausgelassen. Vor jeder Einzelwirkung werden Quelle und Ziel erneut geprüft.`
-            + (preview.executionClass ? " Für die Bindung und den Ergebnisschutz gelten die angezeigten Ausführungsgrenzen." : " Ein gleichzeitiger Quelltausch bleibt bis zum Identitäts-Readback möglich.");
+          status.textContent = (ready === 1
+            ? t("tools.batchRename.previewSummaryOne", { ready, total: rows.length })
+            : t("tools.batchRename.previewSummaryOther", { ready, total: rows.length }))
+            + ` ${preview.executionClass ? t("tools.batchRename.previewSuffixClass") : t("tools.batchRename.previewSuffixReadback")}`;
           if (rows.length) { tableRegion.focus({ preventScroll: true }); tableRegion.scrollIntoView({ block: "nearest" }); }
         } catch (error) { if (!closed && requestGeneration === generation) status.textContent = errText(error); }
         finally { preparing = false; if (!closed) updateControls(); }
@@ -290,14 +312,22 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         if (running || preparing || !checkScope() || !planId || !rows.some(row => row.status === "ready")) return;
         const executingId = planId;
         running = true; ownSession.running = true; ownSession.planId = executingId; cancelling = false;
-        status.textContent = "Stapel wird ausgeführt. Abbrechen stoppt vor der nächsten Einzelwirkung."; updateControls();
+        status.textContent = t("tools.batchRename.executing"); updateControls();
         try {
           const report = await invoke("execute_batch_rename", { planId: executingId });
           completed = true; rows = report.rows; renderRows(); renderLimitations(report);
-          status.textContent = `${report.renamed} umbenannt · ${report.partiallyRenamed || 0} teilweise umbenannt · ${report.failedUnchanged} Fehler ohne Namensänderung · ${report.outcomeUnclear} unklare Ausgänge · ${report.cancelled} abgebrochen. Nicht ausführbare und unveränderte Vorschauzeilen bleiben erhalten.${report.outcomeUnclear ? " Die Namen in den Spalten und zusätzliche Namenshinweise der unklaren Zeilen vor erneutem Versuch prüfen." : ""}${stale ? " Auswahl, Pane oder Profil wurde geändert; für einen neuen Stapel bitte neu öffnen." : ""}`;
+          status.textContent = t("tools.batchRename.completedSummary", {
+            renamed: report.renamed,
+            partiallyRenamed: report.partiallyRenamed || 0,
+            failedUnchanged: report.failedUnchanged,
+            outcomeUnclear: report.outcomeUnclear,
+            cancelled: report.cancelled,
+          })
+            + (report.outcomeUnclear ? ` ${t("tools.batchRename.completedUnclearHint")}` : "")
+            + (stale ? ` ${t("tools.batchRename.completedStaleHint")}` : "");
         } catch (error) {
           completed = true;
-          status.textContent = `Abschluss nicht bestätigt: ${errText(error)}. Mögliche Teilwirkungen prüfen; es wird nicht automatisch wiederholt. Die Tabelle zeigt die letzte Vorschau.`;
+          status.textContent = t("tools.batchRename.executeFailed", { error: errText(error) });
         } finally {
           running = false; ownSession.running = false; planId = null; cancelling = false; updateControls();
           void refreshPanes({ affectedEndpoints: [{ ...endpoint, path: endpoint.root }] });

@@ -31,6 +31,7 @@ class DirectoryMeasurementTests(unittest.TestCase):
             stderr="",
         )
         with (
+            mock.patch.object(CHECK_GATES.sys, "platform", "linux"),
             mock.patch.object(Path, "exists", return_value=True),
             mock.patch.object(CHECK_GATES.subprocess, "run", return_value=completed),
         ):
@@ -123,6 +124,52 @@ class GateCoverageTests(unittest.TestCase):
         self.assertIn("--locked", command)
         self.assertEqual(command[command.index("--test") + 1], "seed_corpus")
 
+    def test_windows_platform_skips_count_as_skipped_not_passed(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            mock.patch.object(CHECK_GATES.sys, "platform", "win32"),
+            mock.patch.object(CHECK_GATES, "LOG_DIR", Path(raw)),
+            mock.patch.object(CHECK_GATES, "ROOT", Path(raw)),
+            mock.patch.object(CHECK_GATES, "run_command", return_value=0),
+            mock.patch.object(CHECK_GATES, "human"),
+            mock.patch.object(
+                CHECK_GATES.sys,
+                "argv",
+                [
+                    "check-gates.py",
+                    "--json",
+                    "--only",
+                    "test-tauri",
+                    "--only",
+                    "fuzz-check",
+                    "--only",
+                    "test-fuzz-seeds",
+                ],
+            ),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = CHECK_GATES.main()
+            self.assertEqual(rc, 0)
+            events = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
+            gate_events = {e["gate"]: e for e in events if e.get("event") == "gate"}
+            summary = next(e for e in events if e.get("event") == "summary")
+            self.assertEqual(gate_events["test-tauri"]["status"], "pass")
+            self.assertEqual(
+                gate_events["test-tauri"]["command"],
+                ["cargo", "check", "-p", "doppeldecker"],
+            )
+            self.assertEqual(gate_events["fuzz-check"]["status"], "skipped-platform")
+            self.assertEqual(gate_events["test-fuzz-seeds"]["status"], "skipped-platform")
+            self.assertEqual(summary["passed"], 1)
+            self.assertEqual(summary["failed"], [])
+            self.assertIn("fuzz-check", summary["skipped"])
+            self.assertIn("test-fuzz-seeds", summary["skipped"])
+            self.assertEqual(summary["rc"], 0)
+
 
 class SelfCollectionTests(unittest.TestCase):
     """Der Direktaufruf dieser Datei muss alle ihre Tests einsammeln.
@@ -157,14 +204,18 @@ class SignalNoteTests(unittest.TestCase):
         self.assertIsNone(CHECK_GATES.signal_note(127))
 
     def test_negative_return_code_names_the_signal(self) -> None:
-        self.assertEqual(CHECK_GATES.signal_note(-15), "SIGTERM")
-        self.assertEqual(CHECK_GATES.signal_note(-9), "SIGKILL")
+        self.assertEqual(CHECK_GATES.signal_note(-int(signal.SIGTERM)), "SIGTERM")
+        if hasattr(signal, "SIGKILL"):
+            self.assertEqual(CHECK_GATES.signal_note(-int(signal.SIGKILL)), "SIGKILL")
+        else:
+            self.assertEqual(CHECK_GATES.signal_note(-9), "Signal 9")
 
     def test_unknown_signal_number_stays_readable(self) -> None:
         self.assertEqual(CHECK_GATES.signal_note(-9999), "Signal 9999")
 
 
 class GateProcessTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX-Prozessgruppen und SIGHUP nur auf Unix")
     def test_abbruch_beendet_auch_signalignorierende_nachkommen(self) -> None:
         for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=signum), tempfile.TemporaryDirectory() as raw:

@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_write::{atomic_write_vfs, AtomicWriteMode};
 use crate::error::{coded_error, ErrorCode};
 use crate::fileops::guard;
+use crate::i18n::{is_en, tr};
 use crate::path::{checked_join, expand_home_path, relative_path_string};
 use crate::sync::validate_test_sandbox_root;
 use crate::tree_measure::measure_entry;
@@ -115,8 +117,15 @@ struct QuarantineRestoreIntent {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 enum QuarantineRestoreIdentity {
-    Local { device: u64, inode: u64 },
-    Provider { token: Vec<u8> },
+    Local {
+        device: u64,
+        inode: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inode_high: Option<u64>,
+    },
+    Provider {
+        token: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -275,13 +284,19 @@ impl QuarantineScope {
         if !target.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantäne-Ziel ist kein vorhandener Ordner",
+                tr(
+                    "Quarantäne-Ziel ist kein vorhandener Ordner",
+                    "Quarantine target is not an existing folder",
+                ),
             ));
         }
         let parent = target.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Quarantäne-Ziel besitzt keinen sicheren Elternordner",
+                tr(
+                    "Quarantäne-Ziel besitzt keinen sicheren Elternordner",
+                    "Quarantine target has no safe parent folder",
+                ),
             )
         })?;
         let parent = std::fs::canonicalize(parent)?;
@@ -325,7 +340,10 @@ impl QuarantineScope {
         } else {
             Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "Quarantänelauf gehört nicht zum gewählten Ziel",
+                tr(
+                    "Quarantänelauf gehört nicht zum gewählten Ziel",
+                    "Quarantine run does not belong to the selected target",
+                ),
             ))
         }
     }
@@ -381,7 +399,10 @@ pub(crate) fn start_quarantine_run(
         Ok(_) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Quarantänelaufordner existiert bereits ohne manifestierten Erzeugungsbeleg",
+            tr(
+                "Quarantänelaufordner existiert bereits ohne manifestierten Erzeugungsbeleg",
+                "Quarantine run folder already exists without a manifested creation proof",
+            ),
         )),
     }
 }
@@ -407,7 +428,10 @@ pub(crate) fn start_quarantine_run_with_proof(
         return Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Quarantänelauf wurde nach seinem Erzeugungsbeleg ausgetauscht",
+            tr(
+                "Quarantänelauf wurde nach seinem Erzeugungsbeleg ausgetauscht",
+                "Quarantine run was replaced after its creation proof",
+            ),
         ));
     }
     start_quarantine_run_inner(vfs, run_root, target_root, run_identity_digest, false)
@@ -424,7 +448,10 @@ fn start_quarantine_run_inner(
     if !target_root.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Quarantäne-Zielwurzel muss absolut sein",
+            tr(
+                "Quarantäne-Zielwurzel muss absolut sein",
+                "Quarantine target root must be an absolute path",
+            ),
         ));
     }
     let provider_identity_digest = provider_identity_digest(vfs, target_root)?;
@@ -562,7 +589,10 @@ pub(crate) fn record_quarantine_intent_with_proof(
     if current_digest != expected_previous_digest {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Manifest änderte sich seit dem letzten gebundenen Claim",
+            tr(
+                "Quarantäne-Manifest änderte sich seit dem letzten gebundenen Claim",
+                "Quarantine manifest changed since the last bound claim",
+            ),
         )));
     }
     let source =
@@ -620,7 +650,11 @@ fn append_quarantine_record(
         }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Widersprüchlicher Quarantäne-Intent für {relative}"),
+            if is_en() {
+                format!("Conflicting quarantine intent for {relative}")
+            } else {
+                format!("Widersprüchlicher Quarantäne-Intent für {relative}")
+            },
         ));
     }
     manifest.records.push(QuarantineRecord {
@@ -682,7 +716,10 @@ fn bind_quarantine_record_source(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            "Quarantäne-Quelle änderte vor dem manifestierten Claim ihren Typ",
+            tr(
+                "Quarantäne-Quelle änderte vor dem manifestierten Claim ihren Typ",
+                "Quarantine source changed its type before the manifested claim",
+            ),
         ));
     }
     let identity = restore_identity_from_proof(&proof)?;
@@ -721,7 +758,10 @@ fn quarantine_digest_payload(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                "Quarantäne-Record besitzt eine unbekannte Claim-Digestversion",
+                tr(
+                    "Quarantäne-Record besitzt eine unbekannte Claim-Digestversion",
+                    "Quarantine record has an unknown claim digest version",
+                ),
             ))
         }
     };
@@ -743,10 +783,17 @@ fn collect_quarantine_digest_records(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Quarantäne-Digest traf einen Symlink oder Spezialeintrag: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Quarantine digest encountered a symlink or special entry: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Quarantäne-Digest traf einen Symlink oder Spezialeintrag: {}",
+                    path.display()
+                )
+            },
         ));
     }
     // Version 1 bindet gar keine Metadaten. Ab Version 2 kommen Metadatendigest,
@@ -775,7 +822,10 @@ fn collect_quarantine_digest_records(
                 return Err(coded_error(
                     io::ErrorKind::InvalidData,
                     ErrorCode::InvalidData,
-                    "Quarantäne-Eintrag meldet eine unvollständige Hardlinkidentität",
+                    tr(
+                        "Quarantäne-Eintrag meldet eine unvollständige Hardlinkidentität",
+                        "Quarantine entry reports an incomplete hardlink identity",
+                    ),
                 ))
             }
         };
@@ -830,10 +880,17 @@ fn collect_quarantine_digest_records(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!(
-                "Quarantäne-Unterbaum ist nicht vollständig gelistet: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Quarantine subtree is not completely listed: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Quarantäne-Unterbaum ist nicht vollständig gelistet: {}",
+                    path.display()
+                )
+            },
         ));
     }
     let mut children = listing.entries;
@@ -846,12 +903,18 @@ fn collect_quarantine_digest_records(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Quarantäne-Unterbaum enthält einen unsicheren Namen",
+                tr(
+                    "Quarantäne-Unterbaum enthält einen unsicheren Namen",
+                    "Quarantine subtree contains an unsafe name",
+                ),
             ));
         }
         let mut child_components = relative_components.clone();
         child_components.push(child.raw_name.clone());
+        #[cfg(unix)]
         let child_path = path.join(std::ffi::OsString::from_vec(child.raw_name.clone()));
+        #[cfg(not(unix))]
+        let child_path = path.join(&child.entry.name);
         collect_quarantine_digest_records(
             vfs,
             &child_path,
@@ -889,7 +952,10 @@ pub(crate) fn complete_quarantine_run_if_matches(
     if current_digest != expected_previous_digest {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Manifest änderte sich vor dem Abschluss",
+            tr(
+                "Quarantäne-Manifest änderte sich vor dem Abschluss",
+                "Quarantine manifest changed before completion",
+            ),
         )));
     }
     manifest.state = QuarantineState::Complete;
@@ -912,7 +978,10 @@ pub(crate) fn verify_quarantine_manifest_digest(
     if current_digest != expected_digest {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Manifest änderte sich nach der gebundenen Wirkung",
+            tr(
+                "Quarantäne-Manifest änderte sich nach der gebundenen Wirkung",
+                "Quarantine manifest changed after the bound effect",
+            ),
         ));
     }
     Ok(())
@@ -947,7 +1016,10 @@ fn list_quarantine_runs_for_target(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäneläufe benötigen ein vollständiges, sicher dekodiertes Listing",
+            tr(
+                "Quarantäneläufe benötigen ein vollständiges, sicher dekodiertes Listing",
+                "Quarantine runs require a complete, safely decoded listing",
+            ),
         ));
     }
     let mut listed_names = HashSet::with_capacity(listing.entries.len());
@@ -959,7 +1031,10 @@ fn list_quarantine_runs_for_target(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                "Quarantänelisting enthält einen mehrdeutigen Namen",
+                tr(
+                    "Quarantänelisting enthält einen mehrdeutigen Namen",
+                    "Quarantine listing contains an ambiguous name",
+                ),
             ));
         }
         let entry = listed.entry;
@@ -970,7 +1045,10 @@ fn list_quarantine_runs_for_target(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                "Quarantänemanifestname bezeichnet keine reguläre Datei",
+                tr(
+                    "Quarantänemanifestname bezeichnet keine reguläre Datei",
+                    "Quarantine manifest name does not refer to a regular file",
+                ),
             ));
         }
         let id = entry.name.trim_end_matches(".json");
@@ -980,10 +1058,17 @@ fn list_quarantine_runs_for_target(
         if manifest.run_id != id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Manifestname und Lauf-ID widersprechen sich: {}",
-                    path.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Manifest filename and run ID do not match: {}",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "Manifestname und Lauf-ID widersprechen sich: {}",
+                        path.display()
+                    )
+                },
             ));
         }
         if expected_target.is_some_and(|expected| manifest.target_root != expected) {
@@ -1087,7 +1172,10 @@ fn quarantine_run_is_empty(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Purge-Status benötigt ein vollständiges, sicher dekodiertes Lauf-Listing",
+            tr(
+                "Purge-Status benötigt ein vollständiges, sicher dekodiertes Lauf-Listing",
+                "Purge status requires a complete, safely decoded run listing",
+            ),
         ));
     }
     Ok(listing.entries.is_empty())
@@ -1287,14 +1375,20 @@ fn restore_quarantine_entry_to_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::PermissionDenied,
-            "Für diesen Quarantänelauf wurde bereits endgültiges Leeren begonnen",
+            tr(
+                "Für diesen Quarantänelauf wurde bereits endgültiges Leeren begonnen",
+                "Permanent purging has already started for this quarantine run",
+            ),
         ));
     }
     if !vfs.supports_restore_from_bound_quarantine_run() {
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Provider unterstützt keinen bis zur Wirkung gebundenen Quarantäne-Restore",
+            tr(
+                "Provider unterstützt keinen bis zur Wirkung gebundenen Quarantäne-Restore",
+                "Provider does not support quarantine restore bound through to effect",
+            ),
         ));
     }
     let relative = relative_path_string(Path::new(relative_path))?;
@@ -1307,13 +1401,20 @@ fn restore_quarantine_entry_to_for_target_inner(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Kein Quarantäne-Eintrag {relative}"),
+                if is_en() {
+                    format!("No quarantine entry {relative}")
+                } else {
+                    format!("Kein Quarantäne-Eintrag {relative}")
+                },
             )
         })?;
     if record.restored {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Der Eintrag wurde bereits wiederhergestellt",
+            tr(
+                "Der Eintrag wurde bereits wiederhergestellt",
+                "The entry has already been restored",
+            ),
         ));
     }
     let (claim_identity, _claim_digest) = quarantine_record_claim(&record)?;
@@ -1329,7 +1430,10 @@ fn restore_quarantine_entry_to_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::PermissionDenied,
-            "Restore-Zielroot gehört nicht mehr zur manifestierten Provideridentität",
+            tr(
+                "Restore-Zielroot gehört nicht mehr zur manifestierten Provideridentität",
+                "Restore target root no longer belongs to the manifested provider identity",
+            ),
         ));
     }
 
@@ -1339,7 +1443,10 @@ fn restore_quarantine_entry_to_for_target_inner(
                 return Err(coded_error(
                     io::ErrorKind::InvalidInput,
                     ErrorCode::InvalidInput,
-                    "Dieser Quarantäneeintrag besitzt bereits einen Restore-Intent für ein anderes Ziel",
+                    tr(
+                        "Dieser Quarantäneeintrag besitzt bereits einen Restore-Intent für ein anderes Ziel",
+                        "This quarantine entry already has a restore intent for a different target",
+                    ),
                 ));
             }
             let source_proof = optional_listed_entry_proof(vfs, &source)?;
@@ -1351,7 +1458,10 @@ fn restore_quarantine_entry_to_for_target_inner(
                         return Err(coded_error(
                             io::ErrorKind::InvalidData,
                             ErrorCode::InvalidData,
-                            "Restore-Intent stimmt nicht mit der beim Claim manifestierten Identität überein",
+                            tr(
+                                "Restore-Intent stimmt nicht mit der beim Claim manifestierten Identität überein",
+                                "Restore intent does not match the identity manifested at claim time",
+                            ),
                         ));
                     }
                     require_quarantine_record_source(vfs, &record, &source, &source_proof)?;
@@ -1364,9 +1474,15 @@ fn restore_quarantine_entry_to_for_target_inner(
                         coded_error(
                             error.kind(),
                             ErrorCode::OutcomeUnclear,
-                            format!(
-                                "Restore-Quelle fehlt, aber das Ziel gehört nicht zum manifestierten Eintrag: {error}"
-                            ),
+                            if is_en() {
+                                format!(
+                                    "Restore source is missing, but the target does not belong to the manifested entry: {error}"
+                                )
+                            } else {
+                                format!(
+                                    "Restore-Quelle fehlt, aber das Ziel gehört nicht zum manifestierten Eintrag: {error}"
+                                )
+                            },
                         )
                     })?;
                     require_quarantine_record_source(vfs, &record, &target, &target_proof)
@@ -1374,9 +1490,15 @@ fn restore_quarantine_entry_to_for_target_inner(
                             coded_error(
                                 error.kind(),
                                 ErrorCode::OutcomeUnclear,
-                                format!(
-                                    "Restore-Quelle fehlt, aber der Zielinhalt stimmt nicht mit dem Claim überein: {error}"
-                                ),
+                                if is_en() {
+                                    format!(
+                                        "Restore source is missing, but the target content does not match the claim: {error}"
+                                    )
+                                } else {
+                                    format!(
+                                        "Restore-Quelle fehlt, aber der Zielinhalt stimmt nicht mit dem Claim überein: {error}"
+                                    )
+                                },
                             )
                         })?;
                     // Der ursprüngliche Prozess kann direkt nach dem Rename und
@@ -1390,20 +1512,34 @@ fn restore_quarantine_entry_to_for_target_inner(
                             coded_error(
                                 error.kind(),
                                 ErrorCode::OutcomeUnclear,
-                                format!("Restore-Ziel ist sichtbar, aber der dauerhafte Abschluss bleibt ungeklärt: {error}"),
+                                if is_en() {
+                                    format!(
+                                        "Restore target is visible, but durable completion remains unclear: {error}"
+                                    )
+                                } else {
+                                    format!(
+                                        "Restore-Ziel ist sichtbar, aber der dauerhafte Abschluss bleibt ungeklärt: {error}"
+                                    )
+                                },
                             )
                         })?;
                     require_current_root_identity(
                         vfs,
                         &manifest.target_root,
                         &expected_target_root,
-                        "Restore-Zielroot änderte sich vor der Abschlussprüfung",
+                        tr(
+                            "Restore-Zielroot änderte sich vor der Abschlussprüfung",
+                            "Restore target root changed before completion check",
+                        ),
                     )?;
                     require_current_restore_target(
                         vfs,
                         &target,
                         &intent,
-                        "Restore-Zieleintrag änderte sich vor der Abschlussprüfung",
+                        tr(
+                            "Restore-Zieleintrag änderte sich vor der Abschlussprüfung",
+                            "Restore target entry changed before completion check",
+                        ),
                     )?;
                     let digest =
                         current_manifest_digest_if_unchanged(vfs, &manifest_file, &manifest)?;
@@ -1412,7 +1548,10 @@ fn restore_quarantine_entry_to_for_target_inner(
                         vfs,
                         &manifest.target_root,
                         &expected_target_root,
-                        "Restore-Zielroot änderte sich während der Abschlussprüfung",
+                        tr(
+                            "Restore-Zielroot änderte sich während der Abschlussprüfung",
+                            "Restore target root changed during completion check",
+                        ),
                     )
                     .map_err(|error| {
                         coded_error(error.kind(), ErrorCode::OutcomeUnclear, error.to_string())
@@ -1421,7 +1560,10 @@ fn restore_quarantine_entry_to_for_target_inner(
                         vfs,
                         &target,
                         &intent,
-                        "Restore-Zieleintrag änderte sich während der Abschlussprüfung",
+                        tr(
+                            "Restore-Zieleintrag änderte sich während der Abschlussprüfung",
+                            "Restore target entry changed during completion check",
+                        ),
                     )
                     .map_err(|error| {
                         coded_error(error.kind(), ErrorCode::OutcomeUnclear, error.to_string())
@@ -1436,14 +1578,20 @@ fn restore_quarantine_entry_to_for_target_inner(
                     require_quarantine_record_source(vfs, &record, &source, &source_proof)?;
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        "Restore-Ziel existiert bereits; der Quarantäneeintrag blieb unverändert",
+                        tr(
+                            "Restore-Ziel existiert bereits; der Quarantäneeintrag blieb unverändert",
+                            "Restore target already exists; the quarantine entry remained unchanged",
+                        ),
                     ));
                 }
                 (None, None) => {
                     return Err(coded_error(
                         io::ErrorKind::NotFound,
                         ErrorCode::OutcomeUnclear,
-                        "Weder Restore-Quelle noch das manifestierte Ziel ist vorhanden",
+                        tr(
+                            "Weder Restore-Quelle noch das manifestierte Ziel ist vorhanden",
+                            "Neither the restore source nor the manifested target is present",
+                        ),
                     ));
                 }
             }
@@ -1453,7 +1601,10 @@ fn restore_quarantine_entry_to_for_target_inner(
                 return Err(coded_error(
                     io::ErrorKind::NotFound,
                     ErrorCode::OutcomeUnclear,
-                    "Quarantänelauf fehlt ohne einen vorbereiteten Restore-Intent",
+                    tr(
+                        "Quarantänelauf fehlt ohne einen vorbereiteten Restore-Intent",
+                        "Quarantine run is missing without a prepared restore intent",
+                    ),
                 ));
             }
             let source_proof = listed_entry_proof(vfs, &source)?;
@@ -1474,7 +1625,9 @@ fn restore_quarantine_entry_to_for_target_inner(
                 .restore_intent = Some(intent);
             let digest =
                 replace_manifest_if_matches(vfs, &manifest_file, &manifest, previous_digest)
-                    .map_err(|failure| recovery_mutation_error("Restore-Intent", failure))?;
+                    .map_err(|failure| {
+                        recovery_mutation_error(tr("Restore-Intent", "Restore intent"), failure)
+                    })?;
             (source_proof, digest)
         }
     };
@@ -1492,20 +1645,30 @@ fn restore_quarantine_entry_to_for_target_inner(
         expected_intent_manifest: &expected_intent_manifest,
         expected_intent_digest: intent_digest,
     })
-    .map_err(|failure| recovery_mutation_error("Quarantäne-Restore", failure))?;
+    .map_err(|failure| {
+        recovery_mutation_error(tr("Quarantäne-Restore", "Quarantine restore"), failure)
+    })?;
 
     let restored_proof = listed_entry_proof(vfs, &target).map_err(|error| {
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!("Restore-Ziel konnte nach dem Rename nicht gebunden werden: {error}"),
+            if is_en() {
+                format!("Restore target could not be bound after rename: {error}")
+            } else {
+                format!("Restore-Ziel konnte nach dem Rename nicht gebunden werden: {error}")
+            },
         )
     })?;
     require_quarantine_record_source(vfs, &record, &target, &restored_proof).map_err(|error| {
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!("Restore-Ziel änderte den manifestierten Claim-Inhalt: {error}"),
+            if is_en() {
+                format!("Restore target changed the manifested claim content: {error}")
+            } else {
+                format!("Restore-Ziel änderte den manifestierten Claim-Inhalt: {error}")
+            },
         )
     })?;
 
@@ -1587,7 +1750,10 @@ fn purge_quarantine_run_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Provider unterstützt kein bis zur Wirkung gebundenes Quarantäne-Leeren",
+            tr(
+                "Provider unterstützt kein bis zur Wirkung gebundenes Quarantäne-Leeren",
+                "Provider does not support quarantine purging bound through to effect",
+            ),
         ));
     }
     if presence == QuarantineRunPresence::Missing
@@ -1597,7 +1763,10 @@ fn purge_quarantine_run_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::NotFound,
             ErrorCode::OutcomeUnclear,
-            "Der gebundene Quarantänelauf fehlt; sein Bestand kann nicht als leer belegt werden",
+            tr(
+                "Der gebundene Quarantänelauf fehlt; sein Bestand kann nicht als leer belegt werden",
+                "The bound quarantine run is missing; its contents cannot be proven empty",
+            ),
         ));
     }
     let existing_intent = purge_intent(vfs, base, run_id, &manifest)?;
@@ -1610,7 +1779,10 @@ fn purge_quarantine_run_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::PermissionDenied,
-            "Quarantänelauf besitzt einen offenen Restore-Abschluss; zuerst Wiederherstellung prüfen",
+            tr(
+                "Quarantänelauf besitzt einen offenen Restore-Abschluss; zuerst Wiederherstellung prüfen",
+                "Quarantine run has an open restore completion; check the restore first",
+            ),
         ));
     }
     let intent = match existing_intent {
@@ -1634,7 +1806,10 @@ fn purge_quarantine_run_for_target_inner(
         return Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Der Quarantänelauf war vor dem Purge abwesend; seine Abwesenheit lässt sich nicht atomar bis zum Erfolg binden",
+            tr(
+                "Der Quarantänelauf war vor dem Purge abwesend; seine Abwesenheit lässt sich nicht atomar bis zum Erfolg binden",
+                "The quarantine run was absent before purge; its absence cannot be atomically bound through to completion",
+            ),
         ));
     }
     if presence == QuarantineRunPresence::Bound {
@@ -1647,7 +1822,9 @@ fn purge_quarantine_run_for_target_inner(
             expected_intent: &intent.proof,
             expected_intent_digest: intent.content_digest,
         })
-        .map_err(|failure| recovery_mutation_error("Quarantäne-Purge", failure))?;
+        .map_err(|failure| {
+            recovery_mutation_error(tr("Quarantäne-Purge", "Quarantine purge"), failure)
+        })?;
         vfs.verify_bound_quarantine_run_empty(BoundQuarantinePurgeRequest {
             run_root: &run_root,
             expected_run_root: &expected_run_root,
@@ -1655,7 +1832,12 @@ fn purge_quarantine_run_for_target_inner(
             expected_intent: &intent.proof,
             expected_intent_digest: intent.content_digest,
         })
-        .map_err(|failure| post_purge_validation_failure("gebundener Leerheitsbeleg", failure))?;
+        .map_err(|failure| {
+            post_purge_validation_failure(
+                tr("gebundener Leerheitsbeleg", "bound emptiness proof"),
+                failure,
+            )
+        })?;
     }
     Ok(())
 }
@@ -1667,7 +1849,11 @@ fn post_purge_validation_failure(context: &str, failure: MutationFailure) -> io:
     coded_error(
         error.kind(),
         ErrorCode::OutcomeUnclear,
-        format!("Quarantäne-Purge wirkte möglicherweise, aber {context} scheiterte: {error}"),
+        if is_en() {
+            format!("Quarantine purge may have taken effect, but {context} failed: {error}")
+        } else {
+            format!("Quarantäne-Purge wirkte möglicherweise, aber {context} scheiterte: {error}")
+        },
     )
 }
 
@@ -1677,14 +1863,22 @@ fn recovery_mutation_error(context: &str, failure: MutationFailure) -> io::Error
         MutationFailure::OutcomeUnclear(error) => coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!("{context} kann bereits teilweise gewirkt haben: {error}"),
+            if is_en() {
+                format!("{context} may already have partially taken effect: {error}")
+            } else {
+                format!("{context} kann bereits teilweise gewirkt haben: {error}")
+            },
         ),
     }
 }
 
 fn restore_identity_from_proof(proof: &ProofListEntry) -> io::Result<QuarantineRestoreIdentity> {
     match (proof.entry.device, proof.entry.inode) {
-        (Some(device), Some(inode)) => Ok(QuarantineRestoreIdentity::Local { device, inode }),
+        (Some(device), Some(inode)) => Ok(QuarantineRestoreIdentity::Local {
+            device,
+            inode,
+            inode_high: proof.entry.inode_high,
+        }),
         (None, None) => proof
             .provider_token
             .as_ref()
@@ -1695,13 +1889,19 @@ fn restore_identity_from_proof(proof: &ProofListEntry) -> io::Result<QuarantineR
                 coded_error(
                     io::ErrorKind::Unsupported,
                     ErrorCode::Unsupported,
-                    "Quarantäneeintrag besitzt keine über einen Rename stabile Identität",
+                    tr(
+                        "Quarantäneeintrag besitzt keine über einen Rename stabile Identität",
+                        "Quarantine entry has no identity that remains stable across a rename",
+                    ),
                 )
             }),
         _ => Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäneeintrag meldet nur einen Teil seiner lokalen Identität",
+            tr(
+                "Quarantäneeintrag meldet nur einen Teil seiner lokalen Identität",
+                "Quarantine entry reports only part of its local identity",
+            ),
         )),
     }
 }
@@ -1716,12 +1916,21 @@ fn require_restore_identity(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Restore-Eintrag änderte seinen manifestierten Typ",
+            tr(
+                "Restore-Eintrag änderte seinen manifestierten Typ",
+                "Restore entry changed its manifested type",
+            ),
         ));
     }
     let matches = match &intent.source_identity {
-        QuarantineRestoreIdentity::Local { device, inode } => {
-            proof.entry.device == Some(*device) && proof.entry.inode == Some(*inode)
+        QuarantineRestoreIdentity::Local {
+            device,
+            inode,
+            inode_high,
+        } => {
+            proof.entry.device == Some(*device)
+                && proof.entry.inode == Some(*inode)
+                && proof.entry.inode_high == *inode_high
         }
         QuarantineRestoreIdentity::Provider { token } => {
             !token.is_empty() && proof.provider_token.as_ref() == Some(token)
@@ -1730,7 +1939,10 @@ fn require_restore_identity(
     if !matches {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Restore-Eintrag stimmt nicht mit der manifestierten Identität überein",
+            tr(
+                "Restore-Eintrag stimmt nicht mit der manifestierten Identität überein",
+                "Restore entry does not match the manifested identity",
+            ),
         ));
     }
     Ok(())
@@ -1746,7 +1958,10 @@ fn quarantine_record_claim(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäne-Record besitzt eine unbekannte Claim-Digestversion",
+            tr(
+                "Quarantäne-Record besitzt eine unbekannte Claim-Digestversion",
+                "Quarantine record has an unknown claim digest version",
+            ),
         ));
     }
     match (record.source_identity.clone(), record.source_digest) {
@@ -1754,7 +1969,10 @@ fn quarantine_record_claim(
         _ => Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Dieser ältere Quarantäne-Record bindet Identität und Inhalt nicht am ursprünglichen Claim; automatischer Restore ist gesperrt",
+            tr(
+                "Dieser ältere Quarantäne-Record bindet Identität und Inhalt nicht am ursprünglichen Claim; automatischer Restore ist gesperrt",
+                "This older quarantine record does not bind identity and content at the original claim; automatic restore is blocked",
+            ),
         )),
     }
 }
@@ -1778,8 +1996,14 @@ fn require_quarantine_record_source(
     validate_record_type(record, &proof.entry)?;
     let (identity, expected_digest) = quarantine_record_claim(record)?;
     let identity_matches = match identity {
-        QuarantineRestoreIdentity::Local { device, inode } => {
-            proof.entry.device == Some(device) && proof.entry.inode == Some(inode)
+        QuarantineRestoreIdentity::Local {
+            device,
+            inode,
+            inode_high,
+        } => {
+            proof.entry.device == Some(device)
+                && proof.entry.inode == Some(inode)
+                && proof.entry.inode_high == inode_high
         }
         QuarantineRestoreIdentity::Provider { token } => {
             !token.is_empty() && proof.provider_token == Some(token)
@@ -1789,14 +2013,20 @@ fn require_quarantine_record_source(
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::PlanDrift,
-            "Quarantäne-Eintrag stimmt nicht mit der beim Claim manifestierten Identität überein",
+            tr(
+                "Quarantäne-Eintrag stimmt nicht mit der beim Claim manifestierten Identität überein",
+                "Quarantine entry does not match the identity manifested at claim time",
+            ),
         ));
     }
     if quarantine_entry_digest(vfs, path, proof, record.source_digest_version)? != expected_digest {
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::PlanDrift,
-            "Quarantäne-Eintrag stimmt inhaltlich nicht mit dem manifestierten Claim überein",
+            tr(
+                "Quarantäne-Eintrag stimmt inhaltlich nicht mit dem manifestierten Claim überein",
+                "Quarantine entry content does not match the manifested claim",
+            ),
         ));
     }
     Ok(())
@@ -1820,7 +2050,10 @@ fn current_manifest_digest_if_unchanged(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänemanifest änderte sich während der Restore-Vorbereitung",
+            tr(
+                "Quarantänemanifest änderte sich während der Restore-Vorbereitung",
+                "Quarantine manifest changed during restore preparation",
+            ),
         ));
     }
     Ok(digest)
@@ -1853,7 +2086,7 @@ fn sync_restore_parent_chain(
         return Err(invalid_path(path));
     }
     loop {
-        match vfs.sync_dir(current) {
+        match crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(current)) {
             Ok(()) => {}
             // Ein bereits entfernter Quarantäne-Elternordner braucht keinen
             // eigenen Sync mehr; sein fehlender Name wird im nächsten vorhandenen
@@ -1914,7 +2147,10 @@ fn replace_manifest_if_matches(
         if current_digest != expected_digest {
             return Err(MutationFailure::Unchanged(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Quarantänemanifest änderte sich vor dem lokalen Austausch",
+                tr(
+                    "Quarantänemanifest änderte sich vor dem lokalen Austausch",
+                    "Quarantine manifest changed before local replacement",
+                ),
             )));
         }
         atomic_write_vfs(
@@ -1929,7 +2165,10 @@ fn replace_manifest_if_matches(
         return Err(MutationFailure::Unchanged(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Remote-Restore benötigt einen atomaren inhaltsgebundenen Manifest-Austausch",
+            tr(
+                "Remote-Restore benötigt einen atomaren inhaltsgebundenen Manifest-Austausch",
+                "Remote restore requires an atomic content-bound manifest replacement",
+            ),
         )));
     }
     Ok(digest)
@@ -1946,7 +2185,12 @@ fn finish_restore_manifest(
         .records
         .iter_mut()
         .find(|stored| stored.relative_path == relative)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Restore-Record fehlt"))?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Restore-Record fehlt", "Restore record is missing"),
+            )
+        })?
         .restored = true;
     replace_manifest_if_matches(vfs, path, manifest, expected_digest).map_err(|failure| {
         let error = match failure {
@@ -1955,9 +2199,15 @@ fn finish_restore_manifest(
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!(
-                "Eintrag wurde wiederhergestellt, aber das Quarantänemanifest nicht abgeschlossen: {error}"
-            ),
+            if is_en() {
+                format!(
+                    "Entry was restored, but the quarantine manifest was not finalized: {error}"
+                )
+            } else {
+                format!(
+                    "Eintrag wurde wiederhergestellt, aber das Quarantänemanifest nicht abgeschlossen: {error}"
+                )
+            },
         )
     })?;
     Ok(())
@@ -1977,7 +2227,10 @@ fn listed_entry_proof(vfs: &dyn Vfs, path: &Path) -> io::Result<ProofListEntry> 
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäne-Wirkung benötigt ein vollständiges, sicher dekodiertes Elternlisting",
+            tr(
+                "Quarantäne-Wirkung benötigt ein vollständiges, sicher dekodiertes Elternlisting",
+                "Quarantine effect requires a complete, safely decoded parent listing",
+            ),
         ));
     }
     let mut matches = listing
@@ -1988,14 +2241,21 @@ fn listed_entry_proof(vfs: &dyn Vfs, path: &Path) -> io::Result<ProofListEntry> 
         coded_error(
             io::ErrorKind::NotFound,
             ErrorCode::NotFound,
-            format!("Quarantäne-Eintrag fehlt: {}", path.display()),
+            if is_en() {
+                format!("Quarantine entry missing: {}", path.display())
+            } else {
+                format!("Quarantäne-Eintrag fehlt: {}", path.display())
+            },
         )
     })?;
     if matches.next().is_some() {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäne-Elternlisting enthält denselben rohen Namen mehrfach",
+            tr(
+                "Quarantäne-Elternlisting enthält denselben rohen Namen mehrfach",
+                "Quarantine parent listing contains the same raw name multiple times",
+            ),
         ));
     }
     Ok(found)
@@ -2015,7 +2275,10 @@ fn current_bound_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänelauf wurde vor der descriptor-gebundenen Wirkung ausgetauscht",
+            tr(
+                "Quarantänelauf wurde vor der descriptor-gebundenen Wirkung ausgetauscht",
+                "Quarantine run was replaced before the descriptor-bound effect",
+            ),
         ));
     }
     Ok(identity)
@@ -2042,7 +2305,10 @@ fn purge_intent(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Ungültiges Quarantäne-Purge-Intent",
+            tr(
+                "Ungültiges Quarantäne-Purge-Intent",
+                "Invalid quarantine purge intent",
+            ),
         ));
     }
     let mut data = Vec::with_capacity(entry.size as usize);
@@ -2051,7 +2317,10 @@ fn purge_intent(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäne-Purge-Intent überschreitet die Größenbegrenzung",
+            tr(
+                "Quarantäne-Purge-Intent überschreitet die Größenbegrenzung",
+                "Quarantine purge intent exceeds the size limit",
+            ),
         ));
     }
     let intent: QuarantinePurgeIntent = serde_json::from_slice(&data)
@@ -2065,7 +2334,10 @@ fn purge_intent(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantäne-Purge-Intent stimmt nicht mit Lauf und Manifest überein",
+            tr(
+                "Quarantäne-Purge-Intent stimmt nicht mit Lauf und Manifest überein",
+                "Quarantine purge intent does not match the run and manifest",
+            ),
         ));
     }
     let proof = listed_entry_proof(vfs, &path)?;
@@ -2090,7 +2362,10 @@ fn ensure_purge_intent(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänemanifest änderte sich vor dem Purge-Intent",
+            tr(
+                "Quarantänemanifest änderte sich vor dem Purge-Intent",
+                "Quarantine manifest changed before purge intent",
+            ),
         ));
     }
     let intent = QuarantinePurgeIntent {
@@ -2113,7 +2388,10 @@ fn ensure_purge_intent(
             coded_error(
                 io::ErrorKind::NotFound,
                 ErrorCode::OutcomeUnclear,
-                "Quarantäne-Purge-Intent fehlt direkt nach seinem Commit",
+                tr(
+                    "Quarantäne-Purge-Intent fehlt direkt nach seinem Commit",
+                    "Quarantine purge intent is missing immediately after its commit",
+                ),
             )
         }),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match purge_intent(
@@ -2123,7 +2401,10 @@ fn ensure_purge_intent(
             None => Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "Der konkurrierende Quarantäne-Purge-Intent verschwand vor dem Readback; keine Wirkung wurde gestartet",
+                tr(
+                    "Der konkurrierende Quarantäne-Purge-Intent verschwand vor dem Readback; keine Wirkung wurde gestartet",
+                    "The competing quarantine purge intent disappeared before readback; no effect was started",
+                ),
             )),
         },
         Err(error) => Err(error),
@@ -2145,14 +2426,20 @@ fn load_validated_run(
     if manifest.run_id != run_id {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Manifest-ID stimmt nicht mit dem gewählten Lauf überein",
+            tr(
+                "Manifest-ID stimmt nicht mit dem gewählten Lauf überein",
+                "Manifest ID does not match the selected run",
+            ),
         ));
     }
     if let Some(expected) = expected_target {
         if manifest.target_root != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Quarantänelauf gehört nicht zum gewählten Realmodus-Ziel",
+                tr(
+                    "Quarantänelauf gehört nicht zum gewählten Realmodus-Ziel",
+                    "Quarantine run does not belong to the selected real-mode target",
+                ),
             ));
         }
     }
@@ -2177,7 +2464,10 @@ fn validate_manifest_provider_identity(
         return Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::PermissionDenied,
-            "Quarantänelauf gehört zu einer anderen Provideridentität",
+            tr(
+                "Quarantänelauf gehört zu einer anderen Provideridentität",
+                "Quarantine run belongs to a different provider identity",
+            ),
         ));
     }
     Ok(())
@@ -2203,12 +2493,22 @@ fn stable_quarantine_run_identity_digest(
     let provider = stable_provider_identity_digest(identity)?;
     let stable = match identity {
         crate::real_mode::RootIdentity::Local(value) if value.is_directory => {
-            serde_json::to_vec(&(
-                "local_quarantine_run_v1",
-                provider,
-                value.device,
-                value.inode,
-            ))
+            if let Some(inode_high) = value.inode_high {
+                serde_json::to_vec(&(
+                    "local_quarantine_run_v1",
+                    provider,
+                    value.device,
+                    value.inode,
+                    inode_high,
+                ))
+            } else {
+                serde_json::to_vec(&(
+                    "local_quarantine_run_v1",
+                    provider,
+                    value.device,
+                    value.inode,
+                ))
+            }
         }
         crate::real_mode::RootIdentity::Smb(value) if value.root_file_id != 0 => {
             value.validate()?;
@@ -2222,17 +2522,25 @@ fn stable_quarantine_run_identity_digest(
         crate::real_mode::RootIdentity::Local(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Quarantänelaufroot ist kein Ordner",
+                tr(
+                    "Quarantänelaufroot ist kein Ordner",
+                    "Quarantine run root is not a folder",
+                ),
             ))
         }
         crate::real_mode::RootIdentity::Sftp(_)
         | crate::real_mode::RootIdentity::Ftps(_)
         | crate::real_mode::RootIdentity::WebDav(_)
-        | crate::real_mode::RootIdentity::Smb(_) => return Err(coded_error(
-            io::ErrorKind::Unsupported,
-            ErrorCode::Unsupported,
-            "Provider meldet keine über Reconnect und Kindmutationen stabile Laufordneridentität",
-        )),
+        | crate::real_mode::RootIdentity::Smb(_) => {
+            return Err(coded_error(
+                io::ErrorKind::Unsupported,
+                ErrorCode::Unsupported,
+                tr(
+                    "Provider meldet keine über Reconnect und Kindmutationen stabile Laufordneridentität",
+                    "Provider does not report a run folder identity stable across reconnects and child mutations",
+                ),
+            ))
+        }
     }
     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(*blake3::hash(&stable).as_bytes())
@@ -2248,7 +2556,10 @@ fn validate_manifest_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Altes Quarantänemanifest besitzt keine gebundene Laufordneridentität",
+            tr(
+                "Altes Quarantänemanifest besitzt keine gebundene Laufordneridentität",
+                "Legacy quarantine manifest has no bound run folder identity",
+            ),
         ));
     }
     if !matches!(
@@ -2258,7 +2569,11 @@ fn validate_manifest_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!("Unbekannte Quarantäne-Manifestversion {}", manifest.version),
+            if is_en() {
+                format!("Unknown quarantine manifest version {}", manifest.version)
+            } else {
+                format!("Unbekannte Quarantäne-Manifestversion {}", manifest.version)
+            },
         ));
     }
     if manifest.run_identity_digest == [0; 32] {
@@ -2275,21 +2590,30 @@ fn validate_manifest_run_identity(
                 Ok(_) => Err(coded_error(
                     io::ErrorKind::InvalidData,
                     ErrorCode::InvalidData,
-                    "Quarantänelaufordner wurde sichtbar, bevor seine Identität manifestiert wurde",
+                    tr(
+                        "Quarantänelaufordner wurde sichtbar, bevor seine Identität manifestiert wurde",
+                        "Quarantine run folder became visible before its identity was manifested",
+                    ),
                 )),
             };
         }
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänemanifest besitzt keine gültige Laufordnerbindung",
+            tr(
+                "Quarantänemanifest besitzt keine gültige Laufordnerbindung",
+                "Quarantine manifest has no valid run folder binding",
+            ),
         ));
     }
     if manifest.run_identity_pending {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänemanifest enthält zugleich eine gebundene und eine ausstehende Laufidentität",
+            tr(
+                "Quarantänemanifest enthält zugleich eine gebundene und eine ausstehende Laufidentität",
+                "Quarantine manifest contains both a bound and a pending run identity",
+            ),
         ));
     }
     let current = match quarantine_run_identity_digest(vfs, run_root) {
@@ -2303,7 +2627,10 @@ fn validate_manifest_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Quarantänelaufordner stimmt nicht mit seiner manifestierten Identität überein",
+            tr(
+                "Quarantänelaufordner stimmt nicht mit seiner manifestierten Identität überein",
+                "Quarantine run folder does not match its manifested identity",
+            ),
         ));
     }
     Ok(QuarantineRunPresence::Bound)
@@ -2326,7 +2653,10 @@ fn bind_pending_manifest_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Nur ein aktuelles Quarantänemanifest darf seine angekündigte Laufidentität binden",
+            tr(
+                "Nur ein aktuelles Quarantänemanifest darf seine angekündigte Laufidentität binden",
+                "Only a current quarantine manifest may bind its announced run identity",
+            ),
         ));
     }
     if manifest.run_identity_digest != [0; 32] {
@@ -2340,7 +2670,10 @@ fn bind_pending_manifest_run_identity(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Nur ein aktives, leeres Pending-Manifest darf eine Laufordneridentität binden",
+            tr(
+                "Nur ein aktives, leeres Pending-Manifest darf eine Laufordneridentität binden",
+                "Only an active, empty pending manifest may bind a run folder identity",
+            ),
         ));
     }
     let digest = match quarantine_run_identity_digest(vfs, run_root) {
@@ -2380,7 +2713,10 @@ fn require_manifest_run_identity(
         QuarantineRunPresence::Missing => Err(coded_error(
             io::ErrorKind::NotFound,
             ErrorCode::NotFound,
-            "Gebundener Quarantänelauf fehlt",
+            tr(
+                "Gebundener Quarantänelauf fehlt",
+                "Bound quarantine run is missing",
+            ),
         )),
     }
 }
@@ -2433,7 +2769,10 @@ fn acquire_lease(key: QuarantineLeaseKey) -> io::Result<QuarantineLease> {
         return Err(coded_error(
             io::ErrorKind::WouldBlock,
             ErrorCode::QuarantineBusy,
-            "Quarantänelauf wird noch von einer laufenden Operation verwendet",
+            tr(
+                "Quarantänelauf wird noch von einer laufenden Operation verwendet",
+                "Quarantine run is still in use by a running operation",
+            ),
         ));
     }
     Ok(QuarantineLease { key })
@@ -2450,7 +2789,10 @@ fn require_held_lease(lease: &QuarantineLease, expected: &QuarantineLeaseKey) ->
         Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::PermissionDenied,
-            "Gehaltene Quarantäne-Lease gehört nicht zum gewählten Lauf",
+            tr(
+                "Gehaltene Quarantäne-Lease gehört nicht zum gewählten Lauf",
+                "Held quarantine lease does not belong to the selected run",
+            ),
         ))
     }
 }
@@ -2479,7 +2821,11 @@ fn validate_run_id(run_id: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Ungültige Quarantäne-Lauf-ID: {run_id}"),
+            if is_en() {
+                format!("Invalid quarantine run ID: {run_id}")
+            } else {
+                format!("Ungültige Quarantäne-Lauf-ID: {run_id}")
+            },
         ));
     }
     Ok(())
@@ -2488,7 +2834,11 @@ fn validate_run_id(run_id: &str) -> io::Result<()> {
 fn invalid_path(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("Unsicherer Quarantänepfad: {}", path.display()),
+        if is_en() {
+            format!("Unsafe quarantine path: {}", path.display())
+        } else {
+            format!("Unsicherer Quarantänepfad: {}", path.display())
+        },
     )
 }
 
@@ -2496,10 +2846,17 @@ fn validate_record_type(record: &QuarantineRecord, entry: &Entry) -> io::Result<
     if entry.is_symlink || entry.is_dir != record.is_dir || (!entry.is_dir && !entry.is_file) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Quarantäne-Eintrag änderte seinen Typ: {}",
-                record.relative_path
-            ),
+            if is_en() {
+                format!(
+                    "Quarantine entry changed its type: {}",
+                    record.relative_path
+                )
+            } else {
+                format!(
+                    "Quarantäne-Eintrag änderte seinen Typ: {}",
+                    record.relative_path
+                )
+            },
         ));
     }
     Ok(())
@@ -2517,7 +2874,11 @@ fn read_manifest_with_digest(
     if entry.is_symlink || !entry.is_file || entry.size > MAX_MANIFEST_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Ungültiges Quarantäne-Manifest: {}", path.display()),
+            if is_en() {
+                format!("Invalid quarantine manifest: {}", path.display())
+            } else {
+                format!("Ungültiges Quarantäne-Manifest: {}", path.display())
+            },
         ));
     }
     let mut data = Vec::with_capacity(entry.size as usize);
@@ -2527,10 +2888,14 @@ fn read_manifest_with_digest(
     if data.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Quarantäne-Manifest überschreitet die Größenbegrenzung: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!("Quarantine manifest exceeds size limit: {}", path.display())
+            } else {
+                format!(
+                    "Quarantäne-Manifest überschreitet die Größenbegrenzung: {}",
+                    path.display()
+                )
+            },
         ));
     }
     let manifest: QuarantineManifest = serde_json::from_slice(&data)
@@ -2544,7 +2909,11 @@ fn read_manifest_with_digest(
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Unbekannte Quarantäne-Manifestversion {}", manifest.version),
+            if is_en() {
+                format!("Unknown quarantine manifest version {}", manifest.version)
+            } else {
+                format!("Unbekannte Quarantäne-Manifestversion {}", manifest.version)
+            },
         ));
     }
     let digest = *blake3::hash(&data).as_bytes();
@@ -2566,7 +2935,10 @@ fn manifest_payload(manifest: &QuarantineManifest) -> io::Result<Vec<u8>> {
     if payload.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Manifest überschreitet die Größenbegrenzung",
+            tr(
+                "Quarantäne-Manifest überschreitet die Größenbegrenzung",
+                "Quarantine manifest exceeds the size limit",
+            ),
         ));
     }
     Ok(payload)
@@ -3280,6 +3652,7 @@ mod tests {
                 source_identity: Some(QuarantineRestoreIdentity::Local {
                     device: 1,
                     inode: 1,
+                    inode_high: None,
                 }),
                 source_digest: Some([1; 32]),
                 source_digest_version: SOURCE_DIGEST_VERSION,
@@ -4823,6 +5196,7 @@ mod tests {
             RootIdentity::Local(LocalRootIdentity {
                 device,
                 inode,
+                inode_high: None,
                 is_directory: true,
                 mount: LocalMountIdentity {
                     mount_id,

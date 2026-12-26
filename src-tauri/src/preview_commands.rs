@@ -57,7 +57,15 @@ pub(crate) async fn prepare_file_preview(
         )?
     })
     .await
-    .map_err(|_| AppError::new("app", "Vorschau-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Vorschau-Worker wurde unterbrochen",
+                "Preview worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[cfg(test)]

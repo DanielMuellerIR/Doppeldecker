@@ -6,9 +6,9 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { mkdir, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
-import { createBrowserCleanup } from "../browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "../browser-cleanup.mjs";
 const probe = createServer(); probe.listen(0,"127.0.0.1"); await once(probe,"listening"); const port = probe.address().port; probe.close(); await once(probe,"close");
-const server = spawn("python3",["tools/mock-ui-server.py","--port",String(port)],{cwd:new URL("../..",import.meta.url),stdio:["ignore","ignore","pipe"]});
+const server = spawn(pythonCommand(),["tools/mock-ui-server.py","--port",String(port)],{cwd:new URL("../..",import.meta.url),stdio:["ignore","ignore","pipe"]});
 // Assetzugriffe füllen sonst die Pipe und blockieren spätere Seitenaufrufe.
 server.stderr.resume();
 const cleanup = createBrowserCleanup(server); const url = `http://127.0.0.1:${port}`;
@@ -248,7 +248,8 @@ try {
    await page.waitForFunction(origin=>document.querySelector('.pane[data-side="left"] .path').value===origin,origin);
    await selected.waitFor();
    assert.equal(await selected.getAttribute("aria-selected"),"true");
-   assert.equal(await left.getByRole("tab").count(),1);
+   assert.equal(await left.locator(".pane-tab").count(),1);
+   assert.equal(await left.locator(".pane-tabs").isVisible(),false);
    assert.equal(await page.evaluate(()=>window.__ZIP_STALE_LISTINGS__),0);
    assert.match(await page.locator("#dock-summary").innerText(),/Fertig.*1 übertragen/);
    await page.evaluate(()=>{

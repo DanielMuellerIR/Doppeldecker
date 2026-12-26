@@ -2,9 +2,8 @@
 //! Kennwörter noch Queue-Einträge, Provider-Handles oder Realmodus-Permits.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -37,6 +36,16 @@ impl IconChoice {
             Self::Storm => include_bytes!("../icons/variants/storm.png"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Palette {
+    #[default]
+    Graphite,
+    Atlantic,
+    Copper,
+    Petrol,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -74,11 +83,246 @@ pub(crate) enum DiffTool {
     Bbedit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UiLanguage {
+    #[default]
+    Auto,
+    De,
+    En,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ResolvedLanguage {
+    #[default]
+    De,
+    En,
+}
+
+impl ResolvedLanguage {
+    pub(crate) fn activate(self) {
+        use doppeldecker_core::i18n::{set_active_language, UiLang};
+        set_active_language(match self {
+            Self::De => UiLang::De,
+            Self::En => UiLang::En,
+        });
+    }
+
+    pub(crate) fn fallback_regional_locale(self) -> &'static str {
+        match self {
+            Self::De => "de-DE",
+            Self::En => "en-US",
+        }
+    }
+}
+
+/// Normalisiert eine OS-Locale-Kennung (z. B. `de_DE.UTF-8`, `en_US@euro`, `C`)
+/// auf ein gültiges BCP-47-Tag. Neutrale POSIX-Werte (`C`, `POSIX`) liefern `None`.
+pub(crate) fn normalize_bcp47(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first = trimmed.split(':').next()?.trim();
+    let base = first.split(['.', '@']).next().unwrap_or("").trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+        return None;
+    }
+    let normalized = base.replace('_', "-");
+    let mut parts = normalized.split('-');
+    let language = parts.next()?;
+    if !(2..=3).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let mut out = vec![language.to_ascii_lowercase()];
+    for part in parts {
+        if part.is_empty() || part.len() > 8 || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        if part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            out.push(part.to_ascii_uppercase());
+        } else if part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let mut chars = part.chars();
+            let head = chars.next()?.to_ascii_uppercase();
+            let tail: String = chars.map(|c| c.to_ascii_lowercase()).collect();
+            out.push(format!("{head}{tail}"));
+        } else {
+            out.push(part.to_ascii_lowercase());
+        }
+    }
+    Some(out.join("-"))
+}
+
+pub(crate) fn resolve_ui_language(
+    choice: UiLanguage,
+    system_language: Option<&str>,
+) -> ResolvedLanguage {
+    match choice {
+        UiLanguage::De => ResolvedLanguage::De,
+        UiLanguage::En => ResolvedLanguage::En,
+        UiLanguage::Auto => {
+            let is_german = system_language
+                .and_then(normalize_bcp47)
+                .is_some_and(|tag| {
+                    tag.eq_ignore_ascii_case("de")
+                        || tag
+                            .get(..3)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("de-"))
+                });
+            if is_german {
+                ResolvedLanguage::De
+            } else {
+                ResolvedLanguage::En
+            }
+        }
+    }
+}
+
+pub(crate) fn resolve_regional_locale(
+    system_regional: Option<&str>,
+    active_language: ResolvedLanguage,
+) -> String {
+    system_regional
+        .and_then(normalize_bcp47)
+        .unwrap_or_else(|| active_language.fallback_regional_locale().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn dd_preferred_languages(output: *mut u8, capacity: usize) -> usize;
+    fn dd_current_regional_locale(output: *mut u8, capacity: usize) -> usize;
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_locale_string(
+    reader: unsafe extern "C" fn(*mut u8, usize) -> usize,
+) -> Option<String> {
+    let mut buffer = vec![0u8; 512];
+    // SAFETY: Der Ausgabepuffer lebt bis zur Rückkehr der synchronen C-Funktion.
+    let len = unsafe { reader(buffer.as_mut_ptr(), buffer.len()) };
+    if len == 0 {
+        return None;
+    }
+    buffer.truncate(len);
+    String::from_utf8(buffer).ok()
+}
+
+pub(crate) fn detect_system_ui_language() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(lines) = read_macos_locale_string(dd_preferred_languages) {
+            if let Some(first) = lines.lines().find_map(normalize_bcp47) {
+                return Some(first);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(win_lang) = detect_windows_ui_language().or_else(detect_windows_user_locale) {
+            return Some(win_lang);
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(normalized) = normalize_bcp47(&value) {
+                return Some(normalized);
+            }
+        }
+    }
+    None
+}
+
+fn detect_system_regional_locale() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(raw) = read_macos_locale_string(dd_current_regional_locale) {
+            if let Some(normalized) = normalize_bcp47(&raw) {
+                return Some(normalized);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(win_lang) = detect_windows_user_locale() {
+            return Some(win_lang);
+        }
+    }
+    for key in ["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if let Some(normalized) = normalize_bcp47(&value) {
+                return Some(normalized);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_ui_language() -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut num_languages: u32 = 0;
+    let mut buf_len: u32 = 0;
+    // SAFETY: Null-Zeiger fragt gemäß Win32-Vertrag die benötigte Puffergröße in UTF-16-Codeunits ab.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            std::ptr::null_mut(),
+            &mut buf_len,
+        )
+    };
+    if ok == 0 || buf_len == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; buf_len as usize];
+    // SAFETY: `buffer` besitzt genau `buf_len` UTF-16-Codeunits für die Doppel-NUL-Sprachliste.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            buffer.as_mut_ptr(),
+            &mut buf_len,
+        )
+    };
+    if ok == 0 || buf_len == 0 {
+        return None;
+    }
+    let used = &buffer[..(buf_len as usize).min(buffer.len())];
+    for entry in used.split(|&unit| unit == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        if let Ok(text) = String::from_utf16(entry) {
+            if let Some(normalized) = normalize_bcp47(&text) {
+                return Some(normalized);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_user_locale() -> Option<String> {
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buffer = [0u16; 85];
+    // SAFETY: buffer bietet Platz für LOCALE_NAME_MAX_LENGTH (85) UTF-16-Codeunits.
+    let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 1 {
+        return None;
+    }
+    let slice = &buffer[..(len as usize - 1)];
+    let text = String::from_utf16(slice).ok()?;
+    normalize_bcp47(&text)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Preferences {
+    pub(crate) language: UiLanguage,
     pub(crate) icon: IconChoice,
     pub(crate) theme: Theme,
+    pub(crate) palette: Palette,
     pub(crate) byte_units: ByteUnits,
     pub(crate) local_folder_sizes: bool,
     pub(crate) network_discovery: bool,
@@ -90,8 +334,10 @@ pub(crate) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: UiLanguage::default(),
             icon: IconChoice::Blue,
             theme: Theme::Auto,
+            palette: Palette::default(),
             byte_units: ByteUnits::default(),
             local_folder_sizes: false,
             network_discovery: true,
@@ -107,8 +353,10 @@ impl Default for Preferences {
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PreferencePatch {
+    language: Option<UiLanguage>,
     icon: Option<IconChoice>,
     theme: Option<Theme>,
+    palette: Option<Palette>,
     byte_units: Option<ByteUnits>,
     local_folder_sizes: Option<bool>,
     network_discovery: Option<bool>,
@@ -119,11 +367,17 @@ pub(crate) struct PreferencePatch {
 
 impl Preferences {
     fn apply(&mut self, patch: PreferencePatch) {
+        if let Some(v) = patch.language {
+            self.language = v;
+        }
         if let Some(v) = patch.icon {
             self.icon = v;
         }
         if let Some(v) = patch.theme {
             self.theme = v;
+        }
+        if let Some(v) = patch.palette {
+            self.palette = v;
         }
         if let Some(v) = patch.byte_units {
             self.byte_units = v;
@@ -217,7 +471,10 @@ impl DesktopDocument {
         {
             return Err(AppError::new(
                 "invalid_input",
-                "Unbekanntes oder zu großes Sitzungsformat",
+                doppeldecker_core::i18n::tr(
+                    "Unbekanntes oder zu großes Sitzungsformat",
+                    "Unknown or oversized session format",
+                ),
             ));
         }
         for (label, window) in &self.windows {
@@ -231,7 +488,10 @@ impl DesktopDocument {
             {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Ungültige Fensterdarstellung in der Sitzung",
+                    doppeldecker_core::i18n::tr(
+                        "Ungültige Fensterdarstellung in der Sitzung",
+                        "Invalid window layout in session",
+                    ),
                 ));
             }
         }
@@ -245,6 +505,8 @@ pub(crate) struct DesktopState {
     // Native Icon-Tasks dürfen nie hinter einem Store-fsync auf dem UI-Thread warten.
     current_icon: Mutex<IconChoice>,
     current_theme: Mutex<Theme>,
+    // Prozessweite Sprache wird einmal beim Start gebunden (Wechsel wirkt nach Neustart).
+    active_language: Mutex<ResolvedLanguage>,
     // Vor dem ersten Fensterbau aus der validierten Sitzung gebunden. Der native
     // Geometriepfad darf nie hinter einem Store-fsync oder Settings-Rename warten.
     startup_geometry: Mutex<BTreeMap<String, WindowGeometry>>,
@@ -306,6 +568,9 @@ struct DesktopStore {
     // Resize-/Navigations-Callback wieder in die nächste Sitzung geraten.
     closed: BTreeSet<String>,
     load_error: Option<AppError>,
+    active_language: ResolvedLanguage,
+    system_ui_language: Option<String>,
+    regional_locale: String,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -315,34 +580,37 @@ pub(crate) struct PreferencesSnapshot {
     revision: u64,
     needs_migration: bool,
     load_error: Option<AppError>,
+    active_language: ResolvedLanguage,
+    regional_locale: String,
+    language_restart_required: bool,
 }
 
 pub(crate) const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 pub(crate) fn read_config_bytes(path: &Path, label: &str) -> Result<Option<Vec<u8>>, AppError> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            libc::O_NOFOLLOW
-                // Ohne `O_NONBLOCK` hängt schon das Öffnen, wenn unter diesem Namen
-                // eine FIFO oder ein Gerät ohne Gegenstelle liegt. `initialize` läuft
-                // im ersten Startschritt, also vor dem ersten Fenster: Die App bliebe
-                // ohne Fenster, ohne Meldung und ohne Frist stehen. Die Prüfung „echte
-                // reguläre Datei" direkt danach lehnt so etwas ohnehin ab; sie kommt
-                // nur nicht mehr zum Zug, wenn `open` selbst blockiert. Der
-                // Profil-Loader in `core/src/connections.rs` löst es genauso.
-                | libc::O_NONBLOCK,
-        )
-        .open(path)
-    {
+    let file = match doppeldecker_core::os_io::open_regular_read_nofollow(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(AppError::new(
+                "invalid_input",
+                if doppeldecker_core::i18n::is_en() {
+                    format!("{label} is not a regular file")
+                } else {
+                    format!("{label} ist keine reguläre Datei")
+                },
+            ));
+        }
         Err(e) => return Err(e.into()),
     };
     if !file.metadata()?.is_file() {
         return Err(AppError::new(
             "invalid_input",
-            format!("{label} ist keine reguläre Datei"),
+            if doppeldecker_core::i18n::is_en() {
+                format!("{label} is not a regular file")
+            } else {
+                format!("{label} ist keine reguläre Datei")
+            },
         ));
     }
     // Die Größe wird beim Lesen selbst begrenzt statt nur vorab geprüft: Eine
@@ -353,20 +621,32 @@ pub(crate) fn read_config_bytes(path: &Path, label: &str) -> Result<Option<Vec<u
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            format!("{label} überschreitet die zulässige Größe"),
+            if doppeldecker_core::i18n::is_en() {
+                format!("{label} exceeds the allowed size")
+            } else {
+                format!("{label} überschreitet die zulässige Größe")
+            },
         ));
     }
     Ok(Some(bytes))
 }
 
 fn read_document(path: &Path) -> Result<DesktopDocument, AppError> {
-    let Some(bytes) = read_config_bytes(path, "Einstellungsdatei")? else {
+    let Some(bytes) = read_config_bytes(
+        path,
+        doppeldecker_core::i18n::tr("Einstellungsdatei", "Settings file"),
+    )?
+    else {
         return Ok(DesktopDocument::default());
     };
     let mut document: DesktopDocument = serde_json::from_slice(&bytes).map_err(|e| {
         AppError::new(
             "invalid_input",
-            format!("Einstellungen konnten nicht gelesen werden: {e}"),
+            if doppeldecker_core::i18n::is_en() {
+                format!("Settings could not be read: {e}")
+            } else {
+                format!("Einstellungen konnten nicht gelesen werden: {e}")
+            },
         )
     })?;
     if document.version == 1 {
@@ -377,7 +657,10 @@ fn read_document(path: &Path) -> Result<DesktopDocument, AppError> {
         {
             return Err(AppError::new(
                 "invalid_input",
-                "Format 1 darf keinen neuen Tab-Stand enthalten",
+                doppeldecker_core::i18n::tr(
+                    "Format 1 darf keinen neuen Tab-Stand enthalten",
+                    "Format 1 must not contain new tab state",
+                ),
             ));
         }
         document.version = 2;
@@ -405,7 +688,10 @@ fn write_document(path: &Path, document: &DesktopDocument) -> Result<Option<AppE
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Sitzungsstand überschreitet die zulässige Größe",
+            doppeldecker_core::i18n::tr(
+                "Sitzungsstand überschreitet die zulässige Größe",
+                "Session state exceeds the allowed size",
+            ),
         ));
     }
     write_config_bytes(path, &bytes)
@@ -417,23 +703,25 @@ fn write_document(path: &Path, document: &DesktopDocument) -> Result<Option<AppE
 /// Bei `Ok(Some(fehler))` liegt die neue Datei bereits an ihrem Platz.
 /// Der Fehler betrifft nur die Absicherung per Verzeichnis-fsync.
 pub(crate) fn write_config_bytes(path: &Path, bytes: &[u8]) -> Result<Option<AppError>, AppError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::new("io", "Einstellungsordner fehlt"))?;
+    let parent = path.parent().ok_or_else(|| {
+        AppError::new(
+            "io",
+            doppeldecker_core::i18n::tr("Einstellungsordner fehlt", "Settings folder is missing"),
+        )
+    })?;
     std::fs::create_dir_all(parent)?;
     let mut nonce = [0_u8; 16];
     getrandom::fill(&mut nonce).map_err(|e| AppError::new("io", e.to_string()))?;
     let id = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let temp = parent.join(format!(".config-{id}.tmp"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&temp)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    doppeldecker_core::os_io::configure_private_write_nofollow(&mut opts);
+    let mut file = opts.open(&temp)?;
     let result = (|| -> Result<(), AppError> {
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         std::fs::rename(&temp, path)?;
         Ok(())
     })();
@@ -441,9 +729,7 @@ pub(crate) fn write_config_bytes(path: &Path, bytes: &[u8]) -> Result<Option<App
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    // Ab hier ist der Rename vollzogen; der Verzeichnis-fsync sichert ihn nur noch
-    // gegen einen Stromausfall ab und darf den Erfolg nicht mehr zurücknehmen.
-    let directory_sync = File::open(parent).and_then(|dir| dir.sync_all());
+    let directory_sync = doppeldecker_core::os_io::sync_dir_if_supported(parent);
     Ok(directory_sync.err().map(AppError::from))
 }
 
@@ -459,22 +745,43 @@ impl DesktopStore {
         if let Some(error) = &self.load_error {
             return Err(error.clone());
         }
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| AppError::new("io", "Einstellungen noch nicht geladen"))?;
+        let path = self.path.as_ref().ok_or_else(|| {
+            AppError::new(
+                "io",
+                doppeldecker_core::i18n::tr(
+                    "Einstellungen noch nicht geladen",
+                    "Settings have not been loaded yet",
+                ),
+            )
+        })?;
         let directory_sync_error = write_document(path, &next)?;
         self.document = next;
         Ok(directory_sync_error)
     }
     fn snapshot(&self) -> PreferencesSnapshot {
+        let resolved_next = resolve_ui_language(
+            self.document.preferences.language,
+            self.system_ui_language.as_deref(),
+        );
+        let regional_locale = if self.regional_locale.is_empty() {
+            self.active_language.fallback_regional_locale().to_owned()
+        } else {
+            self.regional_locale.clone()
+        };
         PreferencesSnapshot {
             preferences: self.document.preferences.clone(),
             revision: self.document.revision,
             needs_migration: !self.document.initialized,
             load_error: self.load_error.clone(),
+            active_language: self.active_language,
+            regional_locale,
+            language_restart_required: resolved_next != self.active_language,
         }
     }
+}
+
+pub(crate) fn active_language(app: &tauri::AppHandle) -> ResolvedLanguage {
+    *app.state::<DesktopState>().active_language.lock_recover()
 }
 
 pub(crate) fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
@@ -486,6 +793,14 @@ pub(crate) fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
         Ok(document) => store.document = document,
         Err(error) => store.load_error = Some(error),
     }
+    let system_ui = detect_system_ui_language();
+    let system_regional = detect_system_regional_locale();
+    let active = resolve_ui_language(store.document.preferences.language, system_ui.as_deref());
+    let regional = resolve_regional_locale(system_regional.as_deref(), active);
+    store.system_ui_language = system_ui;
+    store.active_language = active;
+    store.regional_locale = regional;
+    *state.active_language.lock_recover() = active;
     *state.current_icon.lock_recover() = store.document.preferences.icon;
     *state.current_theme.lock_recover() = store.document.preferences.theme;
     if let Some(geometry) = &store.document.last_geometry {
@@ -600,8 +915,6 @@ pub(crate) fn sync_native_theme(
         let handle = app.clone();
         app.run_on_main_thread(move || {
             let current = *handle.state::<DesktopState>().current_theme.lock_recover();
-            // Ein verspätetes Fenster darf eine inzwischen geänderte globale Wahl
-            // nicht zurücksetzen. Der kurze Cache vermeidet Store-fsync auf GTK.
             if current != preference {
                 return;
             }
@@ -609,9 +922,46 @@ pub(crate) fn sync_native_theme(
         })
         .map_err(|error| AppError::new("window", error.to_string()))?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let current = *handle.state::<DesktopState>().current_theme.lock_recover();
+            if current != preference {
+                return;
+            }
+            let theme = match preference {
+                Theme::Auto => None,
+                Theme::Light => Some(tauri::Theme::Light),
+                Theme::Dark => Some(tauri::Theme::Dark),
+            };
+            for window in handle.webview_windows().values() {
+                let _ = window.set_theme(theme);
+                apply_windows_titlebar_dark(window, dark);
+            }
+        })
+        .map_err(|error| AppError::new("window", error.to_string()))?;
+    }
+    #[cfg(target_os = "macos")]
     let _ = (app, preference, dark);
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_titlebar_dark(window: &WebviewWindow, dark: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    if let Ok(hwnd) = window.hwnd() {
+        let enabled: i32 = if dark { 1 } else { 0 };
+        // SAFETY: hwnd ist das lebende Win32-Fensterhandle des Tauri-Fensters.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&enabled as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -727,7 +1077,10 @@ pub(crate) async fn remember_window(
         tabs.validate(&panes)?;
     }
     if !matches!(active_side.as_str(), "left" | "right") {
-        return Err(AppError::new("invalid_input", "Unbekannte aktive Pane"));
+        return Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Unbekannte aktive Pane", "Unknown active pane"),
+        ));
     }
     let scale = window
         .scale_factor()
@@ -863,6 +1216,15 @@ pub(crate) fn schedule_forget_closed_window(
     });
 }
 
+#[cfg(windows)]
+pub(crate) fn session_writes_pending(app: &tauri::AppHandle) -> bool {
+    app.state::<DesktopState>()
+        .close_writes
+        .lock_recover()
+        .pending
+        != 0
+}
+
 pub(crate) fn defer_exit_for_session_writes(app: &tauri::AppHandle, code: Option<i32>) -> bool {
     app.state::<DesktopState>()
         .close_writes
@@ -893,7 +1255,7 @@ pub(crate) fn apply_icon(app: &tauri::AppHandle) -> Result<(), AppError> {
     #[cfg(not(target_os = "macos"))]
     {
         let choice = *app.state::<DesktopState>().current_icon.lock_recover();
-        let image = linux_window_icon(choice)?;
+        let image = platform_window_icon(choice)?;
         for window in app.webview_windows().values() {
             window
                 .set_icon(image.clone())
@@ -965,11 +1327,27 @@ pub(crate) fn apply_window_icon(window: &WebviewWindow) -> Result<(), AppError> 
             .state::<DesktopState>()
             .current_icon
             .lock_recover();
-        let image = linux_window_icon(choice)?;
+        let image = platform_window_icon(choice)?;
         window
             .set_icon(image)
             .map_err(|e| AppError::new("window", e.to_string()))
     }
+}
+
+#[cfg(target_os = "windows")]
+fn platform_window_icon(choice: IconChoice) -> Result<tauri::image::Image<'static>, AppError> {
+    let decoded = tauri::image::Image::from_bytes(choice.bytes())
+        .map_err(|error| AppError::new("image", error.to_string()))?;
+    Ok(tauri::image::Image::new_owned(
+        decoded.rgba().to_vec(),
+        decoded.width(),
+        decoded.height(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_window_icon(choice: IconChoice) -> Result<tauri::image::Image<'static>, AppError> {
+    linux_window_icon(choice)
 }
 
 #[cfg(target_os = "linux")]
@@ -991,7 +1369,15 @@ fn linux_window_icon(choice: IconChoice) -> Result<tauri::image::Image<'static>,
         image.width() as i32 * 4,
     )
     .scale_simple(size, size, InterpType::Bilinear)
-    .ok_or_else(|| AppError::new("image", "Das Fenstericon konnte nicht skaliert werden"))?;
+    .ok_or_else(|| {
+        AppError::new(
+            "image",
+            doppeldecker_core::i18n::tr(
+                "Das Fenstericon konnte nicht skaliert werden",
+                "Could not resize the window icon",
+            ),
+        )
+    })?;
     Ok(tauri::image::Image::new_owned(
         pixbuf.read_pixel_bytes().as_ref().to_vec(),
         size as u32,
@@ -1010,8 +1396,10 @@ mod tests {
         ))
         .unwrap();
         for (field, enum_name) in [
+            ("language", "UiLanguage"),
             ("icon", "IconChoice"),
             ("theme", "Theme"),
+            ("palette", "Palette"),
             ("byteUnits", "ByteUnits"),
             ("diffTool", "DiffTool"),
         ] {
@@ -1030,6 +1418,7 @@ mod tests {
         let mut store = state.inner.lock_recover();
         store.path = Some(directory.path().join("settings.json"));
         store.document.preferences.byte_units = ByteUnits::Decimal;
+        store.system_ui_language = Some("de-DE".into());
         store.load_error = Some(load_error);
         assert_eq!(
             serde_json::to_value(store.snapshot()).unwrap(),
@@ -1045,7 +1434,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(snapshot).unwrap(),
             serde_json::json!({
-                "preferences": patch, "revision": 1, "needsMigration": false, "loadError": null
+                "preferences": patch,
+                "revision": 1,
+                "needsMigration": false,
+                "loadError": null,
+                "activeLanguage": "de",
+                "regionalLocale": "de-DE",
+                "languageRestartRequired": true
             })
         );
     }
@@ -1169,6 +1564,7 @@ mod tests {
             &state,
             PreferencePatch {
                 theme: Some(Theme::Dark),
+                palette: Some(Palette::Atlantic),
                 ..Default::default()
             },
             false,
@@ -1203,11 +1599,16 @@ mod tests {
         );
         let mut json = serde_json::to_value(document).unwrap();
         json["version"] = 2.into();
+        json["preferences"]
+            .as_object_mut()
+            .unwrap()
+            .remove("palette");
         json.as_object_mut().unwrap().remove("lastGeometry");
         let bytes = serde_json::to_vec(&json).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         let loaded = read_document(&path).unwrap();
         assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.preferences.palette, Palette::Graphite);
         assert_eq!(loaded.last_geometry, Some(geometry));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
@@ -1516,6 +1917,7 @@ mod tests {
             &state,
             PreferencePatch {
                 theme: Some(Theme::Dark),
+                palette: Some(Palette::Atlantic),
                 ..Default::default()
             },
             false,
@@ -1535,6 +1937,7 @@ mod tests {
         let persisted = read_document(&temp.path().join("desktop-settings.json")).unwrap();
         assert_eq!(persisted.revision, new_choice.revision);
         assert_eq!(persisted.preferences.theme, Theme::Dark);
+        assert_eq!(persisted.preferences.palette, Palette::Atlantic);
     }
 
     #[test]
@@ -1581,12 +1984,14 @@ mod tests {
     /// Schreibweisen annehmen, die `settings-ui.js` wirklich sendet — und weil
     /// `deny_unknown_fields` gilt, fällt ein umbenanntes Rust-Feld sonst erst zur
     /// Laufzeit als abgelehnter Patch auf. Der frühere Test deckte nur `icon`,
-    /// `theme` und `byteUnits` ab; die vier übrigen Felder waren ungeschützt.
+    /// `theme` und `byteUnits` ab; die übrigen Felder waren ungeschützt.
     #[test]
     fn jedes_frontend_feld_des_patches_wird_angenommen() {
         for (feld, wert) in [
+            ("language", serde_json::json!("en")),
             ("icon", serde_json::json!("storm")),
             ("theme", serde_json::json!("light")),
+            ("palette", serde_json::json!("copper")),
             ("byteUnits", serde_json::json!("decimal")),
             ("localFolderSizes", serde_json::json!(true)),
             ("networkDiscovery", serde_json::json!(false)),
@@ -1666,5 +2071,54 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let error = read_document(&path).err().unwrap();
         assert!(error.message.contains("Größe"), "{}", error.message);
+    }
+
+    #[test]
+    fn sprache_auto_und_regionalformat_folgen_systemvorgaben() {
+        assert_eq!(Preferences::default().language, UiLanguage::Auto);
+        let legacy: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.language, UiLanguage::Auto);
+        assert_eq!(
+            resolve_ui_language(UiLanguage::Auto, Some("de_DE.UTF-8")),
+            ResolvedLanguage::De
+        );
+        assert_eq!(
+            resolve_ui_language(UiLanguage::Auto, Some("de-AT")),
+            ResolvedLanguage::De
+        );
+        assert_eq!(
+            resolve_ui_language(UiLanguage::Auto, Some("en_GB")),
+            ResolvedLanguage::En
+        );
+        assert_eq!(
+            resolve_ui_language(UiLanguage::Auto, Some("fr-FR")),
+            ResolvedLanguage::En
+        );
+        assert_eq!(
+            resolve_ui_language(UiLanguage::Auto, None),
+            ResolvedLanguage::En
+        );
+        assert_eq!(
+            resolve_regional_locale(Some("de_CH.UTF-8"), ResolvedLanguage::En),
+            "de-CH"
+        );
+        assert_eq!(
+            resolve_regional_locale(Some("C"), ResolvedLanguage::En),
+            "en-US"
+        );
+        assert_eq!(resolve_regional_locale(None, ResolvedLanguage::De), "de-DE");
+
+        let mut store = DesktopStore {
+            active_language: ResolvedLanguage::De,
+            system_ui_language: Some("en-US".into()),
+            regional_locale: "de-DE".into(),
+            ..Default::default()
+        };
+        store.document.preferences.language = UiLanguage::De;
+        assert!(!store.snapshot().language_restart_required);
+        store.document.preferences.language = UiLanguage::En;
+        assert!(store.snapshot().language_restart_required);
+        store.document.preferences.language = UiLanguage::Auto;
+        assert!(store.snapshot().language_restart_required);
     }
 }

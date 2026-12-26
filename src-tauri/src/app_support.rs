@@ -1,10 +1,14 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use doppeldecker_core::os_io::{
+    configure_private_write_nofollow, create_dir_private, file_handle_identity,
+    open_regular_read_nofollow, FileHandleIdentity,
+};
+use doppeldecker_core::path::strip_windows_verbatim_prefix;
 use doppeldecker_core::validate_test_sandbox_root;
 use tauri::Manager;
 
@@ -122,7 +126,10 @@ pub(crate) fn sandbox_root() -> Result<Option<PathBuf>, AppError> {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(AppError::new(
             "invalid_input",
-            "Die gesetzte Testsandbox ist nicht als UTF-8 darstellbar",
+            doppeldecker_core::i18n::tr(
+                "Die gesetzte Testsandbox ist nicht als UTF-8 darstellbar",
+                "The configured test sandbox path is not valid UTF-8",
+            ),
         )),
     }
 }
@@ -153,32 +160,27 @@ pub(crate) fn app_config_dir_for_inspection(app: &tauri::AppHandle) -> Result<Pa
 }
 
 fn prepare_isolated_config_dir(sandbox: &Path) -> io::Result<PathBuf> {
-    // Produktiv kommt hier bereits die validierte kanonische Sandbox an. Die
-    // erneute Bindung hält den kleinen Helfer auch in Tests und bei späteren
-    // direkten Aufrufern fail-closed.
-    let sandbox = std::fs::canonicalize(sandbox)?;
+    let sandbox = strip_windows_verbatim_prefix(&std::fs::canonicalize(sandbox)?);
     prepare_direct_directory(&sandbox, "app-config")
 }
 
 pub(crate) fn prepare_direct_directory(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let isolated = parent.join(name);
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
-    match builder.create(&isolated) {
+    match create_dir_private(&isolated) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    // `create_dir_all` akzeptiert einen bereits vorhandenen Symlink auf einen
-    // Ordner. In der markierten Testsandbox würde dann jede Queue-, Profil- und
-    // Auditdatei außerhalb des Wegwerfbaums landen. Die Sandbox-Wurzel ist bereits
-    // kanonisch validiert; ihr einzelnes festes Kind muss daher ein echter Ordner
-    // sein und auch nach der Auflösung genau denselben Pfad bezeichnen.
     let metadata = std::fs::symlink_metadata(&isolated)?;
-    if !metadata.file_type().is_dir() || std::fs::canonicalize(&isolated)? != isolated {
+    if !metadata.file_type().is_dir()
+        || strip_windows_verbatim_prefix(&std::fs::canonicalize(&isolated)?) != isolated
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Sandbox-Konfigurationsordner ist kein direktes reguläres Verzeichnis",
+            doppeldecker_core::i18n::tr(
+                "Sandbox-Konfigurationsordner ist kein direktes reguläres Verzeichnis",
+                "Sandbox configuration folder is not a direct regular directory",
+            ),
         ));
     }
     Ok(isolated)
@@ -202,7 +204,15 @@ pub(crate) fn record_app_error(
     };
     let unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| AppError::new("app", "Systemzeit liegt vor der Unix-Epoche"))?
+        .map_err(|_| {
+            AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Systemzeit liegt vor der Unix-Epoche",
+                    "System clock is before the Unix epoch",
+                ),
+            )
+        })?
         .as_millis()
         .try_into()
         .unwrap_or(u64::MAX);
@@ -253,6 +263,8 @@ fn safe_context(raw: &str) -> String {
         | "Ordnergröße"
         | "Ordner anlegen"
         | "Queue-Fehler"
+        | "Übertragungen aktualisieren"
+        | "Fehlermeldungen schließen"
         | "Sicherungen konnten nicht geladen werden"
         | "Remote-Löschen"
         | "Remote-Bearbeitung"
@@ -282,6 +294,7 @@ fn safe_context(raw: &str) -> String {
         | "Favorit öffnen"
         | "Fehler"
         | "Fenstericon"
+        | "WebView2-Browserkürzel"
         | "Finder-Favoriten"
         | "Kopieren"
         | "Leeren fehlgeschlagen"
@@ -299,7 +312,68 @@ fn safe_context(raw: &str) -> String {
         | "Update"
         | "Verbindung gespeichert, Pane-Rückfall fehlgeschlagen"
         | "Verbindungsstatus aktualisieren"
-        | "Wiederherstellung fehlgeschlagen" => raw.to_owned(),
+        | "Wiederherstellung fehlgeschlagen"
+        | "Bidirectional Recovery"
+        | "Bidirectional Recovery Blocked"
+        | "Bidirectional Start"
+        | "Bidirectional Sync"
+        | "Bidirectional Sync Blocked"
+        | "CLI Setup"
+        | "Check Bidirectional Completion"
+        | "Connection saved, pane fallback failed"
+        | "Copy"
+        | "Could not load backups"
+        | "Could not refresh backups"
+        | "Create Folder"
+        | "Devices and Shares"
+        | "Discard Recovery Preparation"
+        | "Dismiss Error Messages"
+        | "Duplicate"
+        | "Error"
+        | "Extract Archive"
+        | "FTP/FTPS Profile"
+        | "FTPS Certificate"
+        | "Failed to Open"
+        | "File Clipboard"
+        | "File Comparison"
+        | "File Sync"
+        | "Finalize Profile Status"
+        | "Finder Favorites"
+        | "Folder Size"
+        | "Host Key Discovery"
+        | "Intermediate State"
+        | "LAN Discovery"
+        | "Local Listing"
+        | "Local Sync"
+        | "New Window"
+        | "Open Favorite"
+        | "Open Sync Job"
+        | "Open Tab"
+        | "Project Information"
+        | "Purge Failed"
+        | "Queue Error"
+        | "Real Mode Blocked"
+        | "Real Mode Error"
+        | "Refresh Transfers"
+        | "Remote Blocked"
+        | "Remote Delete"
+        | "Remote Edits"
+        | "Remote Pane"
+        | "Restore Failed"
+        | "SFTP Profile"
+        | "SFTP Profile Check"
+        | "SMB Identity"
+        | "SMB Profile"
+        | "Save Sync Job"
+        | "Secure Password Entry"
+        | "Session State"
+        | "Settings"
+        | "Staging Files"
+        | "Startup Error"
+        | "Update Connection Status"
+        | "WebDAV Certificate"
+        | "WebDAV Profile"
+        | "ZIP Archive" => raw.to_owned(),
         _ => "App-Fehler".to_owned(),
     }
 }
@@ -326,6 +400,7 @@ fn safe_code(raw: Option<&str>) -> String {
         // Eigene Codes der App-Schicht: Fenster- und Bildfehler beim Iconwechsel,
         // und der Fall, dass eine AppKit-Closure nicht auf dem Hauptthread läuft.
         | "window"
+        | "webview2_accelerator_keys"
         | "image"
         | "main_thread"
         | "app" => raw.to_owned(),
@@ -340,63 +415,60 @@ struct ErrorLogRecord<'value> {
     code: &'value str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    device: u64,
-    inode: u64,
-}
-
-fn checked_log_metadata(path: &Path) -> io::Result<Option<(FileIdentity, u64)>> {
+fn checked_log_metadata(path: &Path) -> io::Result<Option<(FileHandleIdentity, u64)>> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    // Ein Hardlink auf eine andere Nutzerdatei ist ebenfalls eine reguläre Datei.
-    // Ohne die Linkzahlprüfung würde der Diagnose-Append deren Inhalt verändern.
-    if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+    if !metadata.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Fehlerlogpfad ist keine alleinstehende reguläre Datei",
+            doppeldecker_core::i18n::tr(
+                "Fehlerlogpfad ist keine alleinstehende reguläre Datei",
+                "Error log path is not a standalone regular file",
+            ),
         ));
     }
-    Ok(Some((
-        FileIdentity {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        },
-        metadata.len(),
-    )))
+    let file = open_regular_read_nofollow(path)?;
+    let identity = file_handle_identity(&file)?;
+    if identity.nlink != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            doppeldecker_core::i18n::tr(
+                "Fehlerlogpfad ist keine alleinstehende reguläre Datei",
+                "Error log path is not a standalone regular file",
+            ),
+        ));
+    }
+    Ok(Some((identity, file.metadata()?.len())))
 }
 
-fn open_checked_log(path: &Path, expected: Option<FileIdentity>) -> io::Result<std::fs::File> {
+fn open_checked_log(
+    path: &Path,
+    expected: Option<FileHandleIdentity>,
+) -> io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
+    options.append(true);
+    configure_private_write_nofollow(&mut options);
     if expected.is_some() {
-        // Eine vorhandene Datei darf zwischen Prüfung und Öffnen nicht still als
-        // Neuanlage ersetzt werden.
         options.create(false);
     } else {
-        // Bei einer Neuanlage schließt `create_new` das umgekehrte Rennen: Ein
-        // inzwischen eingesetzter Hardlink wird nie geöffnet.
         options.create_new(true);
     }
     let file = options.open(path)?;
     let metadata = file.metadata()?;
-    let actual = FileIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    };
+    let actual = file_handle_identity(&file)?;
     if !metadata.file_type().is_file()
-        || metadata.nlink() != 1
-        || expected.is_some_and(|identity| identity != actual)
+        || actual.nlink != 1
+        || expected.is_some_and(|identity| !identity.same_object(actual))
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Fehlerlogdatei änderte ihre Identität vor dem Öffnen",
+            doppeldecker_core::i18n::tr(
+                "Fehlerlogdatei änderte ihre Identität vor dem Öffnen",
+                "Error log file changed its identity before opening",
+            ),
         ));
     }
     Ok(file)
@@ -415,12 +487,20 @@ fn append_error_record(path: &Path, unix_ms: u64, context: &str, code: &str) -> 
             }
             std::fs::rename(path, &previous)?;
             let moved = checked_log_metadata(&previous)?
-                .ok_or_else(|| io::Error::other("Rotiertes Fehlerlog fehlt"))?
+                .ok_or_else(|| {
+                    io::Error::other(doppeldecker_core::i18n::tr(
+                        "Rotiertes Fehlerlog fehlt",
+                        "Rotated error log is missing",
+                    ))
+                })?
                 .0;
-            if moved != identity {
+            if !moved.same_object(identity) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Fehlerlogdatei änderte ihre Identität vor der Rotation",
+                    doppeldecker_core::i18n::tr(
+                        "Fehlerlogdatei änderte ihre Identität vor der Rotation",
+                        "Error log file changed its identity before rotation",
+                    ),
                 ));
             }
             current = None;
@@ -654,6 +734,26 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("Projektwurzel");
+        // Statische t("…")-Aufrufe in beiden Katalogen prüfen. Parametrisierte
+        // Meldungen können Pfade enthalten und gehören nicht in die Positivliste.
+        let catalogs = ["de", "en"].map(|lang| {
+            let mut labels = std::collections::BTreeMap::new();
+            for entry in std::fs::read_dir(root.join("frontend/locales").join(lang)).unwrap() {
+                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                for line in text.lines() {
+                    let Some((key, value)) = line.trim().split_once(": ") else {
+                        continue;
+                    };
+                    if let (Ok(key), Ok(value)) = (
+                        serde_json::from_str::<String>(key),
+                        serde_json::from_str::<String>(value.trim_end_matches(',')),
+                    ) {
+                        labels.insert(key, value);
+                    }
+                }
+            }
+            labels
+        });
         let mut gepruefte = 0;
         // Zusammengesetzt, damit dieser Test seinen eigenen Quelltext nicht trifft.
         for (verzeichnis, endung, aufruf, label_index) in [
@@ -675,10 +775,23 @@ mod tests {
                     let Some(argumente) = call_arguments(teil) else {
                         continue;
                     };
-                    let Some(label) = argumente
-                        .get(label_index)
-                        .and_then(|argument| static_string_argument(argument))
-                    else {
+                    let Some(argument) = argumente.get(label_index) else {
+                        continue;
+                    };
+                    if let Some(key) = argument
+                        .trim()
+                        .strip_prefix("t(")
+                        .and_then(|text| text.strip_suffix(')'))
+                        .and_then(static_string_argument)
+                    {
+                        for catalog in &catalogs {
+                            let label = &catalog[key];
+                            assert_eq!(&safe_context(label), label, "{}: {key}", pfad.display());
+                        }
+                        gepruefte += 1;
+                        continue;
+                    }
+                    let Some(label) = static_string_argument(argument) else {
                         continue;
                     };
                     if label.is_empty() {

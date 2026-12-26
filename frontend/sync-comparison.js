@@ -2,6 +2,7 @@
 // Dieses Modul bewertet keine Datei neu: Pfad, Tiefe, Metadaten und Wirkung stammen
 // vollständig aus dem Core-Plan, der auch vom Realmodus-Digest geschützt wird.
 
+import { t, upperCaseLabel } from "./i18n.js";
 import {
   escapeHtml,
   fmtDate,
@@ -22,15 +23,15 @@ function virtualSpacer(height) {
 
 function kindLabel(entry) {
   return {
-    Directory: "Ordner",
-    File: entry?.extension ? `${String(entry.extension).toLocaleUpperCase("de-DE")}-Datei` : "Datei",
-    Symlink: "Symbolischer Link",
-    Unsupported: "Spezialdatei",
-  }[entry?.kind] || "Eintrag";
+    Directory: t("kind.folder"),
+    File: entry?.extension ? t("kind.fileWithExt", { ext: upperCaseLabel(entry.extension) }) : t("kind.file"),
+    Symlink: t("kind.symlink"),
+    Unsupported: t("kind.special"),
+  }[entry?.kind] || t("syncui.comparison.entryFallback");
 }
 
 function metadataText(entry) {
-  if (!entry) return "Nicht vorhanden";
+  if (!entry) return t("syncui.comparison.missing");
   const values = [kindLabel(entry)];
   if (entry.kind === "File") values.push(fmtEntrySize(entry.size));
   if (entry.mtime != null) values.push(fmtDate(entry.mtime));
@@ -42,29 +43,38 @@ function metadataText(entry) {
 }
 
 function actionLabel(action, permanentRemovals = false) {
-  return {
-    Add: "＋",
-    Update: "⟳",
-    Quarantine: permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern",
-    Skip: "ausgelassen",
-  }[action] || action;
+  if (action === "Add") return "＋";
+  if (action === "Update") return "⟳";
+  if (action === "Quarantine") {
+    return permanentRemovals === null
+      ? t("syncui.plan.tag.remove")
+      : permanentRemovals
+        ? t("syncui.plan.tag.removePermanent")
+        : t("syncui.plan.tag.quarantine");
+  }
+  if (action === "Skip") return t("syncui.plan.tag.skipped");
+  return action;
 }
 
 function actionAriaLabel(action, permanentRemovals = false) {
-  return {
-    Add: "Hinzufügen",
-    Update: "Aktualisieren",
-    Quarantine: permanentRemovals === null ? "Entfernen" : permanentRemovals ? "Dauerhaft entfernen" : "Entfernen und sichern",
-    Skip: "Sicher auslassen",
-  }[action] || action;
+  if (action === "Add") return t("syncui.comparison.aria.add");
+  if (action === "Update") return t("syncui.comparison.aria.update");
+  if (action === "Quarantine") {
+    return permanentRemovals === null
+      ? t("syncui.comparison.aria.remove")
+      : permanentRemovals
+        ? t("syncui.comparison.aria.removePermanent")
+        : t("syncui.comparison.aria.quarantine");
+  }
+  if (action === "Skip") return t("syncui.comparison.aria.skip");
+  return action;
 }
 
 function affectedAriaLabel(side) {
-  return {
-    Source: "Quelle betroffen",
-    Target: "Ziel betroffen",
-    Neither: "keine Seite wird verändert",
-  }[side] || "betroffene Seite unbekannt";
+  if (side === "Source") return t("syncui.comparison.affected.source");
+  if (side === "Target") return t("syncui.comparison.affected.target");
+  if (side === "Neither") return t("syncui.comparison.affected.neither");
+  return t("syncui.comparison.affected.unknown");
 }
 
 function badgeHtml(row, side, permanentRemovals) {
@@ -187,11 +197,16 @@ export function createSyncComparisonView({ root, list, categorySummary, metadata
     }
     list.scrollTop = 0;
     const counts = comparison?.categories || {};
+    const removalCategory = permanentRemovals === null
+      ? t("syncui.comparison.categoryRemove", { count: counts.quarantines || 0 })
+      : permanentRemovals
+        ? t("syncui.comparison.categoryRemovePermanent", { count: counts.quarantines || 0 })
+        : t("syncui.comparison.categoryQuarantine", { count: counts.quarantines || 0 });
     categorySummary.textContent = [
-      `${counts.additions || 0} hinzufügen`,
-      `${counts.updates || 0} aktualisieren`,
-      `${counts.quarantines || 0} ${permanentRemovals === null ? "entfernen" : permanentRemovals ? "dauerhaft entfernen" : "sichern"}`,
-      `${counts.skipped || 0} ausgelassen`,
+      t("syncui.comparison.categoryAdd", { count: counts.additions || 0 }),
+      t("syncui.comparison.categoryUpdate", { count: counts.updates || 0 }),
+      removalCategory,
+      t("syncui.comparison.categorySkipped", { count: counts.skipped || 0 }),
     ].join(" · ");
     root.hidden = rows.length === 0;
     renderRows();

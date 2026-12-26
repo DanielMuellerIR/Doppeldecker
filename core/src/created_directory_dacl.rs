@@ -1,4 +1,5 @@
 //! Getrennte V7-/V8-Rechtewirkungen an selbst exklusiv neu angelegten SMB-Ordnern.
+use crate::i18n::tr;
 use crate::windows_dacl::WindowsDaclWriteContext;
 use crate::windows_security::WindowsDacl;
 use serde::ser::SerializeStruct;
@@ -32,11 +33,17 @@ pub struct CreatedDirectoryChildrenProof {
 }
 impl CreatedDirectoryChildrenProof {
     pub(crate) fn from_listing(listing: &crate::vfs::CompleteDirectoryListing) -> io::Result<Self> {
-        crate::real_mode::require_complete_safe_listing(listing, "V8-Quellunterbestand")?;
+        crate::real_mode::require_complete_safe_listing(
+            listing,
+            tr("V8-Quellunterbestand", "V8 source subtree"),
+        )?;
         if listing.entries.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "V8 benötigt einen nichtleeren rohen Quellunterbestand",
+                tr(
+                    "V8 benötigt einen nichtleeren rohen Quellunterbestand",
+                    "V8 requires a nonempty raw source subtree",
+                ),
             ));
         }
         let mut entries = listing.entries.iter().collect::<Vec<_>>();
@@ -63,7 +70,10 @@ impl CreatedDirectoryChildrenProof {
         if self.entries == 0 || self.digest == [0; 32] {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültiger V8-Quellunterbestandsbeleg",
+                tr(
+                    "Ungültiger V8-Quellunterbestandsbeleg",
+                    "Invalid V8 source subtree proof",
+                ),
             ));
         }
         Ok(())
@@ -102,7 +112,10 @@ pub struct CreatedDirectoryRootScope {
 impl CreatedDirectoryRootScope {
     pub fn validate(&self, identity: &crate::RootIdentity) -> io::Result<()> {
         let crate::RootIdentity::Smb(root) = identity else {
-            return Err(io::Error::other("V7-Scope benötigt SMB"));
+            return Err(io::Error::other(tr(
+                "V7-Scope benötigt SMB",
+                "V7 scope requires SMB",
+            )));
         };
         if self.object_namespace
             != crate::created_directory_dacl_registry::object_namespace(identity)?
@@ -117,9 +130,10 @@ impl CreatedDirectoryRootScope {
                 .len()
                 != self.ancestor_file_ids.len()
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "V7-Root-/Vorfahrenbeleg ist nicht vollständig an die beobachtete Root-ID gebunden",
-            ));
+                "V7 root and ancestor proof is not fully bound to the observed root ID",
+            )));
         }
         Ok(())
     }
@@ -148,7 +162,10 @@ impl CreatedDirectoryDaclPlan {
             || self.before.namespace != self.context.namespace
             || self.before == self.after
         {
-            return Err(io::Error::other("V7 benötigt die original erzeugte Objekt-ID und beobachtete unterschiedliche Rechtezustände"));
+            return Err(io::Error::other(tr(
+                "V7 benötigt die original erzeugte Objekt-ID und beobachtete unterschiedliche Rechtezustände",
+                "V7 requires the originally created object ID and observed, distinct permission states",
+            )));
         }
         // Before ist nur Beobachtung: geerbte und ungeschützte Anfangsrechte bleiben zulässig.
         if self.origin == CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren {
@@ -229,15 +246,24 @@ fn decode_object_id(
             CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren,
             ObjectIdWire::Decimal(text),
         ) => {
-            let value = text
-                .parse::<u64>()
-                .map_err(|_| "V8 benötigt eine kanonische Dezimal-ID im u64-Bereich")?;
+            let value = text.parse::<u64>().map_err(|_| {
+                tr(
+                    "V8 benötigt eine kanonische Dezimal-ID im u64-Bereich",
+                    "V8 requires a canonical decimal ID in the u64 range",
+                )
+            })?;
             if value == 0 || value.to_string() != text {
-                return Err("V8 benötigt eine positive kanonische Dezimal-ID");
+                return Err(tr(
+                    "V8 benötigt eine positive kanonische Dezimal-ID",
+                    "V8 requires a positive canonical decimal ID",
+                ));
             }
             Ok(value)
         }
-        _ => Err("Objekt-ID-Wireform passt nicht zur Herkunft: V7 Zahl, V8 Dezimalzeichenfolge"),
+        _ => Err(tr(
+            "Objekt-ID-Wireform passt nicht zur Herkunft: V7 Zahl, V8 Dezimalzeichenfolge",
+            "Object ID format does not match its origin: V7 requires a number and V8 a decimal string",
+        )),
     }
 }
 fn serialize_object_id<S: SerializeStruct>(
@@ -249,9 +275,10 @@ fn serialize_object_id<S: SerializeStruct>(
         CreatedDirectoryOrigin::ExclusiveMinimalCreate => state.serialize_field("file_id", &value),
         CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren => {
             if value == 0 {
-                return Err(serde::ser::Error::custom(
+                return Err(serde::ser::Error::custom(tr(
                     "V8 benötigt eine positive Objekt-ID",
-                ));
+                    "V8 requires a positive object ID",
+                )));
             }
             state.serialize_field("file_id", &value.to_string())
         }

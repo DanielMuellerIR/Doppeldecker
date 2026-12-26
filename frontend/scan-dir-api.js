@@ -24,7 +24,7 @@ import { invoke } from "./tauri-api.js";
 
 /** @typedef {DirectoryEntry & {safely_decoded: boolean, is_hidden: boolean}} DirectoryDisplayEntry */
 
-/** @typedef {{path: string, parent: string | null, entries: DirectoryDisplayEntry[]}} ScanDirListing */
+/** @typedef {{path: string, parent: string | null, display_names: [string, string][], entries: DirectoryDisplayEntry[]}} ScanDirListing */
 
 /**
  * @param {ScanDirRequest} request

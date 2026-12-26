@@ -1,5 +1,6 @@
 //! Fortsetzbarer Download mit über TLS gebundenem Vollinhalt und FTP REST STREAM.
 use super::*;
+use crate::i18n::tr;
 use crate::{FtpSecurityStatus, RemoteProfileBinding};
 use std::path::Path;
 
@@ -36,7 +37,7 @@ pub(super) fn supports_resume(features: &suppaftp::types::Features) -> bool {
 fn unsupported_resume() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "Fortsetzen braucht verifiziertes FTPS mit REST STREAM und HASH SHA-256. Regulär kopieren bleibt verfügbar.",
+        tr("Fortsetzen braucht verifiziertes FTPS mit REST STREAM und HASH SHA-256. Regulär kopieren bleibt verfügbar.", "Resuming requires verified FTPS with REST STREAM and HASH SHA-256. Regular copying is still available."),
     )
 }
 
@@ -51,26 +52,40 @@ fn parse_hash_response(response: &str, path: &str, size: u64) -> io::Result<[u8;
         .and_then(|line| line.strip_prefix("213 "))
         .map(|line| line.splitn(4, ' ').collect::<Vec<_>>());
     let Some(fields) = fields else {
-        return Err(drift("FTPS lieferte keinen vollständigen SHA-256-Beleg."));
+        return Err(drift(tr(
+            "FTPS lieferte keinen vollständigen SHA-256-Beleg.",
+            "FTPS did not return a complete SHA-256 proof.",
+        )));
     };
     let ["SHA-256", range, hash, filename] = fields.as_slice() else {
-        return Err(drift("FTPS lieferte keinen vollständigen SHA-256-Beleg."));
+        return Err(drift(tr(
+            "FTPS lieferte keinen vollständigen SHA-256-Beleg.",
+            "FTPS did not return a complete SHA-256 proof.",
+        )));
     };
     let full_size = range
         .strip_prefix("0-")
         .and_then(|end| end.parse::<u64>().ok());
     if full_size != Some(size) || *filename != path || hash.len() != 64 {
-        return Err(drift(
+        return Err(drift(tr(
             "FTPS-SHA-256 gilt nicht für den vollständigen gewählten Dateipfad.",
-        ));
+            "The FTPS SHA-256 proof does not cover the full selected file path.",
+        )));
     }
     let mut digest = [0; 32];
     for (offset, byte) in digest.iter_mut().enumerate() {
-        let digits = hash
-            .get(offset * 2..offset * 2 + 2)
-            .ok_or_else(|| drift("FTPS lieferte ungültige SHA-256-Ziffern."))?;
-        *byte = u8::from_str_radix(digits, 16)
-            .map_err(|_| drift("FTPS lieferte ungültige SHA-256-Ziffern."))?;
+        let digits = hash.get(offset * 2..offset * 2 + 2).ok_or_else(|| {
+            drift(tr(
+                "FTPS lieferte ungültige SHA-256-Ziffern.",
+                "FTPS returned invalid SHA-256 digits.",
+            ))
+        })?;
+        *byte = u8::from_str_radix(digits, 16).map_err(|_| {
+            drift(tr(
+                "FTPS lieferte ungültige SHA-256-Ziffern.",
+                "FTPS returned invalid SHA-256 digits.",
+            ))
+        })?;
     }
     Ok(digest)
 }
@@ -86,7 +101,10 @@ impl FtpsVfs {
                 Err(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::Interrupted,
-                    "FTPS-Quellprüfung unterbrochen",
+                    tr(
+                        "FTPS-Quellprüfung unterbrochen",
+                        "FTPS source verification was interrupted",
+                    ),
                 ))
             } else {
                 Ok(())
@@ -113,22 +131,31 @@ impl FtpsVfs {
             let item = list_remote_directory(&mut session.stream, &folder)?
                 .into_iter()
                 .find(|item| item.entry.name == component)
-                .ok_or_else(|| drift("FTPS-Quellpfad fehlt im Elternlisting."))?;
+                .ok_or_else(|| {
+                    drift(tr(
+                        "FTPS-Quellpfad fehlt im Elternlisting.",
+                        "The FTPS source path is missing from the parent listing.",
+                    ))
+                })?;
             let correct_kind = if child == remote {
                 item.entry.is_file
             } else {
                 item.entry.is_dir
             };
             if item.entry.is_symlink || !correct_kind {
-                return Err(drift(
+                return Err(drift(tr(
                     "FTPS-Quelle benötigt echte Ordner und eine reguläre Datei.",
-                ));
+                    "The FTPS source requires real directories and a regular file.",
+                )));
             }
             folder = child;
         }
         let before = stat_remote(&mut session.stream, &remote)?;
         if !before.is_file || before.is_symlink {
-            return Err(drift("FTPS-Quelle ist keine reguläre Datei."));
+            return Err(drift(tr(
+                "FTPS-Quelle ist keine reguläre Datei.",
+                "The FTPS source is not a regular file.",
+            )));
         }
         session
             .stream
@@ -141,8 +168,12 @@ impl FtpsVfs {
             .map_err(ftp_error);
         check_cancel()?;
         let response = response?;
-        let response = std::str::from_utf8(&response.body)
-            .map_err(|_| drift("FTPS-SHA-256-Antwort ist kein gültiges UTF-8."))?;
+        let response = std::str::from_utf8(&response.body).map_err(|_| {
+            drift(tr(
+                "FTPS-SHA-256-Antwort ist kein gültiges UTF-8.",
+                "The FTPS SHA-256 response is not valid UTF-8.",
+            ))
+        })?;
         let sha256 = parse_hash_response(response, &remote, before.size)?;
         let after = stat_remote(&mut session.stream, &remote)?;
         if !after.is_file
@@ -150,9 +181,10 @@ impl FtpsVfs {
             || before.size != after.size
             || before.mtime != after.mtime
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "FTPS-Quelle änderte sich während der Prüfsummenabfrage.",
-            ));
+                "The FTPS source changed during the checksum request.",
+            )));
         }
         Ok((
             FtpsFileVersion {

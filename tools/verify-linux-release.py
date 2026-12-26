@@ -113,6 +113,11 @@ def verify_layout(root: Path, label: str) -> None:
     helper = require_file(root, "usr/bin/doppeldecker-metadata-helper", executable=True)
     require_file(root, "usr/share/applications/Doppeldecker.desktop")
     require_file(root, "usr/share/icons/hicolor/1024x1024/apps/doppeldecker.png")
+    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+        bundled = require_file(root, f"usr/lib/Doppeldecker/{notice}")
+        expected = ROOT / notice
+        if bundled.stat().st_size == 0 or bundled.read_bytes() != expected.read_bytes():
+            fail(f"{label}-Lizenzdatei {notice} ist leer oder weicht vom Repository ab")
     elf_architecture(binary)
     elf_architecture(cli)
     elf_architecture(helper)

@@ -6,6 +6,7 @@
 //! werden erst beim Verbindungsaufbau aus einer [`SecretReference`](crate::remote)
 //! aufgelöst und anschließend durch [`SecretString`] beim Drop überschrieben.
 
+use crate::i18n::{is_en, tr};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -44,12 +45,16 @@ mod interactive_size;
 #[path = "sftp_write.rs"]
 mod interactive_write;
 pub(crate) use interactive_read::{
-    ensure_resume_profile_current, BoundSftpResume, SftpFileVersion,
+    display_tree_omission, ensure_resume_profile_current, BoundSftpResume, SftpFileVersion,
 };
-pub use interactive_read::{validate_interactive_content_selection, SFTP_CONTENT_READ_LIMITATION};
-pub use interactive_size::SFTP_DIRECTORY_SIZE_LIMITATION;
+pub use interactive_read::{
+    sftp_content_read_limitation, validate_interactive_content_selection,
+    SFTP_CONTENT_READ_LIMITATION,
+};
+pub use interactive_size::{sftp_directory_size_limitation, SFTP_DIRECTORY_SIZE_LIMITATION};
 pub use interactive_write::{
-    validate_interactive_write_selection, SFTP_DELETE_LIMITATION, SFTP_WRITE_LIMITATION,
+    sftp_delete_limitation, sftp_write_limitation, validate_interactive_write_selection,
+    SFTP_DELETE_LIMITATION, SFTP_WRITE_LIMITATION,
 };
 
 /// Kurzlebiger Klartextwert. Debug-Ausgaben und Fehlermeldungen geben nur eine
@@ -59,7 +64,10 @@ pub struct SecretString(Zeroizing<String>);
 impl SecretString {
     pub fn new(value: String) -> io::Result<Self> {
         if value.contains('\0') {
-            return Err(invalid("Geheimnis enthält ein NUL-Zeichen"));
+            return Err(invalid(tr(
+                "Geheimnis enthält ein NUL-Zeichen",
+                "The secret contains a NUL character",
+            )));
         }
         Ok(Self(Zeroizing::new(value)))
     }
@@ -116,7 +124,7 @@ impl client::Handler for HostKeyDiscovery {
             sha256: key
                 .fingerprint(HashAlg::Sha256)
                 .sha256()
-                .expect("SHA-256-Fingerprint wurde ausdrücklich angefordert"),
+                .expect("A SHA-256 fingerprint was explicitly requested"),
         };
         *lock(&self.observed) = Some(pin);
         // Dieser Kanal dient nur der öffentlichen Ermittlung. Es folgt weder eine
@@ -134,7 +142,7 @@ fn ssh_client_config() -> Arc<client::Config> {
     config.preferred.mac.to_mut().push(russh::mac::HMAC_SHA1);
     // Ältere Server brechen bei einem Wunsch von 8192 Bit schon vor der
     // Anmeldung ab. Der Wunsch von 4096 Bit hält die Standardgrenzen ein.
-    config.gex = client::GexParams::new(3072, 4096, 8192).expect("Gültige SSH-Gruppengrößen");
+    config.gex = client::GexParams::new(3072, 4096, 8192).expect("Valid SSH group sizes");
     Arc::new(config)
 }
 
@@ -145,14 +153,22 @@ impl SftpHostKeyPin {
             .parse::<Fingerprint>()
             .ok()
             .and_then(|pin| pin.sha256())
-            .ok_or_else(|| invalid("Öffentlichen SSH-Fingerabdruck als SHA256:… angeben"))
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Öffentlichen SSH-Fingerabdruck als SHA256:… angeben",
+                    "Enter the public SSH fingerprint as SHA256:…",
+                ))
+            })
     }
 }
 
 pub fn discover_sftp_host_key(host: &str, port: u16) -> io::Result<SftpHostKeyPin> {
     validate_host(host)?;
     if port == 0 {
-        return Err(invalid("SFTP-Port 0 ist ungültig"));
+        return Err(invalid(tr(
+            "SFTP-Port 0 ist ungültig",
+            "SFTP port 0 is invalid",
+        )));
     }
     let runtime = RuntimeBuilder::new_current_thread().enable_all().build()?;
     let observed = Arc::new(Mutex::new(None));
@@ -173,10 +189,17 @@ pub fn discover_sftp_host_key(host: &str, port: u16) -> io::Result<SftpHostKeyPi
             Ok(result) => result.map_err(ssh_error),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!(
-                    "SFTP-Hostkey-Ermittlung überschritt {} Sekunden",
-                    CONNECT_TIMEOUT.as_secs()
-                ),
+                if is_en() {
+                    format!(
+                        "SFTP host key discovery exceeded {} seconds",
+                        CONNECT_TIMEOUT.as_secs()
+                    )
+                } else {
+                    format!(
+                        "SFTP-Hostkey-Ermittlung überschritt {} Sekunden",
+                        CONNECT_TIMEOUT.as_secs()
+                    )
+                },
             )),
         }
     })?;
@@ -184,7 +207,10 @@ pub fn discover_sftp_host_key(host: &str, port: u16) -> io::Result<SftpHostKeyPi
     let pin = lock(&observed).clone().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "SSH-Server lieferte keinen Hostkey",
+            tr(
+                "SSH-Server lieferte keinen Hostkey",
+                "The SSH server did not provide a host key",
+            ),
         )
     })?;
     pin.validate()?;
@@ -204,7 +230,10 @@ pub fn sftp_host_key_is_known(
     let keys = russh::keys::known_hosts::known_host_keys(host, port).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "OpenSSH-known_hosts konnte nicht sicher ausgewertet werden",
+            tr(
+                "OpenSSH-known_hosts konnte nicht sicher ausgewertet werden",
+                "OpenSSH known_hosts could not be checked safely",
+            ),
         )
     })?;
     let mut same_algorithm = false;
@@ -220,22 +249,56 @@ pub fn sftp_host_key_is_known(
     if same_algorithm {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SFTP-Hostkey widerspricht OpenSSH-known_hosts",
+            tr(
+                "SFTP-Hostkey widerspricht OpenSSH-known_hosts",
+                "The SFTP host key conflicts with OpenSSH known_hosts",
+            ),
         ));
     }
     Ok(false)
 }
 
+#[cfg(unix)]
+async fn connect_ssh_agent() -> io::Result<AgentClient<tokio::net::UnixStream>> {
+    AgentClient::connect_env()
+        .await
+        .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string()))
+}
+
+#[cfg(windows)]
+const WINDOWS_OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
 pub fn list_sftp_agent_keys() -> io::Result<Vec<SftpPublicKeyIdentity>> {
     let runtime = RuntimeBuilder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        let mut agent = AgentClient::connect_env()
-            .await
-            .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string()))?;
-        let identities = agent
-            .request_identities()
-            .await
-            .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
+        #[cfg(unix)]
+        let identities = {
+            let mut agent = connect_ssh_agent().await?;
+            agent.request_identities().await.map_err(|error| {
+                io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+            })?
+        };
+        #[cfg(windows)]
+        let identities = match AgentClient::connect_named_pipe(WINDOWS_OPENSSH_AGENT_PIPE).await {
+            Ok(mut agent) => agent.request_identities().await.map_err(|error| {
+                io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+            })?,
+            Err(pipe_error) => {
+                let mut agent = AgentClient::connect_pageant().await.map_err(|pageant_error| {
+                    io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        if is_en() { format!(
+                            "Windows SSH agent unavailable (OpenSSH pipe: {pipe_error}; Pageant: {pageant_error})"
+                        ) } else { format!(
+                            "Windows-SSH-Agent nicht erreichbar (OpenSSH-Pipe: {pipe_error}; Pageant: {pageant_error})"
+                        ) },
+                    )
+                })?;
+                agent.request_identities().await.map_err(|error| {
+                    io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+                })?
+            }
+        };
         identities
             .into_iter()
             .map(|identity| {
@@ -243,7 +306,7 @@ pub fn list_sftp_agent_keys() -> io::Result<Vec<SftpPublicKeyIdentity>> {
                 let sha256 = public
                     .fingerprint(HashAlg::Sha256)
                     .sha256()
-                    .expect("SHA-256-Fingerprint wurde ausdrücklich angefordert");
+                    .expect("A SHA-256 fingerprint was explicitly requested");
                 Ok(SftpPublicKeyIdentity {
                     algorithm: public.algorithm().as_str().to_owned(),
                     sha256,
@@ -358,9 +421,10 @@ impl SftpVfs {
         if self.capabilities().permits_entry_delete() {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "SFTP-Löschen wurde für diese Sitzung nicht getrennt geprüft",
-            ))
+                "SFTP deletion was not independently verified for this session",
+            )))
         }
     }
 
@@ -419,7 +483,10 @@ impl SftpVfs {
                 crate::coded_error(
                     io::ErrorKind::Unsupported,
                     crate::ErrorCode::Unsupported,
-                    "SFTP-Anzeigelisting erreichte die Lesefrist von 60 Sekunden",
+                    tr(
+                        "SFTP-Anzeigelisting erreichte die Lesefrist von 60 Sekunden",
+                        "The SFTP browsing listing reached its 60-second read timeout",
+                    ),
                 )
             } else {
                 error
@@ -462,7 +529,10 @@ impl SftpVfs {
         if state.generation != expected_generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SFTP-Sitzung wechselte während der Quarantäneprobe",
+                tr(
+                    "SFTP-Sitzung wechselte während der Quarantäneprobe",
+                    "The SFTP session changed during the quarantine probe",
+                ),
             ));
         }
         if !state.capabilities.permits_add_only()
@@ -473,7 +543,7 @@ impl SftpVfs {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SFTP-Quarantäne benötigt getrennt geprüfte Lösch- sowie AddOnly-/Replace-Fähigkeiten für ihr Manifest",
+                tr("SFTP-Quarantäne benötigt getrennt geprüfte Lösch- sowie AddOnly-/Replace-Fähigkeiten für ihr Manifest", "SFTP quarantine requires separate verification of deletion, AddOnly and replacement capabilities for its manifest"),
             ));
         }
         state.capabilities.quarantine = true;
@@ -496,7 +566,10 @@ impl SftpVfs {
         if connection.identity != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SFTP-Identität änderte sich beim Reconnect",
+                tr(
+                    "SFTP-Identität änderte sich beim Reconnect",
+                    "The SFTP identity changed on reconnect",
+                ),
             ));
         }
         let mut state = lock(&self.state);
@@ -603,7 +676,10 @@ async fn verify_sftp_directory_chain(
     if real_root != canonical_root {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Gebundener SFTP-Root wechselte seine REALPATH-Identität",
+            tr(
+                "Gebundener SFTP-Root wechselte seine REALPATH-Identität",
+                "The bound SFTP root's REALPATH identity changed",
+            ),
         ));
     }
     let root = session
@@ -614,7 +690,10 @@ async fn verify_sftp_directory_chain(
     if !root.is_dir() || root.is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Gebundener SFTP-Root ist kein echtes Verzeichnis mehr",
+            tr(
+                "Gebundener SFTP-Root ist kein echtes Verzeichnis mehr",
+                "The bound SFTP root is no longer a real directory",
+            ),
         ));
     }
 
@@ -630,9 +709,15 @@ async fn verify_sftp_directory_chain(
         if !metadata.is_dir() || metadata.is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
+                if is_en() {
+                    format!(
+                    "The SFTP path contains a symbolic link or a non-directory entry and remains blocked: {current}"
+                )
+                } else {
+                    format!(
                     "SFTP-Pfad enthält einen Symlink oder Nichtordner und bleibt gesperrt: {current}"
-                ),
+                )
+                },
             ));
         }
         let real = session
@@ -651,9 +736,15 @@ async fn verify_sftp_directory_chain(
         if real != current || !inside_root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
+                if is_en() {
+                    format!(
+                    "REALPATH resolved the SFTP parent path to a different identity or outside the root: {current}"
+                )
+                } else {
+                    format!(
                     "SFTP-Elternpfad wechselte per REALPATH auf eine andere Identität oder außerhalb des Roots: {current}"
-                ),
+                )
+                },
             ));
         }
     }
@@ -664,7 +755,7 @@ fn check_sftp_cancel(cancel: Option<&crate::Cancel>) -> io::Result<()> {
     if cancel.is_some_and(crate::Cancel::is_cancelled) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "SFTP-Lesen wurde abgebrochen",
+            tr("SFTP-Lesen wurde abgebrochen", "The SFTP read was canceled"),
         ))
     } else {
         Ok(())
@@ -708,7 +799,10 @@ fn finish_interactive_listing(
     if current_generation != generation || current_identity != identity {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "SFTP-Sitzung oder Root-Identität wechselte während des interaktiven Listings",
+            tr(
+                "SFTP-Sitzung oder Root-Identität wechselte während des interaktiven Listings",
+                "The SFTP session or root identity changed during the interactive listing",
+            ),
         ));
     }
     Ok(SftpInteractiveDirectoryListing {
@@ -722,10 +816,17 @@ fn finish_interactive_listing(
 fn unsupported_sftp_directory_create(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!(
+        if is_en() {
+            format!(
+            "SFTP v3 cannot atomically bind MKDIR to the previously verified parent directory and root; directory creation remains blocked: {}",
+            path.display()
+        )
+        } else {
+            format!(
             "SFTP v3 kann MKDIR nicht atomar an den zuvor geprüften Elternordner und Root binden; Ordneranlage bleibt gesperrt: {}",
             path.display()
-        ),
+        )
+        },
     )
 }
 
@@ -740,9 +841,15 @@ fn reject_unbound_sftp_mutation<T>(action: &str, paths: &[&Path]) -> io::Result<
         .join(" → ");
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        format!(
+        if is_en() {
+            format!(
+            "SFTP v3 cannot atomically bind {action} to the bound pane root and parent directory; the change remains blocked: {paths}"
+        )
+        } else {
+            format!(
             "SFTP v3 kann {action} nicht atomar an den gebundenen Pane-Root und Elternordner binden; Mutation bleibt gesperrt: {paths}"
-        ),
+        )
+        },
     ))
 }
 
@@ -756,10 +863,17 @@ fn reject_unbound_sftp_read<T>(action: &str, paths: &[&Path]) -> io::Result<T> {
         .collect::<io::Result<Vec<_>>>()?;
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        format!(
+        if is_en() {
+            format!(
+            "SFTP v3 {action} remains blocked for safety planning and file content reads: the server does not atomically bind path components to a held root. Path(s): {}",
+            rendered.join(", ")
+        )
+        } else {
+            format!(
             "SFTP-v3-{action} bleibt für Sicherheitsplanung und Dateiinhalte gesperrt: Der Server bindet Pfadkomponenten nicht atomar an einen gehaltenen Root; Pfad/Pfade {}",
             rendered.join(", ")
-        ),
+        )
+        },
     ))
 }
 
@@ -795,7 +909,10 @@ impl Vfs for SftpVfs {
     }
 
     fn list_complete(&self, path: &Path) -> io::Result<CompleteDirectoryListing> {
-        reject_unbound_sftp_read("vollständiges Planner-Listing", &[path])
+        reject_unbound_sftp_read(
+            tr("vollständiges Planner-Listing", "complete planner listing"),
+            &[path],
+        )
     }
 
     fn stat(&self, path: &Path) -> io::Result<Entry> {
@@ -813,9 +930,10 @@ impl Vfs for SftpVfs {
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         let components = virtual_components(path)?;
         if components.is_empty() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-mkdir darf den gebundenen Root nicht neu anlegen",
-            ));
+                "SFTP mkdir cannot recreate the bound root",
+            )));
         }
         // SFTP v3 besitzt keine Operation, die den geprüften Elternordner bis zum
         // MKDIR hält. Ein sichtbarer Best-Effort-Weg wäre hier unehrlich: Ein
@@ -830,7 +948,10 @@ impl Vfs for SftpVfs {
     fn open_write(&self, _path: &Path) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "SFTP-Overwrite ist vor dem Update-Vertrag gesperrt",
+            tr(
+                "SFTP-Overwrite ist vor dem Update-Vertrag gesperrt",
+                "SFTP overwrite is blocked until the update contract is met",
+            ),
         ))
     }
 
@@ -877,7 +998,10 @@ impl Vfs for SftpVfs {
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         self.require_entry_delete()?;
-        reject_unbound_sftp_mutation("rekursives REMOVE/RMDIR", &[path])
+        reject_unbound_sftp_mutation(
+            tr("rekursives REMOVE/RMDIR", "recursive REMOVE/RMDIR"),
+            &[path],
+        )
     }
 
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
@@ -910,7 +1034,7 @@ impl Vfs for SftpVfs {
     }
 
     fn root_identity(&self, path: &Path) -> io::Result<crate::real_mode::RootIdentity> {
-        reject_unbound_sftp_read("Root-Identität", &[path])
+        reject_unbound_sftp_read(tr("Root-Identität", "root identity"), &[path])
     }
 }
 
@@ -932,10 +1056,17 @@ async fn connect_once_bounded(
         Ok(result) => result,
         Err(_) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            format!(
-                "SFTP-Verbindungsaufbau überschritt {} Sekunden",
-                CONNECT_TIMEOUT.as_secs()
-            ),
+            if is_en() {
+                format!(
+                    "The SFTP connection attempt exceeded {} seconds",
+                    CONNECT_TIMEOUT.as_secs()
+                )
+            } else {
+                format!(
+                    "SFTP-Verbindungsaufbau überschritt {} Sekunden",
+                    CONNECT_TIMEOUT.as_secs()
+                )
+            },
         )),
     }
 }
@@ -987,7 +1118,10 @@ async fn connect_once(
     if !root_metadata.is_dir() || root_metadata.is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kanonischer SFTP-Root ist kein echtes Verzeichnis",
+            tr(
+                "Kanonischer SFTP-Root ist kein echtes Verzeichnis",
+                "The canonical SFTP root is not a real directory",
+            ),
         ));
     }
     Ok(Connection {
@@ -1056,9 +1190,12 @@ where
             Err(error) => return Err(ssh_error(error)),
         }
     }
-    Err(last
-        .map(ssh_error)
-        .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "SFTP-Endpunkt fehlt")))
+    Err(last.map(ssh_error).unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            tr("SFTP-Endpunkt fehlt", "The SFTP endpoint is missing"),
+        )
+    }))
 }
 
 fn retry_alternate_host(error: &russh::Error) -> bool {
@@ -1117,39 +1254,124 @@ async fn authenticate(
             .success()
         }
         SftpAuthenticationReference::SshAgent { public_key_sha256 } => {
-            let mut agent = AgentClient::connect_env()
-                .await
-                .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string()))?;
-            let identities = agent.request_identities().await.map_err(|error| {
-                io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
-            })?;
-            let public = identities
-                .iter()
-                .map(|identity| identity.public_key().into_owned())
-                .find(|key| key.fingerprint(HashAlg::Sha256).sha256() == Some(*public_key_sha256))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "Gebundener öffentlicher Schlüssel fehlt im SSH-Agenten",
-                    )
-                })?;
-            let hash = ssh
-                .best_supported_rsa_hash()
-                .await
-                .map_err(ssh_error)?
-                .flatten();
-            ssh.authenticate_publickey_with(&config.username, public, hash, &mut agent)
-                .await
-                .map_err(|error| {
+            #[cfg(unix)]
+            {
+                let mut agent = connect_ssh_agent().await?;
+                let identities = agent.request_identities().await.map_err(|error| {
                     io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
-                })?
-                .success()
+                })?;
+                let public = identities
+                    .iter()
+                    .map(|identity| identity.public_key().into_owned())
+                    .find(|key| {
+                        key.fingerprint(HashAlg::Sha256).sha256() == Some(*public_key_sha256)
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::NotFound,
+                            tr(
+                                "Gebundener öffentlicher Schlüssel fehlt im SSH-Agenten",
+                                "The bound public key is missing from the SSH agent",
+                            ),
+                        )
+                    })?;
+                let hash = ssh
+                    .best_supported_rsa_hash()
+                    .await
+                    .map_err(ssh_error)?
+                    .flatten();
+                ssh.authenticate_publickey_with(&config.username, public, hash, &mut agent)
+                    .await
+                    .map_err(|error| {
+                        io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+                    })?
+                    .success()
+            }
+            #[cfg(windows)]
+            {
+                async fn authenticate_with_windows_agent<
+                    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+                >(
+                    ssh: &mut client::Handle<HostKeyVerifier>,
+                    username: &str,
+                    public_key_sha256: &[u8; 32],
+                    agent: &mut AgentClient<S>,
+                ) -> io::Result<bool> {
+                    let identities = agent.request_identities().await.map_err(|error| {
+                        io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+                    })?;
+                    let public = identities
+                        .iter()
+                        .map(|identity| identity.public_key().into_owned())
+                        .find(|key| {
+                            key.fingerprint(HashAlg::Sha256).sha256() == Some(*public_key_sha256)
+                        })
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::NotFound,
+                                tr(
+                                    "Gebundener öffentlicher Schlüssel fehlt im SSH-Agenten",
+                                    "The bound public key is missing from the SSH agent",
+                                ),
+                            )
+                        })?;
+                    let hash = ssh
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(ssh_error)?
+                        .flatten();
+                    Ok(ssh
+                        .authenticate_publickey_with(username, public, hash, agent)
+                        .await
+                        .map_err(|error| {
+                            io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
+                        })?
+                        .success())
+                }
+
+                match AgentClient::connect_named_pipe(WINDOWS_OPENSSH_AGENT_PIPE).await {
+                    Ok(mut agent) => {
+                        authenticate_with_windows_agent(
+                            ssh,
+                            &config.username,
+                            public_key_sha256,
+                            &mut agent,
+                        )
+                        .await?
+                    }
+                    Err(pipe_error) => {
+                        let mut agent =
+                            AgentClient::connect_pageant()
+                                .await
+                                .map_err(|pageant_error| {
+                                    io::Error::new(
+                                        io::ErrorKind::NotConnected,
+                                        if is_en() { format!(
+                                            "Windows SSH agent unavailable (OpenSSH pipe: {pipe_error}; Pageant: {pageant_error})"
+                                        ) } else { format!(
+                                            "Windows-SSH-Agent nicht erreichbar (OpenSSH-Pipe: {pipe_error}; Pageant: {pageant_error})"
+                                        ) },
+                                    )
+                                })?;
+                        authenticate_with_windows_agent(
+                            ssh,
+                            &config.username,
+                            public_key_sha256,
+                            &mut agent,
+                        )
+                        .await?
+                    }
+                }
+            }
         }
     };
     if !success {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SFTP-Authentifizierung wurde abgelehnt",
+            tr(
+                "SFTP-Authentifizierung wurde abgelehnt",
+                "SFTP authentication was rejected",
+            ),
         ));
     }
     Ok(())
@@ -1186,14 +1408,20 @@ fn collect_interactive_entries(
     let mut omitted = Vec::new();
     for (name, attributes) in raw {
         let reason = if validate_remote_name(&name).is_err() {
-            Some("Kein sicher bedienbarer einzelner Dateiname")
+            Some(tr(
+                "Kein sicher bedienbarer einzelner Dateiname",
+                "No single file name can be handled safely",
+            ))
         } else if !attributes.permissions.is_some_and(|mode| {
             matches!(
                 mode & 0o170000,
                 0o010000 | 0o020000 | 0o040000 | 0o060000 | 0o100000 | 0o120000 | 0o140000
             )
         }) {
-            Some("SFTP-Listing liefert keinen belegten Dateityp")
+            Some(tr(
+                "SFTP-Listing liefert keinen belegten Dateityp",
+                "The SFTP listing does not provide a verified file type",
+            ))
         } else {
             None
         };
@@ -1226,7 +1454,10 @@ fn entry_from_attributes(name: String, attributes: &FileAttributes) -> io::Resul
     if attributes.permissions.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "SFTP-Eintrag enthält keinen verlässlichen Dateityp",
+            tr(
+                "SFTP-Eintrag enthält keinen verlässlichen Dateityp",
+                "The SFTP entry does not contain a reliable file type",
+            ),
         ));
     }
     let is_file = file_type.is_file();
@@ -1250,6 +1481,7 @@ fn entry_from_attributes(name: String, attributes: &FileAttributes) -> io::Resul
         mode: attributes.permissions.map(|mode| mode & 0o777),
         device: None,
         inode: None,
+        inode_high: None,
         hard_links: None,
     })
 }
@@ -1269,16 +1501,22 @@ fn virtual_components(path: &Path) -> io::Result<Vec<&str>> {
         match component {
             Component::RootDir | Component::CurDir => {}
             Component::Normal(value) => {
-                let value = value
-                    .to_str()
-                    .ok_or_else(|| invalid("SFTP-Pfad ist nicht gültiges UTF-8"))?;
+                let value = value.to_str().ok_or_else(|| {
+                    invalid(tr(
+                        "SFTP-Pfad ist nicht gültiges UTF-8",
+                        "The SFTP path is not valid UTF-8",
+                    ))
+                })?;
                 validate_remote_name(value)?;
                 result.push(value);
             }
             Component::ParentDir | Component::Prefix(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "SFTP-Pfad darf den gebundenen Root nicht verlassen",
+                    tr(
+                        "SFTP-Pfad darf den gebundenen Root nicht verlassen",
+                        "The SFTP path must stay within the bound root",
+                    ),
                 ));
             }
         }
@@ -1295,7 +1533,10 @@ fn validate_remote_name(name: &str) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "SFTP-Server lieferte einen unsicheren Namen",
+            tr(
+                "SFTP-Server lieferte einen unsicheren Namen",
+                "The SFTP server returned an unsafe name",
+            ),
         ));
     }
     Ok(())
@@ -1321,7 +1562,10 @@ fn require_public_key(fingerprint: &Fingerprint, expected: &[u8; 32]) -> io::Res
     } else {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Privater Schlüssel passt nicht zur gebundenen öffentlichen Identität",
+            tr(
+                "Privater Schlüssel passt nicht zur gebundenen öffentlichen Identität",
+                "The private key does not match the bound public identity",
+            ),
         ))
     }
 }

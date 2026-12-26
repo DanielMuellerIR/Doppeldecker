@@ -3,6 +3,7 @@ use super::*;
 use crate::archive_extract::{
     ArchiveExtractBinding, ArchiveExtractOwner, ArchiveExtractRequest, ArchiveExtractStatus,
 };
+use crate::i18n::{is_en, tr};
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     queue: &OperationQueue,
@@ -17,9 +18,10 @@ pub(super) fn execute(
     pending_completion: &mut Option<Box<PendingFileCompletion>>,
 ) -> io::Result<QueueExecutionResult> {
     if request.sandbox != execution.sandbox {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Testbereich des Entpackauftrags änderte sich",
-        ));
+            "Test sandbox of the extraction job changed",
+        )));
     }
     let context = ProviderAuditContext {
         source_provider: Some(crate::ProviderKind::Local),
@@ -43,8 +45,17 @@ pub(super) fn execute(
         target_replace_best_effort_actual: None,
     };
     let preparation = if let Some(source) = &request.snapshot {
-        snapshot_store.ok_or_else(|| crate::coded_error(io::ErrorKind::InvalidInput, crate::ErrorCode::InvalidInput,
-            "Archivmomentaufnahme ist ohne bekannten Cachekontext nicht verfügbar; Archiv erneut öffnen"))
+        snapshot_store
+            .ok_or_else(|| {
+                crate::coded_error(
+                    io::ErrorKind::InvalidInput,
+                    crate::ErrorCode::InvalidInput,
+                    tr(
+                        "Archivmomentaufnahme ist ohne bekannten Cachekontext nicht verfügbar; Archiv erneut öffnen",
+                        "Archive snapshot is not available without a known cache context; reopen the archive",
+                    ),
+                )
+            })
             .and_then(|store| store.resolve(&source.reference, cancel))
             .and_then(|snapshot| request.prepare_with_snapshot(snapshot, cancel))
     } else {
@@ -72,16 +83,28 @@ pub(super) fn execute(
         Err(error) => return Err(error),
     };
     if current != expected {
-        let reason="Archivquelle, bekannte Inhalte, Auslassungen oder Zielbestand änderten sich; noch nichts entpackt".to_string();
+        let reason = tr(
+            "Archivquelle, bekannte Inhalte, Auslassungen oder Zielbestand änderten sich; noch nichts entpackt",
+            "Archive source, known contents, omissions, or target contents changed; nothing extracted yet",
+        )
+        .to_string();
         queue.require_confirmation(
             operation_id,
             QueueAttention::ArchiveExtractChanged {
                 reason: reason.clone(),
-                confirmation: format!(
-                    "{} ENTPACKEN {}",
-                    request.format.name(),
-                    short_id(operation_id)
-                ),
+                confirmation: if is_en() {
+                    format!(
+                        "{} EXTRACT {}",
+                        request.format.name(),
+                        short_id(operation_id)
+                    )
+                } else {
+                    format!(
+                        "{} ENTPACKEN {}",
+                        request.format.name(),
+                        short_id(operation_id)
+                    )
+                },
                 current: Box::new(current),
             },
         )?;
@@ -113,6 +136,7 @@ pub(super) fn execute(
                 bytes_done: event.bytes,
                 current: event.current.clone(),
                 phase: format!("archive_extract_{:?}", event.phase).to_lowercase(),
+                had_effect: false,
                 directory_stream_report: Default::default(),
                 directory_dacl_report: Default::default(),
                 file_dacl_report: Default::default(),
@@ -136,7 +160,27 @@ pub(super) fn execute(
         .iter()
         .map(|i| format!("{}: {}", i.path, i.reason))
         .collect();
-    queue.record_archive_extract_report(operation_id,report).map_err(|error|if report.has_effect {crate::coded_error(io::ErrorKind::Other,crate::ErrorCode::OutcomeUnclear,format!("Entpack-Teilwirkung vorhanden, ihre Queuebilanz konnte nicht gespeichert werden: {error}"))}else{error})?;
+    queue
+        .record_archive_extract_report(operation_id, report)
+        .map_err(|error| {
+            if report.has_effect {
+                crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                            "Partial extraction took effect, but its queue record could not be saved: {error}"
+                        )
+                    } else {
+                        format!(
+                            "Entpack-Teilwirkung vorhanden, ihre Queuebilanz konnte nicht gespeichert werden: {error}"
+                        )
+                    },
+                )
+            } else {
+                error
+            }
+        })?;
     if let Some(error) = persistence_error {
         return Err(possible_mutation_progress_error(
             error,

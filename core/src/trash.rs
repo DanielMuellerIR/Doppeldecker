@@ -6,29 +6,52 @@
 //! Die gemeinsame Recovery bindet private Belege frisch und erhält ungeklärte
 //! Transfers, öffentliche Altclaims und fremde Reste zur manuellen Prüfung.
 
+#[cfg(unix)]
 mod journal_v2;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod legacy;
-#[cfg(test)]
+#[cfg(all(unix, test))]
 use legacy::*;
+#[cfg(unix)]
 mod native;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{inspect_trash_journals, recover_trash_journals, trash_items};
 
+#[cfg(unix)]
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(unix)]
 use rustix::fs::{fstat, fsync, mkdirat, openat, statat, AtFlags, FileType, Mode, OFlags, Stat};
-use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use serde::Deserialize;
+use serde::Serialize;
 
+#[cfg(unix)]
+use crate::i18n::{is_en, tr};
+#[cfg(unix)]
 use crate::local_fs::{invalid_path, open_dir_nofollow, open_parent};
 
+#[cfg(unix)]
 const PRIVATE_DIR_MODE: Mode = Mode::from_raw_mode(0o700);
+#[cfg(unix)]
 const JOURNAL_VERSION: u32 = 1;
+#[cfg(unix)]
 const MAX_JOURNAL_BYTES: u64 = 4 * 1024 * 1024;
+#[cfg(unix)]
 const TRASHINFO_SUFFIX: &str = ".trashinfo";
 
 /// Ergebnis eines Papierkorb-Stapels. Fehler nach Teilfortschritt werden nicht als
@@ -66,6 +89,7 @@ impl RecoveryStats {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
@@ -74,6 +98,7 @@ struct Identity {
     file_type: u32,
 }
 
+#[cfg(unix)]
 impl Identity {
     // Die libc-/rustix-Typaliase unterscheiden sich zwischen macOS und Linux.
     #[allow(clippy::unnecessary_cast)]
@@ -86,6 +111,7 @@ impl Identity {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum JournalStatus {
@@ -95,6 +121,7 @@ enum JournalStatus {
     Drifted,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct JournalEntry {
@@ -108,6 +135,7 @@ struct JournalEntry {
     failure: Option<String>,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TrashJournal {
@@ -118,6 +146,7 @@ struct TrashJournal {
 
 /// Verschiebt alle ausgewaehlten Eintraege in den nativen Papierkorb. Vor dem ersten
 /// Claim werden der gesamte Stapel, alle Quellidentitaeten und alle Ziele geprueft.
+#[cfg(unix)]
 pub fn trash_items(
     items: &[PathBuf],
     sandbox: &Option<PathBuf>,
@@ -136,13 +165,17 @@ pub struct TrashJournalReview {
     pub error: Option<String>,
 }
 
+#[cfg(unix)]
 fn trash_journal_names(journal_dir: &Path) -> io::Result<Vec<OsString>> {
     match std::fs::symlink_metadata(journal_dir) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Papierkorb-Journalpfad ist kein symlinkfreier Ordner",
+                tr(
+                    "Papierkorb-Journalpfad ist kein symlinkfreier Ordner",
+                    "Trash journal path is not a symlink-free folder",
+                ),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -163,6 +196,7 @@ fn trash_journal_names(journal_dir: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
+#[cfg(unix)]
 pub fn inspect_trash_journals(journal_dir: &Path) -> io::Result<Vec<TrashJournalReview>> {
     let mut names = trash_journal_names(journal_dir)?;
     names.sort();
@@ -191,6 +225,7 @@ pub fn inspect_trash_journals(journal_dir: &Path) -> io::Result<Vec<TrashJournal
 
 /// Verarbeitet alle verbliebenen Journale. Ein Claim wird nur dann zurueckbenannt,
 /// wenn seine Identitaet exakt passt und der urspruengliche Name frei ist.
+#[cfg(unix)]
 pub fn recover_trash_journals(journal_dir: &Path) -> io::Result<RecoveryStats> {
     let names = trash_journal_names(journal_dir)?;
     let mut report = RecoveryStats::default();
@@ -208,6 +243,7 @@ pub fn recover_trash_journals(journal_dir: &Path) -> io::Result<RecoveryStats> {
     Ok(report)
 }
 
+#[cfg(unix)]
 fn read_trash_journal(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     let (parent, name) = open_parent(path)?;
@@ -220,7 +256,10 @@ fn read_trash_journal(path: &Path) -> io::Result<Vec<u8>> {
     if FileType::from_raw_mode(fstat(&file)?.st_mode) != FileType::RegularFile {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Papierkorb-Journal ist keine reguläre Datei",
+            tr(
+                "Papierkorb-Journal ist keine reguläre Datei",
+                "Trash journal is not a regular file",
+            ),
         ));
     }
     File::from(file)
@@ -229,12 +268,16 @@ fn read_trash_journal(path: &Path) -> io::Result<Vec<u8>> {
     if data.len() as u64 > MAX_JOURNAL_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Papierkorb-Journal überschreitet die Größenbegrenzung",
+            tr(
+                "Papierkorb-Journal überschreitet die Größenbegrenzung",
+                "Trash journal exceeds size limit",
+            ),
         ));
     }
     Ok(data)
 }
 
+#[cfg(unix)]
 fn trash_journal_version(data: &[u8]) -> io::Result<u32> {
     #[derive(Deserialize)]
     struct Version {
@@ -246,15 +289,21 @@ fn trash_journal_version(data: &[u8]) -> io::Result<u32> {
         JOURNAL_VERSION | 2 => Ok(version.version),
         version => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Unbekannte Journal-Version {version}"),
+            if is_en() {
+                format!("Unknown journal version {version}")
+            } else {
+                format!("Unbekannte Journal-Version {version}")
+            },
         )),
     }
 }
 
+#[cfg(unix)]
 fn decode_legacy_trash_journal(data: &[u8]) -> io::Result<TrashJournal> {
     serde_json::from_slice(data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+#[cfg(unix)]
 fn inspect_trash_journal(path: &Path) -> io::Result<(usize, bool)> {
     let data = read_trash_journal(path)?;
     if trash_journal_version(&data)? == 2 {
@@ -268,6 +317,7 @@ fn inspect_trash_journal(path: &Path) -> io::Result<(usize, bool)> {
     Ok((journal.entries.len(), effects_unclear))
 }
 
+#[cfg(unix)]
 fn recover_journal(path: &Path, report: &mut RecoveryStats) -> io::Result<()> {
     let data = read_trash_journal(path)?;
     if trash_journal_version(&data)? == 2 {
@@ -318,9 +368,13 @@ fn recover_journal(path: &Path, report: &mut RecoveryStats) -> io::Result<()> {
                 report.restored += 1;
             } else {
                 settled = false;
-                report
-                    .errors
-                    .push("Original und Legacy-Claim sind gleichzeitig vorhanden".into());
+                report.errors.push(
+                    tr(
+                        "Original und Legacy-Claim sind gleichzeitig vorhanden",
+                        "Original and legacy claim both exist simultaneously",
+                    )
+                    .into(),
+                );
                 report.recovery_paths.push(claim_path.display().to_string());
             }
             continue;
@@ -337,10 +391,17 @@ fn recover_journal(path: &Path, report: &mut RecoveryStats) -> io::Result<()> {
                     report.restored += 1;
                     continue;
                 }
-                Err(error) => report.errors.push(format!(
-                    "Claim {} konnte nicht zurueckgesetzt werden: {error}",
-                    claim_path.display()
-                )),
+                Err(error) => report.errors.push(if is_en() {
+                    format!(
+                        "Claim {} could not be restored: {error}",
+                        claim_path.display()
+                    )
+                } else {
+                    format!(
+                        "Claim {} konnte nicht zurueckgesetzt werden: {error}",
+                        claim_path.display()
+                    )
+                }),
             }
             settled = false;
             report.recovery_paths.push(claim_path.display().to_string());
@@ -358,10 +419,17 @@ fn recover_journal(path: &Path, report: &mut RecoveryStats) -> io::Result<()> {
         // Original, erwarteter Claim und Papierkorbziel, hat Doppeldecker selbst noch
         // nichts umbenannt. Das ist externe Drift, kein liegen gebliebener Claim.
         if entry.status == JournalStatus::Planned && !expected_claim_exists {
-            let warning = format!(
-                "{} verschwand oder änderte sich vor dem Papierkorb-Claim; kein Recovery-Pfad nötig",
-                entry.original.display()
-            );
+            let warning = if is_en() {
+                format!(
+                    "{} disappeared or changed before the trash claim; no recovery path needed",
+                    entry.original.display()
+                )
+            } else {
+                format!(
+                    "{} verschwand oder änderte sich vor dem Papierkorb-Claim; kein Recovery-Pfad nötig",
+                    entry.original.display()
+                )
+            };
             entry.status = JournalStatus::Drifted;
             entry.failure = Some(warning.clone());
             report.drifted += 1;
@@ -387,11 +455,12 @@ fn recover_journal(path: &Path, report: &mut RecoveryStats) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn validate_batch(items: &[PathBuf]) -> io::Result<()> {
     if items.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Leerer Papierkorb-Stapel",
+            tr("Leerer Papierkorb-Stapel", "Empty trash batch"),
         ));
     }
     let mut seen = HashSet::new();
@@ -400,13 +469,20 @@ fn validate_batch(items: &[PathBuf]) -> io::Result<()> {
         if item == Path::new("/") {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Die Dateisystemwurzel darf nicht in den Papierkorb",
+                tr(
+                    "Die Dateisystemwurzel darf nicht in den Papierkorb",
+                    "The file system root cannot be moved to trash",
+                ),
             ));
         }
         if !seen.insert(item.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Doppelter Papierkorb-Pfad: {}", item.display()),
+                if is_en() {
+                    format!("Duplicate trash path: {}", item.display())
+                } else {
+                    format!("Doppelter Papierkorb-Pfad: {}", item.display())
+                },
             ));
         }
     }
@@ -415,11 +491,19 @@ fn validate_batch(items: &[PathBuf]) -> io::Result<()> {
             if left.starts_with(right) || right.starts_with(left) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!(
-                        "Eltern-/Kind-Ueberlappung im Papierkorb-Stapel: {} und {}",
-                        left.display(),
-                        right.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Parent/child overlap in trash batch: {} and {}",
+                            left.display(),
+                            right.display()
+                        )
+                    } else {
+                        format!(
+                            "Eltern-/Kind-Ueberlappung im Papierkorb-Stapel: {} und {}",
+                            left.display(),
+                            right.display()
+                        )
+                    },
                 ));
             }
         }
@@ -427,6 +511,7 @@ fn validate_batch(items: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn validate_absolute_path(path: &Path) -> io::Result<()> {
     if !path.is_absolute()
         || path.components().any(|component| {
@@ -444,6 +529,7 @@ fn validate_absolute_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn collision_name(original: &OsStr, suffix: u32, max_bytes: usize) -> OsString {
     use std::os::unix::ffi::OsStringExt;
 
@@ -475,6 +561,7 @@ fn collision_name(original: &OsStr, suffix: u32, max_bytes: usize) -> OsString {
     OsString::from_vec(candidate)
 }
 
+#[cfg(unix)]
 fn bounded_name_bytes(name: &[u8], max_bytes: usize) -> &[u8] {
     let mut end = name.len().min(max_bytes);
     if let Ok(text) = std::str::from_utf8(name) {
@@ -485,6 +572,7 @@ fn bounded_name_bytes(name: &[u8], max_bytes: usize) -> &[u8] {
     &name[..end]
 }
 
+#[cfg(unix)]
 fn info_name(target: &OsStr) -> OsString {
     let mut name = target.to_os_string();
     name.push(TRASHINFO_SUFFIX);
@@ -495,6 +583,7 @@ fn info_name(target: &OsStr) -> OsString {
 /// `ENOENT` heißt „nicht vorhanden“, jeder andere Fehler bleibt ein Fehler. Die
 /// bequeme Variante `legacy::identity_at` macht aus beidem `None` und taugt nur
 /// dort, wo eine unbeantwortete Nachfrage ohnehin fail-closed weiterläuft.
+#[cfg(unix)]
 fn identity_at_checked(parent: &OwnedFd, name: &OsStr) -> io::Result<Option<Identity>> {
     match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => Ok(Some(Identity::from_stat(&stat))),
@@ -508,18 +597,26 @@ fn identity_at_checked(parent: &OwnedFd, name: &OsStr) -> io::Result<Option<Iden
 /// bleibt das Journal als Blocker erhalten. Die bequeme Laufzeitabfrage
 /// `legacy::path_identity` unterscheidet diese Fälle absichtlich nicht und ist daher hier
 /// ungeeignet.
+#[cfg(unix)]
 fn path_identity_checked(path: &Path) -> io::Result<Option<Identity>> {
     let (parent, name) = open_parent(path)?;
     identity_at_checked(&parent, &name)
 }
 
+#[cfg(unix)]
 fn home_dir() -> io::Result<PathBuf> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME ist nicht gesetzt"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("HOME ist nicht gesetzt", "HOME is not set"),
+            )
+        })
 }
 
+#[cfg(unix)]
 fn percent_encode_path(path: &Path) -> String {
     let mut out = String::new();
     for byte in path.as_os_str().as_bytes() {
@@ -532,6 +629,7 @@ fn percent_encode_path(path: &Path) -> String {
     out
 }
 
+#[cfg(unix)]
 fn local_deletion_time() -> String {
     // SAFETY: time erlaubt NULL, wenn die Sekunden nur als Rückgabewert
     // gelesen werden und kein Ausgabezeiger benutzt wird.
@@ -556,7 +654,7 @@ fn local_deletion_time() -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod tests {
     use std::os::unix::fs::symlink;
 

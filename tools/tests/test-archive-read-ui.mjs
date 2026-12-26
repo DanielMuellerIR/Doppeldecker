@@ -5,15 +5,17 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { mkdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium } from "playwright";
-import { createBrowserCleanup } from "../browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "../browser-cleanup.mjs";
 const archiveWire = JSON.parse(await readFile(new URL("./archive-read-wire.json", import.meta.url)));
 const probe = createServer(); probe.listen(0,"127.0.0.1"); await once(probe,"listening"); const port=probe.address().port;probe.close();await once(probe,"close");
-const server=spawn("python3",["tools/mock-ui-server.py","--port",String(port)],{cwd:new URL("../..",import.meta.url),stdio:["ignore","ignore","pipe"]});
+const server=spawn(pythonCommand(),["tools/mock-ui-server.py","--port",String(port)],{cwd:new URL("../..",import.meta.url),stdio:["ignore","ignore","pipe"]});
 // Das HTTP-Zugriffslog darf den Server bei vielen Szenarien nicht am vollen Pipepuffer blockieren.
 server.stderr.resume();
 const cleanup=createBrowserCleanup(server);const url=`http://127.0.0.1:${port}`;
-const evidence=process.env.DOPPELDECKER_ARCHIVE_READ_SCREENSHOTS||"/tmp/doppeldecker-archive-read-check";
+const evidence=process.env.DOPPELDECKER_ARCHIVE_READ_SCREENSHOTS||join(tmpdir(),"doppeldecker-archive-read-check");
 const mock=`
 (() => {
  const original=window.__TAURI__.core.invoke;

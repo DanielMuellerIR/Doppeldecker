@@ -69,7 +69,10 @@ pub(crate) async fn prepare_provider_sync(
             if window_state.pending_provider_real.lock_recover().is_some() {
                 return Err(AppError::new(
                     "busy",
-                    "Es existiert bereits eine Provider-Vorbereitung",
+                    doppeldecker_core::i18n::tr(
+                        "Es existiert bereits eine Provider-Vorbereitung",
+                        "A provider preparation already exists",
+                    ),
                 ));
             }
             let ((source, source_queue, source_profiles), (target, target_queue, target_profiles)) =
@@ -137,7 +140,10 @@ fn validate_confirmation(
     if !effects_confirmed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+            doppeldecker_core::i18n::tr(
+                "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+                "The displayed sync effects were not confirmed",
+            ),
         ));
     }
     Ok(())
@@ -158,7 +164,10 @@ pub(crate) fn run_provider_sync(
         &state,
         &window_state,
         &window_state.pending_provider_real,
-        "Keine Provider-Vorbereitung vorhanden",
+        doppeldecker_core::i18n::tr(
+            "Keine Provider-Vorbereitung vorhanden",
+            "No provider preparation available",
+        ),
         |pending| {
             crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
             validate_confirmation(pending.prepared.preview(), effects_confirmed)
@@ -186,9 +195,15 @@ fn enqueue_pending_provider(
 ) -> Result<Arc<OperationQueue>, AppError> {
     with_queue_extension_access(state, window_state, |extension| {
         let mut pending = window_state.pending_provider_real.lock_recover();
-        let prepared = pending
-            .as_ref()
-            .ok_or_else(|| AppError::new("app", "Keine Provider-Vorbereitung vorhanden"))?;
+        let prepared = pending.as_ref().ok_or_else(|| {
+            AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Keine Provider-Vorbereitung vorhanden",
+                    "No provider preparation available",
+                ),
+            )
+        })?;
         let (queue, _) = extension.enqueue_with_profile_bindings_using(
             &prepared.operation,
             &prepared.profile_bindings,
@@ -256,7 +271,10 @@ pub(crate) fn prepare_remote_queue_entry(
                 "sync-error",
                 AppError::new(
                     "app",
-                    "Provider-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                    doppeldecker_core::i18n::tr(
+                        "Provider-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                        "Provider run is verified; open the queue and confirm the displayed effects",
+                    ),
                 ),
             )
         }
@@ -295,7 +313,10 @@ pub(crate) fn approve_provider_queue_entry(
         &state,
         &window_state,
         &window_state.pending_provider_queue,
-        "Provider-Queue-Vorbereitung fehlt im RAM",
+        doppeldecker_core::i18n::tr(
+            "Provider-Queue-Vorbereitung fehlt im RAM",
+            "Provider queue preparation is missing in RAM",
+        ),
         |prepared| {
             crate::queue_runtime::ensure_profile_bindings_current(
                 &app,
@@ -304,7 +325,10 @@ pub(crate) fn approve_provider_queue_entry(
             if prepared.prepared.operation_id() != operation_id {
                 return Err(AppError::new(
                     "app",
-                    "Provider-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                    doppeldecker_core::i18n::tr(
+                        "Provider-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        "Provider queue preparation belongs to another entry",
+                    ),
                 ));
             }
             validate_confirmation(prepared.prepared.preview(), effects_confirmed)
@@ -361,7 +385,10 @@ pub(crate) fn approve_provider_queue_entry(
                         "sync-error",
                         AppError::new(
                             "app",
-                            "Provider-Queue lieferte einen unerwarteten Ergebnistyp",
+                            doppeldecker_core::i18n::tr(
+                                "Provider-Queue lieferte einen unerwarteten Ergebnistyp",
+                                "Provider queue returned an unexpected result type",
+                            ),
                         ),
                     );
                 }

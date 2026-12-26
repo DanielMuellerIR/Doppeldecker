@@ -1,5 +1,5 @@
 //! Ein Polkit-Aufruf bearbeitet genau einen typisierten Auftrag über private Pipes.
-use doppeldecker_core::{file_properties::admin::AdminMetadataRequest, Cancel};
+use doppeldecker_core::{file_properties::admin::AdminMetadataRequest, i18n::tr, Cancel};
 use std::io::{self, Read, Write};
 
 const MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
@@ -15,7 +15,7 @@ fn read_request(input: &mut impl Read) -> io::Result<AdminMetadataRequest> {
     if length == 0 || length > MAX_REQUEST_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Ungültige Auftragsgröße",
+            tr("Ungültige Auftragsgröße", "Invalid request size"),
         ));
     }
     let mut bytes = Vec::new();
@@ -23,7 +23,7 @@ fn read_request(input: &mut impl Read) -> io::Result<AdminMetadataRequest> {
     if bytes.len() as u64 != length {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
-            "Unvollständiger Auftrag",
+            tr("Unvollständiger Auftrag", "Incomplete request"),
         ));
     }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
@@ -35,7 +35,10 @@ fn execute(input: &mut impl Read, cancel: &Cancel) -> serde_json::Value {
         Err(_) => {
             return error(
                 "invalid_input",
-                "Ungültiger typisierter Administratorauftrag",
+                tr(
+                    "Ungültiger typisierter Administratorauftrag",
+                    "Invalid typed administrator request",
+                ),
             )
         }
     };
@@ -45,13 +48,22 @@ fn execute(input: &mut impl Read, cancel: &Cancel) -> serde_json::Value {
         .and_then(|_| io::stdout().flush())
         .is_err()
     {
-        return error("interrupted", "Administratorverbindung beendet");
+        return error(
+            "interrupted",
+            tr(
+                "Administratorverbindung beendet",
+                "Administrator connection closed",
+            ),
+        );
     }
     let mut gate = [0];
     if input.read_exact(&mut gate).is_err() || gate[0] != b'E' {
         return error(
             "interrupted",
-            "Administratoränderung vor Ausführung abgebrochen",
+            tr(
+                "Administratoränderung vor Ausführung abgebrochen",
+                "Administrator change cancelled before execution",
+            ),
         );
     }
     let monitor_cancel = cancel.clone();
@@ -84,14 +96,20 @@ pub(super) fn run() -> i32 {
             |_| {
                 error(
                     "outcome_unclear",
-                    "Administratoränderung unterbrochen; Teilwirkungen prüfen",
+                    tr(
+                        "Administratoränderung unterbrochen; Teilwirkungen prüfen",
+                        "Administrator change interrupted; check partial effects",
+                    ),
                 )
             },
         )
     } else {
         error(
             "permission_denied",
-            "Metadatenhelfer benötigt eine Polkit-Systemfreigabe",
+            tr(
+                "Metadatenhelfer benötigt eine Polkit-Systemfreigabe",
+                "Metadata helper requires Polkit system authorization",
+            ),
         )
     };
     match serde_json::to_writer(io::stdout(), &result)

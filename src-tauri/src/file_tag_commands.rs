@@ -4,6 +4,7 @@ use doppeldecker_core::file_properties::{
     change_local_finder_tags, read_local_finder_tags, FinderTagEdit, FinderTagEditRow,
     FinderTagReadRow,
 };
+use doppeldecker_core::i18n::tr;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,7 +27,10 @@ fn require_local(provider: &str) -> Result<(), AppError> {
     if provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Finder-Tags benötigen lokale Dateien oder Ordner auf macOS",
+            tr(
+                "Finder-Tags benötigen lokale Dateien oder Ordner auf macOS",
+                "Finder tags require local files or folders on macOS",
+            ),
         ));
     }
     Ok(())
@@ -47,7 +51,15 @@ pub(crate) async fn get_file_finder_tags(
         .map_err(Into::into)
     })
     .await
-    .map_err(|_| AppError::new("io", "Finder-Tags konnten nicht gelesen werden"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            tr(
+                "Finder-Tags konnten nicht gelesen werden",
+                "Finder tags could not be read",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) async fn change_file_finder_tags(
@@ -61,7 +73,10 @@ pub(crate) async fn change_file_finder_tags(
         app,
         window,
         request.request_id.clone(),
-        "Finder-Tagänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+        tr(
+            "Finder-Tagänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+            "Finder tag edit interrupted; check for possible partial effects before retrying",
+        ),
         move |sandbox, cancel| {
             change_local_finder_tags(
                 Path::new(&request.root),

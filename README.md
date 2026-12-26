@@ -4,31 +4,33 @@
 
 # Doppeldecker
 
-**Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
+**🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
-A dual-pane file manager for macOS and Linux: copy, move, search and synchronize
-local and remote files. The interface is currently German-only.
+Doppeldecker is a dual-pane file manager for macOS, Linux and Windows that lets you copy, move, search and synchronize local and remote files.
+
+The app and CLI support English and German. The app starts in German on German-language systems and in English elsewhere. To change the language, open Settings and restart the app after making your selection.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-dark.png">
-  <img src="screenshots/overview-light.png" alt="Two file panes with favorites and connections">
+  <img src="screenshots/overview-light.png" alt="Two file panes with favorites, connections and a text preview in the inspector">
 </picture>
 
 ## Download
 
-**Current release: 1.0.5.**
+**Current release: 1.1.0.**
 
 | System | Package |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_amd64.AppImage) |
+| macOS 14+, Apple Silicon | [Signed and notarized DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.AppImage) |
+| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_x64-setup.exe) |
 
-On macOS, drag the app from the DMG to Applications. Other distributions and Intel
-Macs are not yet verified. **Doppeldecker → Nach Updates suchen …** checks on
-request; downloading and installing require a separate confirmation.
+On macOS, drag the app from the DMG to Applications. Other Linux distributions
+and Intel Macs are not yet verified. **Doppeldecker → Check for Updates…**
+checks on request. Linux and Windows also support automatic daily checks. You choose whether to download and install an update.
 
-[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.5).
-[Release notes (German)](docs/release-notes-1.0.5.md).
+[Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
+[Release notes (German)](docs/release-notes-1.1.0.md).
 
 ## Features
 
@@ -36,19 +38,29 @@ request; downloading and installing require a separate confirmation.
   objects, drag and drop, and use the native file clipboard. Ordinary actions
   start directly; conflicts receive the appropriate choices.
 - **Remote panes:** SFTP, FTP/FTPS, WebDAV and SMB, including opening files and
-  external editing with explicit save-back. Passwords remain in the system keychain.
+  external editing with explicit save-back. Passwords remain in the system
+  keychain (macOS Keychain, Linux Secret Service, Windows Credential Manager).
 - **Saved connections** can be reordered by dragging or pressing Alt and the arrow keys. Use the context menu to pin frequent destinations at the top.
 - **Navigation:** multiple windows with separate queues, independent pane tabs,
   favorites, quick filters, recursive name search and manual folder sizes.
-  Navigation remains available during transfers.
+  Click a folder in the path to go there. Press ⌘F or Ctrl+F to filter the
+  current list. Navigation remains available during transfers.
+- **Appearance:** Graphite, Atlantic, Copper and Petrol each support light and
+  dark mode and can follow the system setting. Right-click the toolbar to
+  customize it. File type icons come from macOS, the current GTK icon theme on
+  Linux, or Windows. Lists show local application icons and, on macOS, Finder
+  folder names. Press ⌘J or Ctrl+J to toggle image thumbnails per folder.
 - **Preview:** F3 displays local and remote UTF-8 text and PNG/JPEG images.
+  The inspector (⌘⇧P or Ctrl+Shift+P) shows selection details beside or below
+  the lists and loads file contents on request.
 - **Batch work and archives:** preview batch renames, including name cycles;
   create ZIPs from local selections and upload them to the remote pane.
   Browse ZIP, TAR, TAR.GZ and TGZ, and extract whole archives or selected contents
   to local or remote destinations.
-- **File properties:** edit ordinary Unix permissions locally or over SFTP/FTP,
-  including recursively; edit local owner/group, optionally with administrator
-  authorization on macOS and Linux. Edit Finder tags, comments, visibility and locks on macOS.
+- **File properties:** edit ordinary Unix permissions locally on macOS and Linux
+  or over SFTP/FTP (including recursively); edit local owner/group on macOS and
+  Linux, optionally with administrator authorization. Edit Finder tags,
+  comments, visibility and locks on macOS.
 - **Synchronization:** Add only, Update and Mirror with a concrete preview.
   Save one-way jobs with exclusion patterns, or sync in both directions against
   a stored baseline.
@@ -76,14 +88,17 @@ on the destination. Ordinary copies have their own metadata scope.
 `doppeldecker-cli` uses the same core, stored profiles and bound execution plans.
 `--json` emits JSON Lines; secrets are not accepted as arguments. The macOS app
 offers optional CLI setup without replacing existing commands; Linux packages
-contain both programs. [CLI usage](docs/headless-cli.md).
+and Windows NSIS installers include both programs. [CLI usage](docs/headless-cli.md).
 
 [Linux features, per-user installation and GitHub updates](docs/linux.md) (German).
+[Windows 11 ARM64/x64 port, security contract and local build/installer guide](docs/windows.md) (German).
 
 Builds require [Rust](https://rustup.rs); Linux GUI builds also need
-`libwebkit2gtk-4.1-dev` and `build-essential`. The app uses Tauri with the system
-WebView and does not require Node. AppImage packaging additionally needs
-`patchelf`, `gstreamer1.0-tools` and `gstreamer1.0-plugins-base`.
+`libwebkit2gtk-4.1-dev` and `build-essential`, and Windows builds need the
+Visual Studio C++ Build Tools (MSVC + Windows 11 SDK). The app uses Tauri with
+the system WebView (WKWebView, WebKitGTK 4.1, or WebView2) and does not require
+Node at runtime. AppImage packaging additionally needs `patchelf`,
+`gstreamer1.0-tools` and `gstreamer1.0-plugins-base`.
 
 ```bash
 cargo run -p doppeldecker
@@ -99,8 +114,13 @@ Browser tests require Node 20+, `pnpm install --frozen-lockfile`,
 
 ## License, support and privacy
 
-[MIT](LICENSE), © 2026 Daniel Müller. Third-party notices, including those for the
-vendored SMB patch, accompany their sources.
+[MIT](LICENSE), © 2026 Daniel Müller.
+
+Doppeldecker links and bundles third-party software (including Tauri, `russh`,
+`rustls`, `ring`, `suppaftp`, `reqwest`, `blake3`, and the vendored `smb2`
+patch). Their licenses and copyright notices are collected in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and shipped inside packages
+starting from the current development tree (`Unreleased`).
 
 [Report an issue](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Legal notice](https://dm0.de/impressum.html) ·

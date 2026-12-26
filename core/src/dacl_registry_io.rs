@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use crate::atomic_write::{atomic_write_vfs_with_mode, AtomicWriteMode};
+use crate::i18n::tr;
 use crate::local_fs::RootHandle;
 use crate::{LocalVfs, Vfs};
 
@@ -18,14 +19,21 @@ pub(crate) struct WritePolicy {
 }
 
 pub(crate) fn file_name(path: &Path) -> io::Result<&OsStr> {
-    path.file_name()
-        .ok_or_else(|| io::Error::other("Registrydatei hat keinen Dateinamen"))
+    path.file_name().ok_or_else(|| {
+        io::Error::other(tr(
+            "Registrydatei hat keinen Dateinamen",
+            "Registry file has no file name",
+        ))
+    })
 }
 
 pub(crate) fn utf8_file_name(path: &Path) -> io::Result<&str> {
-    file_name(path)?
-        .to_str()
-        .ok_or_else(|| io::Error::other("Registryname ist kein UTF-8"))
+    file_name(path)?.to_str().ok_or_else(|| {
+        io::Error::other(tr(
+            "Registryname ist kein UTF-8",
+            "Registry name is not valid UTF-8",
+        ))
+    })
 }
 
 pub(crate) fn remove_exact(
@@ -34,7 +42,10 @@ pub(crate) fn remove_exact(
     outside_registry: &'static str,
 ) -> io::Result<()> {
     remove_exact_with_sync(config, path, outside_registry, |parent| {
-        crate::local_fs::sync_dir_beneath(parent, parent.path())
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            parent,
+            parent.path(),
+        ))
     })
 }
 
@@ -77,27 +88,35 @@ fn private_parent(
 ) -> io::Result<()> {
     let relative = path
         .parent()
-        .ok_or_else(|| io::Error::other("Registrydatei hat keinen Elternordner"))?
+        .ok_or_else(|| {
+            io::Error::other(tr(
+                "Registrydatei hat keinen Elternordner",
+                "Registry file has no parent directory",
+            ))
+        })?
         .strip_prefix(config.path())
         .map_err(io::Error::other)?;
     let mut held = RootHandle::open_nofollow(config.path())?;
     if held.identity() != config.identity() {
-        return Err(io::Error::other("Registryordner wurde ausgetauscht"));
+        return Err(io::Error::other(tr(
+            "Registryordner wurde ausgetauscht",
+            "Registry directory was replaced",
+        )));
     }
     for part in relative.components() {
         let std::path::Component::Normal(name) = part else {
-            return Err(io::Error::other("Ungültiger privater Registryordner"));
+            return Err(io::Error::other(tr(
+                "Ungültiger privater Registryordner",
+                "Invalid private registry directory",
+            )));
         };
-        match rustix::fs::mkdirat(held.fd(), name, rustix::fs::Mode::from_raw_mode(0o700)) {
-            Ok(()) => rustix::fs::fsync(held.fd())?,
-            Err(rustix::io::Errno::EXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
+        held.create_private_subdir(name)?;
         held = RootHandle::open_nofollow(&held.path().join(name))?;
         if !held.has_exclusive_namespace()? {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Registryunterordner verlor privaten Namensraum",
-            ));
+                "Registry subdirectory lost its private namespace",
+            )));
         }
     }
     ensure_private_namespace(config, namespace_lost)

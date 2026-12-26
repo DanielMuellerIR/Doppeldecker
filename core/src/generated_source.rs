@@ -1,12 +1,12 @@
 //! Versiegelte lokale Ergebnisse für den anschließenden gewöhnlichen Upload.
 //! Die Herkunft bleibt lokal erzeugt; dies erteilt keine Remote-Snapshotrechte.
+use crate::i18n::{is_en, tr};
 use crate::local_fs::{self, RootHandle};
 use crate::local_read::FileVersion;
 use crate::{Cancel, ErrorCode, LocalVfs, OperationQueue, Vfs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -167,14 +167,23 @@ pub struct ResolvedGeneratedSource {
 }
 
 fn drift() -> io::Error {
-    crate::coded_error(io::ErrorKind::InvalidData, ErrorCode::PlanDrift,
-        "Die erzeugte Uploadquelle fehlt oder hat sich geändert. Den Vorgang aus der Ausgangsansicht erneut vorbereiten.")
+    crate::coded_error(
+        io::ErrorKind::InvalidData,
+        ErrorCode::PlanDrift,
+        tr(
+            "Die erzeugte Uploadquelle fehlt oder hat sich geändert. Den Vorgang aus der Ausgangsansicht erneut vorbereiten.",
+            "The generated upload source is missing or has changed. Prepare the operation again from the original view.",
+        ),
+    )
 }
 fn stopped() -> io::Error {
     crate::coded_error(
         io::ErrorKind::Interrupted,
         ErrorCode::Interrupted,
-        "Erzeugte Quelle vor dem Upload abgebrochen",
+        tr(
+            "Erzeugte Quelle vor dem Upload abgebrochen",
+            "Generated source operation cancelled before upload",
+        ),
     )
 }
 fn cancelled(cancel: &Cancel) -> io::Result<()> {
@@ -185,24 +194,23 @@ fn cancelled(cancel: &Cancel) -> io::Result<()> {
     }
 }
 fn directory_version(root: &RootHandle) -> io::Result<FileVersion> {
-    Ok(FileVersion::of(
-        &File::from(root.fd().try_clone()?).metadata()?,
-    ))
+    FileVersion::from_file(&root.clone_file()?)
 }
 fn private_child(parent: &RootHandle, name: &str, exclusive: bool) -> io::Result<RootHandle> {
     if !parent.is_current()? || !parent.has_exclusive_namespace()? {
         return Err(drift());
     }
-    match rustix::fs::mkdirat(parent.fd(), name, rustix::fs::Mode::from_raw_mode(0o700)) {
-        Ok(()) => local_fs::sync_dir_beneath(parent, parent.path())?,
-        Err(rustix::io::Errno::EXIST) if !exclusive => {}
-        Err(error) => return Err(error.into()),
+    let child_path = parent.path().join(name);
+    if exclusive {
+        parent.create_private_child(&child_path)
+    } else {
+        parent.create_private_subdir(std::ffi::OsStr::new(name))?;
+        let child = RootHandle::open_beneath(parent, &child_path)?;
+        if !child.is_private()? {
+            return Err(drift());
+        }
+        Ok(child)
     }
-    let child = RootHandle::open_beneath(parent, &parent.path().join(name))?;
-    if !child.is_private()? {
-        return Err(drift());
-    }
-    Ok(child)
 }
 fn relative_name(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|part| {
@@ -256,7 +264,7 @@ fn collect(
                 }
             } else {
                 let mut file = local_fs::open_read_beneath(root, &path)?;
-                let version = FileVersion::of(&file.metadata()?);
+                let version = FileVersion::from_file(&file)?;
                 let mut bytes = 0u64;
                 let mut hash = blake3::Hasher::new();
                 let mut buffer = [0; 65536];
@@ -269,7 +277,7 @@ fn collect(
                     bytes = bytes.checked_add(count as u64).ok_or_else(drift)?;
                     hash.update(&buffer[..count]);
                 }
-                if version != FileVersion::of(&file.metadata()?) {
+                if version != FileVersion::from_file(&file)? {
                     return Err(drift());
                 }
                 StoredEntry {
@@ -295,7 +303,7 @@ fn collect(
         let actual = match entry.proof {
             StoredProof::Directory => directory_version(&RootHandle::open_beneath(root, &path)?)?,
             StoredProof::File { .. } => {
-                FileVersion::of(&local_fs::open_read_beneath(root, &path)?.metadata()?)
+                FileVersion::from_file(&local_fs::open_read_beneath(root, &path)?)?
             }
         };
         if actual != entry.version {
@@ -378,7 +386,10 @@ impl GeneratedSourceStore {
     fn require_no_cleanup_claim(&self, reference: &GeneratedWorkspaceReference) -> io::Result<()> {
         if let Some(path) = self.cleanup_recovery_path(reference)? {
             return Err(crate::error::with_recovery_paths(
-                io::Error::other("Unterbrochene Bereinigung; privaten Rest manuell prüfen"),
+                io::Error::other(tr(
+                    "Unterbrochene Bereinigung; privaten Rest manuell prüfen",
+                    "Cleanup was interrupted; inspect the remaining private files manually",
+                )),
                 &[path.to_string_lossy().into_owned()],
             ));
         }
@@ -476,10 +487,32 @@ impl GeneratedSourceStore {
             Ok(_) => {}
         }
         let mut source = self.resolve(reference, &Cancel::new())?;
-        rustix::fs::flock(
-            &source.manifest_file,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )?;
+        #[cfg(unix)]
+        if !crate::os_lock::try_lock_exclusive(&source.manifest_file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Manifest ist noch aktiv gesperrt",
+                    "The manifest is still locked by an active operation",
+                ),
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let lock_file = source
+                .directory
+                .open_child_rdwr_nofollow(std::ffi::OsStr::new(MANIFEST))?;
+            if !crate::os_lock::try_lock_exclusive(&lock_file)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    tr(
+                        "Manifest ist noch aktiv gesperrt",
+                        "The manifest is still locked by an active operation",
+                    ),
+                ));
+            }
+            source.manifest_file = lock_file;
+        }
         source.ensure_current()?;
         let entries = local_fs::list_complete_beneath(&source.directory, source.directory.path())?;
         if !self.owns_workspace(&source.directory)? {
@@ -505,7 +538,10 @@ impl GeneratedSourceStore {
         let claim = self.cleanup_path(&reference.workspace_reference())?;
         local_fs::rename_noreplace_beneath(&self.root, &path, &claim)?;
         let cleanup = (|| {
-            local_fs::sync_dir_beneath(&self.root, self.root.path())?;
+            local_fs::accept_windows_dir_sync_gap(local_fs::sync_dir_beneath(
+                &self.root,
+                self.root.path(),
+            ))?;
             let directory = RootHandle::open_beneath(&self.root, &claim)?;
             if directory.identity() != source.directory.identity() {
                 return Err(drift());
@@ -529,16 +565,18 @@ impl GeneratedSourceStore {
                 };
                 let from = source.content.path().join(relative);
                 let held = local_fs::open_read_beneath(&source.content, &from)?;
-                let identity = held.metadata()?;
-                if FileVersion::of(&identity) != expected.version {
+                let identity = crate::os_io::file_handle_identity(&held)?;
+                if FileVersion::from_file(&held)? != expected.version {
                     return Err(drift());
                 }
+                drop(held);
                 let claimed = holding.path().join(index.to_string());
                 local_fs::rename_noreplace_beneath(&self.root, &from, &claimed)?;
                 let checked = (|| {
                     let mut file = local_fs::open_read_beneath(&holding, &claimed)?;
-                    let metadata = file.metadata()?;
-                    if metadata.dev() != identity.dev() || metadata.ino() != identity.ino() {
+                    let file_id = crate::os_io::file_handle_identity(&file)?;
+                    let before_ver = FileVersion::from_file(&file)?;
+                    if !file_id.same_object(identity) {
                         return Err(drift());
                     }
                     let mut hash = blake3::Hasher::new();
@@ -554,10 +592,11 @@ impl GeneratedSourceStore {
                     }
                     if count != bytes
                         || hash.finalize().as_bytes() != &blake3
-                        || FileVersion::of(&metadata) != FileVersion::of(&file.metadata()?)
+                        || before_ver != FileVersion::from_file(&file)?
                     {
                         return Err(drift());
                     }
+                    drop(file);
                     local_fs::remove_file_beneath(&holding, &claimed)
                 })();
                 if let Err(error) = checked {
@@ -586,12 +625,19 @@ impl GeneratedSourceStore {
             local_fs::remove_file_beneath(&source.directory, &claim.join(MANIFEST))?;
             local_fs::remove_file_beneath(&source.directory, &claim.join(OWNER))?;
             local_fs::remove_dir_beneath(&self.root, &claim)?;
-            local_fs::sync_dir_beneath(&self.root, self.root.path())
+            local_fs::accept_windows_dir_sync_gap(local_fs::sync_dir_beneath(
+                &self.root,
+                self.root.path(),
+            ))
         })();
         if let Err(error) = cleanup {
             let restored = local_fs::rename_noreplace_beneath(&self.root, &claim, &path);
             let recovery = if restored.is_ok() { &path } else { &claim };
-            local_fs::sync_dir_beneath(&self.root, self.root.path()).map_err(|sync_error| {
+            local_fs::accept_windows_dir_sync_gap(local_fs::sync_dir_beneath(
+                &self.root,
+                self.root.path(),
+            ))
+            .map_err(|sync_error| {
                 crate::error::with_recovery_paths(
                     sync_error,
                     &[recovery.to_string_lossy().into_owned()],
@@ -600,10 +646,17 @@ impl GeneratedSourceStore {
             return Err(crate::error::with_recovery_paths(
                 io::Error::new(
                     error.kind(),
-                    format!(
-                        "Zwischenstand mit Prüfrest erhalten unter {}: {error}",
-                        recovery.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Staged data was kept for inspection at {}: {error}",
+                            recovery.display()
+                        )
+                    } else {
+                        format!(
+                            "Zwischenstand mit Prüfrest erhalten unter {}: {error}",
+                            recovery.display()
+                        )
+                    },
                 ),
                 &[recovery.to_string_lossy().into_owned()],
             ));
@@ -632,7 +685,10 @@ impl GeneratedSourceStore {
         let claim = self.cleanup_path(reference)?;
         local_fs::rename_noreplace_beneath(&self.root, &path, &claim)?;
         (|| {
-            local_fs::sync_dir_beneath(&self.root, self.root.path())?;
+            local_fs::accept_windows_dir_sync_gap(local_fs::sync_dir_beneath(
+                &self.root,
+                self.root.path(),
+            ))?;
             let directory = RootHandle::open_beneath(&self.root, &claim)?;
             if directory.identity() != work.directory.identity() {
                 return Err(drift());
@@ -640,7 +696,10 @@ impl GeneratedSourceStore {
             local_fs::remove_dir_beneath(&directory, &claim.join(CONTENT))?;
             local_fs::remove_file_beneath(&directory, &claim.join(OWNER))?;
             local_fs::remove_dir_beneath(&self.root, &claim)?;
-            local_fs::sync_dir_beneath(&self.root, self.root.path())
+            local_fs::accept_windows_dir_sync_gap(local_fs::sync_dir_beneath(
+                &self.root,
+                self.root.path(),
+            ))
         })()
         .map_err(|error| {
             crate::error::with_recovery_paths(error, &[claim.to_string_lossy().into_owned()])
@@ -664,8 +723,16 @@ impl GeneratedSourceStore {
         self.owns_workspace(&directory)?;
         let content = RootHandle::open_beneath(&directory, &directory.path().join(CONTENT))?;
         let mut file = local_fs::open_read_beneath(&directory, &directory.path().join(MANIFEST))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared)?;
-        let manifest_version = FileVersion::of(&file.metadata()?);
+        if !crate::os_lock::try_lock_shared(&file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Manifest ist exklusiv gesperrt",
+                    "The manifest is exclusively locked",
+                ),
+            ));
+        }
+        let manifest_version = FileVersion::from_file(&file)?;
         let mut data = Vec::new();
         file.by_ref()
             .take(MAX_MANIFEST_BYTES + 1)
@@ -968,8 +1035,8 @@ impl ResolvedGeneratedSource {
         if !self.store.root.is_current()?
             || !self.directory.is_current()?
             || !self.content.is_current()?
-            || FileVersion::of(&self.manifest_file.metadata()?) != self.manifest_version
-            || FileVersion::of(&visible.metadata()?) != self.manifest_version
+            || FileVersion::from_file(&self.manifest_file)? != self.manifest_version
+            || FileVersion::from_file(&visible)? != self.manifest_version
             || directory_version(&self.content)? != self.manifest.content_version
         {
             return Err(drift());

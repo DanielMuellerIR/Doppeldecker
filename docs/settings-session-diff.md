@@ -1,6 +1,6 @@
 # Einstellungen, Sitzungswiederherstellung und Dateivergleich
 
-Stand: 2026-11-08.
+Stand: 2026-12-25.
 
 Die zuletzt verwendete Fenstergröße und Maximierung werden unabhängig von der
 optionalen Sitzungswiederherstellung gespeichert. Ohne diese Option bleiben
@@ -10,15 +10,48 @@ Das Einstellungsformat 3 übernimmt vorhandene Sitzungen der Formate 1 und 2.
 
 ## Globale Einstellungen
 
-Der Dialog „Doppeldecker → Einstellungen …“ verwaltet Theme, eines von sechs
+Der Dialog „Doppeldecker → Einstellungen …“ verwaltet Darstellung, Farbwelt, eines von sechs
 App-Icons, dezimale oder binäre Größen, automatische lokale Ordnergrößen,
 LAN-Suche, Sitzungswiederherstellung und das externe Diff-Werkzeug. Theme und
 Größeneinheit bleiben zusätzlich im Menü „Darstellung“. Ordnergebundene Spalten,
 Sortierung, Dichte und Zeilenbild bleiben im Darstellungsdialog des jeweiligen
-Panes. Vorgaben sind automatisches Theme, blaues Icon, dezimale Größen unter
+Panes. Vorgaben sind automatische Helligkeit, Graphit, blaues Icon, dezimale Größen unter
 macOS beziehungsweise binäre unter Linux, ausgeschaltete automatische Ordnergrößen
 und Sitzungswiederherstellung sowie eingeschaltete LAN-Suche. Das Diff-Werkzeug
 beginnt mit Xcode; seine tatsächliche Verfügbarkeit wird getrennt geprüft.
+
+„Farbwelt“ wählt Graphit mit Türkis, Atlantik mit Blau, Kupfer mit Sand oder
+Petrol mit Bernstein.
+Jede Farbwelt besitzt eine helle und eine dunkle Variante. „Automatisch“ folgt
+dem System auch bei laufender App. Die Wahl der Farbwelt bleibt dabei erhalten.
+Ältere Einstellungen ohne `palette` starten mit Graphit. Für die erste Anzeige
+merkt sich die WebView die zuletzt verwendete Farbwelt lokal.
+
+„Werkzeugleiste anpassen“ ist in den Einstellungen und per Rechtsklick auf
+den Fensterkopf erreichbar. Werkzeuge lassen sich hinzufügen, entfernen und
+per Ziehen, Pfeilknopf oder Alt+Pfeil nach oben oder unten sortieren.
+„Nur Symbole“ blendet Beschriftungen aus. Bei wenig Platz geschieht das
+automatisch. Übertragungen und Einstellungen bleiben erreichbar. Die WebView
+merkt sich diese Anordnung lokal und übernimmt Änderungen aus anderen Fenstern.
+„Standard wiederherstellen“ setzt nur die Leiste zurück.
+
+Für sichtbare Einträge verwendet Doppeldecker die Dateitypsymbole von macOS
+oder des GTK-Symbolthemas. Bei lokalen macOS-Programmpaketen liest Doppeldecker
+das Originalsymbol aus der zugehörigen `.icns`-Datei. Fehlt sie, erscheint das
+allgemeine Programmsymbol. Linux liest bei lokalen `.desktop`-Dateien nur
+den Symbolnamen für das installierte Thema. Die Startbefehle werden nicht
+ausgeführt. Ohne Systembild erscheint ein eigenes Symbol.
+
+macOS liefert übersetzte Ordnernamen für Liste, Pfadleiste, Tabs und automatisch
+benannte Favoriten. Die Liste sortiert nach dem Anzeigenamen. Schnellfilter und
+Tastatursuche kennen beide Namen. Der Originalname bleibt im Hinweis am
+Listeneintrag, beim Bearbeiten eines Pfads und für alle Dateiaktionen erhalten.
+
+„Symbolvorschau einblenden“ ist für lokale Ordner anfangs aktiv. In den
+Darstellungsoptionen (⌘J oder Strg+J) lässt sich die Einstellung für den
+jeweiligen Ordner ändern und als Standard übernehmen. Sie betrifft nur
+Bildminiaturen. Programmsymbole bleiben beim Abschalten sichtbar.
+[Formate und Grenzen](file-preview.md#symbolvorschau-in-der-liste).
 
 Das Backend speichert globale Einstellungen atomar in `desktop-settings.json` im
 App-Konfigurationsordner. Eine beschädigte oder verlinkte Datei wird sichtbar

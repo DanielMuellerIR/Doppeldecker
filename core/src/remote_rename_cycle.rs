@@ -1,5 +1,6 @@
 //! Geschlossene Dateinamenzyklen: dauerhafte Teilbilanz, kein Rücktausch oder Retry.
 use crate::batch_rename::{BatchRenameRow, BatchRenameStatus};
+use crate::i18n::tr;
 use crate::remote_rename::folded_name;
 use crate::vfs::CompleteDirectoryListing;
 use std::{
@@ -71,7 +72,10 @@ impl RenameCycleRecord {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültige Recoverybilanz eines entfernten Namenstauschs",
+                tr(
+                    "Ungültige Recoverybilanz eines entfernten Namenstauschs",
+                    "Invalid recovery record for a remote name swap",
+                ),
             ));
         }
         let actual_root = match &self.identity {
@@ -94,7 +98,10 @@ impl RenameCycleRecord {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Namenstausch-Recovery ohne Remote-Identität",
+                    tr(
+                        "Namenstausch-Recovery ohne Remote-Identität",
+                        "Name-swap recovery is missing a remote identity",
+                    ),
                 ))
             }
         };
@@ -109,7 +116,10 @@ impl RenameCycleRecord {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Root oder exakte Namen der Recovery sind ungültig",
+                tr(
+                    "Root oder exakte Namen der Recovery sind ungültig",
+                    "Recovery root or exact names are invalid",
+                ),
             ));
         }
         if let Some(step) = &self.pending {
@@ -121,7 +131,10 @@ impl RenameCycleRecord {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Ungültiger offener Rename-Schritt",
+                    tr(
+                        "Ungültiger offener Rename-Schritt",
+                        "Invalid pending rename step",
+                    ),
                 ));
             }
         }
@@ -214,7 +227,10 @@ pub(crate) fn plan_cycles(
                     {
                         return Err(io::Error::new(
                             io::ErrorKind::AlreadyExists,
-                            "Zwischenname ist bereits belegt; erneut vorbereiten",
+                            tr(
+                                "Zwischenname ist bereits belegt; erneut vorbereiten",
+                                "Temporary name is already in use; prepare again",
+                            ),
                         ));
                     }
                     cycles.push(RemoteRenameCycle {

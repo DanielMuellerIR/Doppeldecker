@@ -1,10 +1,9 @@
 //! Passive Inhaltsvorschau aus derselben gebundenen Momentaufnahme wie Dateiöffnen.
 
-use std::fs::OpenOptions;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use crate::i18n::tr;
 use crate::{Cancel, ProviderEndpoint, SnapshotOptions};
 
 pub const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -47,7 +46,10 @@ pub fn prepare_file_preview(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Vorschaudatei muss innerhalb des gebundenen Pane-Roots liegen",
+            tr(
+                "Vorschaudatei muss innerhalb des gebundenen Pane-Roots liegen",
+                "Preview file must lie inside the bound pane root",
+            ),
         ));
     }
     let (vfs, _) = endpoint.interactive_file_read_context(&[source.to_path_buf()], cancel)?;
@@ -63,10 +65,7 @@ pub fn prepare_file_preview(
     // aus dem gerade erzeugten privaten Snapshot; Hash und Längenlimit binden
     // auch die Übergabe vom Cache an den Betrachter.
     let mut bytes = Vec::new();
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&snapshot.path)?
+    crate::os_io::open_regular_read_nofollow(Path::new(&snapshot.path))?
         .take(PREVIEW_MAX_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 != snapshot.bytes
@@ -74,13 +73,16 @@ pub fn prepare_file_preview(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Vorschaumomentaufnahme wurde verändert",
+            tr(
+                "Vorschaumomentaufnahme wurde verändert",
+                "Preview snapshot was modified",
+            ),
         ));
     }
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Vorschau wurde abgebrochen",
+            tr("Vorschau wurde abgebrochen", "Preview was cancelled"),
         ));
     }
     Ok(FilePreview {
@@ -99,11 +101,17 @@ fn unsupported(reason: &str) -> PreviewContent {
 /// Klassifiziert ausschließlich bereits verifizierte Bytes für passive Darstellung.
 pub fn classify_preview_bytes(bytes: &[u8]) -> PreviewContent {
     if bytes.len() as u64 > PREVIEW_MAX_BYTES {
-        return unsupported("Der Inhalt überschreitet die Vorschaugrenze von 8 MiB.");
+        return unsupported(tr(
+            "Der Inhalt überschreitet die Vorschaugrenze von 8 MiB.",
+            "Content exceeds the 8 MiB preview limit.",
+        ));
     }
     if let Some((mime, width, height)) = image_dimensions(bytes) {
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > IMAGE_MAX_PIXELS {
-            return unsupported("Das Bild überschreitet die Vorschaugrenze von 24 Millionen Pixeln oder hat ungültige Abmessungen.");
+            return unsupported(tr(
+                "Das Bild überschreitet die Vorschaugrenze von 24 Millionen Pixeln oder hat ungültige Abmessungen.",
+                "Image exceeds the 24 million pixel preview limit or has invalid dimensions.",
+            ));
         }
         return PreviewContent::Image {
             data_url: format!("data:{mime};base64,{}", base64(bytes)),
@@ -112,20 +120,26 @@ pub fn classify_preview_bytes(bytes: &[u8]) -> PreviewContent {
         };
     }
     if bytes.len() > TEXT_MAX_BYTES {
-        return unsupported("Textvorschauen sind auf 1 MiB begrenzt. Bilder werden als PNG oder JPEG bis 8 MiB angezeigt.");
+        return unsupported(tr(
+            "Textvorschauen sind auf 1 MiB begrenzt. Bilder werden als PNG oder JPEG bis 8 MiB angezeigt.",
+            "Text previews are limited to 1 MiB. Images are displayed as PNG or JPEG up to 8 MiB.",
+        ));
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) if !text.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t')) => {
             PreviewContent::Text { text: text.into() }
         }
-        _ => unsupported("Keine passive Vorschau verfügbar: unterstützt werden UTF-8-Text sowie PNG- und JPEG-Bilder. Binärdateien, andere Zeichencodierungen und weitere Formate werden nicht dargestellt."),
+        _ => unsupported(tr(
+            "Keine passive Vorschau verfügbar: unterstützt werden UTF-8-Text sowie PNG- und JPEG-Bilder. Binärdateien, andere Zeichencodierungen und weitere Formate werden nicht dargestellt.",
+            "No passive preview available: UTF-8 text as well as PNG and JPEG images are supported. Binary files, other character encodings, and other formats are not displayed.",
+        )),
     }
 }
 
 // Nur Rasterformate werden dem Browserdecoder übergeben. Dateiendungen bestimmen
 // keinen MIME-Typ; HTML und SVG bleiben ausschließlich inert dargestellter Text.
-fn image_dimensions(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         if bytes.get(8..16) != Some(b"\0\0\0\rIHDR") {
             return None;

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{is_en, tr};
 use crate::real_mode::{confirmation_mismatch, plan_drift, ListingProof, REAL_PERMIT_LIFETIME};
 use crate::{
     Cancel, Compare, Progress, ProviderEndpoint, ProviderKind, RootIdentity, Safety, SyncOptions,
@@ -142,16 +143,20 @@ impl ContentStaging {
         self.adopt_after_probe(
             owner,
             Some(self.epoch),
-            "Fremde Zwischenstände änderten sich während des Verzeichnis-DACL-Abschlusses",
+            tr(
+                "Fremde Zwischenstände änderten sich während des Verzeichnis-DACL-Abschlusses",
+                "Foreign staging state changed during directory DACL completion",
+            ),
         )?;
         self.validate(None)
     }
 
     fn validate(&self, owner: Option<&crate::local_staging::StagingOwner>) -> io::Result<()> {
         if self.registry.check(&self.endpoints, owner)? != self.epoch {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Bekannte fremde Zwischenstände änderten sich seit der Inhaltssync-Planung",
-            ));
+                "Known foreign staging state changed since content sync planning",
+            )));
         }
         Ok(())
     }
@@ -197,17 +202,19 @@ struct RealContentSource {
 impl RealContentSource {
     fn validate(&self, cancel: &Cancel, full: bool) -> io::Result<()> {
         if !self.vfs.anchor_is_current()? || self.vfs.root_identity(&self.root)? != self.identity {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Echte Projektionsquelle änderte ihre Root- oder Providersitzungsbindung",
-            ));
+                "Real projection source changed its root or provider session binding",
+            )));
         }
         if full {
             let current =
                 complete_proof(self.vfs.as_ref(), &self.root, self.identity.clone(), cancel)?;
             if !same_listing(&current, &self.listing) {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Echter Quellbestand der Projektion änderte sich seit der Vorbereitung",
-                ));
+                    "Real source inventory of the projection changed since preparation",
+                )));
             }
         }
         Ok(())
@@ -252,7 +259,10 @@ impl ContentSyncPermit {
                 cancel,
             )?;
             if !same_listing(&fresh, &self.source_listing) {
-                return Err(plan_drift("Quelle änderte sich nach den Kopien; sämtliche Mirror-Entfernungen bleiben gesperrt"));
+                return Err(plan_drift(tr(
+                    "Quelle änderte sich nach den Kopien; sämtliche Mirror-Entfernungen bleiben gesperrt",
+                    "Source changed after copies; all Mirror deletions remain blocked",
+                )));
             }
         }
         if self.quarantine.is_some() {
@@ -282,7 +292,26 @@ impl ContentSyncPermit {
                     *completed=cumulative.files_done;
                     on_progress(&cumulative);
                 },
-            ).map_err(|error| if *completed>0 {crate::error::with_context(error,format!("Bereits {} Mirror-Einträge wurden nachweislich dauerhaft entfernt; diese Teilwirkung bleibt erhalten",*completed))} else {error})?;
+            ).map_err(|error| {
+                if *completed > 0 {
+                    crate::error::with_context(
+                        error,
+                        if is_en() {
+                            format!(
+                                "{} Mirror entries have already been verifiably permanently deleted; this partial effect remains",
+                                *completed
+                            )
+                        } else {
+                            format!(
+                                "Bereits {} Mirror-Einträge wurden nachweislich dauerhaft entfernt; diese Teilwirkung bleibt erhalten",
+                                *completed
+                            )
+                        },
+                    )
+                } else {
+                    error
+                }
+            })?;
             removed = removed.saturating_add(stats.entries);
             *completed = removed;
             removed_bytes = removed_bytes.saturating_add(stats.bytes);
@@ -330,9 +359,10 @@ impl ContentSyncPermit {
 
         if let Some(quarantine) = &self.quarantine {
             if target.root_identity(&quarantine.base)? != quarantine.identity {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Lokale Inhaltssync-Quarantäne wurde ausgetauscht",
-                ));
+                    "Local content sync quarantine was replaced",
+                )));
             }
         }
         if let Some(expected) = &self.local_execution {
@@ -340,9 +370,10 @@ impl ContentSyncPermit {
                 crate::real_mode::LocalSyncExecution::read(target, &self.target_root)?;
             current.irreversible_replacements = expected.irreversible_replacements;
             if &current != expected {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Lokale Inhaltssync-Zielfähigkeiten änderten sich",
-                ));
+                    "Local content sync target capabilities changed",
+                )));
             }
         }
         if let Some(real) = &self.real_source {
@@ -362,9 +393,10 @@ impl ContentSyncPermit {
             || !source.anchor_is_current()?
             || !target.anchor_is_current()?
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync: Root oder Providersitzung änderte sich",
-            ));
+                "Content sync: root or provider session changed",
+            )));
         }
         Ok(())
     }
@@ -377,21 +409,24 @@ impl ContentSyncPermit {
         plan: &SyncPlan,
     ) -> io::Result<()> {
         if self.created.elapsed() > REAL_PERMIT_LIFETIME {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync-Vorbereitung ist abgelaufen; neu prüfen",
-            ));
+                "Content sync preparation has expired; please re-check",
+            )));
         }
         if source_root != self.source_root || target_root != self.target_root || plan != &self.plan
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync-Permit gehört zu einem anderen Plan",
-            ));
+                "Content sync permit belongs to a different plan",
+            )));
         }
         self.validate_roots(source, target)?;
         if self.consumed.swap(true, Ordering::SeqCst) {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Inhaltssync-Permit wurde bereits verbraucht",
-            ));
+                "Content sync permit has already been consumed",
+            )));
         }
         Ok(())
     }
@@ -404,7 +439,10 @@ pub fn validate_content_sync_options(options: &SyncOptions) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Native Metadaten benötigen vollständigen Inhaltsvergleich",
+            tr(
+                "Native Metadaten benötigen vollständigen Inhaltsvergleich",
+                "Native metadata requires full content comparison",
+            ),
         ));
     }
     Ok(())
@@ -456,13 +494,15 @@ pub fn prepare_content_sync_with_backup_choice(
         target,
         options,
         cancel,
-        Some(crate::remote_real_mode::InteractiveFileOwner {
-            staging,
-            profiles: Vec::new(),
-        }),
-        None,
-        Some(registry),
-        skip_local_backup,
+        ContentSyncPrepareContext {
+            owner: Some(crate::remote_real_mode::InteractiveFileOwner {
+                staging,
+                profiles: Vec::new(),
+            }),
+            projection: None,
+            registry: Some(registry),
+            skip_local_backup,
+        },
     )?;
     prepared.queue_execution_bound = false;
     Ok(prepared)
@@ -485,10 +525,12 @@ pub(crate) fn prepare_content_sync_owned(
         target,
         options,
         cancel,
-        owner,
-        None,
-        registry,
-        skip_local_backup,
+        ContentSyncPrepareContext {
+            owner,
+            projection: None,
+            registry,
+            skip_local_backup,
+        },
     )
 }
 
@@ -519,37 +561,53 @@ pub(crate) fn prepare_projected_content_sync_owned(
         target,
         options,
         cancel,
-        owner,
-        Some(projection),
-        registry,
-        false,
+        ContentSyncPrepareContext {
+            owner,
+            projection: Some(projection),
+            registry,
+            skip_local_backup: false,
+        },
     )
 }
 
-pub(crate) fn validate_backup_choice(
+pub fn validate_backup_choice(
     skip: bool,
     local_target: bool,
     mode: crate::SyncMode,
 ) -> io::Result<()> {
     if skip && (!local_target || !matches!(mode, crate::SyncMode::Update | crate::SyncMode::Mirror))
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "Nur bei Aktualisieren oder Spiegeln mit lokalem Ziel können Sie auf die Sicherung verzichten."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr(
+                "Nur bei Aktualisieren oder Spiegeln mit lokalem Ziel können Sie auf die Sicherung verzichten.",
+                "Skipping the backup is only possible for Update or Mirror with a local target.",
+            ),
+        ));
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ContentSyncPrepareContext {
+    owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
+    projection: Option<Arc<dyn Vfs>>,
+    registry: Option<crate::staging_guard::KnownStagingRegistry>,
+    skip_local_backup: bool,
+}
+
 fn prepare_content_sync_contextual(
     source: ProviderEndpoint,
     target: ProviderEndpoint,
     options: SyncOptions,
     cancel: &Cancel,
-    owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
-    projection: Option<Arc<dyn Vfs>>,
-    registry: Option<crate::staging_guard::KnownStagingRegistry>,
-    skip_local_backup: bool,
+    context: ContentSyncPrepareContext,
 ) -> io::Result<PreparedContentSync> {
+    let ContentSyncPrepareContext {
+        owner,
+        projection,
+        registry,
+        skip_local_backup,
+    } = context;
     validate_content_sync_options(&options)?;
     validate_backup_choice(
         skip_local_backup,
@@ -559,11 +617,21 @@ fn prepare_content_sync_contextual(
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Inhaltssync-Vorbereitung abgebrochen",
+            tr(
+                "Inhaltssync-Vorbereitung abgebrochen",
+                "Content sync preparation cancelled",
+            ),
         ));
     }
     if registry.is_none() && target.kind() == ProviderKind::Local {
-        return Err(crate::coded_error(io::ErrorKind::Unsupported, crate::ErrorCode::Unsupported, "Lokaler Inhaltssync benötigt vor Capability-/Restoreproben den privaten Queuekontext; prepare_content_sync_for_queue verwenden."));
+        return Err(crate::coded_error(
+            io::ErrorKind::Unsupported,
+            crate::ErrorCode::Unsupported,
+            tr(
+                "Lokaler Inhaltssync benötigt vor Capability-/Restoreproben den privaten Queuekontext; prepare_content_sync_for_queue verwenden.",
+                "Local content sync requires the private queue context before capability/restore probes; use prepare_content_sync_for_queue.",
+            ),
+        ));
     }
     let queue_execution_bound = owner.is_some();
     let created = Instant::now();
@@ -572,12 +640,16 @@ fn prepare_content_sync_contextual(
     let display_source_root = source.root().to_path_buf();
     let mut source_root = display_source_root.clone();
     let target_root = target.root().to_path_buf();
-    if target_root == Path::new("/") && target_kind == ProviderKind::Local {
+    if target_kind == ProviderKind::Local && target_root == Path::new("/") {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Die lokale Dateisystemwurzel ist kein Ganzbaum-Syncziel",
+            tr(
+                "Die lokale Dateisystemwurzel ist kein Ganzbaum-Syncziel",
+                "The local filesystem root cannot be a full-tree sync target",
+            ),
         ));
     }
+    crate::sync::exclude::validate_not_quarantine_target(&target_root)?;
     // Identität und Überlappung werden vor jeglicher Temp-/Recoveryanlage geprüft.
     source.shares_runtime_namespace(&target)?;
     let actual_source_vfs =
@@ -585,6 +657,7 @@ fn prepare_content_sync_contextual(
     let source_identity = actual_source_vfs.root_identity(&display_source_root)?;
     let readonly_target = target.content_sync_context(false, cancel, None)?;
     let target_identity = readonly_target.root_identity(&target_root)?;
+    crate::remote_real_mode::validate_bound_sync_target(&target_identity, &target_root)?;
     let shared_owner_domain = matches!(&source_identity, RootIdentity::Local(_))
         && matches!(&target_identity, RootIdentity::Local(_));
     crate::remote_real_mode::reject_overlapping_roots(
@@ -687,7 +760,10 @@ fn prepare_content_sync_contextual(
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Inhaltssync-Vorbereitung abgebrochen",
+            tr(
+                "Inhaltssync-Vorbereitung abgebrochen",
+                "Content sync preparation cancelled",
+            ),
         ));
     }
     annotate_unreadable_metadata(
@@ -705,23 +781,38 @@ fn prepare_content_sync_contextual(
     limitations.extend(target_vfs.interactive_write_limitations());
     if options.metadata != crate::MetadataProfile::Portable {
         for (role, identity) in [
-            ("Quelle", &source_identity),
-            ("Ziel", &target_listing.root_identity),
+            (tr("Quelle", "source"), &source_identity),
+            (tr("Ziel", "target"), &target_listing.root_identity),
         ] {
             if let RootIdentity::Smb(root) = identity {
                 if root.server.canonical_root != "/" || root.virtual_root != "/" {
-                    limitations.push(format!(
-                        "SMB-{role}: Zugriffe auf benannte Datenströme halten die gewählte Wurzel und ihre Unterordner. Darüberliegende Ordner werden frisch geprüft; ihre serverseitige Pfadauflösung bleibt Best Effort."
-                    ));
+                    limitations.push(if is_en() {
+                        format!(
+                            "SMB {role}: access to named streams holds the selected root and its subfolders. Parent folders above it are freshly checked; server-side path resolution remains best effort."
+                        )
+                    } else {
+                        format!(
+                            "SMB-{role}: Zugriffe auf benannte Datenströme halten die gewählte Wurzel und ihre Unterordner. Darüberliegende Ordner werden frisch geprüft; ihre serverseitige Pfadauflösung bleibt Best Effort."
+                        )
+                    });
                 }
             }
         }
     }
-    limitations.push(if options.compare == Compare::ContentHash {
-        "Best Effort: frischer Bestandscheck, gebundener Transferhash und Inhaltsreadback. Unklare Mutationen werden nicht wiederholt."
-    } else {
-        "Schneller Vergleich nach Größe und Änderungszeit. Gleich große Dateien mit gleicher Änderungszeit können unterschiedliche Inhalte haben."
-    }.into());
+    limitations.push(
+        if options.compare == Compare::ContentHash {
+            tr(
+                "Best Effort: frischer Bestandscheck, gebundener Transferhash und Inhaltsreadback. Unklare Mutationen werden nicht wiederholt.",
+                "Best effort: fresh inventory check, bound transfer hash, and content readback. Unclear mutations are not retried.",
+            )
+        } else {
+            tr(
+                "Schneller Vergleich nach Größe und Änderungszeit. Gleich große Dateien mit gleicher Änderungszeit können unterschiedliche Inhalte haben.",
+                "Quick comparison by size and modification time. Files with the same size and modification time can have different contents.",
+            )
+        }
+        .into(),
+    );
     limitations.sort();
     limitations.dedup();
     for row in &plan.comparison.rows {
@@ -734,16 +825,51 @@ fn prepare_content_sync_contextual(
         if source.kind == crate::sync::ComparisonEntryKind::File
             && target.kind == crate::sync::ComparisonEntryKind::File
         {
-            limitations.push(format!("{}: Versionskonflikt. {} Der Zielinhalt bleibt erhalten; diesen Unterschied vor einem erneuten Update auflösen.",row.path,if source.mtime.is_none() || target.mtime.is_none() {"Mindestens eine überprüfbare Dateizeit fehlt."} else {"Das Ziel hat eine neuere Dateizeit als die abweichende Quelle."}));
+            limitations.push(if is_en() {
+                format!(
+                    "{}: version conflict. {} Target content is kept; resolve this difference before running Update again.",
+                    row.path,
+                    if source.mtime.is_none() || target.mtime.is_none() {
+                        "At least one verifiable file timestamp is missing."
+                    } else {
+                        "The target has a newer timestamp than the differing source."
+                    }
+                )
+            } else {
+                format!(
+                    "{}: Versionskonflikt. {} Der Zielinhalt bleibt erhalten; diesen Unterschied vor einem erneuten Update auflösen.",
+                    row.path,
+                    if source.mtime.is_none() || target.mtime.is_none() {
+                        "Mindestens eine überprüfbare Dateizeit fehlt."
+                    } else {
+                        "Das Ziel hat eine neuere Dateizeit als die abweichende Quelle."
+                    }
+                )
+            });
         }
     }
     if !target_vfs.supports_mtime_write() {
-        limitations.push(match target_kind {
-            ProviderKind::WebDav => "WebDAV meldet getlastmodified lesend; diese Verbindung besitzt keinen ausgehandelten, exakt zurücklesbaren Schreibvertrag für die Dateizeit. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
-            ProviderKind::Ftps => "FTP/FTPS meldet Dateizeiten im Listing; diese Sitzung besitzt keinen ausgehandelten, exakt zurücklesbaren Zeit-Schreibvertrag. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
-            ProviderKind::Smb => "SMB liest Dateizeiten, aber der verwendete SMB-Schreibvertrag setzt keine gebundenen FILE_BASIC_INFORMATION-Zeitwerte. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
-            _ => "Das Ziel besitzt keinen exakt rücklesbaren Schreibvertrag für Dateizeiten; die Auslassung wird pfadgenau bilanziert.",
-        }.into());
+        limitations.push(
+            match target_kind {
+                ProviderKind::WebDav => tr(
+                    "WebDAV meldet getlastmodified lesend; diese Verbindung besitzt keinen ausgehandelten, exakt zurücklesbaren Schreibvertrag für die Dateizeit. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
+                    "WebDAV reports getlastmodified read-only; this connection has no negotiated, accurately verifiable write contract for file timestamps. Timestamps are reported per path as omitted.",
+                ),
+                ProviderKind::Ftps => tr(
+                    "FTP/FTPS meldet Dateizeiten im Listing; diese Sitzung besitzt keinen ausgehandelten, exakt zurücklesbaren Zeit-Schreibvertrag. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
+                    "FTP/FTPS reports file timestamps in listings; this session has no negotiated, accurately verifiable timestamp write contract. Timestamps are reported per path as omitted.",
+                ),
+                ProviderKind::Smb => tr(
+                    "SMB liest Dateizeiten, aber der verwendete SMB-Schreibvertrag setzt keine gebundenen FILE_BASIC_INFORMATION-Zeitwerte. Dateizeiten werden pfadgenau als ausgelassen bilanziert.",
+                    "SMB reads file timestamps, but the SMB write contract in use does not set bound FILE_BASIC_INFORMATION timestamp values. Timestamps are reported per path as omitted.",
+                ),
+                _ => tr(
+                    "Das Ziel besitzt keinen exakt rücklesbaren Schreibvertrag für Dateizeiten; die Auslassung wird pfadgenau bilanziert.",
+                    "The target has no accurately verifiable write contract for file timestamps; omissions are reported per path.",
+                ),
+            }
+            .into(),
+        );
     }
     let mut omitted_times = 0u64;
     let mut transferred_times = 0u64;
@@ -767,7 +893,26 @@ fn prepare_content_sync_contextual(
             transferred_times = transferred_times.saturating_add(1);
         } else {
             omitted_times = omitted_times.saturating_add(1);
-            plan.metadata_report.issues.push(crate::sync::MetadataIssue {path:path.clone(),class:crate::sync::MetadataClass::Mtime,kind:crate::sync::MetadataIssueKind::Unsupported,reason:if source_mtime.is_none() {"Die Quelle liefert keine überprüfbare Dateizeit; es wird kein Wert erfunden".into()} else {format!("{:?}: Die Zielverbindung besitzt keinen ausgehandelten exakt rücklesbaren Zeit-Schreibvertrag",target_kind)} });
+            plan.metadata_report.issues.push(crate::sync::MetadataIssue {
+                path: path.clone(),
+                class: crate::sync::MetadataClass::Mtime,
+                kind: crate::sync::MetadataIssueKind::Unsupported,
+                reason: if source_mtime.is_none() {
+                    tr(
+                        "Die Quelle liefert keine überprüfbare Dateizeit; es wird kein Wert erfunden",
+                        "The source does not provide a verifiable file timestamp; no value will be invented",
+                    )
+                    .into()
+                } else if is_en() {
+                    format!(
+                        "{target_kind:?}: the target connection has no negotiated accurately verifiable timestamp write contract"
+                    )
+                } else {
+                    format!(
+                        "{target_kind:?}: Die Zielverbindung besitzt keinen ausgehandelten exakt rücklesbaren Zeit-Schreibvertrag"
+                    )
+                },
+            });
         }
     }
     if omitted_times > 0 || transferred_times > 0 {
@@ -833,7 +978,11 @@ fn prepare_content_sync_contextual(
         plan.comparison.categories.quarantines = 0;
         plan.delete_count = 0;
         plan.delete_bytes = 0;
-        limitations.push(format!("{blocked_removals} Mirror-Entfernungen bleiben wegen ausgelassener Einträge oder Konflikte gesperrt; unabhängige Kopien werden ausgeführt."));
+        limitations.push(if is_en() {
+            format!("{blocked_removals} Mirror deletions remain blocked due to skipped entries or conflicts; independent copies will be executed.")
+        } else {
+            format!("{blocked_removals} Mirror-Entfernungen bleiben wegen ausgelassener Einträge oder Konflikte gesperrt; unabhängige Kopien werden ausgeführt.")
+        });
     }
     let mut local_execution = if target_kind == ProviderKind::Local {
         Some(crate::real_mode::LocalSyncExecution::read(
@@ -849,7 +998,7 @@ fn prepare_content_sync_contextual(
         // ausführen. Die Zielbelege und die Prüfung vor jedem Commit bleiben aktiv.
         if !skip_local_backup
             && (plan.update_count > 0 || plan.delete_count > 0)
-            && !execution.is_best_effort()
+            && execution.supports_quarantine()
         {
             let attempt = (|| -> io::Result<(Arc<dyn Vfs>, LocalContentQuarantine)> {
                 let context = target.content_sync_local_context(
@@ -862,20 +1011,21 @@ fn prepare_content_sync_contextual(
                 let parent = if internal {
                     target_root.as_path()
                 } else {
-                    target_root
-                        .parent()
-                        .ok_or_else(|| io::Error::other("Lokales Ziel ohne Eltern"))?
+                    target_root.parent().ok_or_else(|| {
+                        io::Error::other(tr(
+                            "Lokales Ziel ohne Eltern",
+                            "Local target has no parent folder",
+                        ))
+                    })?
                 };
-                let base = parent.join(".doppeldecker-quarantine");
-                if source_kind == ProviderKind::Local
-                    && (base.starts_with(&display_source_root)
-                        || display_source_root.starts_with(&base))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Der Quarantänebereich überlappt die Quelle",
-                    ));
-                }
+                crate::remote_real_mode::check_quarantine_source(
+                    &source_identity,
+                    &display_source_root,
+                    &target_listing.root_identity,
+                    &target_root,
+                    internal,
+                )?;
+                let base = parent.join(crate::sync::exclude::QUARANTINE_DIR_NAME);
                 crate::real_mode::ensure_quarantine_root(context.as_ref(), parent, &base)?;
                 if internal {
                     crate::real_mode::protect_internal_quarantine(context.as_ref(), &base)?;
@@ -886,7 +1036,10 @@ fn prepare_content_sync_contextual(
                     return Err(crate::coded_error(
                         io::ErrorKind::Interrupted,
                         crate::ErrorCode::Interrupted,
-                        "Inhaltssync-Restoreprüfung abgebrochen",
+                        tr(
+                            "Inhaltssync-Restoreprüfung abgebrochen",
+                            "Content sync restore probe cancelled",
+                        ),
                     ));
                 }
                 crate::real_mode::run_restore_probe(context.as_ref(), &target_root, &base)?;
@@ -914,7 +1067,11 @@ fn prepare_content_sync_contextual(
                                 | io::ErrorKind::CrossesDevices
                         ) =>
                 {
-                    limitations.push(format!("Eine lokale Sicherung ist für dieses Ziel nicht möglich. {error} Bestätigte Ersetzungen und Entfernungen sind endgültig."));
+                    limitations.push(if is_en() {
+                        format!("A local backup is not possible for this target. {error} Confirmed replacements and deletions are permanent.")
+                    } else {
+                        format!("Eine lokale Sicherung ist für dieses Ziel nicht möglich. {error} Bestätigte Ersetzungen und Entfernungen sind endgültig.")
+                    });
                 }
                 Err(error) => return Err(error),
             }
@@ -942,7 +1099,12 @@ fn prepare_content_sync_contextual(
             let path = crate::path::checked_join(&target_root, path)?;
             let parent = path
                 .parent()
-                .ok_or_else(|| io::Error::other("Mirrorziel ohne Eltern"))?
+                .ok_or_else(|| {
+                    io::Error::other(tr(
+                        "Mirrorziel ohne Eltern",
+                        "Mirror target has no parent folder",
+                    ))
+                })?
                 .to_path_buf();
             grouped.entry(parent).or_default().push(path);
         }
@@ -981,23 +1143,18 @@ fn prepare_content_sync_contextual(
     } else {
         0
     };
-    if skip_local_backup {
-        if irreversible_replacements > 100 {
-            limitations.push(format!("{irreversible_replacements} Dateien werden endgültig ersetzt. Prüfen Sie vor dem Start die Richtung."));
-        }
-        if irreversible_removals > 0 && plan.source_count == 0 {
-            limitations.push("Die Quelle enthält nach dem Vergleich keine berücksichtigten Einträge. Alle zur Entfernung angezeigten Ziele werden endgültig gelöscht.".into());
-        }
-        if irreversible_removals > 50
-            || u128::from(irreversible_removals) * 100 > u128::from(plan.target_count) * 5
-        {
-            limitations.push(format!(
-                "Das Spiegeln löscht {irreversible_removals} von {} berücksichtigten Zieleinträgen endgültig.",
-                plan.target_count
-            ));
-        }
-    } else if irreversible_replacements > 0 || irreversible_removals > 0 {
-        limitations.push(format!("{irreversible_replacements} vorhandene Dateiversionen werden dauerhaft ersetzt, {irreversible_removals} Zieleinträge dauerhaft entfernt. Doppeldecker kann die bisherigen Fassungen nicht wiederherstellen."));
+    limitations.extend(crate::real_mode::impact_warnings_for_backup(
+        &display_source_root,
+        &target_root,
+        &plan,
+        quarantine.is_some(),
+    ));
+    if !skip_local_backup && (irreversible_replacements > 0 || irreversible_removals > 0) {
+        limitations.push(if is_en() {
+            format!("{irreversible_replacements} existing file versions will be permanently replaced, {irreversible_removals} target entries will be permanently deleted. Doppeldecker cannot restore the previous versions.")
+        } else {
+            format!("{irreversible_replacements} vorhandene Dateiversionen werden dauerhaft ersetzt, {irreversible_removals} Zieleinträge dauerhaft entfernt. Doppeldecker kann die bisherigen Fassungen nicht wiederherstellen.")
+        });
     }
     // Beim bewussten lokalen Verzicht sind Auswahl und konkrete Löschwirkung
     // zwei getrennte Entscheidungen. Dort genügt auch bei großen Läufen die
@@ -1005,7 +1162,11 @@ fn prepare_content_sync_contextual(
     let removal_confirmation = (!skip_local_backup
         && (irreversible_removals > 1000 || irreversible_removal_bytes > 10 * 1024 * 1024 * 1024))
         .then(|| {
-            format!("DAUERHAFT ENTFERNEN {irreversible_removals} {irreversible_removal_bytes}")
+            if is_en() {
+                format!("PERMANENTLY DELETE {irreversible_removals} {irreversible_removal_bytes}")
+            } else {
+                format!("DAUERHAFT ENTFERNEN {irreversible_removals} {irreversible_removal_bytes}")
+            }
         });
     let directory_stream_effects = plan
         .actions
@@ -1036,7 +1197,13 @@ fn prepare_content_sync_contextual(
         })
         .collect::<Vec<_>>();
     if !directory_stream_effects.is_empty() {
-        limitations.push("Benannte Verzeichnisströme werden als einzeln bestätigte Wirkungen übertragen. Ersetzungen und Entfernungen sind endgültig und erfolgen ohne Sicherung. Zwischen vollständiger Zielprüfung und einzelnem Rename bleibt ein Best-Effort-Fenster für parallele Änderungen; ein atomarer Versionsvergleich ist nicht verfügbar. Teilwirkungen bleiben nach Fehlern sichtbar.".into());
+        limitations.push(
+            tr(
+                "Benannte Verzeichnisströme werden als einzeln bestätigte Wirkungen übertragen. Ersetzungen und Entfernungen sind endgültig und erfolgen ohne Sicherung. Zwischen vollständiger Zielprüfung und einzelnem Rename bleibt ein Best-Effort-Fenster für parallele Änderungen; ein atomarer Versionsvergleich ist nicht verfügbar. Teilwirkungen bleiben nach Fehlern sichtbar.",
+                "Named directory streams are transferred as individually confirmed effects. Replacements and deletions are permanent without backup. Between full target verification and each individual rename, a best-effort window remains for concurrent changes; atomic version comparison is not available. Partial effects remain visible after errors.",
+            )
+            .into(),
+        );
     }
     let file_dacl_effects = plan
         .actions
@@ -1049,7 +1216,13 @@ fn prepare_content_sync_contextual(
         })
         .collect::<io::Result<Vec<_>>>()?;
     if !file_dacl_effects.is_empty() {
-        limitations.push("Mehrere Dateinamen können auf dasselbe Dateiobjekt verweisen (Hardlinks). Die Rechteänderung gilt für alle bestehenden und neu angelegten Namen dieses Objekts, auch außerhalb der ausgewählten Ordner. Die Liste zeigt nur die hier bekannten Namen; eine beobachtete Anzahl von 1 begrenzt die Wirkung nicht. Die Änderung ist dauerhaft, ohne automatische Wiederherstellung. Inhalte, benannte Datenströme, Eigentümer und Gruppe bleiben erhalten. Ein unklarer Ausgang bleibt bis zur bewussten Rechteprüfung gesperrt.".into());
+        limitations.push(
+            tr(
+                "Mehrere Dateinamen können auf dasselbe Dateiobjekt verweisen (Hardlinks). Die Rechteänderung gilt für alle bestehenden und neu angelegten Namen dieses Objekts, auch außerhalb der ausgewählten Ordner. Die Liste zeigt nur die hier bekannten Namen; eine beobachtete Anzahl von 1 begrenzt die Wirkung nicht. Die Änderung ist dauerhaft, ohne automatische Wiederherstellung. Inhalte, benannte Datenströme, Eigentümer und Gruppe bleiben erhalten. Ein unklarer Ausgang bleibt bis zur bewussten Rechteprüfung gesperrt.",
+                "Multiple file names can refer to the same file object (hardlinks). The permission change applies to all existing and newly created names of this object, even outside the selected folders. The list only shows names known here; an observed count of 1 does not limit the effect. The change is permanent without automatic restoration. Contents, named streams, owner, and group remain preserved. An unclear outcome remains blocked until explicit permission inspection.",
+            )
+            .into(),
+        );
     }
     let directory_dacl_effects = plan
         .actions
@@ -1067,7 +1240,13 @@ fn prepare_content_sync_contextual(
         })
         .collect::<io::Result<Vec<_>>>()?;
     if !directory_dacl_effects.is_empty() {
-        limitations.push("DACLs vorhandener Verzeichnisse werden nach allen Inhalten und Metadaten als dauerhafte Einzelwirkungen gesetzt. Ein unklarer SET-Ausgang bleibt mit dem tatsächlichen Verzeichnispfad zur bewussten Prüfung erhalten.".into());
+        limitations.push(
+            tr(
+                "DACLs vorhandener Verzeichnisse werden nach allen Inhalten und Metadaten als dauerhafte Einzelwirkungen gesetzt. Ein unklarer SET-Ausgang bleibt mit dem tatsächlichen Verzeichnispfad zur bewussten Prüfung erhalten.",
+                "DACLs of existing folders are applied as permanent individual effects after all contents and metadata. An unclear SET outcome remains recorded with the actual folder path for explicit inspection.",
+            )
+            .into(),
+        );
     }
     let created_directory_dacl_effects = plan
         .actions
@@ -1092,7 +1271,13 @@ fn prepare_content_sync_contextual(
         })
         .collect::<Vec<_>>();
     if !created_directory_dacl_effects.is_empty() {
-        limitations.push("Nur die hier benannten, tatsächlich neu angelegten leeren Ordner können die bestätigten Quellrechte erhalten. Anfangsrechte und Objektidentität werden erst bei der Anlage beobachtet. Die Rechteänderung ist dauerhaft, ohne automatische Wiederherstellung. Fehlen zusätzliche Zugriffe oder passende Beobachtungen, bleiben Anlage und übrige Inhalte verfügbar; die Rechteänderung wird konkret ausgelassen.".into());
+        limitations.push(
+            tr(
+                "Nur die hier benannten, tatsächlich neu angelegten leeren Ordner können die bestätigten Quellrechte erhalten. Anfangsrechte und Objektidentität werden erst bei der Anlage beobachtet. Die Rechteänderung ist dauerhaft, ohne automatische Wiederherstellung. Fehlen zusätzliche Zugriffe oder passende Beobachtungen, bleiben Anlage und übrige Inhalte verfügbar; die Rechteänderung wird konkret ausgelassen.",
+                "Only the newly created empty folders named here can receive the confirmed source permissions. Initial permissions and object identity are observed upon creation. The permission change is permanent without automatic restoration. If additional access or matching observations are missing, folder creation and other contents remain available while the permission change is omitted.",
+            )
+            .into(),
+        );
     }
     let created_directory_before_children_effects = plan
         .actions
@@ -1123,7 +1308,13 @@ fn prepare_content_sync_contextual(
         })
         .collect::<Vec<_>>();
     if !created_directory_before_children_effects.is_empty() {
-        limitations.push("Die benannten neuen nichtleeren Ordner erhalten die bestätigten Rechte dauerhaft VOR den Kindern. Kinder und gewöhnliche Metadaten bleiben danach noch auszuführen; ein Fehler setzt die bereits bestätigten Rechte nicht zurück.".into());
+        limitations.push(
+            tr(
+                "Die benannten neuen nichtleeren Ordner erhalten die bestätigten Rechte dauerhaft VOR den Kindern. Kinder und gewöhnliche Metadaten bleiben danach noch auszuführen; ein Fehler setzt die bereits bestätigten Rechte nicht zurück.",
+                "The named new non-empty folders permanently receive the confirmed permissions BEFORE their children. Children and ordinary metadata still need to be executed afterwards; an error does not revert already confirmed permissions.",
+            )
+            .into(),
+        );
     }
     let mut preview = ContentSyncPreview {
         execution_class: crate::sync::SyncExecutionClass::BestEffort,
@@ -1175,7 +1366,10 @@ fn prepare_content_sync_contextual(
         staging.adopt_after_probe(
             owner.as_ref().map(|owner| &owner.staging),
             preparation_epoch,
-            "Fremde Zwischenstände änderten sich während der Inhaltssync-Vorbereitung",
+            tr(
+                "Fremde Zwischenstände änderten sich während der Inhaltssync-Vorbereitung",
+                "Foreign staging state changed during content sync preparation",
+            ),
         )?;
     }
     let prepared = PreparedContentSync {
@@ -1340,9 +1534,19 @@ fn annotate_unreadable_metadata_with_capabilities(
                 && kind == ProviderKind::Smb
                 && capabilities.named_streams == Capability::Unsupported
             {
-                "SMB: Der Server meldet für diesen Root keine Unterstützung benannter Datenströme (FILE_NAMED_STREAMS fehlt)".into()
+                tr(
+                    "SMB: Der Server meldet für diesen Root keine Unterstützung benannter Datenströme (FILE_NAMED_STREAMS fehlt)",
+                    "SMB: the server reports no named stream support for this root (FILE_NAMED_STREAMS missing)",
+                )
+                .into()
             } else if class == C::NamedStreams && directory && kind == ProviderKind::Smb {
-                "SMB: Der Server unterstützt die vollständige Streamabfrage dieser Verzeichnisbasis nicht; fehlende Beobachtung ist kein Beleg für Abwesenheit".into()
+                tr(
+                    "SMB: Der Server unterstützt die vollständige Streamabfrage dieser Verzeichnisbasis nicht; fehlende Beobachtung ist kein Beleg für Abwesenheit",
+                    "SMB: the server does not support full stream enumeration for this directory base; missing observation is not proof of absence",
+                )
+                .into()
+            } else if is_en() {
+                format!("{kind:?}: the source does not provide an exact read view for {class:?}; missing observation is not proof of absence")
             } else {
                 format!("{kind:?}: Die Quelle stellt für {class:?} keine exakte Lesesicht bereit; fehlende Beobachtung ist kein Beleg für Abwesenheit")
             };
@@ -1403,19 +1607,24 @@ fn complete_proof(
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Inhaltssync-Listing abgebrochen",
+            tr(
+                "Inhaltssync-Listing abgebrochen",
+                "Content sync listing cancelled",
+            ),
         ));
     }
     if !proof.complete {
-        return Err(plan_drift(format!(
-            "Inhaltssync-Listing unvollständig: {}",
-            proof
-                .errors
-                .iter()
-                .map(|error| error.reason.as_str())
-                .collect::<Vec<_>>()
-                .join("; ")
-        )));
+        let joined = proof
+            .errors
+            .iter()
+            .map(|error| error.reason.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(plan_drift(if is_en() {
+            format!("Content sync listing incomplete: {joined}")
+        } else {
+            format!("Inhaltssync-Listing unvollständig: {joined}")
+        }));
     }
     Ok(proof)
 }
@@ -1565,9 +1774,10 @@ fn validate_directory_dacl_queue_reprobe(
         {
             Ok(())
         }
-        _ => Err(plan_drift(
+        _ => Err(plan_drift(tr(
             "Der bestätigte Verzeichnis-DACL-Zielkontext änderte sich bei der Queuezuordnung",
-        )),
+            "The confirmed directory DACL target context changed during queue assignment",
+        ))),
     }
 }
 
@@ -1655,14 +1865,16 @@ impl PreparedContentSync {
             .as_ref()
             .is_some_and(|owner| owner.staging.queue != preparation_owner.queue)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Die Vorbereitung gehört zu einer anderen Fensterqueue; bitte dort neu vorbereiten",
-            ));
+                "This preparation belongs to another window queue; please prepare again there",
+            )));
         }
         if !self.source.anchor_is_current()? || !self.target.anchor_is_current()? {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Gehaltene Wurzel oder Elternbindung änderte sich vor Queuezuordnung",
-            ));
+                "Held root or parent binding changed before queue assignment",
+            )));
         }
         let registry = crate::staging_guard::KnownStagingRegistry::for_queue(queue)?;
         let actual_source = self
@@ -1779,15 +1991,19 @@ impl PreparedContentSync {
                     if expected_dacl_contexts
                         .iter()
                         .all(|expected| **expected == current) => {}
-                _ => return Err(plan_drift(
+                _ => return Err(plan_drift(tr(
                     "Der bestätigte Windows-DACL-Zielkontext änderte sich bei der Queuezuordnung",
-                )),
+                    "The confirmed Windows DACL target context changed during queue assignment",
+                ))),
             }
             if let Some(staging) = &mut self.staging {
                 staging.adopt_after_probe(
                     Some(&owner.staging),
                     foreign_epoch,
-                    "Fremde Zwischenstände änderten sich während der DACL-Probe bei Queuezuordnung",
+                    tr(
+                        "Fremde Zwischenstände änderten sich während der DACL-Probe bei Queuezuordnung",
+                        "Foreign staging state changed during the DACL probe on queue assignment",
+                    ),
                 )?;
             }
         }
@@ -1802,9 +2018,10 @@ impl PreparedContentSync {
                         _ => true,
                     }) => {}
                 _ => {
-                    return Err(plan_drift(
+                    return Err(plan_drift(tr(
                         "Der Datei-DACL-Zielnamensraum änderte sich bei Queuezuordnung",
-                    ))
+                        "The file DACL target namespace changed during queue assignment",
+                    )))
                 }
             }
         }
@@ -1847,8 +2064,14 @@ impl PreparedContentSync {
                 self.target.directory_dacl_write_support()?,
             )?;
             if let Some(staging) = &mut self.staging {
-                staging.adopt_after_probe(Some(&owner.staging), foreign_epoch,
-                    "Fremde Zwischenstände änderten sich während der Verzeichnis-DACL-Probe bei Queuezuordnung")?;
+                staging.adopt_after_probe(
+                    Some(&owner.staging),
+                    foreign_epoch,
+                    tr(
+                        "Fremde Zwischenstände änderten sich während der Verzeichnis-DACL-Probe bei Queuezuordnung",
+                        "Foreign staging state changed during the directory DACL probe on queue assignment",
+                    ),
+                )?;
             }
         }
         if self.preview.plan.actions.iter().any(|action| {
@@ -1880,11 +2103,20 @@ impl PreparedContentSync {
                 .sparse_extents
                 != crate::Capability::Exact
             {
-                return Err(plan_drift("Die bestätigte Sparse-Zielschreibfähigkeit änderte sich bei der Queuezuordnung"));
+                return Err(plan_drift(tr(
+                    "Die bestätigte Sparse-Zielschreibfähigkeit änderte sich bei der Queuezuordnung",
+                    "The confirmed sparse target write capability changed during queue assignment",
+                )));
             }
             if let Some(staging) = &mut self.staging {
-                staging.adopt_after_probe(Some(&owner.staging), foreign_epoch,
-                    "Fremde Zwischenstände änderten sich während der Sparse-Probe bei Queuezuordnung")?;
+                staging.adopt_after_probe(
+                    Some(&owner.staging),
+                    foreign_epoch,
+                    tr(
+                        "Fremde Zwischenstände änderten sich während der Sparse-Probe bei Queuezuordnung",
+                        "Foreign staging state changed during the sparse probe on queue assignment",
+                    ),
+                )?;
             }
         }
         self.source_endpoint = source;
@@ -1901,9 +2133,10 @@ impl PreparedContentSync {
             staging.validate(None)?;
         }
         if self.created.elapsed() > REAL_PERMIT_LIFETIME {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync-Vorbereitung ist abgelaufen; neu prüfen",
-            ));
+                "Content sync preparation has expired; please re-check",
+            )));
         }
         let source_root = self.source_root.as_path();
         if let Some(real) = &self.real_source {
@@ -1911,15 +2144,17 @@ impl PreparedContentSync {
         }
         let target_root = Path::new(&self.preview.target_root);
         if !self.source.anchor_is_current()? || !self.target.anchor_is_current()? {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync-Wurzel oder gehaltener Elternordner wurde ausgetauscht",
-            ));
+                "Content sync root or held parent folder was replaced",
+            )));
         }
         if let Some(binding) = &self.quarantine {
             if self.target.root_identity(&binding.base)? != binding.identity {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Lokale Inhaltssync-Quarantäne wurde ausgetauscht",
-                ));
+                    "Local content sync quarantine was replaced",
+                )));
             }
         }
         if let Some(expected) = &self.preview.local_execution {
@@ -1927,9 +2162,10 @@ impl PreparedContentSync {
                 crate::real_mode::LocalSyncExecution::read(self.target.as_ref(), target_root)?;
             current.irreversible_replacements = expected.irreversible_replacements;
             if &current != expected {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Lokale Inhaltssync-Zielfähigkeiten änderten sich",
-                ));
+                    "Local content sync target capabilities changed",
+                )));
             }
             let required = if self.preview.skip_local_backup {
                 unprotected_space_estimate(&self.preview.plan)
@@ -1939,7 +2175,10 @@ impl PreparedContentSync {
             if self.target.available_bytes(target_root)? < required {
                 return Err(io::Error::new(
                     io::ErrorKind::StorageFull,
-                    "Zu wenig freier Platz für den bestätigten Inhaltssync",
+                    tr(
+                        "Zu wenig freier Platz für den bestätigten Inhaltssync",
+                        "Not enough free space for the confirmed content sync",
+                    ),
                 ));
             }
         }
@@ -1959,9 +2198,10 @@ impl PreparedContentSync {
         if !same_listing(&source, &self.source_listing)
             || !same_listing(&target, &self.target_listing)
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Inhaltssync-Bestand änderte sich seit der Vorschau",
-            ));
+                "Content sync inventory changed since the preview",
+            )));
         }
         if let Some(staging) = &self.staging {
             staging.validate(None)?;
@@ -2003,7 +2243,14 @@ impl PreparedContentSync {
                 )
             })
         {
-            return Err(crate::coded_error(io::ErrorKind::Unsupported, crate::ErrorCode::Unsupported, "Schreibender Inhaltssync benötigt den dauerhaft gebundenen Queueowner; über die Fensterqueue bestätigen."));
+            return Err(crate::coded_error(
+                io::ErrorKind::Unsupported,
+                crate::ErrorCode::Unsupported,
+                tr(
+                    "Schreibender Inhaltssync benötigt den dauerhaft gebundenen Queueowner; über die Fensterqueue bestätigen.",
+                    "Writing content sync requires the durably bound queue owner; confirm via the window queue.",
+                ),
+            ));
         }
         if self
             .preview
@@ -2011,14 +2258,16 @@ impl PreparedContentSync {
             .as_deref()
             .is_some_and(|expected| Some(expected) != removal_phrase)
         {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Große dauerhafte Mirror-Entfernung benötigt die exakte angezeigte Phrase",
-            ));
+                "Large permanent Mirror deletion requires the exact displayed phrase",
+            )));
         }
         if digest != self.preview.digest || !effects_confirmed {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Die genaue Inhaltssync-Wirkung wurde nicht bestätigt",
-            ));
+                "The exact content sync effect was not confirmed",
+            )));
         }
         self.validate()?;
         Ok(ContentSyncRun { prepared: self })
@@ -2143,19 +2392,28 @@ impl Vfs for LocalContentDelete {
     fn create_dir(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht legt nichts an",
+            tr(
+                "Löschsicht legt nichts an",
+                "Delete view does not create entries",
+            ),
         ))
     }
     fn open_write_new(&self, _: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht schreibt keine Inhalte",
+            tr(
+                "Löschsicht schreibt keine Inhalte",
+                "Delete view does not write content",
+            ),
         ))
     }
     fn sync_file(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht schreibt keine Inhalte",
+            tr(
+                "Löschsicht schreibt keine Inhalte",
+                "Delete view does not write content",
+            ),
         ))
     }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
@@ -2164,19 +2422,28 @@ impl Vfs for LocalContentDelete {
     fn remove_file(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht verlangt bestätigten Einzelrecord",
+            tr(
+                "Löschsicht verlangt bestätigten Einzelrecord",
+                "Delete view requires a confirmed individual record",
+            ),
         ))
     }
     fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht entfernt keine ungeplanten Bäume",
+            tr(
+                "Löschsicht entfernt keine ungeplanten Bäume",
+                "Delete view does not remove unplanned trees",
+            ),
         ))
     }
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht benennt nichts um",
+            tr(
+                "Löschsicht benennt nichts um",
+                "Delete view does not rename entries",
+            ),
         ))
     }
 
@@ -2201,31 +2468,46 @@ impl Vfs for LocalContentDelete {
     fn create_dir_all(&self, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht legt nichts an",
+            tr(
+                "Löschsicht legt nichts an",
+                "Delete view does not create entries",
+            ),
         ))
     }
     fn open_write(&self, _: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht schreibt keine Inhalte",
+            tr(
+                "Löschsicht schreibt keine Inhalte",
+                "Delete view does not write content",
+            ),
         ))
     }
     fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht verändert keine Rechte",
+            tr(
+                "Löschsicht verändert keine Rechte",
+                "Delete view does not change permissions",
+            ),
         ))
     }
     fn set_mtime(&self, _: &Path, _: i64) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht verändert keine Zeiten",
+            tr(
+                "Löschsicht verändert keine Zeiten",
+                "Delete view does not change timestamps",
+            ),
         ))
     }
     fn rename_noreplace(&self, _: &Path, _: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Löschsicht benennt nichts um",
+            tr(
+                "Löschsicht benennt nichts um",
+                "Delete view does not rename entries",
+            ),
         ))
     }
     fn supports_best_effort_permanent_delete(&self) -> bool {
@@ -2247,20 +2529,60 @@ impl Vfs for LocalContentDelete {
             || current.mtime != old.mtime
             || current.mode != old.mode
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Lokales Mirror-Löschobjekt änderte sich vor der Einzelwirkung",
-            ));
+                "Local Mirror deletion target changed before the individual effect",
+            )));
         }
         if current.is_dir {
             self.inner.remove_dir(path)?;
         } else {
             self.inner.remove_file(path)?;
         }
-        self.inner.sync_dir(
-            path.parent()
-                .ok_or_else(|| io::Error::other("Löschziel ohne Eltern"))?,
-        )
+        self.inner.sync_dir(path.parent().ok_or_else(|| {
+            io::Error::other(tr(
+                "Löschziel ohne Eltern",
+                "Deletion target has no parent folder",
+            ))
+        })?)
     }
+}
+
+#[derive(serde::Serialize)]
+struct ContentSyncAuditRecord<'a> {
+    version: u8,
+    operation: &'static str,
+    operation_id: &'a str,
+    unix_ms: u128,
+    status: &'a str,
+    plan_digest: [u8; 32],
+    source_provider: ProviderKind,
+    target_provider: ProviderKind,
+    execution_class: &'static str,
+    created_directory_dacl_effects_planned:
+        &'a [crate::created_directory_dacl::CreatedDirectoryDaclPreviewEffect],
+    created_directory_before_children_effects_planned:
+        &'a [crate::created_directory_dacl::CreatedDirectoryBeforeChildrenPreviewEffect],
+    created_directory_dacl_report: crate::created_directory_dacl::CreatedDirectoryDaclReport,
+    file_dacl_effects_planned: &'a [crate::file_dacl::FileDaclOutcome],
+    file_dacl_report: crate::file_dacl::FileDaclReport,
+    directory_dacl_effects_planned: &'a [crate::directory_dacl::DirectoryDaclOutcome],
+    directory_dacl_report: crate::directory_dacl::DirectoryDaclReport,
+    directory_stream_effects_planned: &'a [crate::directory_streams::DirectoryStreamOutcome],
+    directory_stream_report: crate::directory_streams::DirectoryStreamReport,
+    skip_local_backup: bool,
+    irreversible_replacements_planned: u64,
+    irreversible_removals_planned: u64,
+    blocked_removals: u64,
+    quarantined_replacements_planned: u64,
+    quarantined_removals_planned: u64,
+    restore_probe_ok: bool,
+    progress: Progress,
+    metadata_report: Option<&'a crate::MetadataReport>,
+    files_copied: Option<u64>,
+    files_deleted: u64,
+    irreversible_replacements_actual: Option<u64>,
+    error_code: Option<crate::ErrorCode>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2278,24 +2600,82 @@ pub(crate) fn append_audit(
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Inhaltssync-Auditpfad besitzt keinen Elternordner",
+            tr(
+                "Inhaltssync-Auditpfad besitzt keinen Elternordner",
+                "Content sync audit path has no parent folder",
+            ),
         )
     })?;
     std::fs::create_dir_all(parent)?;
     let mut safe_progress = progress.clone();
     safe_progress.current.clear();
-    let record = serde_json::json!({"version":1,"operation":"content_sync","operation_id":operation,"unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_millis(),"status":status,"plan_digest":preview.digest,"source_provider":preview.source_provider,"target_provider":preview.target_provider,"execution_class":"best_effort","created_directory_dacl_effects_planned":preview.created_directory_dacl_effects,"created_directory_before_children_effects_planned":preview.created_directory_before_children_effects,"created_directory_dacl_report":stats.map(|stats|stats.created_directory_dacl_report.as_ref().clone()).unwrap_or_else(||error.map(crate::error::created_directory_dacl_report).unwrap_or_else(||progress.created_directory_dacl_report.clone())),"file_dacl_effects_planned":preview.file_dacl_effects,"file_dacl_report":stats.map(|stats|stats.file_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::file_dacl_report).unwrap_or_else(||progress.file_dacl_report.clone())),"directory_dacl_effects_planned":preview.directory_dacl_effects,"directory_dacl_report":stats.map(|stats|stats.directory_dacl_report.clone()).unwrap_or_else(||error.map(crate::error::directory_dacl_report).unwrap_or_else(||progress.directory_dacl_report.clone())),"directory_stream_effects_planned":preview.directory_stream_effects,"directory_stream_report":stats.map(|stats|stats.directory_stream_report.clone()).unwrap_or_else(||error.map(crate::error::directory_stream_report).unwrap_or_else(||progress.directory_stream_report.clone())),"skip_local_backup":preview.skip_local_backup,"irreversible_replacements_planned":preview.irreversible_replacements,"irreversible_removals_planned":preview.irreversible_removals,"blocked_removals":preview.blocked_removals,"quarantined_replacements_planned":preview.quarantined_replacements,"quarantined_removals_planned":preview.quarantined_removals,"restore_probe_ok":preview.restore_probe_ok,"progress":safe_progress,"metadata_report":stats.map(|stats|&stats.metadata_report),"files_copied":stats.map(|stats|stats.files_copied),"files_deleted":stats.map_or(known_deleted,|stats|stats.files_deleted),"irreversible_replacements_actual":stats.map(|stats|stats.irreversible_replacements),"error_code":error.map(crate::error_code)});
+    let record = ContentSyncAuditRecord {
+        version: 1,
+        operation: "content_sync",
+        operation_id: operation,
+        unix_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis(),
+        status,
+        plan_digest: preview.digest,
+        source_provider: preview.source_provider,
+        target_provider: preview.target_provider,
+        execution_class: "best_effort",
+        created_directory_dacl_effects_planned: &preview.created_directory_dacl_effects,
+        created_directory_before_children_effects_planned: &preview
+            .created_directory_before_children_effects,
+        created_directory_dacl_report: stats
+            .map(|stats| stats.created_directory_dacl_report.as_ref().clone())
+            .unwrap_or_else(|| {
+                error
+                    .map(crate::error::created_directory_dacl_report)
+                    .unwrap_or_else(|| progress.created_directory_dacl_report.clone())
+            }),
+        file_dacl_effects_planned: &preview.file_dacl_effects,
+        file_dacl_report: stats
+            .map(|stats| stats.file_dacl_report.clone())
+            .unwrap_or_else(|| {
+                error
+                    .map(crate::error::file_dacl_report)
+                    .unwrap_or_else(|| progress.file_dacl_report.clone())
+            }),
+        directory_dacl_effects_planned: &preview.directory_dacl_effects,
+        directory_dacl_report: stats
+            .map(|stats| stats.directory_dacl_report.clone())
+            .unwrap_or_else(|| {
+                error
+                    .map(crate::error::directory_dacl_report)
+                    .unwrap_or_else(|| progress.directory_dacl_report.clone())
+            }),
+        directory_stream_effects_planned: &preview.directory_stream_effects,
+        directory_stream_report: stats
+            .map(|stats| stats.directory_stream_report.clone())
+            .unwrap_or_else(|| {
+                error
+                    .map(crate::error::directory_stream_report)
+                    .unwrap_or_else(|| progress.directory_stream_report.clone())
+            }),
+        skip_local_backup: preview.skip_local_backup,
+        irreversible_replacements_planned: preview.irreversible_replacements,
+        irreversible_removals_planned: preview.irreversible_removals,
+        blocked_removals: preview.blocked_removals,
+        quarantined_replacements_planned: preview.quarantined_replacements,
+        quarantined_removals_planned: preview.quarantined_removals,
+        restore_probe_ok: preview.restore_probe_ok,
+        progress: safe_progress,
+        metadata_report: stats.map(|stats| &stats.metadata_report),
+        files_copied: stats.map(|stats| stats.files_copied),
+        files_deleted: stats.map_or(known_deleted, |stats| stats.files_deleted),
+        irreversible_replacements_actual: stats.map(|stats| stats.irreversible_replacements),
+        error_code: error.map(crate::error_code),
+    };
     let (mut file, created) = crate::real_mode::open_audit_append(path)?;
     serde_json::to_writer(&mut file, &record).map_err(io::Error::other)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     if created {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(parent)?
-            .sync_all()?;
+        crate::os_io::sync_dir_if_supported(parent)?;
     }
     Ok(())
 }

@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
@@ -33,6 +34,16 @@ use tokio_rustls::TlsAcceptor;
 
 const AUTHORIZATION: &str = "Basic dGVzdGVyOndlcnRsb3M=";
 type TestBody = Full<hyper::body::Bytes>;
+
+fn private_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(not(unix))]
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::fs::Permissions::from_mode(0o700));
+    builder.tempdir().unwrap()
+}
 
 struct TestSecrets;
 
@@ -220,10 +231,7 @@ fn webdav_pin_auth_listing_stream_und_reconnect_bleiben_gebunden() {
     std::fs::create_dir(root.path().join("f5-target")).unwrap();
     let f5_source = tempfile::tempdir().unwrap();
     std::fs::write(f5_source.path().join("auswahl.txt"), b"WebDAV F5 Auswahl\n").unwrap();
-    let f5_queue_dir = tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .tempdir()
-        .unwrap();
+    let f5_queue_dir = private_tempdir();
     let f5_queue =
         OperationQueue::open(f5_queue_dir.path().join("provider-file-queue.json")).unwrap();
     f5_queue
@@ -622,10 +630,7 @@ fn webdav_pin_auth_listing_stream_und_reconnect_bleiben_gebunden() {
         b"WebDAV Typwechsel\n"
     );
 
-    let download_area = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
+    let download_area = private_tempdir();
     let download_queue =
         OperationQueue::open(download_area.path().join("download-queue.json")).unwrap();
     let download_target = download_area.path().join("ziel");
@@ -726,10 +731,7 @@ fn webdav_pin_auth_listing_stream_und_reconnect_bleiben_gebunden() {
         compare: Compare::ContentHash,
         ..SyncOptions::default()
     };
-    let queue_dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
+    let queue_dir = private_tempdir();
     let queue = OperationQueue::open(queue_dir.path().join("queue.json")).unwrap();
     let preview = prepare_webdav_download(
         &queue,
@@ -1160,18 +1162,25 @@ async fn mock_response(
                 Err(_) => empty_response(StatusCode::CONFLICT),
             }
         } else {
-            match rustix::fs::renameat_with(
+            #[cfg(unix)]
+            let move_res = rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 &from,
                 rustix::fs::CWD,
                 &to,
                 rustix::fs::RenameFlags::NOREPLACE,
-            ) {
+            )
+            .map_err(|error| error == rustix::io::Errno::EXIST);
+            #[cfg(not(unix))]
+            let move_res = if to.exists() {
+                Err(true)
+            } else {
+                std::fs::rename(&from, &to).map_err(|_| false)
+            };
+            match move_res {
                 Ok(()) => empty_response(StatusCode::CREATED),
-                Err(error) if error == rustix::io::Errno::EXIST => {
-                    empty_response(StatusCode::PRECONDITION_FAILED)
-                }
-                Err(_) => empty_response(StatusCode::CONFLICT),
+                Err(true) => empty_response(StatusCode::PRECONDITION_FAILED),
+                Err(false) => empty_response(StatusCode::CONFLICT),
             }
         };
     }
@@ -1375,8 +1384,21 @@ fn encoded_href(path: &str) -> String {
 }
 
 fn directory_etag(path: &Path) -> String {
-    let metadata = std::fs::symlink_metadata(path).unwrap();
-    format!("\"directory-{}-{}\"", metadata.dev(), metadata.ino())
+    #[cfg(unix)]
+    {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        format!("\"directory-{}-{}\"", metadata.dev(), metadata.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let entry = doppeldecker_core::LocalVfs::new().stat(path).unwrap();
+        format!(
+            "\"directory-{}-{}-{}\"",
+            entry.device.unwrap_or(0),
+            entry.inode.unwrap_or(0),
+            entry.inode_high.unwrap_or(0)
+        )
+    }
 }
 
 fn etag_for(bytes: &[u8]) -> String {

@@ -3,6 +3,7 @@ use super::interactive_namespace::{
     check_deadline, directory_chain, drift, read_children, PREPARATION_LIMIT,
 };
 use super::*;
+use crate::i18n::{is_en, tr};
 use crate::local_staging::RemoteTempIntent;
 use crate::remote_real_mode::InteractiveFileOwner;
 use crate::vfs::FileCommitClass;
@@ -23,9 +24,12 @@ pub(crate) fn ensure_profile_current(
     if profiles.is_empty() {
         return Ok(());
     }
-    let config_dir = queue
-        .parent()
-        .ok_or_else(|| drift("WebDAV-Profilbindung besitzt keinen Konfigurationsordner"))?;
+    let config_dir = queue.parent().ok_or_else(|| {
+        drift(tr(
+            "WebDAV-Profilbindung besitzt keinen Konfigurationsordner",
+            "The bound WebDAV profile has no configuration directory",
+        ))
+    })?;
     let current = crate::load_webdav_profiles_versioned(&config_dir.join("webdav-profiles.json"))?;
     for binding in profiles {
         if !current.iter().any(|profile| {
@@ -33,9 +37,10 @@ pub(crate) fn ensure_profile_current(
                 && profile.revision == binding.revision
                 && &profile.profile.connection == config
         }) {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Profil änderte sich; vor weiterer Wirkung neu vorbereiten",
-            ));
+                "The WebDAV profile changed. Prepare again before making further changes",
+            )));
         }
     }
     Ok(())
@@ -47,13 +52,13 @@ pub(crate) fn capabilities() -> crate::ProviderFileCapabilities {
         replace: false, replace_best_effort: true, remove_source: false,
         remove_source_best_effort: false, rename_noreplace: false,
         limitations: vec![
-            "WebDAV-Upload als Best Effort: neue Dateien und begrenzte Ordnerbäume unter dem gewählten Ordner; bedingtes PUT/MOVE, vollständige BLAKE3-Prüfung und keine künstliche Collection-/Löschprobe.".into(),
-            "Die Serverbedingungen werden ohne Gegenprobe verwendet. Missachtet der Server If-None-Match oder Overwrite:F, kann eine späte Kollision genau ein Ziel ersetzen. Dauerhafte Speicherung und atomare lokale Elternbindung sind nicht bewiesen; unklare Wirkungen werden nicht wiederholt.".into(),
-            super::NAMESPACE_BINDING_LIMITATION.into(),
-            "Nach eigener möglicher Wirkung werden Collectionversionen frisch gebunden, weil deren ETags sich durch geänderte Kinder ändern dürfen. Pfad, Collectiontyp, Profil und Sitzung bleiben geprüft; ein gleichzeitig ausgetauschter Serverelternpfad ist dadurch nicht atomar ausgeschlossen.".into(),
-            "Bestätigtes Ersetzen verwirft die Altversion dauerhaft. If-Match bindet die Tempversion und genau eine getaggte If-Liste die Altziel-ETag. Eltern werden dabei nur frisch vor und nach MOVE geprüft; es gibt keine atomare gemeinsame Elternbindung oder Quarantäne.".into(),
-            "Dateizeit, POSIX-Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur werden bei diesem Inhaltsupload nicht übertragen; die pfadgenaue Bilanz nennt Dateien und Ordner. Die Auswahl wird iterativ mit begrenzten Puffern und Handles verarbeitet; Fortschritt, Abbruch und tatsächliche Ressourcen- beziehungsweise Dateisystemgrenzen bestimmen den Lauf.".into(),
-        ], blockers: vec!["Quellentfernung gehört nicht zu dieser Inhaltsklasse".into()],
+            tr("WebDAV-Upload als Best Effort: neue Dateien und begrenzte Ordnerbäume unter dem gewählten Ordner; bedingtes PUT/MOVE, vollständige BLAKE3-Prüfung und keine künstliche Collection-/Löschprobe.", "WebDAV upload uses best effort: new files and bounded directory trees under the selected directory, conditional PUT/MOVE, and full BLAKE3 verification without artificial collection or deletion probes.").into(),
+            tr("Die Serverbedingungen werden ohne Gegenprobe verwendet. Missachtet der Server If-None-Match oder Overwrite:F, kann eine späte Kollision genau ein Ziel ersetzen. Dauerhafte Speicherung und atomare lokale Elternbindung sind nicht bewiesen; unklare Wirkungen werden nicht wiederholt.", "The server conditions are used without a separate probe. If the server ignores If-None-Match or Overwrite:F, one destination may be replaced in a late collision. Durable storage and atomic local parent binding are unverified. Operations with unclear outcomes are never retried automatically.").into(),
+            super::namespace_binding_limitation().into(),
+            tr("Nach eigener möglicher Wirkung werden Collectionversionen frisch gebunden, weil deren ETags sich durch geänderte Kinder ändern dürfen. Pfad, Collectiontyp, Profil und Sitzung bleiben geprüft; ein gleichzeitig ausgetauschter Serverelternpfad ist dadurch nicht atomar ausgeschlossen.", "Collection versions are rebound after an operation that may have made changes because changing children can change collection ETags. The path, collection type, profile and session are still verified. These checks cannot atomically rule out a concurrent server-side parent path swap.").into(),
+            tr("Bestätigtes Ersetzen verwirft die Altversion dauerhaft. If-Match bindet die Tempversion und genau eine getaggte If-Liste die Altziel-ETag. Eltern werden dabei nur frisch vor und nach MOVE geprüft; es gibt keine atomare gemeinsame Elternbindung oder Quarantäne.", "Confirmed replacement permanently discards the old version. If-Match binds the temporary version. Exactly one tagged If list binds the old destination ETag. Parents are checked again before and after MOVE. There is no shared atomic parent binding or quarantine.").into(),
+            tr("Dateizeit, POSIX-Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur werden bei diesem Inhaltsupload nicht übertragen; die pfadgenaue Bilanz nennt Dateien und Ordner. Die Auswahl wird iterativ mit begrenzten Puffern und Handles verarbeitet; Fortschritt, Abbruch und tatsächliche Ressourcen- beziehungsweise Dateisystemgrenzen bestimmen den Lauf.", "This upload does not transfer file times, POSIX permissions, ownership, ACLs, xattrs, resource forks, or sparse file and hard link structure. The report lists each affected file and directory. The selection is processed iteratively with bounded buffers and handles. The operation reports progress, supports cancellation and respects actual resource and file system limits.").into(),
+        ], blockers: vec![tr("Quellentfernung gehört nicht zu dieser Inhaltsklasse", "Source removal is outside this content transfer mode").into()],
     }
 }
 
@@ -126,7 +131,10 @@ impl WebDavVfs {
         let (binding, _) = self.bind_mutation(
             root,
             |_| true,
-            "WebDAV-Upload benötigt eine gebundene Sitzung",
+            tr(
+                "WebDAV-Upload benötigt eine gebundene Sitzung",
+                "WebDAV upload requires a bound session",
+            ),
         )?;
         let parents = directory_chain(&binding, &components, Instant::now() + PREPARATION_LIMIT)?;
         self.ensure_mutation_binding_current(&binding)?;
@@ -149,7 +157,7 @@ fn cancelled() -> io::Error {
     coded_error(
         io::ErrorKind::Interrupted,
         ErrorCode::Interrupted,
-        "WebDAV-Upload abgebrochen",
+        tr("WebDAV-Upload abgebrochen", "WebDAV upload canceled"),
     )
 }
 impl Upload {
@@ -164,7 +172,12 @@ impl Upload {
         }
         b.vfs
             .ensure_mutation_binding_current(&b.binding)
-            .map_err(|_| drift("WebDAV-Uploadsitzung änderte sich"))?;
+            .map_err(|_| {
+                drift(tr(
+                    "WebDAV-Uploadsitzung änderte sich",
+                    "The WebDAV upload session changed",
+                ))
+            })?;
         check_deadline(deadline)
     }
     fn check_until(&self, deadline: Instant) -> io::Result<()> {
@@ -175,7 +188,10 @@ impl Upload {
             deadline,
         )? != self.parents()?
         {
-            return Err(drift("WebDAV-Uploadeltern änderten sich"));
+            return Err(drift(tr(
+                "WebDAV-Uploadeltern änderten sich",
+                "The WebDAV upload parents changed",
+            )));
         }
         self.check_binding_until(deadline)
     }
@@ -193,7 +209,10 @@ impl Upload {
                 .zip(&previous)
                 .any(|(a, b)| a.remote != b.remote)
         {
-            return Err(drift("WebDAV-Uploadeltern verlassen den gebundenen Pfad"));
+            return Err(drift(tr(
+                "WebDAV-Uploadeltern verlassen den gebundenen Pfad",
+                "The WebDAV upload parents go outside the bound path",
+            )));
         }
         self.check_binding_until(deadline)?;
         // Collection-ETags sind Inhaltsversionen, keine stabilen Ordneridentitäten.
@@ -214,19 +233,27 @@ impl Upload {
         lock(&self.binding.directories)
             .get(&self.parent)
             .cloned()
-            .ok_or_else(|| drift("WebDAV-Unterordner besitzt keine gebundene Elternkette"))
+            .ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Unterordner besitzt keine gebundene Elternkette",
+                    "The WebDAV subdirectory has no bound parent chain",
+                ))
+            })
     }
     fn directory_context(&self, path: &Path) -> io::Result<Self> {
         self.remote(path)?;
         if !lock(&self.binding.directories).contains_key(path) {
-            let parent = path
-                .parent()
-                .ok_or_else(|| drift("WebDAV-Ordner ohne Eltern"))?;
+            let parent = path.parent().ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Ordner ohne Eltern",
+                    "The WebDAV directory has no parent",
+                ))
+            })?;
             let context = self.directory_context(parent)?;
             let name = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .ok_or_else(|| drift("Ungültiger Ordnername"))?;
+                .ok_or_else(|| drift(tr("Ungültiger Ordnername", "Invalid directory name")))?;
             let children = context.children()?;
             let matching = children
                 .iter()
@@ -235,7 +262,10 @@ impl Upload {
             if matching.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "WebDAV-Unterordner fehlt im vollständigen Elternbestand",
+                    tr(
+                        "WebDAV-Unterordner fehlt im vollständigen Elternbestand",
+                        "The WebDAV subdirectory is missing from the complete parent listing",
+                    ),
                 ));
             }
             if matching.len() != 1
@@ -246,7 +276,10 @@ impl Upload {
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::AlreadyExists,
-                    "WebDAV-Unterordner ist nicht eindeutig exakt zugeordnet",
+                    tr(
+                        "WebDAV-Unterordner ist nicht eindeutig exakt zugeordnet",
+                        "The WebDAV subdirectory does not have a unique exact match",
+                    ),
                 ));
             }
             let identity = WebDavVfs::resource_identity_bound(
@@ -256,7 +289,10 @@ impl Upload {
             )?;
             if matching[0].provider_token.as_deref() != identity.etag.as_deref().map(str::as_bytes)
             {
-                return Err(drift("WebDAV-Unterordner änderte sich beim Binden"));
+                return Err(drift(tr(
+                    "WebDAV-Unterordner änderte sich beim Binden",
+                    "The WebDAV subdirectory changed during binding",
+                )));
             }
             context.check()?;
             let mut chain = context.parents()?;
@@ -274,7 +310,10 @@ impl Upload {
     fn remote(&self, path: &Path) -> io::Result<String> {
         interactive_namespace::validate_path(path)?;
         if !path.starts_with(&self.binding.root) {
-            return Err(drift("WebDAV-Upload verlässt den gewählten Ordner"));
+            return Err(drift(tr(
+                "WebDAV-Upload verlässt den gewählten Ordner",
+                "The WebDAV upload goes outside the selected directory",
+            )));
         }
         map_virtual_path(&self.binding.binding.session.identity.canonical_root, path)
     }
@@ -293,10 +332,12 @@ impl Upload {
         let context = if path == self.binding.root {
             self.directory_context(path)?
         } else {
-            self.directory_context(
-                path.parent()
-                    .ok_or_else(|| drift("WebDAV-Pfad ohne Eltern"))?,
-            )?
+            self.directory_context(path.parent().ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Pfad ohne Eltern",
+                    "The WebDAV path has no parent",
+                ))
+            })?)?
         };
         context.check()?;
         let proof = stat_proof_in_session(&self.binding.binding.session, &remote)?;
@@ -313,33 +354,57 @@ impl Upload {
             }
             paths.push(&file.target);
         }
-        crate::error::with_recovery_context(coded_error(io::ErrorKind::Other,ErrorCode::OutcomeUnclear,
-            format!("WebDAV-Upload: {phase} hat einen unklaren Ausgang ({error}); genannte Pfade prüfen, keine automatische Wiederholung.")), &[], &paths)
+        crate::error::with_recovery_context(
+            coded_error(
+                io::ErrorKind::Other,
+                ErrorCode::OutcomeUnclear,
+                if is_en() {
+                    format!("WebDAV upload: the outcome of {phase} is unclear ({error}). Check the reported paths and do not retry automatically.")
+                } else {
+                    format!("WebDAV-Upload: {phase} hat einen unklaren Ausgang ({error}); genannte Pfade prüfen, keine automatische Wiederholung.")
+                },
+            ),
+            &[],
+            &paths,
+        )
     }
     fn file(&self) -> io::Result<&Arc<UploadFile>> {
-        self.file
-            .as_ref()
-            .ok_or_else(|| drift("WebDAV-Upload benötigt seinen privaten Dateikontext"))
+        self.file.as_ref().ok_or_else(|| {
+            drift(tr(
+                "WebDAV-Upload benötigt seinen privaten Dateikontext",
+                "WebDAV upload requires its private file context",
+            ))
+        })
     }
     fn etag(proof: &ProofListEntry) -> io::Result<String> {
         if !proof.entry.is_file || proof.entry.is_symlink {
-            return Err(invalid("WebDAV-Uploadbeleg ist keine reguläre Datei"));
+            return Err(invalid(tr(
+                "WebDAV-Uploadbeleg ist keine reguläre Datei",
+                "The WebDAV upload proof is not for a regular file",
+            )));
         }
         let etag = proof
             .provider_token
             .as_ref()
             .and_then(|v| std::str::from_utf8(v).ok())
-            .ok_or_else(|| invalid("WebDAV-Dateibeleg besitzt keine starke ETag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Dateibeleg besitzt keine starke ETag",
+                    "The WebDAV file proof has no strong ETag",
+                ))
+            })?;
         validate_strong_etag(etag)?;
         Ok(etag.into())
     }
     fn owned_etag(&self, path: &Path) -> io::Result<String> {
         let file = self.file()?;
         let remote = self.remote(path)?;
-        lock(&file.owned)
-            .get(&remote)
-            .cloned()
-            .ok_or_else(|| drift("Der bei PUT gebundene eigene Dateitoken fehlt"))
+        lock(&file.owned).get(&remote).cloned().ok_or_else(|| {
+            drift(tr(
+                "Der bei PUT gebundene eigene Dateitoken fehlt",
+                "The file token bound by this PUT is missing",
+            ))
+        })
     }
 }
 
@@ -358,7 +423,10 @@ impl Upload {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "WebDAV-Uploadordner ist bereits vorhanden; nichts angelegt",
+                tr(
+                    "WebDAV-Uploadordner ist bereits vorhanden; nichts angelegt",
+                    "The WebDAV upload directory already exists. Nothing was created",
+                ),
             ));
         }
         self.check_until(deadline)?;
@@ -392,7 +460,12 @@ impl Upload {
                     &self.binding.vfs.root_identity(&self.binding.root)?,
                     self.binding.vfs.identity().account_digest,
                 )?)
-                .map_err(|_| drift("Ordnerintent bereits gebunden"))?;
+                .map_err(|_| {
+                    drift(tr(
+                        "Ordnerintent bereits gebunden",
+                        "The directory intent is already bound",
+                    ))
+                })?;
         }
         self.check_until(deadline)?;
         if self.binding.cancel.is_cancelled() {
@@ -410,7 +483,7 @@ impl Upload {
                     | StatusCode::CONFLICT
             ) {
                 self.check()
-                    .map_err(|e| self.unclear("MKCOL-Ablehnung", e))?;
+                    .map_err(|e| self.unclear(tr("MKCOL-Ablehnung", "MKCOL rejection"), e))?;
                 let exists = self
                     .children()?
                     .iter()
@@ -426,7 +499,10 @@ impl Upload {
                     } else {
                         ErrorCode::Unsupported
                     },
-                    "Bedingtes WebDAV-MKCOL abgelehnt; Bestand neu prüfen",
+                    tr(
+                        "Bedingtes WebDAV-MKCOL abgelehnt; Bestand neu prüfen",
+                        "Conditional WebDAV MKCOL was rejected. Check the directory contents again",
+                    ),
                 ));
             }
             return Err(self.unclear("MKCOL", response.status()));
@@ -445,12 +521,16 @@ impl Upload {
                 .as_ref()
                 .is_some_and(|etag| Some(etag) != identity.etag.as_ref())
             {
-                return Err(invalid("WebDAV-MKCOL-Readback besitzt eine andere ETag"));
+                return Err(invalid(tr(
+                    "WebDAV-MKCOL-Readback besitzt eine andere ETag",
+                    "WebDAV MKCOL readback has a different ETag",
+                )));
             }
             if !read_children(&self.binding.binding, &remote, deadline)?.is_empty() {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Neue WebDAV-Collection ist beim Readback nicht leer",
-                ));
+                    "The new WebDAV collection is not empty on readback",
+                )));
             }
             let entries = self.children()?;
             let matching = entries
@@ -464,19 +544,23 @@ impl Upload {
                 || matching[0].provider_token.as_deref()
                     != identity.etag.as_deref().map(str::as_bytes)
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "MKCOL-Elternreadback bestätigt Namen, Typ oder Version nicht",
-                ));
+                    "MKCOL parent readback does not confirm the name, type or version",
+                )));
             }
             self.check_until(deadline)?;
             if WebDavVfs::resource_identity_bound(&self.binding.binding, &remote, true)? != identity
             {
-                return Err(drift("Neue WebDAV-Collection änderte sich beim Readback"));
+                return Err(drift(tr(
+                    "Neue WebDAV-Collection änderte sich beim Readback",
+                    "The new WebDAV collection changed during readback",
+                )));
             }
             self.check_until(deadline)?;
             Ok(identity)
         })();
-        verify.map_err(|e| self.unclear("MKCOL-Readback", e))
+        verify.map_err(|e| self.unclear(tr("MKCOL-Readback", "MKCOL readback"), e))
     }
     fn commit_move(&self, from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         let file = self.file()?;
@@ -501,9 +585,10 @@ impl Upload {
                 .preserved_mtime
                 .is_some_and(|expected| proof.entry.mtime != Some(expected))
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "Uploadtemp oder bestätigte Dateizeit änderte sich vor MOVE",
-            ));
+                "The temporary upload or confirmed file time changed before MOVE",
+            )));
         }
         let name = to.file_name().unwrap().to_str().unwrap();
         let children = self.children()?;
@@ -512,15 +597,20 @@ impl Upload {
             .filter(|e| crate::remote_rename::names_may_collide(&e.entry.name, name))
             .collect::<Vec<_>>();
         let target_etag = if replace {
-            let expected = lock(&file.state)
-                .replacement
-                .clone()
-                .ok_or_else(|| drift("WebDAV-Altziel war vor dem Upload nicht gebunden"))?;
+            let expected = lock(&file.state).replacement.clone().ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Altziel war vor dem Upload nicht gebunden",
+                    "The existing WebDAV destination was not bound before upload",
+                ))
+            })?;
             if matching.len() != 1
                 || matching[0].entry.name != name
                 || Self::etag(matching[0])? != Self::etag(&expected)?
             {
-                return Err(drift("WebDAV-Altziel änderte sich vor dem Ersetzen"));
+                return Err(drift(tr(
+                    "WebDAV-Altziel änderte sich vor dem Ersetzen",
+                    "The existing WebDAV destination changed before replacement",
+                )));
             }
             Some(Self::etag(&expected)?)
         } else {
@@ -528,7 +618,7 @@ impl Upload {
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::AlreadyExists,
-                    "Späte WebDAV-Zielkollision; vorhandenes Ziel bleibt erhalten",
+                    tr("Späte WebDAV-Zielkollision; vorhandenes Ziel bleibt erhalten", "A late WebDAV destination collision occurred. The existing destination was kept"),
                 ));
             }
             None
@@ -561,19 +651,28 @@ impl Upload {
             // Eine Ablehnung ist keine Freigabe zum Löschen. Erst der unveränderte
             // eigene Tempbeleg und die frische Elternkette erlauben dessen Cleanup.
             self.check()
-                .map_err(|e| self.unclear("MOVE-Ablehnung", e))?;
+                .map_err(|e| self.unclear(tr("MOVE-Ablehnung", "MOVE rejection"), e))?;
             let fresh = self
                 .proof(from)
-                .map_err(|e| self.unclear("MOVE-Ablehnung", e))?;
+                .map_err(|e| self.unclear(tr("MOVE-Ablehnung", "MOVE rejection"), e))?;
             if Self::etag(&fresh)? == etag {
                 lock(&file.state).move_attempted = false;
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::AlreadyExists,
-                    "Bedingtes WebDAV-MOVE abgelehnt; Zielbestand neu prüfen",
+                    tr(
+                        "Bedingtes WebDAV-MOVE abgelehnt; Zielbestand neu prüfen",
+                        "Conditional WebDAV MOVE was rejected. Check the destination listing again",
+                    ),
                 ));
             }
-            return Err(self.unclear("MOVE-Ablehnung", "Tempversion nicht unverändert"));
+            return Err(self.unclear(
+                tr("MOVE-Ablehnung", "MOVE rejection"),
+                tr(
+                    "Tempversion nicht unverändert",
+                    "The temporary version changed",
+                ),
+            ));
         }
         if !matches!(
             response.status(),
@@ -588,7 +687,10 @@ impl Upload {
                 .iter()
                 .any(|e| e.entry.name == from.file_name().unwrap().to_str().unwrap())
             {
-                return Err(invalid("Tempname ist nach MOVE weiter vorhanden"));
+                return Err(invalid(tr(
+                    "Tempname ist nach MOVE weiter vorhanden",
+                    "The temporary name is still present after MOVE",
+                )));
             }
             let matching = entries
                 .iter()
@@ -598,15 +700,19 @@ impl Upload {
                 || matching[0].entry.name != name
                 || matching[0].entry.size != proof.entry.size
             {
-                return Err(invalid("MOVE-Readback bestätigt Namen oder Größe nicht"));
+                return Err(invalid(tr(
+                    "MOVE-Readback bestätigt Namen oder Größe nicht",
+                    "MOVE readback does not confirm the name or size",
+                )));
             }
             if lock(&file.state)
                 .preserved_mtime
                 .is_some_and(|expected| matching[0].entry.mtime != Some(expected))
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "MOVE verändert die zuvor exakt bestätigte Dateizeit",
-                ));
+                    "MOVE changed the previously confirmed exact file time",
+                )));
             }
             // MOVE darf eine neue Ziel-ETag erzeugen. Den frischen Zielstand
             // damit bedingt lesen und seinen Inhalt am fertigen Transferhash
@@ -620,12 +726,15 @@ impl Upload {
                 Duration::from_secs(300),
             )?;
             if Some(hash) != lock(&file.state).hash {
-                return Err(invalid("MOVE-Inhaltsreadback weicht ab"));
+                return Err(invalid(tr(
+                    "MOVE-Inhaltsreadback weicht ab",
+                    "MOVE content readback differs",
+                )));
             }
             self.check()?;
             Ok(())
         })();
-        verify.map_err(|e| self.unclear("MOVE-Readback", e))?;
+        verify.map_err(|e| self.unclear(tr("MOVE-Readback", "MOVE readback"), e))?;
         lock(&file.state).settled = true;
         Ok(())
     }
@@ -647,19 +756,21 @@ impl Vfs for Upload {
         let context = if path == self.binding.root {
             self.directory_context(path)?
         } else {
-            self.directory_context(
-                path.parent()
-                    .ok_or_else(|| drift("WebDAV-Pfad ohne Eltern"))?,
-            )?
+            self.directory_context(path.parent().ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Pfad ohne Eltern",
+                    "The WebDAV path has no parent",
+                ))
+            })?)?
         };
         security_read::manifest(&self.binding.binding.session, &remote, || context.check())
     }
 
     fn interactive_write_limitations(&self) -> Vec<String> {
         if self.binding.content_times {
-            return vec!["WebDAV-Inhaltssync sendet bekannte Dateizeiten mit X-OC-MTime beim ersten PUT und prüft den Temp exakt; bei ignoriertem Header sowie für Ordner folgt bedingtes PROPPATCH für DAV:getlastmodified mit exaktem Readback. Geschützte, abgelehnte, ignorierte oder gerundete Zeitwerte werden pfadgenau ausgelassen; eine Zeiterhaltung ist vor dem Serverversuch nicht zugesichert.".into()];
+            return vec![tr("WebDAV-Inhaltssync sendet bekannte Dateizeiten mit X-OC-MTime beim ersten PUT und prüft den Temp exakt; bei ignoriertem Header sowie für Ordner folgt bedingtes PROPPATCH für DAV:getlastmodified mit exaktem Readback. Geschützte, abgelehnte, ignorierte oder gerundete Zeitwerte werden pfadgenau ausgelassen; eine Zeiterhaltung ist vor dem Serverversuch nicht zugesichert.", "WebDAV content sync sends known file times in X-OC-MTime with the first PUT and verifies the temporary upload exactly. If the header is ignored, and for directories, it follows with conditional PROPPATCH for DAV:getlastmodified and exact readback. Protected, rejected, ignored or rounded times are reported for each affected path. Time preservation cannot be guaranteed before the server attempt.").into()];
         }
-        self.file.as_ref().map(|file| vec![format!("{}: nur Inhalte beziehungsweise Ordnerstruktur übertragen; Dateizeit, Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur ausgelassen", file.target.display())]).unwrap_or_default()
+        self.file.as_ref().map(|file| vec![if is_en() { format!("{}: only contents or directory structure were transferred. File times, permissions, ownership, ACLs, xattrs, resource forks, and sparse file and hard link structure were skipped", file.target.display()) } else { format!("{}: nur Inhalte beziehungsweise Ordnerstruktur übertragen; Dateizeit, Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur ausgelassen", file.target.display()) }]).unwrap_or_default()
     }
 
     fn observe_content_sync_removals(&self, parent: &Path) -> io::Result<()> {
@@ -668,9 +779,10 @@ impl Vfs for Upload {
         }
         self.remote(parent)?;
         if !lock(&self.binding.directories).contains_key(parent) {
-            return Err(drift(
+            return Err(drift(tr(
                 "Mirror-Eltern fehlen in der gehaltenen Collectionbindung",
-            ));
+                "Mirror parents are missing from the held collection binding",
+            )));
         }
         let context = Self {
             binding: self.binding.clone(),
@@ -734,11 +846,17 @@ impl Vfs for Upload {
                 .as_ref()
                 .is_some_and(|file| target.parent() != Some(file.target.as_path()))
         {
-            return Err(drift("Ungültiger WebDAV-Inhaltskontext"));
+            return Err(drift(tr(
+                "Ungültiger WebDAV-Inhaltskontext",
+                "Invalid WebDAV content context",
+            )));
         }
-        let parent = target
-            .parent()
-            .ok_or_else(|| drift("Uploadziel ohne Eltern"))?;
+        let parent = target.parent().ok_or_else(|| {
+            drift(tr(
+                "Uploadziel ohne Eltern",
+                "The upload destination has no parent",
+            ))
+        })?;
         self.directory_context(parent)?;
         Ok(Some(Box::new(Self {
             binding: self.binding.clone(),
@@ -766,8 +884,11 @@ impl Vfs for Upload {
             };
             if !complete {
                 return Err(self.unclear(
-                    "Tempabschluss",
-                    "möglicher Temp-/Zielbestand bleibt erhalten",
+                    tr("Tempabschluss", "temporary file completion"),
+                    tr(
+                        "möglicher Temp-/Zielbestand bleibt erhalten",
+                        "Possible temporary or destination entries were kept",
+                    ),
                 ));
             }
             intent.finish()?;
@@ -788,22 +909,26 @@ impl Vfs for Upload {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| drift("Ordnername fehlt"))?;
+            .ok_or_else(|| drift(tr("Ordnername fehlt", "The directory name is missing")))?;
         // Geplante Quellnamen sind keine Benutzereingabe: Ein Trimmen würde einen
         // anderen Zielpfad erzeugen als den im dauerhaften Intent bestätigten.
         if crate::directory_create::validate_directory_create_request(&self.parent, name)? != name {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "WebDAV-Uploadordner benötigt einen unverändert bedienbaren Namen",
+                tr(
+                    "WebDAV-Uploadordner benötigt einen unverändert bedienbaren Namen",
+                    "The WebDAV upload directory needs a name that can be used as entered",
+                ),
             ));
         }
         // Ein bereits gebundener Ordner darf nach seinem Verschwinden nicht mit
         // einem neuen MKCOL samt neuem Token unbemerkt wiederbelebt werden.
         if lock(&self.binding.directories).contains_key(path) {
-            return Err(drift(
+            return Err(drift(tr(
                 "Gebundener WebDAV-Zielordner verschwand; nicht neu angelegt",
-            ));
+                "The bound WebDAV destination directory disappeared. It was not recreated",
+            )));
         }
         if self.binding.cancel.is_cancelled() {
             return Err(cancelled());
@@ -852,12 +977,18 @@ impl Vfs for Upload {
             if state.temp.as_deref() == Some(path) {
                 let remote = self.remote(path)?;
                 if lock(&file.owned).get(&remote) != Some(&etag) {
-                    return Err(drift("WebDAV-Uploaddatei wurde ausgetauscht"));
+                    return Err(drift(tr(
+                        "WebDAV-Uploaddatei wurde ausgetauscht",
+                        "The WebDAV upload file was replaced",
+                    )));
                 }
             } else if path == file.target && !state.settled {
                 if let Some(expected) = &state.replacement {
                     if Self::etag(expected)? != etag {
-                        return Err(drift("WebDAV-Altziel wurde ausgetauscht"));
+                        return Err(drift(tr(
+                            "WebDAV-Altziel wurde ausgetauscht",
+                            "The existing WebDAV destination was replaced",
+                        )));
                     }
                 }
             }
@@ -909,7 +1040,7 @@ impl Vfs for Upload {
                 .is_some_and(|entry| entry.entry.name != target_name)
         {
             return Err(coded_error(io::ErrorKind::AlreadyExists, ErrorCode::AlreadyExists,
-                "WebDAV-Zielname ist bereits in möglicherweise gleichwertiger Schreibweise vorhanden"));
+                tr("WebDAV-Zielname ist bereits in möglicherweise gleichwertiger Schreibweise vorhanden", "A potentially equivalent form of the WebDAV destination name already exists")));
         }
         for entry in entries {
             if crate::remote_rename::names_may_collide(
@@ -917,7 +1048,10 @@ impl Vfs for Upload {
                 file.target.file_name().unwrap().to_str().unwrap(),
             ) {
                 if !entry.entry.is_file || entry.entry.is_symlink {
-                    return Err(drift("WebDAV-Ersetzen benötigt eine reguläre Zieldatei"));
+                    return Err(drift(tr(
+                        "WebDAV-Ersetzen benötigt eine reguläre Zieldatei",
+                        "WebDAV replacement requires a regular destination file",
+                    )));
                 }
                 lock(&file.state).replacement = Some(entry.clone());
             }
@@ -928,7 +1062,10 @@ impl Vfs for Upload {
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::AlreadyExists,
-                    "WebDAV-Tempname inzwischen belegt",
+                    tr(
+                        "WebDAV-Tempname inzwischen belegt",
+                        "The WebDAV temporary name is now in use",
+                    ),
                 ));
             }
         }
@@ -942,9 +1079,14 @@ impl Vfs for Upload {
                     &self.binding.vfs.root_identity(&self.binding.root)?,
                     self.binding.vfs.identity().account_digest,
                 )?)
-                .map_err(|_| drift("Uploadintent bereits gebunden"))?;
+                .map_err(|_| {
+                    drift(tr(
+                        "Uploadintent bereits gebunden",
+                        "The upload intent is already bound",
+                    ))
+                })?;
         }
-        let (reader, writer) = UnixStream::pair()?;
+        let (reader, writer) = std::io::pipe()?;
         if self.binding.cancel.is_cancelled() {
             lock(&file.state).settled = true;
             return Err(cancelled());
@@ -1011,7 +1153,10 @@ impl Vfs for Upload {
         }
         let proof = self.proof(path)?;
         if Self::etag(&proof)? != self.owned_etag(path)? {
-            return Err(drift("Uploadtemp wurde vor dem Commit ausgetauscht"));
+            return Err(drift(tr(
+                "Uploadtemp wurde vor dem Commit ausgetauscht",
+                "The temporary upload was replaced before commit",
+            )));
         }
         Ok(())
     }
@@ -1031,9 +1176,10 @@ impl Vfs for Upload {
         let file = self.file()?;
         let mut state = lock(&file.state);
         if state.mtime_hint_bound || state.temp.is_some() {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Zeithinweis benötigt seinen unbenutzten Dateikontext",
-            ));
+                "The WebDAV time hint requires its unused file context",
+            )));
         }
         state.hinted_mtime = mtime.filter(|value| (0..=253_402_300_799).contains(value));
         state.mtime_hint_bound = true;
@@ -1059,18 +1205,27 @@ impl Vfs for Upload {
         context.check()?;
         let before = context.proof(path)?;
         if before.entry.is_symlink || (!before.entry.is_file && !before.entry.is_dir) {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Zeitsetter benötigt eine reguläre Datei oder Collection",
-            ));
+                "The WebDAV time setter requires a regular file or collection",
+            )));
         }
         let etag = before
             .provider_token
             .as_deref()
             .and_then(|v| std::str::from_utf8(v).ok())
-            .ok_or_else(|| drift("WebDAV-Zeitsetter benötigt einen starken ETag"))?;
+            .ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Zeitsetter benötigt einen starken ETag",
+                    "The WebDAV time setter requires a strong ETag",
+                ))
+            })?;
         validate_strong_etag(etag)?;
         if self.file.is_some() && etag != self.owned_etag(path)? {
-            return Err(drift("WebDAV-Zeittemp wurde ausgetauscht"));
+            return Err(drift(tr(
+                "WebDAV-Zeittemp wurde ausgetauscht",
+                "The temporary file used to set the WebDAV time was replaced",
+            )));
         }
         // Die Antwort "accepted" ist kein Beleg. Der eigene starke PUT-ETag
         // und die frisch gelesene Tempzeit erlauben erst gemeinsam das Auslassen
@@ -1091,21 +1246,33 @@ impl Vfs for Upload {
             mtime,
             before.entry.is_dir,
         )
-        .map_err(|e| context.unclear("Zeit-PROPPATCH", e))?;
+        .map_err(|e| context.unclear(tr("Zeit-PROPPATCH", "time PROPPATCH"), e))?;
         context
             .observe_after_effect(Instant::now() + PREPARATION_LIMIT)
-            .map_err(|e| context.unclear("Zeit-Elternreadback", e))?;
+            .map_err(|e| {
+                context.unclear(
+                    tr("Zeit-Elternreadback", "parent readback after time update"),
+                    e,
+                )
+            })?;
         let after = context
             .proof(path)
-            .map_err(|e| context.unclear("Zeitreadback", e))?;
+            .map_err(|e| context.unclear(tr("Zeitreadback", "time readback"), e))?;
         if before.entry.is_file != after.entry.is_file
             || before.entry.is_dir != after.entry.is_dir
             || before.entry.size != after.entry.size
         {
-            return Err(context.unclear("Zeitreadback", "Ressourcentyp oder Länge geändert"));
+            return Err(context.unclear(
+                tr("Zeitreadback", "time readback"),
+                tr(
+                    "Ressourcentyp oder Länge geändert",
+                    "The resource type or length changed",
+                ),
+            ));
         }
         if let Some(file) = &self.file {
-            let fresh = Self::etag(&after).map_err(|e| context.unclear("Zeit-ETag", e))?;
+            let fresh =
+                Self::etag(&after).map_err(|e| context.unclear(tr("Zeit-ETag", "time ETag"), e))?;
             let actual = get_hash_with_timeout(
                 &context.binding.binding.session.http,
                 &context.binding.binding.session.identity.origin,
@@ -1113,9 +1280,17 @@ impl Vfs for Upload {
                 &fresh,
                 TLS_IO_TIMEOUT,
             )
-            .map_err(|e| context.unclear("Zeit-Inhaltsreadback", e))?;
+            .map_err(|e| {
+                context.unclear(
+                    tr("Zeit-Inhaltsreadback", "content readback after time update"),
+                    e,
+                )
+            })?;
             if lock(&file.state).hash != Some(actual) {
-                return Err(context.unclear("Zeit-Inhaltsreadback", "Inhalt verändert"));
+                return Err(context.unclear(
+                    tr("Zeit-Inhaltsreadback", "content readback after time update"),
+                    tr("Inhalt verändert", "The contents changed"),
+                ));
             }
             lock(&file.owned).insert(remote, fresh);
         } else {
@@ -1125,17 +1300,21 @@ impl Vfs for Upload {
                 &virtual_components(path)?,
                 Instant::now() + PREPARATION_LIMIT,
             )
-            .map_err(|e| context.unclear("Ordnerzeitreadback", e))?;
+            .map_err(|e| context.unclear(tr("Ordnerzeitreadback", "directory time readback"), e))?;
             lock(&self.binding.directories).insert(path.to_path_buf(), fresh);
         }
         if let Some(reason) = rejection {
-            let header_observation=self.file.as_ref().filter(|file|lock(&file.state).hinted_mtime==Some(mtime)).map(|_|format!("X-OC-MTime wurde beim ersten PUT gesendet, aber der frische Temp-Readback liefert {:?} statt {mtime}; Header ignoriert oder Zeitauflösung abweichend. ",before.entry.mtime)).unwrap_or_default();
+            let header_observation=self.file.as_ref().filter(|file|lock(&file.state).hinted_mtime==Some(mtime)).map(|_|if is_en() { format!("X-OC-MTime was sent with the first PUT, but a fresh read of the temporary upload returned {:?} instead of {mtime}. The header was ignored or the time resolution differs. ",before.entry.mtime) } else { format!("X-OC-MTime wurde beim ersten PUT gesendet, aber der frische Temp-Readback liefert {:?} statt {mtime}; Header ignoriert oder Zeitauflösung abweichend. ",before.entry.mtime) }).unwrap_or_default();
             return Err(crate::content_sync::mtime_omission(format!(
                 "{header_observation}{reason}"
             )));
         }
         if after.entry.mtime != Some(mtime) {
-            return Err(crate::content_sync::mtime_omission(format!("WebDAV bestätigt DAV:getlastmodified, liefert aber {:?} statt {mtime}; Property ignoriert oder Zeitauflösung abweichend",after.entry.mtime)));
+            return Err(crate::content_sync::mtime_omission(if is_en() {
+                format!("WebDAV confirmed DAV:getlastmodified but returned {:?} instead of {mtime}. The property was ignored or the time resolution differs",after.entry.mtime)
+            } else {
+                format!("WebDAV bestätigt DAV:getlastmodified, liefert aber {:?} statt {mtime}; Property ignoriert oder Zeitauflösung abweichend",after.entry.mtime)
+            }));
         }
         if let Some(file) = &self.file {
             lock(&file.state).preserved_mtime = Some(mtime);
@@ -1167,7 +1346,13 @@ impl Vfs for Upload {
             state.move_attempted || state.delete_attempted
         };
         if already_attempted {
-            return Err(self.unclear("Temp-Cleanup", "Wirkung bereits versucht"));
+            return Err(self.unclear(
+                tr("Temp-Cleanup", "temporary file cleanup"),
+                tr(
+                    "Wirkung bereits versucht",
+                    "The operation has already been attempted",
+                ),
+            ));
         }
         let remote = self.remote(path)?;
         let Some(etag) = lock(&file.owned).get(&remote).cloned() else {
@@ -1177,7 +1362,7 @@ impl Vfs for Upload {
             self.check()?;
             let proof = self.proof(path)?;
             if Self::etag(&proof)? != etag {
-                return Err(drift("Eigener Uploadtemp wurde ausgetauscht; kein DELETE"));
+                return Err(drift(tr("Eigener Uploadtemp wurde ausgetauscht; kein DELETE", "The temporary upload created by this operation was replaced. No DELETE was sent")));
             }
             lock(&file.state).delete_attempted = true;
             let b = &self.binding.binding.session;
@@ -1198,7 +1383,12 @@ impl Vfs for Upload {
             self.check()?;
             Ok(())
         })();
-        cleanup.map_err(|e| self.unclear("bedingtes Temp-DELETE", e))?;
+        cleanup.map_err(|e| {
+            self.unclear(
+                tr("bedingtes Temp-DELETE", "conditional temporary file DELETE"),
+                e,
+            )
+        })?;
         lock(&file.state).settled = true;
         lock(&file.owned).remove(&remote);
         Ok(true)
@@ -1237,7 +1427,7 @@ impl Write for UploadWrite {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.inner
             .write(buffer)
-            .map_err(|e| self.context.unclear("PUT-Strom", e))
+            .map_err(|e| self.context.unclear(tr("PUT-Strom", "PUT stream"), e))
     }
     fn flush(&mut self) -> io::Result<()> {
         let result = self.inner.flush();
@@ -1248,11 +1438,14 @@ impl Write for UploadWrite {
         if observe {
             self.context
                 .observe_after_effect(Instant::now() + PREPARATION_LIMIT)
-                .map_err(|e| self.context.unclear("PUT-Elternreadback", e))?;
+                .map_err(|e| {
+                    self.context
+                        .unclear(tr("PUT-Elternreadback", "PUT parent readback"), e)
+                })?;
         } else {
             self.context.check()?;
         }
-        result.map_err(|e| self.context.unclear("PUT/Readback", e))?;
+        result.map_err(|e| self.context.unclear(tr("PUT/Readback", "PUT/readback"), e))?;
         lock(&self.context.file()?.state).hash = Some(self.inner.source_hash.finalize());
         Ok(())
     }
@@ -1270,7 +1463,10 @@ impl Read for UploadRead {
         }
         let count = self.response.read(buffer)?;
         if count == 0 && Upload::etag(&self.context.proof(&self.path)?)? != self.etag {
-            return Err(drift("WebDAV-Inhalt änderte sich während GET"));
+            return Err(drift(tr(
+                "WebDAV-Inhalt änderte sich während GET",
+                "The WebDAV content changed during GET",
+            )));
         }
         Ok(count)
     }

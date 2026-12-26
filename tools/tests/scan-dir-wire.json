@@ -6,6 +6,7 @@
   "listing": {
     "path": "string",
     "parent": "string|null",
+    "display_names": "array",
     "entries": "array"
   },
   "entry": {

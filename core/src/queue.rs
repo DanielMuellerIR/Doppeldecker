@@ -4,6 +4,7 @@
 //! Secrets oder kurzlebige Permits. Der App-Scheduler validiert jeden Claim erneut und
 //! markiert ihn erst unmittelbar vor einer Mutation dauerhaft als `Running`.
 
+use crate::i18n::{is_en, tr};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Write};
@@ -71,6 +72,8 @@ const LEGACY_WEBDAV_REPLAN_ERROR: &str = "Dieser ältere WebDAV-Löschplan besit
 const DISCARDED_ATTENTION_ERROR: &str =
     "Die neu entdeckte Lage wurde nicht übernommen; die Operation wurde verworfen";
 const LEGACY_WEBDAV_UNCLEAR_ERROR: &str = "Dieser ältere WebDAV-Löschplan besitzt keine eindeutig gebundene Server- oder Root-Identität und war beim letzten Prozess nicht mehr sicher mutationsfrei. Eine mögliche Teilwirkung muss manuell geprüft werden; der Eintrag darf weder wiederholt noch als neuer Plan behandelt werden.";
+const LEGACY_WEBDAV_REVIEWED_SUFFIX: &str =
+    " Manuelle Prüfung wurde bestätigt; der Altplan ist terminal geschlossen.";
 const LEGACY_REMOTE_IDENTITY_REPLAN_ERROR: &str = "Dieser ältere FTPS-/WebDAV-Löschplan verwendet das frühere Serveridentitäts-Schema. Er war sicher noch nicht gestartet und muss mit einer neuen Vorschau ausdrücklich neu geplant werden.";
 const LEGACY_REMOTE_IDENTITY_UNCLEAR_ERROR: &str = "Dieser ältere FTPS-/WebDAV-Löschplan verwendet das frühere Serveridentitäts-Schema und kann bereits eine Teilwirkung gehabt haben. Zielzustand und Recoverypfade müssen manuell geprüft werden; der alte Plan wird niemals wiederholt.";
 
@@ -555,6 +558,12 @@ pub struct QueueEntry {
     /// Status allein ab.
     #[serde(default)]
     pub recovery_available: bool,
+    /// Bestätigte Wirkungslosigkeit eines fehlgeschlagenen Auftrags.
+    /// `Some(true)` bedeutet: über alle Phasen und Versuche hinweg wurde keine
+    /// Dateiwirkung beobachtet; nur dann räumt ein Neustart einen `Failed`-Eintrag
+    /// automatisch ab. `None` (Altjournale) und `Some(false)` bleiben konservativ offen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_free: Option<bool>,
     /// Die Datenwirkung ist erfolgreich abgeschlossen, ihr Core-Journal aber noch
     /// nicht abgebaut. Bei `Completed`/`Cancelled` bindet derselbe Queue-Commit den
     /// Marker; bei `Interrupted` muss dieser terminale Commit erst nachgeholt werden.
@@ -576,6 +585,79 @@ pub enum QueueRecoveryReason {
 }
 
 impl QueueEntry {
+    /// Nur abgeschlossene Meldungen ohne weiteren Arbeits- oder Prüfauftrag
+    /// gehören zur aktuellen Fenstersitzung. Spezielle Wiederaufnahmewege
+    /// behalten ihren Eintrag unabhängig von dessen Alter.
+    pub fn session_result(&self) -> bool {
+        if !self.state.is_terminal()
+            || self.attention.is_some()
+            || self.recovery_available
+            || self.bidirectional_completion_recovery.is_some()
+            || !self.temp_recovery_paths.is_empty()
+            || !self.retained_backup_paths.is_empty()
+            || self.file_incomplete
+            || self.directory_dacl_recovery
+            || self.file_dacl_recovery
+            || self.created_directory_dacl_recovery
+            || !self.directory_stream_report.is_empty()
+            || !self.directory_dacl_report.is_empty()
+            || !self.file_dacl_report.is_empty()
+            || !self.created_directory_dacl_report.is_empty()
+            || !self.progress.directory_stream_report.is_empty()
+            || !self.progress.directory_dacl_report.is_empty()
+            || !self.progress.file_dacl_report.is_empty()
+            || !self.progress.created_directory_dacl_report.is_empty()
+            || matches!(
+                self.error_code,
+                Some(crate::ErrorCode::OutcomeUnclear | crate::ErrorCode::ReplanRequired)
+            )
+            || matches!(
+                self.progress.phase.as_str(),
+                "generated_cleanup"
+                    | "resumable_discard"
+                    | "resumable_outcome_check"
+                    | "completion_unclear"
+            )
+            || has_legacy_unbound_webdav_delete(self)
+            || (self.generated_source.is_some() && self.state != QueueState::Completed)
+            || self.archive_extract_report.as_ref().is_some_and(|report| {
+                !report.recovery_paths.is_empty()
+                    || report.failed != 0
+                    || report.unstarted != 0
+                    || (report.has_effect && self.state != QueueState::Completed)
+            })
+        {
+            return false;
+        }
+        match &self.operation {
+            QueueOperation::File { .. }
+            | QueueOperation::ProviderFile { .. }
+            | QueueOperation::ProviderDelete { .. }
+            | QueueOperation::Sync { .. }
+            | QueueOperation::LocalSync { .. }
+            | QueueOperation::SftpSync { .. }
+            | QueueOperation::FtpsSync { .. }
+            | QueueOperation::WebDavSync { .. }
+            | QueueOperation::SmbSync { .. }
+            | QueueOperation::ProviderSync { .. }
+            | QueueOperation::ContentSync { .. }
+            | QueueOperation::ArchivePack { .. } => true,
+            QueueOperation::ResumableCopy { checkpoint, .. } => {
+                checkpoint.is_none() && self.state != QueueState::Failed
+            }
+            QueueOperation::ArchiveExtract { .. }
+            | QueueOperation::Bidirectional { .. }
+            | QueueOperation::BidirectionalForward { .. } => self.state != QueueState::Failed,
+            QueueOperation::ArchiveUpload { .. }
+            | QueueOperation::FtpsRecovery { .. }
+            | QueueOperation::RenameCycleRecovery { .. } => false,
+        }
+    }
+
+    pub fn can_dismiss_failure(&self) -> bool {
+        self.state == QueueState::Failed && self.session_result()
+    }
+
     /// Anzeigegrund, ohne eine Freigabe für eine weitere Wirkung abzuleiten.
     pub fn recovery_reason(&self) -> Option<QueueRecoveryReason> {
         use QueueRecoveryReason as Reason;
@@ -624,6 +706,58 @@ pub struct QueueSnapshot {
     pub paused: bool,
     pub stop_on_error: bool,
     pub entries: Vec<QueueEntry>,
+}
+
+impl QueueSnapshot {
+    /// Übersetzt historische Meldungen ausschließlich in einer Anzeigekopie.
+    /// Die Originaltexte im Journal bleiben für Schemaerkennung und Recovery erhalten.
+    pub fn localize_display_errors(&mut self) {
+        if !is_en() {
+            return;
+        }
+        for entry in &mut self.entries {
+            let localize_tree = |tree: &mut crate::vfs::InteractiveSourceTree| {
+                for item in &mut tree.omitted {
+                    if item.display_reason() != item.reason {
+                        item.reason = item.display_reason().to_owned();
+                    }
+                }
+            };
+            if let QueueOperation::ProviderFile {
+                source_tree_expected: Some(tree),
+                ..
+            } = &mut entry.operation
+            {
+                localize_tree(tree);
+            }
+            if let Some(QueueAttention::SourceTreeChanged {
+                current_tree: Some(tree),
+                ..
+            }) = &mut entry.attention
+            {
+                localize_tree(tree);
+            }
+            if let Some(message) = entry.error.as_deref().and_then(english_legacy_queue_error) {
+                entry.error = Some(message);
+            }
+        }
+    }
+}
+
+fn english_legacy_queue_error(message: &str) -> Option<String> {
+    const WEBDAV_UNCLEAR_EN: &str = "This older WebDAV deletion plan lacks an unambiguously bound server or root identity, and the previous process may have made changes. Check for possible partial effects manually. Do not retry this entry or treat it as a new plan.";
+    let translation = match message {
+        LEGACY_WEBDAV_REPLAN_ERROR => "This older WebDAV deletion plan lacks an unambiguously bound server or root identity. It was never executed and must not be retried. Reload the destination and confirm the selection again.",
+        LEGACY_WEBDAV_UNCLEAR_ERROR => WEBDAV_UNCLEAR_EN,
+        LEGACY_REMOTE_IDENTITY_REPLAN_ERROR => "This older FTPS/WebDAV deletion plan uses the previous server identity format. It had not started. Explicitly replan the operation with a new preview.",
+        LEGACY_REMOTE_IDENTITY_UNCLEAR_ERROR => "This older FTPS/WebDAV deletion plan uses the previous server identity format and may already have made partial changes. Check the destination and recovery paths manually. The old plan will never be retried.",
+        DISCARDED_ATTENTION_ERROR => "The newly discovered changes were declined, and the operation was discarded",
+        _ if message.strip_suffix(LEGACY_WEBDAV_REVIEWED_SUFFIX) == Some(LEGACY_WEBDAV_UNCLEAR_ERROR) => {
+            return Some(format!("{WEBDAV_UNCLEAR_EN} Manual review was confirmed and the old plan is closed."));
+        }
+        _ => return None,
+    };
+    Some(translation.into())
 }
 
 impl Default for QueueSnapshot {
@@ -714,7 +848,7 @@ impl Drop for OperationQueueProcessLock {
         // ursprüngliche Besitzer darf beim Ende seiner letzten Fensterqueue
         // ausdrücklich freigeben; ein fork-Kind darf den Elternlock nicht lösen.
         if self.lock_owner == std::process::id() {
-            let _ = rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock);
+            let _ = crate::os_lock::unlock(&self.file);
         }
     }
 }
@@ -855,13 +989,23 @@ fn public_file_execution_error(failure: ProviderFileExecutionFailure) -> io::Err
     let wrapped = crate::error::coded_error(
         kind,
         code,
-        format!(
+        if is_en() {
+            format!(
+            "Execution error {}: {}; file operation took effect without durable queue completion: {}; queue journal errors: [{}]; last progress: {progress}; known file operation effects: {actuals}; recovery: {recovery}",
+            crate::error_code(&failure.error).as_str(),
+            failure.error,
+            failure.pending_completion.is_some(),
+            journal_errors,
+        )
+        } else {
+            format!(
             "Ausführungsfehler {}: {}; terminale Dateiwirkung ohne dauerhaften Queueabschluss: {}; Queue-Journalfehler: [{}]; letzter Fortschritt: {progress}; bekannte Dateioperationswirkungen: {actuals}; Recovery: {recovery}",
             crate::error_code(&failure.error).as_str(),
             failure.error,
             failure.pending_completion.is_some(),
             journal_errors,
-        ),
+        )
+        },
     );
     crate::error::with_recovery_paths(wrapped, &paths)
 }
@@ -961,8 +1105,11 @@ fn connect_queue_endpoint_with_credential_attention(
                     io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
                 ) =>
         {
-            let reason =
-                "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt".to_string();
+            let reason = tr(
+                "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt",
+                "Provider credentials are unavailable or were rejected",
+            )
+            .to_string();
             queue.require_confirmation(
                 operation_id,
                 QueueAttention::Manual {
@@ -1040,18 +1187,37 @@ impl OperationQueue {
         path: impl Into<PathBuf>,
         process_lock: Arc<OperationQueueProcessLock>,
     ) -> io::Result<Self> {
-        let requested_path = path.into();
+        Self::open_journal(path.into(), process_lock, false)
+    }
+
+    /// Die CLI liest auch abgeschlossene Einträge. Nur ein neues GUI-Fenster
+    /// beginnt nach abgeschlossener Recovery ohne die Meldungen der Vorsitzung.
+    pub fn open_for_window(
+        path: impl Into<PathBuf>,
+        process_lock: Arc<OperationQueueProcessLock>,
+    ) -> io::Result<Self> {
+        Self::open_journal(path.into(), process_lock, true)
+    }
+
+    fn open_journal(
+        requested_path: PathBuf,
+        process_lock: Arc<OperationQueueProcessLock>,
+        new_session: bool,
+    ) -> io::Result<Self> {
         let parent = queue_parent(&requested_path)?;
         if parent != process_lock.directory {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Journal und Prozesssperre gehören zu verschiedenen Konfigurationsordnern",
+                tr("Queue-Journal und Prozesssperre gehören zu verschiedenen Konfigurationsordnern", "The queue journal and process lock belong to different configuration folders"),
             ));
         }
         let name = requested_path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Journal braucht einen Dateinamen",
+                tr(
+                    "Queue-Journal braucht einen Dateinamen",
+                    "The queue journal requires a file name",
+                ),
             )
         })?;
         // Der gemeinsame Prozesslock ist bereits an den kanonischen Elternordner
@@ -1066,6 +1232,13 @@ impl OperationQueue {
             }
             Err(error) => return Err(error),
         };
+        // Bei der Wiederherstellung neu entstandene Fehler zuerst anzeigen.
+        let mut previous_results: HashSet<_> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| new_session && entry.session_result())
+            .map(|entry| entry.operation_id.clone())
+            .collect();
         let source_version = snapshot.version;
         let migrated = journal::migrate_snapshot(&mut snapshot)?;
         // Seit Version 46 bleibt der separate Teilkopiebeleg unverändert.
@@ -1101,31 +1274,52 @@ impl OperationQueue {
             if entry.operation_id.is_empty() || !operation_ids.insert(entry.operation_id.as_str()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Queue-Journal enthält eine leere oder mehrfach vergebene Operations-ID",
+                    tr(
+                        "Queue-Journal enthält eine leere oder mehrfach vergebene Operations-ID",
+                        "The queue journal contains an empty or duplicate operation ID",
+                    ),
                 ));
             }
             validate_persisted_entry_state(entry, process_lock.root.path()).map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "Queue-Eintrag {} besitzt einen ungültigen Zustandsdatensatz: {error}",
-                        entry.operation_id
-                    ),
+                    if is_en() {
+                        format!(
+                            "Queue entry {} has an invalid state record: {error}",
+                            entry.operation_id
+                        )
+                    } else {
+                        format!(
+                            "Queue-Eintrag {} besitzt einen ungültigen Zustandsdatensatz: {error}",
+                            entry.operation_id
+                        )
+                    },
                 )
             })?;
             validate_persisted_entry_operation(entry).map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Queue-Eintrag {} ist ungültig: {error}", entry.operation_id),
+                    if is_en() {
+                        format!("Queue entry {} is invalid: {error}", entry.operation_id)
+                    } else {
+                        format!("Queue-Eintrag {} ist ungültig: {error}", entry.operation_id)
+                    },
                 )
             })?;
             validate_profile_bindings(&entry.profile_bindings).map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "Queue-Eintrag {} besitzt ungültige Profilbindungen: {error}",
-                        entry.operation_id
-                    ),
+                    if is_en() {
+                        format!(
+                            "Queue entry {} has invalid profile bindings: {error}",
+                            entry.operation_id
+                        )
+                    } else {
+                        format!(
+                            "Queue-Eintrag {} besitzt ungültige Profilbindungen: {error}",
+                            entry.operation_id
+                        )
+                    },
                 )
             })?;
         }
@@ -1140,7 +1334,10 @@ impl OperationQueue {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Altes Queuejournal kann keine V8-Recovery aufnehmen",
+                tr(
+                    "Altes Queuejournal kann keine V8-Recovery aufnehmen",
+                    "The old queue journal cannot store V8 recovery",
+                ),
             ));
         }
         for recovery in &staging_recovery {
@@ -1155,7 +1352,7 @@ impl OperationQueue {
                 if !matches_original {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "V8-Recovery ohne ursprünglichen NativeBestEffort-ContentSync/CreateDir",
+                        tr("V8-Recovery ohne ursprünglichen NativeBestEffort-ContentSync/CreateDir", "V8 recovery lacks the original NativeBestEffort ContentSync or CreateDir operation"),
                     ));
                 }
             }
@@ -1180,6 +1377,7 @@ impl OperationQueue {
             snapshot.entries.push(QueueEntry {
                 file_incomplete: false,
             generated_source: None,
+            effect_free: None,
             directory_stream_report: Default::default(),
             directory_dacl_report: Default::default(),
             file_dacl_report: Default::default(),
@@ -1196,7 +1394,7 @@ impl OperationQueue {
                 attempts: 1,
                 progress: Progress::default(),
                 attention: None,
-                error: Some("FTPS-Vorbereitung wurde unterbrochen; mögliche Proben- und STOU-Reste prüfen. Ein STOU-Name kann unbekannt sein. Kein automatischer Wiederholungs- oder Löschweg.".into()),
+                error: Some(tr("FTPS-Vorbereitung wurde unterbrochen; mögliche Proben- und STOU-Reste prüfen. Ein STOU-Name kann unbekannt sein. Kein automatischer Wiederholungs- oder Löschweg.", "FTPS preparation was interrupted. Check for possible leftover probes and STOU files. A STOU name may be unknown. There is no automatic retry or deletion.").into()),
                 error_code: Some(crate::ErrorCode::OutcomeUnclear),
                 temp_recovery_paths: recovery.paths.clone(),
                 retained_backup_paths: Vec::new(),
@@ -1324,9 +1522,9 @@ impl OperationQueue {
                 {
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
                     entry.error = Some(if recovery.ftps_root.is_some() {
-                        "FTPS-Intent des vorherigen Laufs blieb erhalten; mögliche Proben- und STOU-Reste manuell prüfen. Ein STOU-Name kann unbekannt sein; keine automatische Wiederholung oder Löschung."
+                        tr("FTPS-Intent des vorherigen Laufs blieb erhalten; mögliche Proben- und STOU-Reste manuell prüfen. Ein STOU-Name kann unbekannt sein; keine automatische Wiederholung oder Löschung.", "The FTPS intent from the previous run was retained. Manually check for leftover probes and STOU files. A STOU name may be unknown. Do not retry or delete automatically.")
                     } else {
-                        "Zwischenstände des vorherigen Laufs blieben erhalten; vor Wiederholung Ziel und Sicherung prüfen"
+                        tr("Zwischenstände des vorherigen Laufs blieben erhalten; vor Wiederholung Ziel und Sicherung prüfen", "Intermediate data from the previous run was retained. Check the destination and backup before retrying")
                     }.into());
                     entry.state = QueueState::Interrupted;
                     recovered = true;
@@ -1356,7 +1554,7 @@ impl OperationQueue {
                     {
                         entry.state = QueueState::Interrupted;
                         entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                        entry.error=Some("Prozessende während FTP-/FTPS- oder additiver WebDAV-Dateioperation; Teilwirkungen und mögliche Restpfade prüfen, nicht automatisch wiederholen".into());
+                        entry.error=Some(tr("Prozessende während FTP-/FTPS- oder additiver WebDAV-Dateioperation; Teilwirkungen und mögliche Restpfade prüfen, nicht automatisch wiederholen", "The process ended during an FTP/FTPS or additive WebDAV file operation. Check for partial changes and leftover paths. Do not retry automatically").into());
                         for item in items {
                             if let Some(name) = Path::new(item).file_name() {
                                 let path = Path::new(destination)
@@ -1376,7 +1574,7 @@ impl OperationQueue {
                 if let QueueOperation::ContentSync { target, .. } = &entry.operation {
                     entry.state = QueueState::Interrupted;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Prozessende während Inhaltssync; Teilwirkungen und Zwischenstände manuell prüfen, nicht automatisch wiederholen".into());
+                    entry.error = Some(tr("Prozessende während Inhaltssync; Teilwirkungen und Zwischenstände manuell prüfen, nicht automatisch wiederholen", "The process ended during content sync. Manually check for partial changes and intermediate data. Do not retry automatically").into());
                     if !entry
                         .temp_recovery_paths
                         .iter()
@@ -1404,7 +1602,7 @@ impl OperationQueue {
                 if let Some(root) = ftps_target {
                     entry.state = QueueState::Interrupted;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Prozessende während FTPS-Zielwirkung; Zielbaum und mögliche STOU-Reste manuell prüfen, nicht automatisch wiederholen".into());
+                    entry.error = Some(tr("Prozessende während FTPS-Zielwirkung; Zielbaum und mögliche STOU-Reste manuell prüfen, nicht automatisch wiederholen", "The process ended while making changes to an FTPS destination. Manually check the destination tree and possible STOU files. Do not retry automatically").into());
                     if !entry.temp_recovery_paths.contains(&root) {
                         entry.temp_recovery_paths.push(root);
                     }
@@ -1415,7 +1613,7 @@ impl OperationQueue {
                 if let QueueOperation::ArchivePack { request, .. } = &entry.operation {
                     entry.state = QueueState::Interrupted;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Prozessende während ZIP-Erzeugung; Ziel und erhaltene Temps manuell prüfen, nicht automatisch wiederholen".into());
+                    entry.error = Some(tr("Prozessende während ZIP-Erzeugung; Ziel und erhaltene Temps manuell prüfen, nicht automatisch wiederholen", "The process ended while creating the ZIP archive. Manually check the destination and retained temporary files. Do not retry automatically").into());
                     let target = request
                         .target_dir
                         .join(&request.target_name)
@@ -1431,7 +1629,7 @@ impl OperationQueue {
                 if let QueueOperation::ArchiveExtract { request, .. } = &entry.operation {
                     entry.state = QueueState::Interrupted;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Prozessende während ZIP-Entpacken; bereits entpackte Dateien/Ordner und Temps manuell prüfen, nicht automatisch wiederholen".into());
+                    entry.error = Some(tr("Prozessende während ZIP-Entpacken; bereits entpackte Dateien/Ordner und Temps manuell prüfen, nicht automatisch wiederholen", "The process ended during ZIP extraction. Manually check extracted files, folders, and temporary files. Do not retry automatically").into());
                     let target = request.target_dir.display().to_string();
                     if !entry.temp_recovery_paths.contains(&target) {
                         entry.temp_recovery_paths.push(target);
@@ -1443,7 +1641,7 @@ impl OperationQueue {
                 if let QueueOperation::ArchiveUpload { generation, .. } = &entry.operation {
                     entry.state = QueueState::Interrupted;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Prozessende während der lokalen Archivphase; Zwischenstand prüfen. Upload wurde noch nicht begonnen.".into());
+                    entry.error = Some(tr("Prozessende während der lokalen Archivphase; Zwischenstand prüfen. Upload wurde noch nicht begonnen.", "The process ended during local archive preparation. Check the intermediate state. The upload had not started.").into());
                     let path = generation.target_dir().to_string_lossy().into_owned();
                     if !entry.temp_recovery_paths.contains(&path) {
                         entry.temp_recovery_paths.push(path);
@@ -1464,7 +1662,7 @@ impl OperationQueue {
                 entry.state = QueueState::Interrupted;
                 entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
                 entry.error = Some(
-                    "Prozessende während des Rückuploads aus der Remote-Bearbeitung; Zielzustand manuell prüfen und den Eintrag anschließend schließen. Kein automatischer Retry.".into(),
+                    tr("Prozessende während des Rückuploads aus der Remote-Bearbeitung; Zielzustand manuell prüfen und den Eintrag anschließend schließen. Kein automatischer Retry.", "The process ended while uploading a remotely edited file. Check the destination manually, then close the entry. There is no automatic retry.").into(),
                 );
                 recovered = true;
             }
@@ -1474,7 +1672,7 @@ impl OperationQueue {
                     "generated_cleanup" | "resumable_discard"
                 ) {
                     entry.state = QueueState::Failed;
-                    entry.error = Some("Entfernung wurde unterbrochen; Zwischenstand prüfen und Bereinigung erneut anfordern".into());
+                    entry.error = Some(tr("Entfernung wurde unterbrochen; Zwischenstand prüfen und Bereinigung erneut anfordern", "Removal was interrupted. Check the intermediate state and request cleanup again").into());
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
                 } else if is_remote_edit(entry) {
                     // `Validating` liegt vor `mark_running` und damit vor jeder
@@ -1483,12 +1681,12 @@ impl OperationQueue {
                     // sich unter Erhalt der gesicherten Fassung schließen.
                     entry.state = QueueState::Failed;
                     entry.error = Some(
-                        "Der vorherige Prozess endete vor dem Start des Rückuploads; Eintrag schließen und bei Bedarf erneut aus der Remote-Bearbeitung vorbereiten.".into(),
+                        tr("Der vorherige Prozess endete vor dem Start des Rückuploads; Eintrag schließen und bei Bedarf erneut aus der Remote-Bearbeitung vorbereiten.", "The previous process ended before uploading the remotely edited file. Close the entry and prepare a new upload from the remote editing view if needed.").into(),
                     );
                     entry.error_code = Some(crate::ErrorCode::ReplanRequired);
                 } else {
                     entry.state = QueueState::Interrupted;
-                    entry.error = Some("Der vorherige Prozess endete während dieser Operation; vor Wiederholung erneut prüfen".into());
+                    entry.error = Some(tr("Der vorherige Prozess endete während dieser Operation; vor Wiederholung erneut prüfen", "The previous process ended during this operation. Check again before retrying").into());
                     entry.error_code = Some(crate::ErrorCode::Interrupted);
                 }
                 recovered = true;
@@ -1502,9 +1700,9 @@ impl OperationQueue {
                 entry.attention = None;
                 entry.error = Some(
                     if matches!(entry.operation, QueueOperation::LocalSync { .. }) {
-                        "Lokale Sync-Vorbereitung ging beim Prozessende verloren; vor Wiederholung neu prüfen".into()
+                        tr("Lokale Sync-Vorbereitung ging beim Prozessende verloren; vor Wiederholung neu prüfen", "The local sync preparation was lost when the process ended. Check again before retrying").into()
                     } else {
-                        "Remote-Vorbereitung ging beim Prozessende verloren; vor Wiederholung neu prüfen".into()
+                        tr("Remote-Vorbereitung ging beim Prozessende verloren; vor Wiederholung neu prüfen", "The remote preparation was lost when the process ended. Check again before retrying").into()
                     },
                 );
                 entry.error_code = Some(crate::ErrorCode::Interrupted);
@@ -1516,7 +1714,7 @@ impl OperationQueue {
                     != crate::bidirectional::BidirectionalRunRecovery::Absent
             {
                 entry.state = QueueState::Interrupted;
-                entry.error=Some("Die Forward-RAM-Freigabe ging beim Prozessende verloren; der offene Auftrag verlangt einen frischen Neuabgleich".into());
+                entry.error=Some(tr("Die Forward-RAM-Freigabe ging beim Prozessende verloren; der offene Auftrag verlangt einen frischen Neuabgleich", "The in-memory authorization for the forward run was lost when the process ended. The pending operation requires a fresh sync check").into());
                 entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
                 recovered = true;
             }
@@ -1540,10 +1738,17 @@ impl OperationQueue {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!(
+                        if is_en() {
+                            format!(
+                                "Queue entry {} has an invalid completion recovery marker",
+                                entry.operation_id
+                            )
+                        } else {
+                            format!(
                             "Queue-Eintrag {} besitzt einen ungültigen Abschluss-Recovery-Marker",
                             entry.operation_id
-                        ),
+                        )
+                        },
                     ));
                 }
                 let expected_phase = match entry.state {
@@ -1685,11 +1890,99 @@ impl OperationQueue {
         }
         queue.recover_generated_cleanup()?;
         for entry in queue.snapshot().entries {
-            if entry.state == QueueState::Completed && entry.generated_source.is_some() {
-                queue.cleanup_completed_generated_source(&entry.operation_id);
+            if entry.state == QueueState::Completed
+                && entry.generated_source.is_some()
+                && !queue.cleanup_completed_generated_source(&entry.operation_id)
+            {
+                // Auch bei fehlgeschlagenem Schreiben des Prüfpfads muss
+                // der ursprüngliche Quellbeleg den Neustart überleben.
+                previous_results.remove(&entry.operation_id);
+            }
+        }
+        if !previous_results.is_empty() {
+            let protected: HashSet<_> = staging_recovery
+                .iter()
+                .map(|recovery| recovery.operation.as_str())
+                .collect();
+            let expired = |entry: &QueueEntry| {
+                previous_results.contains(&entry.operation_id)
+                    && !protected.contains(entry.operation_id.as_str())
+                    && entry.session_result()
+                    && (entry.state != QueueState::Failed
+                        || (entry.effect_free == Some(true)
+                            && !progress_has_effect(&entry.progress)))
+            };
+            if queue
+                .lock_queue_state(&queue.journal)?
+                .entries
+                .iter()
+                .any(expired)
+            {
+                // Das automatische Entfernen erledigter Meldungen der Vorsitzung ist
+                // optional. Belegt der Readback nach einem Schreibfehler (z. B. voller
+                // Datenträger) ein unverändertes Journal, bleibt die Queue samt allen
+                // offenen Prüfaufträgen benutzbar; unklare Ausgänge bleiben gesperrt.
+                match queue.transact_outcome(|journal| {
+                    journal.entries.retain(|entry| !expired(entry));
+                    Ok(())
+                }) {
+                    Ok(()) | Err(TransactFailure::UnchangedWrite(_)) => {}
+                    Err(TransactFailure::Fatal(error)) => return Err(error),
+                }
             }
         }
         Ok(queue)
+    }
+
+    /// Schließt nur die ausdrücklich angezeigten Fehler dieses Fensters.
+    /// Bei einer inzwischen veränderten Queue bleibt die gesamte Auswahl erhalten.
+    /// Keine erneute Ausführung, kein Löschen von Dateien und keine Änderung am Audit.
+    pub fn dismiss_failures(&self, ids: &[String], revision: u64) -> io::Result<()> {
+        let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
+        if selected.is_empty() || selected.len() != ids.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr("Ungültige Fehlerauswahl", "Invalid error selection"),
+            ));
+        }
+        // Die Indexprüfung kann I/O benötigen. Erst danach unter dem Mutex
+        // prüfen, dass noch exakt der angezeigte Stand vorliegt.
+        if crate::local_staging::inspect_queue_indices(&self.path, &self._process_lock.root, false)?
+            .iter()
+            .any(|recovery| selected.contains(recovery.operation.as_str()))
+        {
+            return Err(io::Error::other(tr(
+                "Für diesen Auftrag ist eine Wiederherstellung offen.",
+                "This operation has pending recovery.",
+            )));
+        }
+        self.transact(|journal| {
+            // transact erhöht die Revision der Arbeitskopie bereits vor dem Aufruf.
+            if revision.checked_add(1) != Some(journal.revision)
+                || journal
+                    .entries
+                    .iter()
+                    .filter(|entry| {
+                        selected.contains(entry.operation_id.as_str())
+                            && entry.can_dismiss_failure()
+                    })
+                    .count()
+                    != selected.len()
+            {
+                return Err(crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::PlanDrift,
+                    tr(
+                        "Die Übertragungen haben sich geändert. Bitte die Auswahl erneut prüfen.",
+                        "The transfers changed. Review the selection again.",
+                    ),
+                ));
+            }
+            journal
+                .entries
+                .retain(|entry| !selected.contains(entry.operation_id.as_str()));
+            Ok(())
+        })
     }
 
     // Die RAM-Kopie wird erst nach einem bestätigten Commit ausgetauscht.
@@ -1711,7 +2004,10 @@ impl OperationQueue {
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "Queue-Zustand nach unterbrochenem Journalzugriff unklar; Wiederanlauf prüfen",
+                tr(
+                    "Queue-Zustand nach unterbrochenem Journalzugriff unklar; Wiederanlauf prüfen",
+                    "The queue state is unclear after interrupted journal access. Check recovery",
+                ),
             )
         })
     }
@@ -1734,7 +2030,10 @@ impl OperationQueue {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "Queuejournal ist nicht sicher gebunden",
+                tr(
+                    "Queuejournal ist nicht sicher gebunden",
+                    "The queue journal is no longer securely bound",
+                ),
             ));
         }
         Ok(journal)
@@ -1769,7 +2068,10 @@ impl OperationQueue {
         crate::local_fs::RootHandle,
     )> {
         if !self._process_lock.root.is_current()? {
-            return Err(io::Error::other("FTPS-Queueordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "FTPS-Queueordner wurde ausgetauscht",
+                "The FTPS queue folder was replaced",
+            )));
         }
         let journal = self.journal_for_mutation()?;
         let entry = operation
@@ -1796,9 +2098,10 @@ impl OperationQueue {
                                 || entry.created_directory_dacl_recovery)
                             && matches!(entry.operation, QueueOperation::ContentSync { .. }))
                 }) {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "FTPS-Owner benötigt den aktiven Queueeintrag",
-                    ));
+                        "The FTPS operation owner requires the active queue entry",
+                    )));
                 }
                 operation.to_owned()
             }
@@ -1886,12 +2189,18 @@ impl OperationQueue {
         let parent = self.path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Audit braucht einen Elternordner",
+                tr(
+                    "Queue-Audit braucht einen Elternordner",
+                    "The queue audit file requires a parent folder",
+                ),
             )
         })?;
         let root = &self._process_lock.root;
         if parent != root.path() || !root.is_current()? {
-            return Err(io::Error::other("Queue-Auditordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Queue-Auditordner wurde ausgetauscht",
+                "The queue audit folder was replaced",
+            )));
         }
         let journal_name = self
             .path
@@ -1900,7 +2209,10 @@ impl OperationQueue {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Queue-Journalname ist nicht eindeutig kodierbar",
+                    tr(
+                        "Queue-Journalname ist nicht eindeutig kodierbar",
+                        "The queue journal name cannot be encoded unambiguously",
+                    ),
                 )
             })?;
         let audit_name = match journal_name {
@@ -1911,21 +2223,10 @@ impl OperationQueue {
             }
             name => format!("{}-audit.jsonl", name.strip_suffix(".json").unwrap_or(name)),
         };
-        let fd = rustix::fs::openat(
-            root.fd(),
-            audit_name,
-            rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::APPEND
-                | rustix::fs::OFlags::WRONLY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::CLOEXEC
-                | rustix::fs::OFlags::NONBLOCK,
-            rustix::fs::Mode::from_raw_mode(0o600),
-        )?;
-        let mut file = File::from(fd);
+        let mut file = root.open_child_append_private(std::ffi::OsStr::new(&audit_name))?;
         if !file.metadata()?.is_file() || !root.is_current()? {
             return Err(io::Error::other(
-                "Queue-Audit verlor seine reguläre Datei oder Ordnerbindung",
+                tr("Queue-Audit verlor seine reguläre Datei oder Ordnerbindung", "The queue audit file is no longer a regular file or is no longer bound to its folder"),
             ));
         }
         let record = serde_json::json!({
@@ -2001,6 +2302,7 @@ impl OperationQueue {
         let entry = QueueEntry {
             file_incomplete: false,
             generated_source,
+            effect_free: Some(true),
             directory_stream_report: Default::default(),
             directory_dacl_report: Default::default(),
             file_dacl_report: Default::default(),
@@ -2039,14 +2341,14 @@ impl OperationQueue {
             let operation = QueueOperation::RenameCycleRecovery { record: Box::new(record.clone()) };
             let entry = if let Some(entry) = journal.entries.iter_mut().find(|entry| entry.operation_id == record.id) {
                 let QueueOperation::RenameCycleRecovery { record: previous } = &entry.operation else {
-                    return Err(io::Error::other("Namenstausch-ID gehört zu einem anderen Queueeintrag"));
+                    return Err(io::Error::other(tr("Namenstausch-ID gehört zu einem anderen Queueeintrag", "The rename swap ID belongs to another queue entry")));
                 };
                 if entry.state != QueueState::Interrupted || previous.finished
                     || previous.id != record.id || previous.root != record.root
                     || previous.identity != record.identity || previous.old_names != record.old_names
                     || previous.new_names != record.new_names || previous.temp_name != record.temp_name
                 {
-                    return Err(io::Error::other("Namenstausch-Recoverybindung änderte sich"));
+                    return Err(io::Error::other(tr("Namenstausch-Recoverybindung änderte sich", "The rename swap recovery binding changed")));
                 }
                 let confirmed_step = previous.pending.as_ref().is_some_and(|step| {
                     previous.current_names.iter().enumerate().all(|(index,name)| {
@@ -2056,7 +2358,7 @@ impl OperationQueue {
                 if (previous.current_names != record.current_names && !confirmed_step)
                     || (previous.pending.is_some() && record.pending.is_some() && previous.pending != record.pending)
                 {
-                    return Err(io::Error::other("Namenslage darf nur den zuvor gespeicherten Schritt bestätigen"));
+                    return Err(io::Error::other(tr("Namenslage darf nur den zuvor gespeicherten Schritt bestätigen", "The current names can only confirm the previously recorded step")));
                 }
                 entry.operation = operation;
                 entry
@@ -2064,6 +2366,7 @@ impl OperationQueue {
                 journal.entries.push(QueueEntry {
                     file_incomplete: false,
                     generated_source: None,
+                    effect_free: None,
                     operation_id: record.id.clone(), operation, profile_bindings: Vec::new(),
                     created_unix_ms: unix_millis()?, state: QueueState::Interrupted, attempts: 1,
                     progress: Progress::default(), attention: None, error: None, error_code: None,
@@ -2074,11 +2377,11 @@ impl OperationQueue {
                     archive_extract_report: None, directory_dacl_recovery: false,
                     file_dacl_recovery: false, created_directory_dacl_recovery: false,
                 });
-                journal.entries.last_mut().expect("Gerade angelegte Recovery")
+                journal.entries.last_mut().expect("Recovery entry just created")
             };
             entry.state = if record.finished { QueueState::Completed } else { QueueState::Interrupted };
             entry.progress.phase = if record.finished { "rename_cycle_complete" } else { "rename_cycle_recovery" }.into();
-            entry.error = (!record.finished).then(|| "Entfernter Namenstausch kann Teilwirkungen besitzen. Zwischenname und gespeicherte Namenslage prüfen; kein automatischer Rücktausch, Retry oder Cleanup.".into());
+            entry.error = (!record.finished).then(|| tr("Entfernter Namenstausch kann Teilwirkungen besitzen. Zwischenname und gespeicherte Namenslage prüfen; kein automatischer Rücktausch, Retry oder Cleanup.", "The remote rename swap may have made partial changes. Check the temporary name and the recorded names. There is no automatic reversal, retry, or cleanup.").into());
             entry.error_code = (!record.finished).then_some(crate::ErrorCode::OutcomeUnclear);
             entry.temp_recovery_paths = if record.finished { Vec::new() } else { record.recovery_paths() };
             Ok(())
@@ -2091,9 +2394,10 @@ impl OperationQueue {
     ) -> io::Result<()> {
         record.validate()?;
         if record.finished || record.pending.is_some() || record.current_names != record.old_names {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Begonnener Namenstausch darf nicht als unverändert entfernt werden",
-            ));
+                "A rename swap that has started cannot be removed as unchanged",
+            )));
         }
         self.transact(|journal| {
             let Some(index) = journal.entries.iter().position(|entry| entry.operation_id == record.id) else { return Ok(()); };
@@ -2101,7 +2405,7 @@ impl OperationQueue {
             if entry.state != QueueState::Interrupted
                 || !matches!(&entry.operation, QueueOperation::RenameCycleRecovery { record: stored } if stored.as_ref() == record)
             {
-                return Err(crate::real_mode::plan_drift("Namenslage des unbegonnenen Tauschs änderte sich"));
+                return Err(crate::real_mode::plan_drift(tr("Namenslage des unbegonnenen Tauschs änderte sich", "The names involved in the unstarted swap changed")));
             }
             journal.entries.remove(index);
             Ok(())
@@ -2215,7 +2519,10 @@ impl OperationQueue {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "Eine ältere offene Queue-Operation muss zuerst geklärt werden",
+                    tr(
+                        "Eine ältere offene Queue-Operation muss zuerst geklärt werden",
+                        "Resolve the earlier pending queue operation first",
+                    ),
                 ));
             }
             journal.entries.push(entry.clone());
@@ -2393,6 +2700,9 @@ impl OperationQueue {
             entry
                 .created_directory_dacl_report
                 .merge(&progress.created_directory_dacl_report);
+            if progress_has_effect(progress) {
+                entry.effect_free = Some(false);
+            }
             entry.progress = progress.clone();
             Ok(())
         })?;
@@ -2778,9 +3088,11 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "Two-way operation {operation_id} cannot be marked failed through the general completion path"
+                    ) } else { format!(
                         "Bidirektionale Operation {operation_id} darf nicht generisch als fehlgeschlagen abgeschlossen werden"
-                    ),
+                    ) },
                 ));
             }
             if require_file_operation
@@ -2817,6 +3129,19 @@ impl OperationQueue {
             }
             if !entry.file_dacl_report.is_empty() { error.push_str("; ");error.push_str(&crate::error::file_dacl_report_text(&entry.file_dacl_report)); }
             if !entry.created_directory_dacl_report.is_empty(){error.push_str("; ");error.push_str(&crate::error::created_directory_dacl_report_text(&entry.created_directory_dacl_report));}
+            if progress_has_effect(&progress)
+                || !paths.temporary.is_empty()
+                || !paths.backups.is_empty()
+                || !entry.temp_recovery_paths.is_empty()
+                || !entry.retained_backup_paths.is_empty()
+                || !entry.directory_stream_report.is_empty()
+                || !entry.directory_dacl_report.is_empty()
+                || !entry.file_dacl_report.is_empty()
+                || !entry.created_directory_dacl_report.is_empty()
+                || error_code == Some(crate::ErrorCode::OutcomeUnclear)
+            {
+                entry.effect_free = Some(false);
+            }
             entry.state = QueueState::Failed;
             entry.progress = progress;
             entry.error = Some(error);
@@ -2892,12 +3217,16 @@ impl OperationQueue {
             entry.progress = progress;
             let recovery_kind = bidirectional_recovery_kind(&entry.operation);
             entry.error = Some(match recovery_kind {
-                crate::bidirectional::BidirectionalRunRecovery::CompletionCleanup => format!(
+                crate::bidirectional::BidirectionalRunRecovery::CompletionCleanup => if is_en() { format!(
+                    "{error}; the data and baseline changes are fully confirmed. Only the Core run journal needs to be finalized, with no further data changes"
+                ) } else { format!(
                     "{error}; Daten- und Baselinewirkung sind vollständig bestätigt, nur das Core-Laufjournal muss mutationslos abgeschlossen werden"
-                ),
-                crate::bidirectional::BidirectionalRunRecovery::RollbackCompletionCleanup => format!(
+                ) },
+                crate::bidirectional::BidirectionalRunRecovery::RollbackCompletionCleanup => if is_en() { format!(
+                    "{error}; the rollback changes are fully confirmed. Only final queue and journal completion is pending"
+                ) } else { format!(
                     "{error}; Rollbackwirkung ist vollständig bestätigt, nur der terminale Queue-/Journalabschluss bleibt offen"
-                ),
+                ) },
                 _ => error,
             });
             // `Absent` ist der Beweis, dass gar kein Laufjournal existiert: Die
@@ -2970,7 +3299,10 @@ impl OperationQueue {
                 .iter()
                 .find(|entry| entry.operation_id == operation_id)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag nicht gefunden", "Queue entry not found"),
+                    )
                 })?;
             if !matches!(entry.operation, QueueOperation::Bidirectional { .. }) {
                 return Err(invalid_transition(entry.state));
@@ -3017,7 +3349,7 @@ impl OperationQueue {
             entry.progress.phase = "completion_unclear".into();
             entry.progress.current.clear();
             entry.error = Some(
-                "Datenwirkung ist vollständig bestätigt; nur der mutationslose Abschluss bleibt offen"
+                tr("Datenwirkung ist vollständig bestätigt; nur der mutationslose Abschluss bleibt offen", "The changes to the data are fully confirmed. Only the completion step remains, with no further data changes")
                     .into(),
             );
             entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
@@ -3078,7 +3410,10 @@ impl OperationQueue {
                 .iter()
                 .find(|entry| entry.operation_id == operation_id)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag nicht gefunden", "Queue entry not found"),
+                    )
                 })?;
             if !matches!(entry.operation, QueueOperation::Bidirectional { .. }) {
                 return Err(invalid_transition(entry.state));
@@ -3096,9 +3431,15 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "Two-way queue completion has no matching persisted Core record: operation {operation_id}, rollback requested {rolled_back}, recovery state {recovery:?}"
+                    )
+                    } else {
+                        format!(
                         "Bidirektionaler Queue-Abschluss besitzt keinen passenden persistenten Core-Beleg: Operation {operation_id}, angeforderter Rollback {rolled_back}, Recovery-Zustand {recovery:?}"
-                    ),
+                    )
+                    },
                 ));
             }
         };
@@ -3150,9 +3491,11 @@ impl OperationQueue {
                     return Err(crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() { format!(
+                            "The persisted Core completion record changed before the queue commit for operation {operation_id}"
+                        ) } else { format!(
                             "Persistierter Core-Abschlussbeleg änderte sich vor dem Queue-Commit für Operation {operation_id}"
-                        ),
+                        ) },
                     ));
                 }
                 finish_bidirectional_effect_entry(
@@ -3204,9 +3547,11 @@ impl OperationQueue {
                 entry.state = QueueState::Interrupted;
                 entry.progress = marker_progress;
                 entry.progress.phase = "completion_unclear".into();
-                entry.error = Some(format!(
+                entry.error = Some(if is_en() { format!(
+                    "The changes to the data are complete. Retry the queue completion commit for operation {operation_id}"
+                ) } else { format!(
                     "Datenwirkung ist abgeschlossen; Queue-Abschluss muss für Operation {operation_id} erneut committed werden"
-                ));
+                ) });
                 entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
                 entry.attention = None;
                 entry.recovery_available = false;
@@ -3218,9 +3563,17 @@ impl OperationQueue {
         );
 
         let detail = match marker {
-            Ok(()) => format!(
+            Ok(()) => {
+                if is_en() {
+                    format!(
+                "Completion recovery is saved in the queue journal for operation {operation_id}"
+            )
+                } else {
+                    format!(
                 "Abschluss-Recovery ist im Queue-Journal für Operation {operation_id} persistiert"
-            ),
+            )
+                }
+            }
             Err(marker_error) => {
                 // Beide gezielt injizierten Commits waren sicher vor dem Rename
                 // wirkungslos. Das Core-Journal ist jetzt die maßgebliche Wahrheit:
@@ -3230,22 +3583,45 @@ impl OperationQueue {
                 let refresh =
                     self.refresh_bidirectional_completion_recovery_with_paths(operation_id, paths);
                 match refresh {
-                    Ok(()) => format!(
+                    Ok(()) => {
+                        if is_en() {
+                            format!(
+                        "Completion recovery was rebound from the Core journal after the second write error. Previous error: {marker_error}"
+                    )
+                        } else {
+                            format!(
                         "Abschluss-Recovery wurde nach dem zweiten Schreibfehler aus dem Core-Journal neu gebunden; vorheriger Fehler: {marker_error}"
-                    ),
-                    Err(refresh_error) => format!(
+                    )
+                        }
+                    }
+                    Err(refresh_error) => {
+                        if is_en() {
+                            format!(
+                        "Completion recovery could not be saved separately: {marker_error}; reclassification failed: {refresh_error}; queue journal: {}; operation: {operation_id}",
+                        self.path.display()
+                    )
+                        } else {
+                            format!(
                         "Abschluss-Recovery konnte nicht zusätzlich persistiert werden: {marker_error}; erneute Einordnung scheiterte: {refresh_error}; Queue-Journal: {}; Operation: {operation_id}",
                         self.path.display()
-                    ),
+                    )
+                        }
+                    }
                 }
             }
         };
         Err(crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                "The two-way data changes succeeded, but the final queue commit failed: {terminal_error}; {detail}"
+            )
+            } else {
+                format!(
                 "Bidirektionale Datenwirkung war erfolgreich, aber ihr terminaler Queue-Commit scheiterte: {terminal_error}; {detail}"
-            ),
+            )
+            },
         ))
     }
 
@@ -3260,12 +3636,18 @@ impl OperationQueue {
                 .iter()
                 .find(|entry| entry.operation_id == operation_id)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag nicht gefunden", "Queue entry not found"),
+                    )
                 })?;
             let recovery = entry.bidirectional_completion_recovery.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Bidirektionaler Abschluss-Recovery-Marker fehlt",
+                    tr(
+                        "Bidirektionaler Abschluss-Recovery-Marker fehlt",
+                        "The two-way completion recovery marker is missing",
+                    ),
                 )
             })?;
             let baseline_path = match &entry.operation {
@@ -3323,7 +3705,10 @@ impl OperationQueue {
             let recovery = entry.bidirectional_completion_recovery.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Bidirektionaler Abschluss-Recovery-Marker fehlt",
+                    tr(
+                        "Bidirektionaler Abschluss-Recovery-Marker fehlt",
+                        "The two-way completion recovery marker is missing",
+                    ),
                 )
             })?;
             match recovery {
@@ -3366,9 +3751,10 @@ impl OperationQueue {
     pub fn approve_attention(&self, operation_id: &str, confirmation: &str) -> io::Result<()> {
         self.approve_attention_checked(operation_id, |_, attention| {
             if attention_confirmation(attention) != confirmation {
-                return Err(crate::real_mode::confirmation_mismatch(
+                return Err(crate::real_mode::confirmation_mismatch(tr(
                     "Queue-Bestätigungsphrase stimmt nicht überein",
-                ));
+                    "The queue confirmation phrase does not match",
+                )));
             }
             Ok(())
         })
@@ -3386,12 +3772,12 @@ impl OperationQueue {
         self.approve_attention_checked(operation_id, |entry, attention| {
             if !effects_confirmed {
                 return Err(crate::real_mode::confirmation_mismatch(
-                    "Die angezeigte Queue-Wirkung wurde nicht bestätigt",
+                    tr("Die angezeigte Queue-Wirkung wurde nicht bestätigt", "The queue effects shown were not confirmed"),
                 ));
             }
             if matches!(attention, QueueAttention::RemoteRun { .. }) {
                 return Err(crate::real_mode::confirmation_mismatch(
-                    "Dieser Lauf benötigt seine backendgehaltene Vorbereitung",
+                    tr("Dieser Lauf benötigt seine backendgehaltene Vorbereitung", "This run requires its preparation held by the backend"),
                 ));
             }
             if entry.error_code == Some(crate::ErrorCode::OutcomeUnclear)
@@ -3400,11 +3786,11 @@ impl OperationQueue {
             {
                 return Err(crate::coded_error(io::ErrorKind::PermissionDenied,
                     crate::ErrorCode::ReplanRequired,
-                    "Unklare Wirkungen und Recovery brauchen ihren eigenen Abschlussweg"));
+                    tr("Unklare Wirkungen und Recovery brauchen ihren eigenen Abschlussweg", "Unclear outcomes and recovery require their own completion path")));
             }
             if attention != expected_attention {
                 return Err(crate::real_mode::plan_drift(
-                    "Die Queue-Rückfrage hat sich seit der Anzeige geändert; aktuellen Stand erneut bestätigen",
+                    tr("Die Queue-Rückfrage hat sich seit der Anzeige geändert; aktuellen Stand erneut bestätigen", "The queue confirmation request changed since it was shown. Confirm the current state again"),
                 ));
             }
             Ok(())
@@ -3419,7 +3805,10 @@ impl OperationQueue {
         self.update(operation_id, |entry| {
             require_state(entry, QueueState::AwaitingConfirmation)?;
             let attention = entry.attention.as_ref().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Bestätigungsdaten fehlen")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    tr("Bestätigungsdaten fehlen", "Confirmation data is missing"),
+                )
             })?;
             if matches!(attention, QueueAttention::ConflictsChanged { .. })
                 && entry.generated_source.as_ref().is_some_and(|source| {
@@ -3429,7 +3818,7 @@ impl OperationQueue {
                 return Err(generated_upload_queue::remote_edit_conflict());
             }
             check(entry, attention)?;
-            let attention = entry.attention.take().expect("unmittelbar zuvor geprüft");
+            let attention = entry.attention.take().expect("checked immediately above");
             match (&mut entry.operation, attention) {
                 (
                     QueueOperation::ArchiveUpload { generation, .. },
@@ -3611,7 +4000,10 @@ impl OperationQueue {
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Bestätigung passt nicht zur Queue-Operation",
+                        tr(
+                            "Bestätigung passt nicht zur Queue-Operation",
+                            "The confirmation does not match the queue operation",
+                        ),
                     ))
                 }
             }
@@ -3669,30 +4061,30 @@ impl OperationQueue {
                 return Err(invalid_transition(entry.state));
             }
             if entry.progress.phase == "resumable_discarded" {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Die Teilkopie wurde verworfen. Eine neue Kopie muss von der Datei gestartet werden."));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, tr("Die Teilkopie wurde verworfen. Eine neue Kopie muss von der Datei gestartet werden.", "The partial copy was discarded. Start a new copy from the original file.")));
             }
             if matches!(entry.operation, QueueOperation::ArchiveExtract { .. } | QueueOperation::ArchiveUpload { .. }) {
-                return Err(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,"Entpacken wird nach Abschluss, Abbruch oder Fehler nicht automatisch wiederholt; sichtbaren Zielbestand prüfen und bei Bedarf eine neue Absicht erstellen"));
+                return Err(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,tr("Entpacken wird nach Abschluss, Abbruch oder Fehler nicht automatisch wiederholt; sichtbaren Zielbestand prüfen und bei Bedarf eine neue Absicht erstellen", "Extraction is not retried automatically after completion, cancellation, or error. Check the visible destination contents and create a new extraction request if needed")));
             }
             if entry.directory_dacl_recovery || !entry.directory_dacl_report.is_empty() {
                 return Err(crate::error::with_directory_dacl_report(
                     crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,
-                        "Verzeichnis-DACLs wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten"),
+                        tr("Verzeichnis-DACLs wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten", "Directory DACLs have changed or their outcome is unclear. Check the destination and prepare a new sync")),
                     &entry.directory_dacl_report,
                 ));
             }
-            if entry.created_directory_dacl_recovery || entry.created_directory_dacl_report.has_rights_effects() {return Err(crate::error::with_created_directory_dacl_report(crate::coded_error(io::ErrorKind::Other,crate::ErrorCode::ReplanRequired,"Rechte neuer Ordner wurden bereits verändert oder ihr Ausgang ist unklar; aktuellen Zustand prüfen und einen neuen Abgleich vorbereiten"),&entry.created_directory_dacl_report));}
+            if entry.created_directory_dacl_recovery || entry.created_directory_dacl_report.has_rights_effects() {return Err(crate::error::with_created_directory_dacl_report(crate::coded_error(io::ErrorKind::Other,crate::ErrorCode::ReplanRequired,tr("Rechte neuer Ordner wurden bereits verändert oder ihr Ausgang ist unklar; aktuellen Zustand prüfen und einen neuen Abgleich vorbereiten", "Permissions on new folders have changed or their outcome is unclear. Check the current state and prepare a new sync")),&entry.created_directory_dacl_report));}
             if entry.file_dacl_recovery || !entry.file_dacl_report.is_empty() {
                 return Err(crate::error::with_file_dacl_report(
                     crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,
-                        "Objektweite Datei-DACLs wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten"),
+                        tr("Objektweite Datei-DACLs wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten", "File-wide DACLs have changed or their outcome is unclear. Check the destination and prepare a new sync")),
                     &entry.file_dacl_report,
                 ));
             }
             if !entry.directory_stream_report.is_empty() {
                 return Err(crate::error::with_directory_stream_report(
                     crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,
-                        "Verzeichnisstreams wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten"),
+                        tr("Verzeichnisstreams wurden bereits verändert oder ihr Ausgang ist unklar; Ziel prüfen und einen neuen Abgleich vorbereiten", "Directory streams have changed or their outcome is unclear. Check the destination and prepare a new sync")),
                     &entry.directory_stream_report,
                 ));
             }
@@ -3700,21 +4092,21 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Der Ausgang der letzten Mutation ist unklar; Zielzustand manuell prüfen und den Eintrag anschließend ausdrücklich schließen",
+                    tr("Der Ausgang der letzten Mutation ist unklar; Zielzustand manuell prüfen und den Eintrag anschließend ausdrücklich schließen", "The outcome of the last change is unclear. Check the destination manually, then explicitly close the entry"),
                 ));
             }
             if is_remote_edit(entry) {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::ReplanRequired,
-                    "Rückupload erneut aus der Remote-Bearbeitung vorbereiten",
+                    tr("Rückupload erneut aus der Remote-Bearbeitung vorbereiten", "Prepare the upload again from the remote editing view"),
                 ));
             }
             if entry.error_code == Some(crate::ErrorCode::ReplanRequired) {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::ReplanRequired,
-                    "Dieser Altplan muss verworfen und aus einer neuen Vorschau neu angelegt werden",
+                    tr("Dieser Altplan muss verworfen und aus einer neuen Vorschau neu angelegt werden", "Discard this old plan and create a new one from a new preview"),
                 ));
             }
             if entry.bidirectional_completion_recovery.is_some() {
@@ -3724,10 +4116,12 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Die bidirektionale Datenwirkung ist abgeschlossen; zuerst den Queue-Abschluss prüfen",
+                    tr("Die bidirektionale Datenwirkung ist abgeschlossen; zuerst den Queue-Abschluss prüfen", "The two-way data changes are complete. Check queue completion first"),
                 ));
             }
             if has_legacy_unbound_webdav_delete(entry) {
+                let message = entry.error.as_deref().unwrap_or(LEGACY_WEBDAV_REPLAN_ERROR);
+                let translation = if is_en() { english_legacy_queue_error(message) } else { None };
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     if classify_legacy_unbound_webdav_delete(entry)
@@ -3737,10 +4131,7 @@ impl OperationQueue {
                     } else {
                         crate::ErrorCode::PlanDrift
                     },
-                    entry
-                        .error
-                        .as_deref()
-                        .unwrap_or(LEGACY_WEBDAV_REPLAN_ERROR),
+                    translation.as_deref().unwrap_or(message),
                 ));
             }
             if matches!(entry.operation, QueueOperation::Bidirectional { .. } | QueueOperation::BidirectionalForward { .. })
@@ -3755,7 +4146,7 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Der bidirektionale Lauf besitzt einen offenen Recoveryzustand; zuerst fortsetzen oder zurückrollen",
+                    tr("Der bidirektionale Lauf besitzt einen offenen Recoveryzustand; zuerst fortsetzen oder zurückrollen", "The two-way run has pending recovery. Resume it or roll it back first"),
                 ));
             }
             entry.state = QueueState::Pending;
@@ -3779,7 +4170,10 @@ impl OperationQueue {
                 .iter()
                 .position(|entry| entry.operation_id == operation_id)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag nicht gefunden", "Queue entry not found"),
+                    )
                 })?;
             let entry = &journal.entries[index];
             if entry.state != QueueState::Failed
@@ -3823,13 +4217,14 @@ impl OperationQueue {
                 return Err(invalid_transition(entry.state));
             }
             entry.state = QueueState::Cancelled;
+            entry.progress.phase = "remote_edit_closed".into();
             entry.attention = None;
             entry.recovery_available = false;
             entry.error = Some(match entry.error.take() {
                 Some(previous) => {
-                    format!("{previous}; Rückupload wurde ohne Wiederholung geschlossen.")
+                    if is_en() { format!("{previous}; the upload of the remotely edited file was closed without retrying.") } else { format!("{previous}; Rückupload wurde ohne Wiederholung geschlossen.") }
                 }
-                None => "Rückupload wurde ohne Wiederholung geschlossen.".into(),
+                None => tr("Rückupload wurde ohne Wiederholung geschlossen.", "The upload of the remotely edited file was closed without retrying.").into(),
             });
             Ok(())
         })
@@ -3857,7 +4252,10 @@ impl OperationQueue {
                     return Err(crate::coded_error(
                         io::ErrorKind::PermissionDenied,
                         crate::ErrorCode::ConfirmationMismatch,
-                        "Die offene Namenslage wurde nicht als manuell geprüft bestätigt",
+                        tr(
+                            "Die offene Namenslage wurde nicht als manuell geprüft bestätigt",
+                            "You did not confirm that you manually checked the current names",
+                        ),
                     ));
                 }
                 crate::local_staging::acknowledge_rename_cycle_intents_after_review(
@@ -3885,19 +4283,19 @@ impl OperationQueue {
             {
                 return Err(invalid_transition(entry.state));
             }
-            if entry.created_directory_dacl_recovery {return Err(crate::coded_error(io::ErrorKind::WouldBlock,crate::ErrorCode::OutcomeUnclear,"Rechte des neu erzeugten Ordners benötigen den rein beobachtenden Abschluss"));}
+            if entry.created_directory_dacl_recovery {return Err(crate::coded_error(io::ErrorKind::WouldBlock,crate::ErrorCode::OutcomeUnclear,tr("Rechte des neu erzeugten Ordners benötigen den rein beobachtenden Abschluss", "Permissions on the new folder require read-only completion")));}
             if entry.file_dacl_recovery {
-                return Err(crate::coded_error(io::ErrorKind::Other,crate::ErrorCode::ReplanRequired,"Die offene Datei-DACL benötigt zuerst den frisch gebundenen Rechte-Prüfweg"));
+                return Err(crate::coded_error(io::ErrorKind::Other,crate::ErrorCode::ReplanRequired,tr("Die offene Datei-DACL benötigt zuerst den frisch gebundenen Rechte-Prüfweg", "The unresolved file DACL requires a fresh permissions check with the file identity bound first")));
             }
             if entry.directory_dacl_recovery {
                 return Err(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::ReplanRequired,
-                    "Die offene Verzeichnis-DACL benötigt zuerst den frisch gebundenen Rechte-Prüfweg"));
+                    tr("Die offene Verzeichnis-DACL benötigt zuerst den frisch gebundenen Rechte-Prüfweg", "The unresolved directory DACL requires a fresh permissions check with the directory identity bound first")));
             }
             if !possible_effect_reviewed {
                 return Err(crate::coded_error(
                     io::ErrorKind::PermissionDenied,
                     crate::ErrorCode::ConfirmationMismatch,
-                    "Die mögliche Teilwirkung wurde nicht ausdrücklich als manuell geprüft bestätigt",
+                    tr("Die mögliche Teilwirkung wurde nicht ausdrücklich als manuell geprüft bestätigt", "You did not explicitly confirm that you manually checked for partial changes"),
                 ));
             }
             entry.state = QueueState::Cancelled;
@@ -3905,11 +4303,13 @@ impl OperationQueue {
             entry.attention = None;
             entry.recovery_available = false;
             let previous = entry.error.take().unwrap_or_else(|| {
-                "Der Ausgang der letzten Mutation ist unklar".into()
+                tr("Der Ausgang der letzten Mutation ist unklar", "The outcome of the last change is unclear").into()
             });
-            entry.error = Some(format!(
+            entry.error = Some(if is_en() { format!(
+                "{previous}; the destination was checked manually and the entry was closed without retrying."
+            ) } else { format!(
                 "{previous}; Zielzustand wurde manuell geprüft und der Eintrag ohne Wiederholung geschlossen."
-            ));
+            ) });
             Ok(())
         })
     }
@@ -3935,8 +4335,8 @@ impl OperationQueue {
             entry.progress.phase = "recovery_acknowledged".into();
             entry.attention = None;
             entry.recovery_available = false;
-            let previous = entry.error.take().unwrap_or_else(|| "Verzeichnis-DACL-Recovery".into());
-            entry.error = Some(format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen."));
+            let previous = entry.error.take().unwrap_or_else(|| tr("Verzeichnis-DACL-Recovery", "Directory DACL recovery").into());
+            entry.error = Some(if is_en() { format!("{previous}; current permissions were checked again and the entry was closed without changing them.") } else { format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen.") });
             Ok(())
         })
     }
@@ -3963,8 +4363,8 @@ impl OperationQueue {
             entry.progress.phase = "recovery_acknowledged".into();
             entry.attention = None;
             entry.recovery_available = false;
-            let previous = entry.error.take().unwrap_or_else(|| "Datei-DACL-Recovery".into());
-            entry.error = Some(format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen."));
+            let previous = entry.error.take().unwrap_or_else(|| tr("Datei-DACL-Recovery", "File DACL recovery").into());
+            entry.error = Some(if is_en() { format!("{previous}; current permissions were checked again and the entry was closed without changing them.") } else { format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen.") });
             Ok(())
         })?;
         self.checkpoint_file_dacl(operation_id, resolved, true)
@@ -3991,8 +4391,8 @@ impl OperationQueue {
             entry.progress.phase = "recovery_acknowledged".into();
             entry.attention = None;
             entry.recovery_available = false;
-            let previous = entry.error.take().unwrap_or_else(|| "Neuordner-DACL-Recovery".into());
-            entry.error = Some(format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen."));
+            let previous = entry.error.take().unwrap_or_else(|| tr("Neuordner-DACL-Recovery", "New-folder DACL recovery").into());
+            entry.error = Some(if is_en() { format!("{previous}; current permissions were checked again and the entry was closed without changing them.") } else { format!("{previous}; Aktueller Rechtezustand frisch geprüft und ohne erneutes Setzen abgeschlossen.") });
             Ok(())
         })?;
         self.checkpoint_created_directory_dacl(operation_id, resolved, true)
@@ -4013,13 +4413,13 @@ impl OperationQueue {
                 .iter()
                 .position(|entry| entry.operation_id == operation_id)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                    io::Error::new(io::ErrorKind::NotFound, tr("Queue-Eintrag nicht gefunden", "Queue entry not found"))
                 })?;
             let entry = &journal.entries[index];
             if !has_legacy_unbound_webdav_delete(entry) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Nur der typisierte WebDAV-Löschaltstand kann hier abgeschlossen werden",
+                    tr("Nur der typisierte WebDAV-Löschaltstand kann hier abgeschlossen werden", "Only a recognized legacy WebDAV deletion can be closed here"),
                 ));
             }
             let classification = classify_legacy_unbound_webdav_delete(entry);
@@ -4034,7 +4434,7 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::PermissionDenied,
                     crate::ErrorCode::ConfirmationMismatch,
-                    "Die mögliche WebDAV-Teilwirkung wurde nicht ausdrücklich als manuell geprüft bestätigt",
+                    tr("Die mögliche WebDAV-Teilwirkung wurde nicht ausdrücklich als manuell geprüft bestätigt", "You did not explicitly confirm that you manually checked for possible partial WebDAV changes"),
                 ));
             }
             let entry = &mut journal.entries[index];
@@ -4042,7 +4442,7 @@ impl OperationQueue {
             entry.progress.phase = "recovery_acknowledged".into();
             entry.attention = None;
             entry.error = Some(format!(
-                "{LEGACY_WEBDAV_UNCLEAR_ERROR} Manuelle Prüfung wurde bestätigt; der Altplan ist terminal geschlossen."
+                "{LEGACY_WEBDAV_UNCLEAR_ERROR}{LEGACY_WEBDAV_REVIEWED_SUFFIX}"
             ));
             entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
             entry.recovery_available = false;
@@ -4057,19 +4457,28 @@ impl OperationQueue {
                 confirmation: expected,
                 ..
             } = entry.attention.as_ref().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Remote-Bestätigung fehlt")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    tr("Remote-Bestätigung fehlt", "Remote confirmation is missing"),
+                )
             })?
             else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Queue-Eintrag wartet nicht auf ein Remote-Permit",
+                    tr(
+                        "Queue-Eintrag wartet nicht auf ein Remote-Permit",
+                        "The queue entry is not waiting for a remote permit",
+                    ),
                 ));
             };
             if expected != confirmation {
                 return Err(crate::error::coded_error(
                     io::ErrorKind::PermissionDenied,
                     crate::error::ErrorCode::ConfirmationMismatch,
-                    "SFTP-Laufphrase stimmt nicht überein",
+                    tr(
+                        "SFTP-Laufphrase stimmt nicht überein",
+                        "The SFTP run phrase does not match",
+                    ),
                 ));
             }
             entry.state = QueueState::Running;
@@ -4107,7 +4516,7 @@ impl OperationQueue {
                 // den Eintrag danach auf `Pending`, wo er normal entfernbar ist.
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Eine wartende Remote-Vorbereitung wird zuerst über discard_remote_preparation abgebaut",
+                    tr("Eine wartende Remote-Vorbereitung wird zuerst über discard_remote_preparation abgebaut", "Discard a pending remote preparation with discard_remote_preparation first"),
                 ));
             }
             if matches!(entry.operation, QueueOperation::Bidirectional { .. } | QueueOperation::BidirectionalForward { .. })
@@ -4120,10 +4529,19 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Der bidirektionale Lauf besitzt einen offenen Recoveryzustand; zuerst fortsetzen oder zurückrollen",
+                    tr("Der bidirektionale Lauf besitzt einen offenen Recoveryzustand; zuerst fortsetzen oder zurückrollen", "The two-way run has pending recovery. Resume it or roll it back first"),
                 ));
             }
             entry.state = QueueState::Cancelled;
+            if entry
+                .generated_source
+                .as_ref()
+                .is_some_and(|source| {
+                    source.kind == crate::generated_source::GeneratedSourceKind::RemoteEdit
+                })
+            {
+                entry.progress.phase = "remote_edit_closed".into();
+            }
             entry.attention = None;
             entry.error = Some(DISCARDED_ATTENTION_ERROR.into());
             entry.error_code = None;
@@ -4135,12 +4553,12 @@ impl OperationQueue {
         self.update(operation_id, |entry| {
             require_state(entry, QueueState::AwaitingConfirmation)?;
             if matches!(entry.operation,QueueOperation::BidirectionalForward {..}) {
-                return Err(crate::coded_error(io::ErrorKind::PermissionDenied,crate::ErrorCode::ReplanRequired,"Forwardvorbereitung besitzt ein eigenes Journal; nur den speziellen Forward-Verwerfweg verwenden"));
+                return Err(crate::coded_error(io::ErrorKind::PermissionDenied,crate::ErrorCode::ReplanRequired,tr("Forwardvorbereitung besitzt ein eigenes Journal; nur den speziellen Forward-Verwerfweg verwenden", "The forward preparation has its own journal. Use the dedicated forward discard action")));
             }
             if !matches!(entry.attention, Some(QueueAttention::RemoteRun { .. })) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Queue-Eintrag besitzt keine Remote-Vorbereitung",
+                    tr("Queue-Eintrag besitzt keine Remote-Vorbereitung", "The queue entry has no remote preparation"),
                 ));
             }
             entry.state = QueueState::Pending;
@@ -4223,7 +4641,10 @@ impl OperationQueue {
             if !matches!(entry.operation, QueueOperation::ResumableCopy { .. }) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Auftrag ist keine fortsetzbare Kopie",
+                    tr(
+                        "Auftrag ist keine fortsetzbare Kopie",
+                        "This operation is not a resumable copy",
+                    ),
                 ));
             }
             if !matches!(
@@ -4238,7 +4659,10 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::WouldBlock,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Vor dem Schließen die mögliche Wirkung am Ziel prüfen.",
+                    tr(
+                        "Vor dem Schließen die mögliche Wirkung am Ziel prüfen.",
+                        "Check the destination for possible changes before closing the entry.",
+                    ),
                 ));
             }
             entry.state = QueueState::Validating;
@@ -4248,7 +4672,7 @@ impl OperationQueue {
             reserved = Some(entry.clone());
             Ok(())
         })?;
-        let reserved = reserved.expect("Verwerfen reserviert immer einen Auftrag");
+        let reserved = reserved.expect("Discard always reserves an operation");
         if let QueueOperation::ResumableCopy {
             plan,
             checkpoint: Some(checkpoint),
@@ -4276,9 +4700,10 @@ impl OperationQueue {
         }
         self.update(operation_id, |entry| {
             if *entry != reserved {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Auftrag zum Verwerfen der Teilkopie hat sich geändert",
-                ));
+                    "The operation to discard the partial copy changed",
+                )));
             }
             let QueueOperation::ResumableCopy { checkpoint, .. } = &mut entry.operation else {
                 unreachable!()
@@ -4311,7 +4736,12 @@ impl OperationQueue {
                 .entries
                 .iter()
                 .position(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag fehlt"))?;
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             let entry = &mut journal.entries[index];
             if entry.state != QueueState::Pending
                 && !(entry.state == QueueState::Failed
@@ -4328,7 +4758,10 @@ impl OperationQueue {
             ) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Teilkopie erst über ihren eigenen Verwerfen-Befehl entfernen",
+                    tr(
+                        "Teilkopie erst über ihren eigenen Verwerfen-Befehl entfernen",
+                        "Use the dedicated discard command before removing the partial copy",
+                    ),
                 ));
             }
             if entry.generated_source.is_none()
@@ -4367,11 +4800,17 @@ impl OperationQueue {
                 .entries
                 .iter()
                 .position(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag fehlt"))?;
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             if journal.entries[index] != reserved {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Entfernungsintent wurde zwischenzeitlich verändert",
-                ));
+                    "The removal intent changed in the meantime",
+                )));
             }
             journal.entries.remove(index);
             Ok(())
@@ -4384,7 +4823,10 @@ impl OperationQueue {
         if !matches!(delta, -1 | 1) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Verschiebung muss -1 oder 1 sein",
+                tr(
+                    "Queue-Verschiebung muss -1 oder 1 sein",
+                    "Queue movement must be -1 or 1",
+                ),
             ));
         }
         self.transact(|journal| {
@@ -4392,7 +4834,12 @@ impl OperationQueue {
                 .entries
                 .iter()
                 .position(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag fehlt"))?;
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        tr("Queue-Eintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             if journal.entries[index].state != QueueState::Pending {
                 return Err(invalid_transition(journal.entries[index].state));
             }
@@ -4510,9 +4957,11 @@ impl OperationQueue {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "Two-way operation {operation_id} cannot be finalized through the general completion path"
+                    ) } else { format!(
                         "Bidirektionale Operation {operation_id} darf nicht generisch terminalisiert werden"
-                    ),
+                    ) },
                 ));
             }
             require_state(entry, QueueState::Running)?;
@@ -4526,15 +4975,15 @@ impl OperationQueue {
             entry.progress = progress;
             entry.error = error;
             entry.error_code = None;
-            if pending_created_directory_dacl {entry.progress.phase="interrupted".into();entry.error_code=Some(crate::ErrorCode::OutcomeUnclear);entry.error=Some("Rechte des neu erzeugten Ordners sind noch offen; aktuellen Zustand bewusst prüfen. Keine automatische Wiederholung.".into());}
+            if pending_created_directory_dacl {entry.progress.phase="interrupted".into();entry.error_code=Some(crate::ErrorCode::OutcomeUnclear);entry.error=Some(tr("Rechte des neu erzeugten Ordners sind noch offen; aktuellen Zustand bewusst prüfen. Keine automatische Wiederholung.", "Permissions on the new folder are unresolved. Check the current state explicitly. There is no automatic retry.").into());}
             if pending_file_dacl {
-                entry.progress.phase="interrupted".into(); entry.error_code=Some(crate::ErrorCode::OutcomeUnclear); entry.error=Some("Objektweite Datei-DACL ist noch offen; frischen Rechtezustand bewusst prüfen. Keine automatische Wiederholung.".into());
+                entry.progress.phase="interrupted".into(); entry.error_code=Some(crate::ErrorCode::OutcomeUnclear); entry.error=Some(tr("Objektweite Datei-DACL ist noch offen; frischen Rechtezustand bewusst prüfen. Keine automatische Wiederholung.", "The file-wide DACL is unresolved. Check the current permissions explicitly. There is no automatic retry.").into());
             }
             if pending_dacl {
                 entry.directory_dacl_recovery = true;
                 entry.progress.phase = "interrupted".into();
                 entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                entry.error = Some("Der Verzeichnis-DACL-Abschluss blieb offen; aktuellen Rechtezustand vor dem bewussten Abschluss frisch prüfen. Keine automatische Wiederholung.".into());
+                entry.error = Some(tr("Der Verzeichnis-DACL-Abschluss blieb offen; aktuellen Rechtezustand vor dem bewussten Abschluss frisch prüfen. Keine automatische Wiederholung.", "Directory DACL completion is unresolved. Check current permissions again before explicitly closing the entry. There is no automatic retry.").into());
             }
             entry.attention = None;
             entry.recovery_available = false;
@@ -4565,7 +5014,15 @@ impl OperationQueue {
         &self,
         change: impl FnOnce(&mut QueueSnapshot) -> io::Result<T>,
     ) -> io::Result<T> {
-        self.transact_using(change, |path, snapshot| {
+        self.transact_outcome(change)
+            .map_err(TransactFailure::into_io)
+    }
+
+    fn transact_outcome<T>(
+        &self,
+        change: impl FnOnce(&mut QueueSnapshot) -> io::Result<T>,
+    ) -> Result<T, TransactFailure> {
+        self.transact_outcome_using(change, |path, snapshot| {
             write_snapshot_bound(
                 &self._process_lock.root,
                 path,
@@ -4580,36 +5037,56 @@ impl OperationQueue {
         change: impl FnOnce(&mut QueueSnapshot) -> io::Result<T>,
         write: impl FnOnce(&Path, &QueueSnapshot) -> io::Result<()>,
     ) -> io::Result<T> {
-        self.require_current_config()?;
+        self.transact_outcome_using(change, write)
+            .map_err(TransactFailure::into_io)
+    }
+
+    fn transact_outcome_using<T>(
+        &self,
+        change: impl FnOnce(&mut QueueSnapshot) -> io::Result<T>,
+        write: impl FnOnce(&Path, &QueueSnapshot) -> io::Result<()>,
+    ) -> Result<T, TransactFailure> {
+        self.require_current_config()
+            .map_err(TransactFailure::Fatal)?;
         if self.journal_outcome_unclear.load(Ordering::Acquire) {
-            return Err(crate::coded_error(
+            return Err(TransactFailure::Fatal(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "Der Queue-Journalstand ist nach einem Schreibfehler unklar; Anwendung neu starten und Recovery prüfen",
-            ));
+                tr("Der Queue-Journalstand ist nach einem Schreibfehler unklar; Anwendung neu starten und Recovery prüfen", "The queue journal state is unclear after a write error. Restart the application and check recovery"),
+            )));
         }
-        let mut current = self.lock_queue_state(&self.journal)?;
+        let mut current = self
+            .lock_queue_state(&self.journal)
+            .map_err(TransactFailure::Fatal)?;
         if self.journal_outcome_unclear.load(Ordering::Acquire) {
-            return Err(crate::coded_error(
+            return Err(TransactFailure::Fatal(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "Der Queue-Journalstand ist nach einem Schreibfehler unklar; Anwendung neu starten und Recovery prüfen",
-            ));
+                tr("Der Queue-Journalstand ist nach einem Schreibfehler unklar; Anwendung neu starten und Recovery prüfen", "The queue journal state is unclear after a write error. Restart the application and check recovery"),
+            )));
         }
         let mut next = current.clone();
-        if let Some(record) = self.lock_queue_state(&self.resume_progress)?.as_ref() {
+        if let Some(record) = self
+            .lock_queue_state(&self.resume_progress)
+            .map_err(TransactFailure::Fatal)?
+            .as_ref()
+        {
             record.apply(&mut next);
         }
         next.revision = current.revision.checked_add(1).ok_or_else(|| {
-            io::Error::new(
+            TransactFailure::Fatal(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Queue-Journalrevision läuft über",
-            )
+                tr(
+                    "Queue-Journalrevision läuft über",
+                    "The queue journal revision overflowed",
+                ),
+            ))
         })?;
-        let result = change(&mut next)?;
+        let result = change(&mut next).map_err(TransactFailure::Fatal)?;
         let write_error = match write(&self.path, &next) {
             Ok(()) => {
-                self.require_current_config()?;
+                self.require_current_config()
+                    .map_err(TransactFailure::Fatal)?;
                 *current = next;
                 return Ok(result);
             }
@@ -4628,35 +5105,53 @@ impl OperationQueue {
                 let durable = self.sync_reconciled_snapshot(&next);
                 if let Err(sync_error) = durable {
                     self.journal_outcome_unclear.store(true, Ordering::Release);
-                    return Err(crate::coded_error(
+                    return Err(TransactFailure::Fatal(crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("Queue-Journal ist sichtbar, aber nach dem Schreibfehler nicht dauerhaft bestätigt: {write_error}; {sync_error}"),
-                    ));
+                        if is_en() {
+                            format!("The queue journal is visible, but was not confirmed durable after the write error: {write_error}; {sync_error}")
+                        } else {
+                            format!("Queue-Journal ist sichtbar, aber nach dem Schreibfehler nicht dauerhaft bestätigt: {write_error}; {sync_error}")
+                        },
+                    )));
                 }
                 *current = next;
                 Ok(result)
             }
-            Ok(persisted) if persisted == *current => Err(write_error),
+            Ok(persisted) if persisted == *current => {
+                Err(TransactFailure::UnchangedWrite(write_error))
+            }
             Ok(_) => {
                 self.journal_outcome_unclear.store(true, Ordering::Release);
-                Err(crate::coded_error(
+                Err(TransactFailure::Fatal(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The outcome of the queue write could not be determined after an error: {write_error}"
+                    )
+                    } else {
+                        format!(
                         "Queue-Schreibfehler konnte nicht eindeutig geklärt werden: {write_error}"
-                    ),
-                ))
+                    )
+                    },
+                )))
             }
             Err(read_error) => {
                 self.journal_outcome_unclear.store(true, Ordering::Release);
-                Err(crate::coded_error(
+                Err(TransactFailure::Fatal(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "Writing the queue journal and reading it back both failed: {write_error}; {read_error}"
+                    )
+                    } else {
+                        format!(
                         "Queue-Schreibfehler und anschließender Journal-Readback schlugen fehl: {write_error}; {read_error}"
-                    ),
-                ))
+                    )
+                    },
+                )))
             }
         }
     }
@@ -4670,8 +5165,15 @@ impl OperationQueue {
                     Err(error) => format!(": {error}"),
                     _ => String::new(),
                 };
-                Err(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear,
-                    format!("Queueordner ist nicht mehr sicher gebunden; keine neue Journalwirkung{detail}")))
+                Err(crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!("The queue folder is no longer securely bound. No new journal changes were made{detail}")
+                    } else {
+                        format!("Queueordner ist nicht mehr sicher gebunden; keine neue Journalwirkung{detail}")
+                    },
+                ))
             }
         }
     }
@@ -4683,12 +5185,18 @@ impl OperationQueue {
         }
         let parent = &self._process_lock.root;
         if !parent.is_current()? {
-            return Err(io::Error::other("Queueordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Queueordner wurde ausgetauscht",
+                "The queue folder was replaced",
+            )));
         }
         let name = self.path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Journal braucht einen Dateinamen",
+                tr(
+                    "Queue-Journal braucht einen Dateinamen",
+                    "The queue journal requires a file name",
+                ),
             )
         })?;
         let path = parent.path().join(name);
@@ -4697,16 +5205,21 @@ impl OperationQueue {
         if !metadata.is_file()
             || read_snapshot_from_reader(&file, metadata.len(), MAX_JOURNAL_BYTES)? != *expected
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Journal änderte sich vor der Dauerhaftigkeitsprüfung",
-            ));
+                "The journal changed before the durability check",
+            )));
         }
         file.sync_all()?;
-        crate::local_fs::sync_dir_beneath(parent, parent.path())?;
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            parent,
+            parent.path(),
+        ))?;
         if !parent.is_current()? || read_snapshot_bound(parent, &self.path)? != *expected {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Journal änderte sich während der Dauerhaftigkeitsprüfung",
-            ));
+                "The journal changed during the durability check",
+            )));
         }
         Ok(())
     }
@@ -4728,7 +5241,10 @@ pub(crate) fn require_content_sync_binding(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kein Inhaltssync-Auftrag",
+            tr(
+                "Kein Inhaltssync-Auftrag",
+                "This is not a content sync operation",
+            ),
         ));
     };
     let preview = prepared.preview();
@@ -4740,9 +5256,10 @@ pub(crate) fn require_content_sync_binding(
         || (check_plan
             && (expected_plan.as_ref() != &preview.plan || binding_digest != &preview.digest))
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Inhaltssync-Queueauftrag und gehaltene Vorschau stimmen nicht überein",
-        ));
+            "The queued content sync operation does not match the held preview",
+        )));
     }
     Ok(())
 }
@@ -4764,7 +5281,10 @@ pub fn prepare_content_sync_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kein Inhaltssync-Auftrag",
+            tr(
+                "Kein Inhaltssync-Auftrag",
+                "This is not a content sync operation",
+            ),
         ));
     };
     let source_endpoint = source.connect(secrets.clone())?;
@@ -4804,8 +5324,11 @@ pub fn prepare_content_sync_queue_entry(
     queue.require_confirmation(
         &entry.operation_id,
         QueueAttention::RemoteRun {
-            reason: "Inhaltssync wurde frisch geprüft; die konkrete Wirkung erneut bestätigen"
-                .into(),
+            reason: tr(
+                "Inhaltssync wurde frisch geprüft; die konkrete Wirkung erneut bestätigen",
+                "Content sync was checked again. Confirm the specific effects again",
+            )
+            .into(),
             confirmation: blake3::Hash::from_bytes(prepared.preview().digest)
                 .to_hex()
                 .to_string(),
@@ -4825,14 +5348,23 @@ pub fn bind_prepared_content_sync_queue_entry(
         .entries
         .into_iter()
         .find(|current| current.operation_id == entry.operation_id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Inhaltssync-Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr(
+                    "Inhaltssync-Queueeintrag fehlt",
+                    "The content sync queue entry is missing",
+                ),
+            )
+        })?;
     if current.state != QueueState::Validating
         || current.operation != entry.operation
         || current.profile_bindings != entry.profile_bindings
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Inhaltssync-Queueeintrag änderte sich vor der Bindung",
-        ));
+            "The content sync queue entry changed before binding",
+        )));
     }
     require_content_sync_binding(&entry.operation, &prepared, true)?;
     prepared.with_queue_owner(queue, &entry.operation_id, &entry.profile_bindings, cancel)
@@ -4913,7 +5445,10 @@ pub fn execute_prepared_content_sync_queue_entry_with_removal_phrase(
             return Err(failed_queue_error_commit(
                 &error,
                 &journal_error,
-                "Inhaltssync-Auditstartfehler",
+                tr(
+                    "Inhaltssync-Auditstartfehler",
+                    "error starting the content sync audit",
+                ),
             ));
         }
         return Err(error);
@@ -4941,7 +5476,10 @@ pub fn execute_prepared_content_sync_queue_entry_with_removal_phrase(
             failure = failed_queue_error_commit(
                 &failure,
                 &journal_error,
-                "terminale Inhaltssync-Fehlercommit",
+                tr(
+                    "terminale Inhaltssync-Fehlercommit",
+                    "final content sync failure commit",
+                ),
             );
         }
         // Auch nach fehlgeschlagenem Fortschrittscommit müssen die bekannten
@@ -4960,8 +5498,11 @@ pub fn execute_prepared_content_sync_queue_entry_with_removal_phrase(
                 retained_backups: &[],
             },
         ) {
-            failure =
-                failed_queue_error_commit(&failure, &audit_error, "Abschluss des Queue-Audits");
+            failure = failed_queue_error_commit(
+                &failure,
+                &audit_error,
+                tr("Abschluss des Queue-Audits", "queue audit completion"),
+            );
         }
         if let Err(audit_error) = crate::content_sync::append_audit(
             audit_path,
@@ -4976,7 +5517,10 @@ pub fn execute_prepared_content_sync_queue_entry_with_removal_phrase(
             failure = failed_queue_error_commit(
                 &failure,
                 &audit_error,
-                "Abschluss des Inhaltssync-Audits",
+                tr(
+                    "Abschluss des Inhaltssync-Audits",
+                    "content sync audit completion",
+                ),
             );
         }
         return Err(failure);
@@ -5046,7 +5590,10 @@ pub fn execute_prepared_content_sync_queue_entry_with_removal_phrase(
                 return Err(failed_queue_error_commit(
                     &error,
                     &journal_error,
-                    "terminale Inhaltssync-Fehlercommit",
+                    tr(
+                        "terminale Inhaltssync-Fehlercommit",
+                        "final content sync failure commit",
+                    ),
                 ));
             }
             if let Err(audit_error) = queue.append_file_audit(
@@ -5099,7 +5646,10 @@ fn require_local_sync_binding(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kein normaler lokaler Sync-Auftrag",
+            tr(
+                "Kein normaler lokaler Sync-Auftrag",
+                "This is not a standard local sync operation",
+            ),
         ));
     };
     let preview = prepared.preview();
@@ -5108,7 +5658,10 @@ fn require_local_sync_binding(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Lokale Rootbindung fehlt",
+            tr(
+                "Lokale Rootbindung fehlt",
+                "The local root binding is missing",
+            ),
         ));
     };
     if Path::new(source) != Path::new(&source_identity.display_path)
@@ -5116,9 +5669,10 @@ fn require_local_sync_binding(
         || options != &preview.options
         || (check_plan && expected_plan.as_ref() != &preview.plan)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Lokaler Queue-Auftrag und gehaltene Vorschau stimmen nicht überein",
-        ));
+            "The queued local operation does not match the held preview",
+        )));
     }
     Ok(())
 }
@@ -5139,21 +5693,27 @@ pub fn prepare_local_sync_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kein lokaler Sync-Auftrag",
+            tr(
+                "Kein lokaler Sync-Auftrag",
+                "This is not a local sync operation",
+            ),
         ));
     };
     if sandbox.as_deref().map(Path::new) != current_sandbox {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Der markierte Testbereich änderte sich; Auftrag neu vorbereiten",
+            tr(
+                "Der markierte Testbereich änderte sich; Auftrag neu vorbereiten",
+                "The marked test area changed. Prepare the operation again",
+            ),
         ));
     }
     let (source, target) = validate_local_sync_roots(Path::new(source), Path::new(target))?;
     if let Some(root) = current_sandbox {
         let vfs = LocalVfs::rooted(root)?;
         Safety::test_sandbox(root.to_owned(), &vfs)?;
-        require_sandbox_child(root, &source, "Quelle")?;
-        require_sandbox_child(root, &target, "Ziel")?;
+        require_sandbox_child(root, &source, tr("Quelle", "Source"))?;
+        require_sandbox_child(root, &target, tr("Ziel", "Destination"))?;
     }
     let prepared = crate::prepare_local_sync_run_for_queue(
         queue,
@@ -5163,7 +5723,7 @@ pub fn prepare_local_sync_queue_entry(
         current_sandbox,
     )?;
     queue.require_confirmation(&entry.operation_id, QueueAttention::RemoteRun {
-        reason: "Lokaler Sync wurde frisch geprüft; Queue öffnen und die sichtbare Wirkung bestätigen".into(),
+        reason: tr("Lokaler Sync wurde frisch geprüft; Queue öffnen und die sichtbare Wirkung bestätigen", "Local sync was checked again. Open the queue and confirm the effects shown").into(),
         confirmation: prepared.preview().confirmation_phrase.clone(),
     })?;
     Ok(prepared)
@@ -5209,7 +5769,10 @@ pub fn execute_prepared_local_sync_queue_entry(
             return Err(failed_queue_error_commit(
                 &failure,
                 &journal_error,
-                "terminale lokale Sync-Fehlercommit",
+                tr(
+                    "terminale lokale Sync-Fehlercommit",
+                    "final local sync failure commit",
+                ),
             ));
         }
         return Err(failure);
@@ -5251,7 +5814,10 @@ pub fn execute_prepared_local_sync_queue_entry(
                 return Err(failed_queue_error_commit(
                     &error,
                     &journal_error,
-                    "terminale lokale Sync-Fehlercommit",
+                    tr(
+                        "terminale lokale Sync-Fehlercommit",
+                        "final local sync failure commit",
+                    ),
                 ));
             }
             Err(error)
@@ -5277,8 +5843,11 @@ fn prepare_protocol_queue_run<V>(
                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
             ) =>
         {
-            let reason =
-                format!("{provider_label}-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt");
+            let reason = if is_en() {
+                format!("{provider_label} credentials are unavailable or were rejected")
+            } else {
+                format!("{provider_label}-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt")
+            };
             queue.require_confirmation(
                 &operation_id,
                 QueueAttention::Manual {
@@ -5303,7 +5872,13 @@ fn finish_remote_queue_preparation(
 ) -> io::Result<SftpQueuePreparation> {
     if prepared.preview().plan != *expected_plan {
         let current_plan = prepared.preview().plan.clone();
-        let reason = format!("{provider_label}-Quelle oder -Ziel änderte sich seit dem Enqueue");
+        let reason = if is_en() {
+            format!(
+                "The {provider_label} source or destination changed after the operation was queued"
+            )
+        } else {
+            format!("{provider_label}-Quelle oder -Ziel änderte sich seit dem Enqueue")
+        };
         queue.require_confirmation(
             &operation_id,
             QueueAttention::PlanChanged {
@@ -5323,12 +5898,17 @@ fn finish_remote_queue_preparation(
     queue.require_confirmation(
         &operation_id,
         QueueAttention::RemoteRun {
-            reason: format!(
+            reason: if is_en() { format!(
+                "The {provider_label} run was checked again: {} new files, {} replacements, {} metadata changes, and {} quarantine entries. {}",
+                prepared.preview().impact.new_files, prepared.preview().impact.replacements,
+                prepared.preview().impact.metadata_changes, prepared.preview().impact.quarantine_entries,
+                prepared.preview().scope_warnings.join(" ")
+            ) } else { format!(
                 "{provider_label}-Lauf ist frisch geprüft: {} neue Dateien, {} Ersetzungen, {} Metadatenänderungen und {} Quarantäne-Einträge. {}",
                 prepared.preview().impact.new_files, prepared.preview().impact.replacements,
                 prepared.preview().impact.metadata_changes, prepared.preview().impact.quarantine_entries,
                 prepared.preview().scope_warnings.join(" ")
-            ),
+            ) },
             confirmation: prepared.preview().confirmation_phrase.clone(),
         },
     )?;
@@ -5363,7 +5943,10 @@ pub fn prepare_sftp_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Remote-Executor erhielt keinen SFTP-Eintrag",
+            tr(
+                "Remote-Executor erhielt keinen SFTP-Eintrag",
+                "The remote executor received an entry for a provider other than SFTP",
+            ),
         ));
     };
     prepare_protocol_queue_run(
@@ -5409,12 +5992,18 @@ pub fn prepare_provider_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Provider-Executor erhielt keinen ProviderSync-Eintrag",
+            tr(
+                "Provider-Executor erhielt keinen ProviderSync-Eintrag",
+                "The provider executor did not receive a ProviderSync entry",
+            ),
         ));
     };
     let shares_connection_definition = source.shares_connection_definition(&target);
-    let credential_reason =
-        "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt".to_string();
+    let credential_reason = tr(
+        "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt",
+        "Provider credentials are unavailable or were rejected",
+    )
+    .to_string();
     let Some(source_endpoint) = connect_queue_endpoint_with_credential_attention(
         queue,
         &operation_id,
@@ -5474,7 +6063,10 @@ pub fn prepare_ftps_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Remote-Executor erhielt keinen FTPS-Eintrag",
+            tr(
+                "Remote-Executor erhielt keinen FTPS-Eintrag",
+                "The remote executor received an entry for a provider other than FTPS",
+            ),
         ));
     };
     prepare_protocol_queue_run(
@@ -5528,7 +6120,10 @@ pub fn prepare_webdav_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Remote-Executor erhielt keinen WebDAV-Eintrag",
+            tr(
+                "Remote-Executor erhielt keinen WebDAV-Eintrag",
+                "The remote executor received an entry for a provider other than WebDAV",
+            ),
         ));
     };
     prepare_protocol_queue_run(
@@ -5575,7 +6170,10 @@ pub fn prepare_smb_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Remote-Executor erhielt keinen SMB-Eintrag",
+            tr(
+                "Remote-Executor erhielt keinen SMB-Eintrag",
+                "The remote executor received an entry for a provider other than SMB",
+            ),
         ));
     };
     prepare_protocol_queue_run(
@@ -5614,9 +6212,10 @@ pub fn execute_prepared_sftp_queue_entry_effects(
     on_progress: &mut dyn FnMut(&Progress),
 ) -> io::Result<QueueExecutionResult> {
     if !effects_confirmed {
-        return Err(crate::real_mode::confirmation_mismatch(
+        return Err(crate::real_mode::confirmation_mismatch(tr(
             "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
-        ));
+            "The sync effects shown were not confirmed",
+        )));
     }
     let confirmation = prepared.preview().confirmation_phrase.clone();
     execute_prepared_sftp_queue_entry(
@@ -5667,7 +6266,7 @@ pub fn execute_prepared_sftp_queue_entry(
             return Err(failed_queue_error_commit(
                 &failure,
                 &journal_error,
-                "terminale Queue-Fehlercommit",
+                tr("terminale Queue-Fehlercommit", "final queue failure commit"),
             ));
         }
         return Err(failure);
@@ -5704,7 +6303,7 @@ pub fn execute_prepared_sftp_queue_entry(
                 return Err(failed_queue_error_commit(
                     &error,
                     &journal_error,
-                    "terminale Queue-Fehlercommit",
+                    tr("terminale Queue-Fehlercommit", "final queue failure commit"),
                 ));
             }
             Err(error)
@@ -5733,7 +6332,10 @@ fn prepare_strict_queue_operation(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Bidirektionaler Executor erhielt keinen passenden Queue-Eintrag",
+            tr(
+                "Bidirektionaler Executor erhielt keinen passenden Queue-Eintrag",
+                "The two-way executor did not receive a matching queue entry",
+            ),
         ));
     };
     if matches!(left.as_ref(), BidirectionalQueueEndpoint::Local { .. })
@@ -5776,7 +6378,10 @@ pub fn reprepare_direct_bidirectional_queue_run(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "Direkter bidirektionaler Queueclaim fehlt",
+                tr(
+                    "Direkter bidirektionaler Queueclaim fehlt",
+                    "The direct two-way queue claim is missing",
+                ),
             )
         })?;
     let QueueOperation::Bidirectional {
@@ -5791,7 +6396,10 @@ pub fn reprepare_direct_bidirectional_queue_run(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Queueclaim gehört nicht zur strikten bidirektionalen Klasse",
+            tr(
+                "Queueclaim gehört nicht zur strikten bidirektionalen Klasse",
+                "The queue claim is outside the strict two-way class",
+            ),
         ));
     };
     let plan = &prepared.preview().plan;
@@ -5803,9 +6411,10 @@ pub fn reprepare_direct_bidirectional_queue_run(
         || Path::new(baseline_path) != prepared.baseline_path()
         || !prepared.matches_queue_roots(Path::new(left.root()), Path::new(right.root()))
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Direkter Queueclaim gehört nicht zur gehaltenen bidirektionalen Vorschau",
-        ));
+            "The direct queue claim does not belong to the held two-way preview",
+        )));
     }
     queue.ftps_owner(Some(operation_id))?;
     let deadline = prepared.confirmation_deadline()?;
@@ -5817,7 +6426,7 @@ pub fn reprepare_direct_bidirectional_queue_run(
         || fresh.preview().plan.plan_digest != *expected_plan_digest
     {
         fresh.discard()?;
-        return Err(crate::real_mode::plan_drift("Bidirektionaler Bestand änderte sich beim direkten Queueübergang; frisch planen und bestätigen"));
+        return Err(crate::real_mode::plan_drift(tr("Bidirektionaler Bestand änderte sich beim direkten Queueübergang; frisch planen und bestätigen", "The two-way inventory changed during direct transfer to the queue. Plan and confirm again")));
     }
     Ok(fresh)
 }
@@ -5836,7 +6445,13 @@ pub fn prepare_bidirectional_queue_entry(
         ..
     } = entry.operation
     else {
-        unreachable!("Klasse wurde vor der Vorbereitung geprüft");
+        unreachable!(
+            "{}",
+            tr(
+                "Klasse wurde vor der Vorbereitung geprüft",
+                "The class was checked before preparation"
+            )
+        );
     };
     let current_baseline_digest = prepared.preview().plan.baseline_digest;
     let current_plan_digest = prepared.preview().plan.plan_digest;
@@ -5845,25 +6460,40 @@ pub fn prepare_bidirectional_queue_entry(
     {
         prepared.discard()?;
         let reason =
-            "Bidirektionale Baseline, Bäume oder Konfliktentscheidungen änderten sich seit dem Enqueue"
+            tr("Bidirektionale Baseline, Bäume oder Konfliktentscheidungen änderten sich seit dem Enqueue", "The two-way baseline, trees, or conflict decisions changed after the operation was queued")
                 .to_string();
         queue.require_confirmation(
             &operation_id,
             QueueAttention::BidirectionalPlanChanged {
                 reason: reason.clone(),
-                confirmation: format!(
-                    "BEIDE-PLAN {} {}",
-                    short_id(&operation_id),
-                    short_digest(&current_plan_digest)
-                ),
+                confirmation: if is_en() {
+                    format!(
+                        "TWO-WAY-PLAN {} {}",
+                        short_id(&operation_id),
+                        short_digest(&current_plan_digest)
+                    )
+                } else {
+                    format!(
+                        "BEIDE-PLAN {} {}",
+                        short_id(&operation_id),
+                        short_digest(&current_plan_digest)
+                    )
+                },
                 current_baseline_digest,
                 current_plan_digest,
             },
         )?;
         return Ok(BidirectionalQueuePreparation::AwaitingConfirmation { reason });
     }
-    let reason = format!("Bidirektionaler Lauf ist frisch geprüft; beide Richtungen und die angezeigten Wirkungen werden bestätigt. {}",
-        prepared.preview().scope_warnings.join(" "));
+    let reason = if is_en() {
+        format!(
+            "The two-way run was checked again. Confirm both directions and the effects shown. {}",
+            prepared.preview().scope_warnings.join(" ")
+        )
+    } else {
+        format!("Bidirektionaler Lauf ist frisch geprüft; beide Richtungen und die angezeigten Wirkungen werden bestätigt. {}",
+        prepared.preview().scope_warnings.join(" "))
+    };
     if let Err(error) = queue.require_confirmation(
         &operation_id,
         QueueAttention::RemoteRun {
@@ -5901,9 +6531,10 @@ pub fn execute_prepared_bidirectional_queue_entry_effects(
     on_progress: &mut dyn FnMut(&Progress),
 ) -> io::Result<QueueExecutionResult> {
     if !effects_confirmed {
-        return Err(crate::real_mode::confirmation_mismatch(
+        return Err(crate::real_mode::confirmation_mismatch(tr(
             "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
-        ));
+            "The two-way effects shown were not confirmed",
+        )));
     }
     let confirmation = prepared.preview().confirmation_phrase.clone();
     execute_prepared_bidirectional_queue_entry(
@@ -5929,7 +6560,10 @@ pub fn execute_prepared_bidirectional_queue_entry(
         return Err(crate::error::coded_error(
             io::ErrorKind::PermissionDenied,
             crate::error::ErrorCode::ConfirmationMismatch,
-            "Bidirektionale Queue-Laufphrase stimmt nicht überein",
+            tr(
+                "Bidirektionale Queue-Laufphrase stimmt nicht überein",
+                "The two-way queue run phrase does not match",
+            ),
         ));
     }
     let run = prepared.prepared.confirm(confirmation, backup_confirmed)?;
@@ -5962,7 +6596,10 @@ pub fn execute_prepared_bidirectional_queue_entry(
             return Err(failed_queue_error_commit(
                 &failure,
                 &journal_error,
-                "Interrupted-Commit im Queue-Journal",
+                tr(
+                    "Interrupted-Commit im Queue-Journal",
+                    "commit of the interruption to the queue journal",
+                ),
             ));
         }
         return Err(failure);
@@ -5987,7 +6624,10 @@ pub fn execute_prepared_bidirectional_queue_entry(
                 return Err(failed_queue_error_commit(
                     &error,
                     &journal_error,
-                    "Interrupted-Commit im Queue-Journal",
+                    tr(
+                        "Interrupted-Commit im Queue-Journal",
+                        "commit of the interruption to the queue journal",
+                    ),
                 ));
             }
             Err(error)
@@ -6113,19 +6753,45 @@ fn failure_with_staging_recovery(
     }
     match crate::local_staging::recover_queue_beneath(&queue.path, &queue._process_lock.root) {
         Ok(recoveries) => {
-            let own = recoveries.into_iter().filter(|recovery| recovery.operation == operation_id).collect::<Vec<_>>();
+            let own = recoveries
+                .into_iter()
+                .filter(|recovery| recovery.operation == operation_id)
+                .collect::<Vec<_>>();
             let ftps_unsettled = own.iter().any(|recovery| recovery.ftps_root.is_some());
             for path in own.into_iter().flat_map(|recovery| recovery.paths) {
-                if !actuals.temp_recovery_paths.contains(&path) { actuals.temp_recovery_paths.push(path); }
+                if !actuals.temp_recovery_paths.contains(&path) {
+                    actuals.temp_recovery_paths.push(path);
+                }
             }
             if ftps_unsettled {
-                crate::error::with_recovery_paths(crate::coded_error(error.kind(), crate::ErrorCode::OutcomeUnclear,
-                    format!("Offene FTPS-Intents verlangen manuelle Prüfung ohne Wiederholung: {error}")), &actuals.temp_recovery_paths)
-            } else { error }
+                crate::error::with_recovery_paths(
+                    crate::coded_error(
+                        error.kind(),
+                        crate::ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!(
+                                "Open FTPS intents require manual review without retrying: {error}"
+                            )
+                        } else {
+                            format!("Offene FTPS-Intents verlangen manuelle Prüfung ohne Wiederholung: {error}")
+                        },
+                    ),
+                    &actuals.temp_recovery_paths,
+                )
+            } else {
+                error
+            }
         }
         Err(recovery_error) => crate::error::with_recovery_paths(
-            crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear,
-                format!("Ausführung scheiterte ({error}); lokale Rest-Recovery konnte nicht geprüft werden ({recovery_error})")),
+            crate::coded_error(
+                io::ErrorKind::Other,
+                crate::ErrorCode::OutcomeUnclear,
+                if is_en() {
+                    format!("Execution failed ({error}). Local recovery remnants could not be checked ({recovery_error})")
+                } else {
+                    format!("Ausführung scheiterte ({error}); lokale Rest-Recovery konnte nicht geprüft werden ({recovery_error})")
+                },
+            ),
             &actuals.temp_recovery_paths,
         ),
     }
@@ -6329,7 +6995,10 @@ fn execute_local_queue_entry_inner(
         | QueueOperation::Bidirectional { .. }
         | QueueOperation::BidirectionalForward { .. } => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Remote-Queue-Einträge benötigen den Remote-Executor",
+            tr(
+                "Remote-Queue-Einträge benötigen den Remote-Executor",
+                "Remote queue entries require the remote executor",
+            ),
         )),
     }
 }
@@ -6405,14 +7074,16 @@ fn execute_resumable_copy(
                     checkpoint,
                 } = &mut entry.operation
                 else {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Teilkopieauftrag hat sich geändert",
-                    ));
+                        "The partial copy operation changed",
+                    )));
                 };
                 if current.as_ref() != plan {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Plan für Teilkopie hat sich geändert",
-                    ));
+                        "The partial copy plan changed",
+                    )));
                 }
                 entry.progress.bytes_done = next.bytes();
                 if matches!(&next, CopyCheckpoint::Bytes { .. })
@@ -6497,11 +7168,19 @@ fn require_local_file_commit_confirmation(
     queue.require_confirmation(
         operation_id,
         QueueAttention::LocalFileCommit {
-            reason: format!(
-                "Noch nichts übertragen. Ziel: {}. {}",
-                destination.display(),
-                crate::vfs::LOCAL_FILE_COMMIT_LIMITATION
-            ),
+            reason: if is_en() {
+                format!(
+                    "No data has been transferred yet. Destination: {}. {}",
+                    destination.display(),
+                    crate::vfs::local_file_commit_limitation()
+                )
+            } else {
+                format!(
+                    "Noch nichts übertragen. Ziel: {}. {}",
+                    destination.display(),
+                    crate::vfs::local_file_commit_limitation()
+                )
+            },
             confirmation: format!("BEST EFFORT {}", short_id(operation_id)),
             target_identity: identity,
         },
@@ -6558,7 +7237,7 @@ fn execute_local_file_entry(
     )? {
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::File,
-            reason: crate::vfs::LOCAL_FILE_COMMIT_LIMITATION.into(),
+            reason: crate::vfs::local_file_commit_limitation().into(),
         });
     }
     crate::fileops::verify_keep_both_targets(&vfs, &vfs, &items, &destination, keep_both_targets)?;
@@ -6581,16 +7260,28 @@ fn execute_local_file_entry(
         && (current_conflicts != *expected_conflicts
             || current_conflict_proofs != *expected_conflict_proofs)
     {
-        let reason = "Die Zielkonflikte haben sich seit der Bestätigung geändert".to_string();
+        let reason = tr(
+            "Die Zielkonflikte haben sich seit der Bestätigung geändert",
+            "The destination conflicts changed since confirmation",
+        )
+        .to_string();
         queue.require_confirmation(
             operation_id,
             QueueAttention::ConflictsChanged {
                 reason: reason.clone(),
-                confirmation: format!(
-                    "KONFLIKTE {} {}",
-                    short_id(operation_id),
-                    current_conflicts.len()
-                ),
+                confirmation: if is_en() {
+                    format!(
+                        "CONFLICTS {} {}",
+                        short_id(operation_id),
+                        current_conflicts.len()
+                    )
+                } else {
+                    format!(
+                        "KONFLIKTE {} {}",
+                        short_id(operation_id),
+                        current_conflicts.len()
+                    )
+                },
                 current_conflicts,
                 current_conflict_proofs,
             },
@@ -6608,7 +7299,7 @@ fn execute_local_file_entry(
         // deshalb zuerst die Wirkung („nichts überschrieben"), dann den Grund in
         // Alltagssprache; die Ausführungsklasse steht als Fachwort dahinter, damit
         // Audit und Oberfläche dieselbe Sprache sprechen.
-        let reason = "Nichts überschrieben: Dieses Dateisystem kann beim Ersetzen die vorhandene Fassung nicht sicher aufbewahren, bis die neue vollständig geschrieben ist. Geht dabei etwas schief, kann die alte Fassung verloren sein (Ausführungsklasse Best Effort)".to_string();
+        let reason = tr("Nichts überschrieben: Dieses Dateisystem kann beim Ersetzen die vorhandene Fassung nicht sicher aufbewahren, bis die neue vollständig geschrieben ist. Geht dabei etwas schief, kann die alte Fassung verloren sein (Ausführungsklasse Best Effort)", "Nothing was overwritten. This file system cannot keep the existing version safe until the replacement finishes writing. If the operation fails, the old version can be lost (best-effort execution).").to_string();
         queue.require_confirmation(
             operation_id,
             QueueAttention::BestEffortCommitDowngrade {
@@ -7013,25 +7704,48 @@ fn best_effort_target_reason(
     limitations: &[String],
 ) -> String {
     let betroffene_wirkung = match (copy_new_downgraded, replace_downgraded) {
-        (true, true) => "das Anlegen neuer Dateien und das Ersetzen vorhandener",
-        (true, false) => "das Anlegen neuer Dateien",
-        (false, true) => "das Ersetzen vorhandener Dateien",
+        (true, true) => tr(
+            "das Anlegen neuer Dateien und das Ersetzen vorhandener",
+            "creating new files and replacing existing ones",
+        ),
+        (true, false) => tr("das Anlegen neuer Dateien", "creating new files"),
+        (false, true) => tr(
+            "das Ersetzen vorhandener Dateien",
+            "replacing existing files",
+        ),
         // Der Aufrufer prüft vorher, dass mindestens eine Wirkung betroffen ist.
         // Bliebe der Fall doch einmal übrig, ist eine unscharfe Aussage besser als
         // eine falsche.
-        (false, false) => "diesen Schreibvorgang",
+        (false, false) => tr("diesen Schreibvorgang", "this write operation"),
     };
     let reason = if confirmation_missing {
-        format!("Für {betroffene_wirkung} fehlt eine aktuelle Bestätigung der Ausführungsklasse Best Effort.")
+        if is_en() {
+            format!("Current confirmation for best-effort execution is missing for {betroffene_wirkung}.")
+        } else {
+            format!("Für {betroffene_wirkung} fehlt eine aktuelle Bestätigung der Ausführungsklasse Best Effort.")
+        }
     } else {
-        format!(
+        if is_en() {
+            format!(
+            "The server no longer offers the guarantees for {betroffene_wirkung} that it offered during preparation."
+        )
+        } else {
+            format!(
             "Der Server sichert {betroffene_wirkung} nicht mehr so zu wie bei der Vorbereitung."
         )
+        }
     };
-    format!(
+    if is_en() {
+        format!(
+        "No data was transferred. {reason} If the transfer stops early, it can leave an incomplete file (best-effort execution). Destination limitations: {}",
+        limitations.join("; ")
+    )
+    } else {
+        format!(
         "Nichts übertragen: {reason} Bricht die Übertragung ab, kann eine unvollständige Datei zurückbleiben (Ausführungsklasse Best Effort). Grenzen des Ziels: {}",
         limitations.join("; ")
     )
+    }
 }
 
 fn execute_provider_file_queue_entry_inner(
@@ -7083,7 +7797,10 @@ fn execute_provider_file_queue_entry_inner(
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Teilkopie benötigt ein WebDAV-, FTPS- oder SFTP-Profil",
+                tr(
+                    "Provider-Teilkopie benötigt ein WebDAV-, FTPS- oder SFTP-Profil",
+                    "A provider partial copy requires a WebDAV, FTPS, or SFTP profile",
+                ),
             )),
         };
         return execute_resumable_copy(
@@ -7130,7 +7847,10 @@ fn execute_provider_file_queue_entry_inner(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Provider-Dateiexecutor erhielt keinen ProviderFile-Eintrag",
+            tr(
+                "Provider-Dateiexecutor erhielt keinen ProviderFile-Eintrag",
+                "The provider file executor did not receive a ProviderFile entry",
+            ),
         ));
     };
 
@@ -7175,7 +7895,11 @@ fn execute_provider_file_queue_entry_inner(
     else {
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::File,
-            reason: "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt".into(),
+            reason: tr(
+                "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt",
+                "Provider credentials are unavailable or were rejected",
+            )
+            .into(),
         });
     };
     if entry.generated_source.is_none()
@@ -7187,7 +7911,10 @@ fn execute_provider_file_queue_entry_inner(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Interne Ergebnisquelle benötigt ihre versiegelte Referenz",
+            tr(
+                "Interne Ergebnisquelle benötigt ihre versiegelte Referenz",
+                "The generated source requires its sealed reference",
+            ),
         ));
     }
     let Some(independently_connected_target) =
@@ -7195,7 +7922,11 @@ fn execute_provider_file_queue_entry_inner(
     else {
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::File,
-            reason: "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt".into(),
+            reason: tr(
+                "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt",
+                "Provider credentials are unavailable or were rejected",
+            )
+            .into(),
         });
     };
     let (source, target, shared_session) = bind_connected_queue_endpoints(
@@ -7236,7 +7967,10 @@ fn execute_provider_file_queue_entry_inner(
         if bound_root != source_root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Lokaler Quellroot änderte sich bei der descriptor-relativen Bindung",
+                tr(
+                    "Lokaler Quellroot änderte sich bei der descriptor-relativen Bindung",
+                    "The local source root changed while it was being bound using file descriptors",
+                ),
             ));
         }
         bound_items
@@ -7273,16 +8007,24 @@ fn execute_provider_file_queue_entry_inner(
     };
     let current_tree = source_vfs.interactive_source_tree()?;
     if current_tree.as_ref() != source_tree_expected.as_deref() {
-        let reason = "Der Quellbaum ist neu oder hat sich seit der Vorschau geändert; vor jeder Zielwirkung erneut bestätigen".to_owned();
+        let reason = tr("Der Quellbaum ist neu oder hat sich seit der Vorschau geändert; vor jeder Zielwirkung erneut bestätigen", "The source tree is new or changed since the preview. Confirm again before any destination changes").to_owned();
         queue.require_confirmation(
             &operation_id,
             QueueAttention::SourceTreeChanged {
                 reason: reason.clone(),
-                confirmation: format!(
-                    "BAUM {} {}",
-                    short_id(&operation_id),
-                    current_tree.as_ref().map_or(0, |tree| tree.entries)
-                ),
+                confirmation: if is_en() {
+                    format!(
+                        "TREE {} {}",
+                        short_id(&operation_id),
+                        current_tree.as_ref().map_or(0, |tree| tree.entries)
+                    )
+                } else {
+                    format!(
+                        "BAUM {} {}",
+                        short_id(&operation_id),
+                        current_tree.as_ref().map_or(0, |tree| tree.entries)
+                    )
+                },
                 current_tree: current_tree.map(Box::new),
             },
         )?;
@@ -7325,7 +8067,10 @@ fn execute_provider_file_queue_entry_inner(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Provider-Dateipfade verließen den frisch gebundenen Pane-Root",
+            tr(
+                "Provider-Dateipfade verließen den frisch gebundenen Pane-Root",
+                "The provider file paths are outside the newly bound pane root",
+            ),
         ));
     }
     crate::fileops::verify_keep_both_targets(
@@ -7351,17 +8096,28 @@ fn execute_provider_file_queue_entry_inner(
     if current_conflicts != expected_conflicts
         || current_conflict_proofs != expected_conflict_proofs
     {
-        let reason =
-            "Die Provider-Zielkonflikte haben sich seit der Bestätigung geändert".to_string();
+        let reason = tr(
+            "Die Provider-Zielkonflikte haben sich seit der Bestätigung geändert",
+            "The provider destination conflicts changed since confirmation",
+        )
+        .to_string();
         queue.require_confirmation(
             &operation_id,
             QueueAttention::ConflictsChanged {
                 reason: reason.clone(),
-                confirmation: format!(
-                    "KONFLIKTE {} {}",
-                    short_id(&operation_id),
-                    current_conflicts.len()
-                ),
+                confirmation: if is_en() {
+                    format!(
+                        "CONFLICTS {} {}",
+                        short_id(&operation_id),
+                        current_conflicts.len()
+                    )
+                } else {
+                    format!(
+                        "KONFLIKTE {} {}",
+                        short_id(&operation_id),
+                        current_conflicts.len()
+                    )
+                },
                 current_conflicts,
                 current_conflict_proofs,
             },
@@ -7377,7 +8133,10 @@ fn execute_provider_file_queue_entry_inner(
         let name = source_path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Dateiquelle besitzt keinen sicheren Namen",
+                tr(
+                    "Provider-Dateiquelle besitzt keinen sicheren Namen",
+                    "The provider source item has no safe name",
+                ),
             )
         })?;
         match target_vfs.stat(
@@ -7427,7 +8186,7 @@ fn execute_provider_file_queue_entry_inner(
     {
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::File,
-            reason: crate::vfs::LOCAL_FILE_COMMIT_LIMITATION.into(),
+            reason: crate::vfs::local_file_commit_limitation().into(),
         });
     }
 
@@ -7439,7 +8198,7 @@ fn execute_provider_file_queue_entry_inner(
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             target_capabilities
-                .expect("unmittelbar zuvor als Some geprüft")
+                .expect("checked for Some immediately above")
                 .blockers
                 .join("; "),
         ));
@@ -7490,7 +8249,7 @@ fn execute_provider_file_queue_entry_inner(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden",
+            tr("Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden", "This destination connection has no bound quarantine or confirmed best-effort path for replacement"),
         ));
     }
     let source_removal_best_effort = if kind == FileQueueKind::Move
@@ -7503,16 +8262,23 @@ fn execute_provider_file_queue_entry_inner(
         if !source_capabilities.remove_source && !source_capabilities.remove_source_best_effort {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Die Zielkopie wäre möglich, aber die Quellentfernung ist für diese Verbindung weder provideratomar noch als begrenzter Best-Effort-Pfad verfügbar; Move wurde nicht zu Copy abgeschwächt",
+                tr("Die Zielkopie wäre möglich, aber die Quellentfernung ist für diese Verbindung weder provideratomar noch als begrenzter Best-Effort-Pfad verfügbar; Move wurde nicht zu Copy abgeschwächt", "Copying to the destination would be possible, but this connection cannot remove the source through an atomic provider operation or a bounded best-effort path. The move was not changed to a copy"),
             ));
         }
         let remove_source_best_effort =
             !source_capabilities.remove_source && source_capabilities.remove_source_best_effort;
         if remove_source_best_effort && remove_source_best_effort_expected != Some(true) {
-            let reason = format!(
+            let reason = if is_en() {
+                format!(
+                "Nothing was moved. The server cannot verifiably remove the source file after copying. The source file may remain, and we cannot reliably check afterward whether it was removed (best-effort execution). Source limitations: {}",
+                source_capabilities.limitations.join("; ")
+            )
+            } else {
+                format!(
                 "Nichts verschoben: Der Server kann die Quelldatei nach dem Kopieren nicht nachweislich entfernen. Sie kann deshalb stehen bleiben, und ob sie wirklich weg ist, lässt sich hinterher nicht sicher sagen (Ausführungsklasse Best Effort). Grenzen der Quelle: {}",
                 source_capabilities.limitations.join("; ")
-            );
+            )
+            };
             queue.require_confirmation(
                 &operation_id,
                 QueueAttention::BestEffortCommitDowngrade {
@@ -7535,7 +8301,7 @@ fn execute_provider_file_queue_entry_inner(
             return Err(crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::PlanDrift,
-                "Die bestätigte Best-Effort-Klasse der Move-Quellentfernung stimmt nicht mehr mit der frischen Providerfähigkeit überein",
+                tr("Die bestätigte Best-Effort-Klasse der Move-Quellentfernung stimmt nicht mehr mit der frischen Providerfähigkeit überein", "The confirmed best-effort class for removing the source of the move no longer matches the provider's current capabilities"),
             ));
         }
         remove_source_best_effort
@@ -7790,16 +8556,28 @@ fn execute_provider_file_queue_entry_inner(
                 MutationFailure::Unchanged(error) => crate::error::coded_error(
                     error.kind(),
                     crate::error::ErrorCode::PlanDrift,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The provider quarantine run could not be completed because its manifest changed: {error}"
+                    )
+                    } else {
+                        format!(
                         "Der Provider-Quarantänelauf konnte wegen eines geänderten Manifests nicht abgeschlossen werden: {error}"
-                    ),
+                    )
+                    },
                 ),
                 MutationFailure::OutcomeUnclear(error) => crate::error::coded_error(
                     error.kind(),
                     crate::error::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The outcome of content-bound completion of the provider quarantine run is unclear: {error}"
+                    )
+                    } else {
+                        format!(
                         "Der inhaltsgebundene Abschluss des Provider-Quarantänelaufs hat einen unklaren Ausgang: {error}"
-                    ),
+                    )
+                    },
                 ),
             };
             let failed_audit_context = audit_context_with_actuals(audit_context, actuals);
@@ -7837,15 +8615,18 @@ fn execute_provider_file_queue_entry_inner(
         && !stats.temp_recovery_paths.is_empty()
     {
         return Err(crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::Interrupted, crate::ErrorCode::OutcomeUnclear,
-            "FTPS-Abbruch erhält mögliche Teilwirkungen; Ziel und STOU-Reste manuell prüfen, nicht wiederholen"), &stats.temp_recovery_paths));
+            tr("FTPS-Abbruch erhält mögliche Teilwirkungen; Ziel und STOU-Reste manuell prüfen, nicht wiederholen", "Cancelling FTPS leaves any partial changes in place. Check the destination and leftover STOU files manually. Do not retry")), &stats.temp_recovery_paths));
     }
     if let Some(reference) = &entry.generated_source {
-        stats.source_read_limitations.extend(
-            reference
-                .issues
-                .iter()
-                .map(|issue| format!("Lokale Ergebnisphase: {} — {}", issue.path, issue.reason)),
-        );
+        stats
+            .source_read_limitations
+            .extend(reference.issues.iter().map(|issue| {
+                if is_en() {
+                    format!("Local preparation stage: {} — {}", issue.path, issue.reason)
+                } else {
+                    format!("Lokale Ergebnisphase: {} — {}", issue.path, issue.reason)
+                }
+            }));
         stats.skipped = stats.skipped.saturating_add(
             reference
                 .issues
@@ -7877,7 +8658,10 @@ fn provider_file_preparation_not_cancelled(cancel: Option<&Cancel>) -> io::Resul
         Err(crate::error::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Provider-Dateivorbereitung wurde abgebrochen",
+            tr(
+                "Provider-Dateivorbereitung wurde abgebrochen",
+                "Provider file preparation was cancelled",
+            ),
         ))
     } else {
         Ok(())
@@ -7943,13 +8727,16 @@ fn quarantine_provider_file_conflicts(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider-Quarantäne benötigt atomar gebundene Ordneranlagen, ein bedingtes Rename mit beiden gebundenen Elternordnern und inhaltsgebundene Manifestwechsel",
+            tr("Provider-Quarantäne benötigt atomar gebundene Ordneranlagen, ein bedingtes Rename mit beiden gebundenen Elternordnern und inhaltsgebundene Manifestwechsel", "Provider quarantine requires atomically bound folder creation, conditional rename with both parent folders bound, and content-bound manifest replacement"),
         ));
     }
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Dateioperation wurde vor dem Anlegen der Provider-Quarantäne abgebrochen",
+            tr(
+                "Dateioperation wurde vor dem Anlegen der Provider-Quarantäne abgebrochen",
+                "The file operation was cancelled before creating provider quarantine",
+            ),
         ));
     }
     let mut current_proofs = capture_file_conflict_proofs(vfs, conflicts)?;
@@ -7965,7 +8752,7 @@ fn quarantine_provider_file_conflicts(
         return Err(crate::error::coded_error(
             io::ErrorKind::AlreadyExists,
             crate::error::ErrorCode::PlanDrift,
-            "Die bestätigten Provider-Konflikte änderten sich vor dem Anlegen der Quarantäne; kein Ziel wurde verschoben",
+            tr("Die bestätigten Provider-Konflikte änderten sich vor dem Anlegen der Quarantäne; kein Ziel wurde verschoben", "The confirmed provider conflicts changed before quarantine creation. No destination was moved"),
         ));
     }
     let mut unique_paths = HashSet::with_capacity(conflicts.len());
@@ -7974,7 +8761,10 @@ fn quarantine_provider_file_conflicts(
         if !unique_paths.insert(conflict.as_str()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Konfliktliste enthält einen Pfad mehrfach",
+                tr(
+                    "Provider-Konfliktliste enthält einen Pfad mehrfach",
+                    "The provider conflict list contains a duplicate path",
+                ),
             ));
         }
         let source = PathBuf::from(conflict);
@@ -7986,7 +8776,10 @@ fn quarantine_provider_file_conflicts(
         let [expected] = matches.as_slice() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Konflikt besitzt keinen genau zugeordneten Identitätsbeleg",
+                tr(
+                    "Provider-Konflikt besitzt keinen genau zugeordneten Identitätsbeleg",
+                    "The provider conflict lacks its exact identity record",
+                ),
             ));
         };
         let relative = source
@@ -7994,7 +8787,10 @@ fn quarantine_provider_file_conflicts(
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Provider-Konflikt verlässt den gebundenen Zielroot",
+                    tr(
+                        "Provider-Konflikt verlässt den gebundenen Zielroot",
+                        "The provider conflict is outside the bound destination root",
+                    ),
                 )
             })?
             .to_path_buf();
@@ -8005,13 +8801,19 @@ fn quarantine_provider_file_conflicts(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Konflikt besitzt keinen sicheren relativen Pfad",
+                tr(
+                    "Provider-Konflikt besitzt keinen sicheren relativen Pfad",
+                    "The provider conflict has no safe relative path",
+                ),
             ));
         }
         if expected.is_symlink || (!expected.is_file && !expected.is_dir) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Symlink oder Spezialdatei darf nicht als Provider-Konflikt ersetzt werden",
+                tr(
+                    "Symlink oder Spezialdatei darf nicht als Provider-Konflikt ersetzt werden",
+                    "A symlink or special file cannot be replaced as a provider conflict",
+                ),
             ));
         }
         let expected_name = source
@@ -8021,13 +8823,19 @@ fn quarantine_provider_file_conflicts(
                 crate::error::coded_error(
                     io::ErrorKind::InvalidData,
                     crate::error::ErrorCode::InvalidData,
-                    "Provider-Konfliktname ist nicht eindeutig als UTF-8 darstellbar",
+                    tr(
+                        "Provider-Konfliktname ist nicht eindeutig als UTF-8 darstellbar",
+                        "The provider conflict name cannot be represented unambiguously in UTF-8",
+                    ),
                 )
             })?;
         if expected.raw_name != expected_name.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Konfliktname und Identitätsbeleg gehören nicht zusammen",
+                tr(
+                    "Provider-Konfliktname und Identitätsbeleg gehören nicht zusammen",
+                    "The provider conflict name and identity record do not match",
+                ),
             ));
         }
         let conditional_proof = crate::vfs::ProofListEntry {
@@ -8045,6 +8853,7 @@ fn quarantine_provider_file_conflicts(
                 mode: expected.mode,
                 device: expected.device,
                 inode: expected.inode,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: expected.raw_name.clone(),
@@ -8054,7 +8863,10 @@ fn quarantine_provider_file_conflicts(
         let source_parent = source.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Provider-Konflikt besitzt keinen Quell-Elternordner",
+                tr(
+                    "Provider-Konflikt besitzt keinen Quell-Elternordner",
+                    "The provider conflict has no source parent folder",
+                ),
             )
         })?;
         let source_parent_identity = vfs.root_identity(source_parent)?;
@@ -8068,7 +8880,7 @@ fn quarantine_provider_file_conflicts(
     if cancel.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Dateioperation wurde nach der Konfliktprüfung vor dem Anlegen der Provider-Quarantäne abgebrochen",
+            tr("Dateioperation wurde nach der Konfliktprüfung vor dem Anlegen der Provider-Quarantäne abgebrochen", "The file operation was cancelled after the conflict check and before creating provider quarantine"),
         ));
     }
 
@@ -8091,10 +8903,17 @@ fn quarantine_provider_file_conflicts(
             return Err(crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The provider could not atomically bind the new quarantine run to its identity. The run was left untouched. Recovery path: {}",
+                    run.display()
+                )
+                } else {
+                    format!(
                     "Der Provider konnte den neuen Quarantänelauf nicht atomar an seine Identität binden. Er bleibt unangetastet. Recoverypfad: {}",
                     run.display()
-                ),
+                )
+                },
             ));
         }
         Err(MutationFailure::Unchanged(error)) => {
@@ -8112,40 +8931,73 @@ fn quarantine_provider_file_conflicts(
             return Err(crate::error::coded_error(
                 error.kind(),
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "Creating the provider quarantine run reported an error after a possible change ({error}). The possible run was left untouched. Recovery path: {}",
+                    run.display()
+                )
+                } else {
+                    format!(
                     "Das Anlegen des Provider-Quarantänelaufs meldete einen Fehler nach möglicher Wirkung ({error}). Der mögliche Lauf blieb unangetastet. Recoverypfad: {}",
                     run.display()
-                ),
+                )
+                },
             ));
         }
     };
-    vfs.sync_dir(&base).map_err(|sync_error| {
+    crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(&base)).map_err(|sync_error| {
         crate::error::coded_error(
             sync_error.kind(),
             crate::error::ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The quarantine run was visibly created, but its parent folder could not be confirmed ({sync_error}). Recovery path: {}",
+                run.display()
+            ) } else { format!(
                 "Der Quarantänelauf wurde sichtbar angelegt, aber sein Elternordner konnte nicht bestätigt werden ({sync_error}). Recoverypfad: {}",
                 run.display()
-            ),
+            ) },
         )
     })?;
-    let run_proof = require_same_bound_directory(vfs, &base, &run, &run_proof, "Quarantänelauf")?;
+    let run_proof = require_same_bound_directory(
+        vfs,
+        &base,
+        &run,
+        &run_proof,
+        tr("Quarantänelauf", "Quarantine run"),
+    )?;
     let run_identity = vfs.root_identity(&run).map_err(|error| {
         crate::error::coded_error(
             io::ErrorKind::Other,
             crate::error::ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The bound quarantine run lost its identity before manifest creation ({error}). Recovery path: {}",
+                run.display()
+            ) } else { format!(
                 "Der gebundene Quarantänelauf verlor vor dem Manifest seine Identität ({error}). Recoverypfad: {}",
                 run.display()
-            ),
+            ) },
         )
     })?;
-    let run_proof =
-        require_same_bound_directory(vfs, &base, &run, &run_proof, "Quarantänelauf vor Manifest")?;
+    let run_proof = require_same_bound_directory(
+        vfs,
+        &base,
+        &run,
+        &run_proof,
+        tr(
+            "Quarantänelauf vor Manifest",
+            "Quarantine run before manifest creation",
+        ),
+    )?;
     // Der Basisbeleg bleibt absichtlich bis zur gebundenen Lauf-Rückleseprüfung
     // erhalten. Wird die Basis ausgetauscht, kann derselbe Laufbeleg am bestätigten
     // Pfad nicht erneut erscheinen.
-    require_same_bound_directory(vfs, root, &base, &base_proof, "Quarantänebasis")?;
+    require_same_bound_directory(
+        vfs,
+        root,
+        &base,
+        &base_proof,
+        tr("Quarantänebasis", "Quarantine base"),
+    )?;
     let started =
         crate::quarantine::start_quarantine_run_with_proof(vfs, &run, root, &run_identity)?;
     let lease = started.lease;
@@ -8159,10 +9011,13 @@ fn quarantine_provider_file_conflicts(
             crate::error::coded_error(
                 error.kind(),
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "The quarantine parent folder could not be identified before the identity-bound move into quarantine ({error}). Recovery path: {}",
+                    run.display()
+                ) } else { format!(
                     "Der Quarantäne-Elternordner konnte vor dem gebundenen Park-Rename nicht identifiziert werden ({error}). Recoverypfad: {}",
                     run.display()
-                ),
+                ) },
             )
         })?;
         let intent = record_quarantine_intent_with_proof(
@@ -8177,22 +9032,28 @@ fn quarantine_provider_file_conflicts(
             MutationFailure::Unchanged(error) => crate::error::coded_error(
                 error.kind(),
                 crate::error::ErrorCode::PlanDrift,
-                format!(
+                if is_en() { format!(
+                    "The quarantine manifest changed before the next provider claim. This conflicting item was not moved ({error}). Recovery path: {}",
+                    run.display()
+                ) } else { format!(
                     "Das Quarantänemanifest änderte sich vor dem nächsten Provider-Claim; dieser Konflikt wurde nicht verschoben ({error}). Recoverypfad: {}",
                     run.display()
-                ),
+                ) },
             ),
             MutationFailure::OutcomeUnclear(error) => crate::error::coded_error(
                 error.kind(),
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "The outcome of the content-bound manifest update is unclear ({error}). Recovery path: {}",
+                    run.display()
+                ) } else { format!(
                     "Der inhaltsgebundene Manifestwechsel hat einen unklaren Ausgang ({error}). Recoverypfad: {}",
                     run.display()
-                ),
+                ) },
             ),
         })?;
         manifest_digest = intent.payload_digest;
-        let source_parent = source.parent().expect("vor der Mutation validiert");
+        let source_parent = source.parent().expect("validated before the change");
         if let Err(rename_error) =
             vfs.rename_noreplace_if_matches_in_bound_parents(BoundParentsRenameRequest {
                 from: &source,
@@ -8211,41 +9072,59 @@ fn quarantine_provider_file_conflicts(
             return Err(crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The conflicting item or one of its two parent folders was replaced just before the identity-bound move into quarantine, or the provider cannot hold the identities through the operation ({rename_error}). The current conflicting name was left untouched. Previously moved items may already be in the quarantine run. Recovery paths: current destination path: {}; quarantine run: {}",
+                    source.display(),
+                    run.display(),
+                )
+                } else {
+                    format!(
                     "Der Provider-Konflikt oder einer seiner beiden Elternordner wurde unmittelbar vor dem gebundenen Park-Rename ausgetauscht, oder der Provider kann die Identitäten nicht bis zur Wirkung halten ({rename_error}). Der aktuelle Konfliktname blieb unangetastet; zuvor geparkte Einträge können bereits im Lauf liegen. Recoverypfade: aktueller Zielpfad: {}; Quarantänelauf: {}",
                     source.display(),
                     run.display(),
-                ),
+                )
+                },
             ));
         }
         if let Some(state) = recovery.as_mut() {
             state.parked_entries = state.parked_entries.saturating_add(1);
         }
         if let Some(parent) = source.parent() {
-            vfs.sync_dir(parent).map_err(|sync_error| {
+            crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(parent)).map_err(|sync_error| {
                 crate::error::coded_error(
                     io::ErrorKind::Other,
                     crate::error::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "The confirmed conflicting item was moved into quarantine at {}, but the destination parent folder could not be synced ({sync_error}). Recovery paths: former destination path: {}; quarantined item: {}",
+                        parked.display(),
+                        source.display(),
+                        parked.display(),
+                    ) } else { format!(
                         "Der bestätigte Provider-Konflikt wurde nach {} geparkt, aber der Ziel-Elternordner konnte nicht synchronisiert werden ({sync_error}). Recoverypfade: früherer Zielpfad: {}; geparkter Eintrag: {}",
                         parked.display(),
                         source.display(),
                         parked.display(),
-                    ),
+                    ) },
                 )
             })?;
         }
         if let Some(parent) = parked.parent() {
-            vfs.sync_dir(parent).map_err(|sync_error| {
+            crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(parent)).map_err(|sync_error| {
                 crate::error::coded_error(
                     io::ErrorKind::Other,
                     crate::error::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "The confirmed conflicting item was moved into quarantine at {}, but the quarantine parent folder could not be synced ({sync_error}). Recovery paths: former destination path: {}; quarantined item: {}",
+                        parked.display(),
+                        source.display(),
+                        parked.display(),
+                    ) } else { format!(
                         "Der bestätigte Provider-Konflikt wurde nach {} geparkt, aber der Quarantäne-Elternordner konnte nicht synchronisiert werden ({sync_error}). Recoverypfade: früherer Zielpfad: {}; geparkter Eintrag: {}",
                         parked.display(),
                         source.display(),
                         parked.display(),
-                    ),
+                    ) },
                 )
             })?;
         }
@@ -8263,7 +9142,9 @@ fn ensure_provider_quarantine_base(
     base: &Path,
     recovery: &mut Option<ProviderFileRecovery>,
 ) -> io::Result<crate::vfs::ProofListEntry> {
-    if let Some(proof) = listed_bound_directory(vfs, parent, base, "Quarantänebasis")? {
+    if let Some(proof) =
+        listed_bound_directory(vfs, parent, base, tr("Quarantänebasis", "Quarantine base"))?
+    {
         *recovery = None;
         return Ok(proof);
     }
@@ -8278,10 +9159,17 @@ fn ensure_provider_quarantine_base(
             return Err(crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The provider could not atomically bind the new quarantine base to its identity. The base was left untouched. Recovery path: {}",
+                    base.display()
+                )
+                } else {
+                    format!(
                     "Der Provider konnte die neue Quarantänebasis nicht atomar an ihre Identität binden. Sie bleibt unangetastet. Recoverypfad: {}",
                     base.display()
-                ),
+                )
+                },
             ));
         }
         Err(MutationFailure::Unchanged(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -8290,7 +9178,7 @@ fn ensure_provider_quarantine_base(
                 vfs,
                 parent,
                 base,
-                "Quarantänebasis",
+                tr("Quarantänebasis", "Quarantine base"),
                 true,
             )?
             .ok_or(error);
@@ -8306,10 +9194,17 @@ fn ensure_provider_quarantine_base(
             return Err(crate::error::coded_error(
                 error.kind(),
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "Creating the provider quarantine base reported an error after a possible change ({error}). The possible folder was left untouched. Recovery path: {}",
+                    base.display()
+                )
+                } else {
+                    format!(
                     "Das Anlegen der Provider-Quarantänebasis meldete einen Fehler nach möglicher Wirkung ({error}). Der mögliche Ordner blieb unangetastet. Recoverypfad: {}",
                     base.display()
-                ),
+                )
+                },
             ));
         }
     };
@@ -8317,14 +9212,24 @@ fn ensure_provider_quarantine_base(
         crate::error::coded_error(
             sync_error.kind(),
             crate::error::ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The provider quarantine base was visibly created at {}, but its parent folder could not be confirmed ({sync_error}). Recovery path: {}",
+                base.display(),
+                base.display()
+            ) } else { format!(
                 "Die Provider-Quarantänebasis wurde unter {} sichtbar angelegt, aber ihr Elternordner konnte nicht bestätigt werden ({sync_error}). Recoverypfad: {}",
                 base.display(),
                 base.display()
-            ),
+            ) },
         )
     })?;
-    require_same_bound_directory(vfs, parent, base, &proof, "Quarantänebasis")
+    require_same_bound_directory(
+        vfs,
+        parent,
+        base,
+        &proof,
+        tr("Quarantänebasis", "Quarantine base"),
+    )
 }
 
 fn proof_for_path(
@@ -8338,7 +9243,10 @@ fn proof_for_path(
             crate::error::coded_error(
                 io::ErrorKind::InvalidData,
                 crate::error::ErrorCode::InvalidData,
-                "Provider-Beleg besitzt keinen sicher dekodierbaren Namen",
+                tr(
+                    "Provider-Beleg besitzt keinen sicher dekodierbaren Namen",
+                    "The name in the provider record cannot be decoded safely",
+                ),
             )
         })?;
     proof.entry.name = name.to_owned();
@@ -8369,7 +9277,11 @@ fn listed_bound_directory_with_case_alias(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{role} besitzt keinen sicheren Namen"),
+                if is_en() {
+                    format!("{role} has no safe name")
+                } else {
+                    format!("{role} besitzt keinen sicheren Namen")
+                },
             )
         })?;
     let listing = vfs.list_complete(parent)?;
@@ -8377,7 +9289,11 @@ fn listed_bound_directory_with_case_alias(
         return Err(crate::error::coded_error(
             io::ErrorKind::InvalidData,
             crate::error::ErrorCode::InvalidData,
-            format!("{role} benötigt ein vollständiges, sicher dekodiertes Elternlisting"),
+            if is_en() {
+                format!("{role} requires a complete, safely decoded listing of its parent folder")
+            } else {
+                format!("{role} benötigt ein vollständiges, sicher dekodiertes Elternlisting")
+            },
         ));
     }
     // Exakte Namen haben Vorrang, auch wenn das Dateisystem `docs` und `Docs`
@@ -8399,7 +9315,11 @@ fn listed_bound_directory_with_case_alias(
         return Err(crate::error::coded_error(
             io::ErrorKind::InvalidData,
             crate::error::ErrorCode::InvalidData,
-            format!("{role} ist kein eindeutiger, symlinkfreier Ordner"),
+            if is_en() {
+                format!("{role} is not an unambiguous folder without symlinks")
+            } else {
+                format!("{role} ist kein eindeutiger, symlinkfreier Ordner")
+            },
         ));
     }
     Ok(Some(found))
@@ -8441,20 +9361,34 @@ fn require_same_bound_directory(
             crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::OutcomeUnclear,
-                format!(
-                    "{role} fehlt nach sichtbarer Anlage. Recoverypfad: {}",
-                    path.display()
-                ),
+                if is_en() {
+                    format!(
+                        "{role} is missing after visible creation. Recovery path: {}",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "{role} fehlt nach sichtbarer Anlage. Recoverypfad: {}",
+                        path.display()
+                    )
+                },
             )
         })?;
     if !same_bound_directory(expected, &current) {
         return Err(crate::error::coded_error(
             io::ErrorKind::Other,
             crate::error::ErrorCode::OutcomeUnclear,
-            format!(
-                "{role} wurde nach seiner Bindung ausgetauscht. Recoverypfad: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "{role} was replaced after it was bound. Recovery path: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "{role} wurde nach seiner Bindung ausgetauscht. Recoverypfad: {}",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(current)
@@ -8473,13 +9407,22 @@ fn ensure_bound_park_parent(
         let std::path::Component::Normal(name) = component else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantäne-Unterordner besitzt keine normalisierte relative Form",
+                tr(
+                    "Quarantäne-Unterordner besitzt keine normalisierte relative Form",
+                    "The quarantine subfolder path is not a normalized relative path",
+                ),
             ));
         };
         let child = parent.join(name);
-        let child_proof = if let Some(proof) =
-            listed_bound_directory(vfs, &parent, &child, "Quarantäne-Park-Elternordner")?
-        {
+        let child_proof = if let Some(proof) = listed_bound_directory(
+            vfs,
+            &parent,
+            &child,
+            tr(
+                "Quarantäne-Park-Elternordner",
+                "Parent folder for quarantined items",
+            ),
+        )? {
             proof
         } else {
             match vfs.create_dir_with_removal_proof(&child) {
@@ -8489,11 +9432,15 @@ fn ensure_bound_park_parent(
                         crate::error::coded_error(
                             error.kind(),
                             crate::error::ErrorCode::OutcomeUnclear,
-                            format!(
-                                "Der Park-Elternordner wurde sichtbar angelegt, aber nicht bestätigt ({error}). Recoverypfade: {}; {}",
-                                recovery.map_or("<unbekannter Lauf>", |state| state.quarantine_run.as_str()),
+                            if is_en() { format!(
+                                "The parent folder for quarantined items was visibly created but not confirmed ({error}). Recovery paths: {}; {}",
+                                recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
                                 child.display()
-                            ),
+                            ) } else { format!(
+                                "Der Park-Elternordner wurde sichtbar angelegt, aber nicht bestätigt ({error}). Recoverypfade: {}; {}",
+                                recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
+                                child.display()
+                            ) },
                         )
                     })?;
                     require_same_bound_directory(
@@ -8501,18 +9448,29 @@ fn ensure_bound_park_parent(
                         &parent,
                         &child,
                         &proof,
-                        "Quarantäne-Park-Elternordner",
+                        tr(
+                            "Quarantäne-Park-Elternordner",
+                            "Parent folder for quarantined items",
+                        ),
                     )?
                 }
                 Ok(None) => {
                     return Err(crate::error::coded_error(
                         io::ErrorKind::Other,
                         crate::error::ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Der neue Park-Elternordner besitzt keinen atomar gebundenen Identitätsbeleg. Recoverypfade: {}; {}",
-                            recovery.map_or("<unbekannter Lauf>", |state| state.quarantine_run.as_str()),
+                        if is_en() {
+                            format!(
+                            "The new parent folder for quarantined items has no atomically bound identity record. Recovery paths: {}; {}",
+                            recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
                             child.display()
-                        ),
+                        )
+                        } else {
+                            format!(
+                            "Der neue Park-Elternordner besitzt keinen atomar gebundenen Identitätsbeleg. Recoverypfade: {}; {}",
+                            recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
+                            child.display()
+                        )
+                        },
                     ));
                 }
                 Err(MutationFailure::Unchanged(error))
@@ -8522,7 +9480,10 @@ fn ensure_bound_park_parent(
                         vfs,
                         &parent,
                         &child,
-                        "Quarantäne-Park-Elternordner",
+                        tr(
+                            "Quarantäne-Park-Elternordner",
+                            "Parent folder for quarantined items",
+                        ),
                         true,
                     )?
                     .ok_or(error)?
@@ -8532,11 +9493,19 @@ fn ensure_bound_park_parent(
                     return Err(crate::error::coded_error(
                         error.kind(),
                         crate::error::ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Die Anlage des Park-Elternordners hat einen unklaren Ausgang ({error}). Recoverypfade: {}; {}",
-                            recovery.map_or("<unbekannter Lauf>", |state| state.quarantine_run.as_str()),
+                        if is_en() {
+                            format!(
+                            "The outcome of creating the parent folder for quarantined items is unclear ({error}). Recovery paths: {}; {}",
+                            recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
                             child.display()
-                        ),
+                        )
+                        } else {
+                            format!(
+                            "Die Anlage des Park-Elternordners hat einen unklaren Ausgang ({error}). Recoverypfade: {}; {}",
+                            recovery.map_or(tr("<unbekannter Lauf>", "<unknown run>"), |state| state.quarantine_run.as_str()),
+                            child.display()
+                        )
+                        },
                     ));
                 }
             }
@@ -8549,7 +9518,7 @@ fn ensure_bound_park_parent(
             parent.parent().unwrap_or(run),
             &parent,
             &parent_proof,
-            "Quarantäne-Hierarchie",
+            tr("Quarantäne-Hierarchie", "Quarantine hierarchy"),
         )?;
         parent = child;
         parent_proof = child_proof;
@@ -8569,10 +9538,17 @@ fn error_with_provider_file_recovery(
     let wrapped = crate::error::coded_error(
         error.kind(),
         crate::error_code(&error),
-        format!(
-            "{error}; Recoverypfad: {} ({} geparkte Einträge)",
-            recovery.quarantine_run, recovery.parked_entries
-        ),
+        if is_en() {
+            format!(
+                "{error}; recovery path: {} ({} quarantined entries)",
+                recovery.quarantine_run, recovery.parked_entries
+            )
+        } else {
+            format!(
+                "{error}; Recoverypfad: {} ({} geparkte Einträge)",
+                recovery.quarantine_run, recovery.parked_entries
+            )
+        },
     );
     crate::error::with_recovery_paths(wrapped, &paths)
 }
@@ -8582,7 +9558,11 @@ fn queue_progress_persistence_error(error: io::Error) -> io::Error {
     let wrapped = crate::error::coded_error(
         error.kind(),
         crate::error_code(&error),
-        format!("Queue-Fortschritt konnte nicht gesichert werden: {error}"),
+        if is_en() {
+            format!("Could not save queue progress: {error}")
+        } else {
+            format!("Queue-Fortschritt konnte nicht gesichert werden: {error}")
+        },
     );
     crate::error::with_recovery_paths(wrapped, &paths)
 }
@@ -8596,7 +9576,11 @@ fn failed_queue_error_commit(
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("{execution_error}; auch der {context} scheiterte: {journal_error}"),
+            if is_en() {
+                format!("{execution_error}; the {context} also failed: {journal_error}")
+            } else {
+                format!("{execution_error}; auch der {context} scheiterte: {journal_error}")
+            },
         ),
         &[execution_error, journal_error],
         &[],
@@ -8613,7 +9597,11 @@ fn possible_mutation_progress_error<T>(
 ) -> io::Error {
     let mut paths = crate::error::recovery_paths(&persistence_error);
     let execution = match result {
-        Ok(_) => "Ausführung meldete Erfolg oder kontrollierten Abbruch".to_string(),
+        Ok(_) => tr(
+            "Ausführung meldete Erfolg oder kontrollierten Abbruch",
+            "Execution reported success or a controlled cancellation",
+        )
+        .to_string(),
         Err(error) => {
             paths.extend(crate::error::recovery_paths(error));
             error.to_string()
@@ -8622,9 +9610,15 @@ fn possible_mutation_progress_error<T>(
     let wrapped = crate::error::coded_error(
         io::ErrorKind::Other,
         crate::ErrorCode::OutcomeUnclear,
-        format!(
+        if is_en() {
+            format!(
+            "Could not save queue progress: {persistence_error}; result after a possible change: {execution}"
+        )
+        } else {
+            format!(
             "Queue-Fortschritt konnte nicht gesichert werden: {persistence_error}; Ergebnis nach möglicher Mutation: {execution}"
-        ),
+        )
+        },
     );
     let wrapped = crate::error::with_recovery_context(wrapped, &[&persistence_error], &[]);
     let wrapped = crate::error::with_recovery_paths(wrapped, &paths);
@@ -8696,7 +9690,7 @@ fn complete_file_queue_entry(
     }));
     let completion = pending_completion
         .as_deref()
-        .expect("unmittelbar zuvor angelegt")
+        .expect("created immediately above")
         .clone();
     queue.retry_file_completion(operation_id, &completion)?;
     *pending_completion = None;
@@ -8707,12 +9701,36 @@ fn complete_file_queue_entry(
 // Jeder Executor hält seinen eigenen Rahmen an seiner Fensterqueue. Ein
 // Journalfehler fordert Abbruch an, lässt den Executor aber seinen Cleanup- und
 // Recoveryweg beenden; erst danach wird der erste Persistenzfehler ausgewertet.
+enum TransactFailure {
+    UnchangedWrite(io::Error),
+    Fatal(io::Error),
+}
+
+impl TransactFailure {
+    fn into_io(self) -> io::Error {
+        match self {
+            Self::UnchangedWrite(error) | Self::Fatal(error) => error,
+        }
+    }
+}
+
+fn progress_has_effect(progress: &Progress) -> bool {
+    progress.had_effect
+        || progress.files_done > 0
+        || progress.bytes_done > 0
+        || !progress.directory_stream_report.is_empty()
+        || !progress.directory_dacl_report.is_empty()
+        || !progress.file_dacl_report.is_empty()
+        || !progress.created_directory_dacl_report.is_empty()
+}
+
 struct QueueProgress<'a> {
     queue: &'a OperationQueue,
     operation_id: &'a str,
     cancel: &'a Cancel,
     on_progress: &'a mut dyn FnMut(&Progress),
     latest: Progress,
+    confirmed_effect: bool,
     persistence_error: Option<io::Error>,
     last_persist: Instant,
 }
@@ -8730,6 +9748,7 @@ impl<'a> QueueProgress<'a> {
             cancel,
             on_progress,
             latest: Progress::default(),
+            confirmed_effect: false,
             persistence_error: None,
             last_persist: Instant::now() - Duration::from_secs(1),
         }
@@ -8741,14 +9760,21 @@ impl<'a> QueueProgress<'a> {
             || self.latest.directory_dacl_report != progress.directory_dacl_report
             || self.latest.file_dacl_report != progress.file_dacl_report
             || self.latest.created_directory_dacl_report != progress.created_directory_dacl_report;
-        self.latest = progress.clone();
-        // Ein Directory-Intent darf erst nach dauerhaftem Einzelwirkungsbeleg
-        // enden; dafür gilt die sonstige Fortschrittsdrosselung nicht.
+        let newly_confirmed_effect = !self.confirmed_effect && progress_has_effect(progress);
+        self.confirmed_effect |= progress_has_effect(progress);
+        let mut recorded = progress.clone();
+        if self.confirmed_effect {
+            recorded.had_effect = true;
+        }
+        self.latest = recorded;
+        // Ein Directory-Intent oder der erste bestätigte Wirkungsbeleg darf nicht
+        // durch die Fortschrittsdrosselung verloren gehen.
         if stream_report_changed
-            || should_persist_file_progress(progress, self.last_persist.elapsed())
+            || newly_confirmed_effect
+            || should_persist_file_progress(&self.latest, self.last_persist.elapsed())
         {
             self.last_persist = Instant::now();
-            if let Err(error) = self.queue.update_progress(self.operation_id, progress) {
+            if let Err(error) = self.queue.update_progress(self.operation_id, &self.latest) {
                 self.persistence_error.get_or_insert_with(|| {
                     crate::error::with_directory_dacl_report(
                         crate::error::with_directory_stream_report(
@@ -8767,7 +9793,7 @@ impl<'a> QueueProgress<'a> {
                 self.cancel.cancel();
             }
         }
-        (self.on_progress)(progress);
+        (self.on_progress)(&self.latest);
     }
 
     fn finish(self) -> (Progress, Option<io::Error>) {
@@ -8812,11 +9838,19 @@ fn provider_cancel_after_parking_error(recovery: Option<&ProviderFileRecovery>) 
     crate::error::coded_error(
         io::ErrorKind::Other,
         crate::ErrorCode::OutcomeUnclear,
-        format!(
-            "Der Abbruch traf nach dem Parken bestätigter Altziele ein. Ein sauberer Cancelled-Zustand würde die fehlenden Zielnamen verbergen; Recoverypfad: {} ({} geparkte Einträge)",
-            recovery.map_or("<unbekannt>", |state| state.quarantine_run.as_str()),
+        if is_en() {
+            format!(
+            "Cancellation occurred after confirmed existing destinations were moved into quarantine. Marking the run as simply cancelled would hide the missing destination names. Recovery path: {} ({} quarantined entries)",
+            recovery.map_or(tr("<unbekannt>", "<unknown>"), |state| state.quarantine_run.as_str()),
             recovery.map_or(0, |state| state.parked_entries),
-        ),
+        )
+        } else {
+            format!(
+            "Der Abbruch traf nach dem Parken bestätigter Altziele ein. Ein sauberer Cancelled-Zustand würde die fehlenden Zielnamen verbergen; Recoverypfad: {} ({} geparkte Einträge)",
+            recovery.map_or(tr("<unbekannt>", "<unknown>"), |state| state.quarantine_run.as_str()),
+            recovery.map_or(0, |state| state.parked_entries),
+        )
+        },
     )
 }
 
@@ -8840,14 +9874,24 @@ fn bind_provider_delete_around_probe<T>(
             return Err(crate::error::coded_error(
                 io::ErrorKind::Other,
                 crate::error::ErrorCode::PlanDrift,
-                format!("Provider-Löschroot oder Auswahl änderten sich {phase}"),
+                if is_en() {
+                    format!("The provider deletion root or selection changed {phase}")
+                } else {
+                    format!("Provider-Löschroot oder Auswahl änderten sich {phase}")
+                },
             ));
         }
         Ok(())
     };
-    verify("vor der Capability-Probe")?;
+    verify(tr(
+        "vor der Capability-Probe",
+        "before the capability check",
+    ))?;
     let result = probe()?;
-    verify("während der Capability-Probe")?;
+    verify(tr(
+        "während der Capability-Probe",
+        "during the capability check",
+    ))?;
     Ok(result)
 }
 
@@ -8906,7 +9950,10 @@ pub fn execute_provider_delete_queue_entry(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Provider-Löschexecutor erhielt keinen ProviderDelete-Eintrag",
+            tr(
+                "Provider-Löschexecutor erhielt keinen ProviderDelete-Eintrag",
+                "The provider deletion executor did not receive a ProviderDelete entry",
+            ),
         ));
     };
     let Some(endpoint) =
@@ -8914,7 +9961,11 @@ pub fn execute_provider_delete_queue_entry(
     else {
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::File,
-            reason: "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt".into(),
+            reason: tr(
+                "Provider-Zugangsdaten sind nicht verfügbar oder wurden abgelehnt",
+                "Provider credentials are unavailable or were rejected",
+            )
+            .into(),
         });
     };
     let endpoint =
@@ -8923,7 +9974,10 @@ pub fn execute_provider_delete_queue_entry(
     if root != Path::new(&expected_plan.root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Provider-Löschroot änderte sich seit dem Enqueue",
+            tr(
+                "Provider-Löschroot änderte sich seit dem Enqueue",
+                "The provider deletion root changed after the operation was queued",
+            ),
         ));
     }
     let capabilities =
@@ -9113,12 +10167,12 @@ fn execute_local_sync_entry(
     if sandbox_text != expected_sandbox {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Ausführungsmodus hat sich seit dem Enqueue geändert; Eintrag entfernen und neu einreihen",
+            tr("Ausführungsmodus hat sich seit dem Enqueue geändert; Eintrag entfernen und neu einreihen", "Execution mode changed after the operation was queued. Remove the entry and queue it again"),
         ));
     }
     if let Some(root) = &execution.sandbox {
-        require_sandbox_child(root, &source, "Quelle")?;
-        require_sandbox_child(root, &target, "Ziel")?;
+        require_sandbox_child(root, &source, tr("Quelle", "Source"))?;
+        require_sandbox_child(root, &target, tr("Ziel", "Destination"))?;
     }
     let vfs = match execution.sandbox.as_deref() {
         Some(root) => LocalVfs::rooted(root)?,
@@ -9135,7 +10189,11 @@ fn execute_local_sync_entry(
     safety.allow_empty_source_mirror = false;
     let current_plan = crate::plan(&vfs, &source, &vfs, &target, &options)?;
     if current_plan != expected_plan {
-        let reason = "Quelle oder Ziel hat sich seit der Queue-Bestätigung geändert".to_string();
+        let reason = tr(
+            "Quelle oder Ziel hat sich seit der Queue-Bestätigung geändert",
+            "The source or destination changed after the queue confirmation",
+        )
+        .to_string();
         queue.require_confirmation(
             operation_id,
             QueueAttention::PlanChanged {
@@ -9219,11 +10277,19 @@ fn require_sandbox_child(root: &Path, path: &Path, role: &str) -> io::Result<()>
     if path == root || !path.starts_with(root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "{role} „{}“ muss ein Unterordner der Test-Sandbox „{}“ sein",
-                path.display(),
-                root.display()
-            ),
+            if is_en() {
+                format!(
+                    "{role} “{}” must be a subfolder of the test sandbox “{}”",
+                    path.display(),
+                    root.display()
+                )
+            } else {
+                format!(
+                    "{role} „{}“ muss ein Unterordner der Test-Sandbox „{}“ sein",
+                    path.display(),
+                    root.display()
+                )
+            },
         ));
     }
     Ok(())
@@ -9300,7 +10366,12 @@ fn find_mut<'a>(journal: &'a mut QueueSnapshot, id: &str) -> io::Result<&'a mut 
         .entries
         .iter_mut()
         .find(|entry| entry.operation_id == id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag fehlt"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Queue-Eintrag fehlt", "Queue entry is missing"),
+            )
+        })
 }
 
 fn is_remote_edit(entry: &QueueEntry) -> bool {
@@ -9320,7 +10391,11 @@ fn require_state(entry: &QueueEntry, expected: QueueState) -> io::Result<()> {
 fn invalid_transition(current: QueueState) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("Queue-Zustandswechsel aus {current:?} ist hier nicht erlaubt"),
+        if is_en() {
+            format!("A queue state transition from {current:?} is not allowed here")
+        } else {
+            format!("Queue-Zustandswechsel aus {current:?} ist hier nicht erlaubt")
+        },
     )
 }
 
@@ -9405,7 +10480,10 @@ impl OperationQueueProcessLock {
         let root = crate::local_fs::RootHandle::open_nofollow(&directory)?;
         let file = acquire_process_lock(&root)?;
         if !root.is_current()? {
-            return Err(io::Error::other("Queueordner wechselte beim Prozesslock"));
+            return Err(io::Error::other(crate::i18n::tr(
+                "Queueordner wechselte beim Prozesslock",
+                "The queue folder changed while acquiring the process lock",
+            )));
         }
         // Ein passender Dateiname beweist keinen Besitz. Auch unter der gemeinsamen
         // Prozesssperre könnte ein fremder Prozess oder Nutzer einen regulären
@@ -9422,57 +10500,42 @@ impl OperationQueueProcessLock {
 }
 
 fn queue_parent(path: &Path) -> io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Queue-Journal braucht einen Elternordner",
+            tr(
+                "Queue-Journal braucht einen Elternordner",
+                "The queue journal requires a parent folder",
+            ),
         )
     })?;
     // Der normale GUI-Pfad erreicht diesen Helfer ohne vorherige Sandboxanlage.
     // Nur neue Ordner privat erzeugen; bestehende Rechte und ACLs nicht verändern.
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)?;
-    std::fs::canonicalize(parent)
+    crate::os_io::create_dir_all_private(parent)?;
+    std::fs::canonicalize(parent).map(|p| crate::path::strip_windows_verbatim_prefix(&p))
 }
 
 fn acquire_process_lock(root: &crate::local_fs::RootHandle) -> io::Result<File> {
     if !root.is_current()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Queueordner wechselte vor dem Prozesslock",
-        ));
+            "The queue folder changed before locking the process",
+        )));
     }
-    let file = File::from(rustix::fs::openat(
-        root.fd(),
-        "operations-queue.lock",
-        rustix::fs::OFlags::RDWR
-            | rustix::fs::OFlags::CREATE
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::CLOEXEC
-            | rustix::fs::OFlags::NONBLOCK,
-        rustix::fs::Mode::from_raw_mode(0o600),
-    )?);
+    let file =
+        root.open_or_create_private_lock_file(std::ffi::OsStr::new("operations-queue.lock"))?;
     if !file.metadata()?.is_file() || !root.is_current()? {
         return Err(io::Error::other(
-            "Queue-Prozesslock verlor seine reguläre Datei oder Ordnerbindung",
+            tr("Queue-Prozesslock verlor seine reguläre Datei oder Ordnerbindung", "The queue process lock is no longer a regular file or is no longer bound to its folder"),
         ));
     }
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |error| {
-            // Ein belegtes Lock ist der reguläre Fall „GUI und CLI gleichzeitig".
-            // Der rohe EAGAIN-Text wäre für Nutzer unverständlich.
-            if error == rustix::io::Errno::WOULDBLOCK {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "Die Operations-Queue wird bereits von einem anderen Doppeldecker-Prozess (GUI oder CLI) verwendet",
-                )
-            } else {
-                io::Error::from(error)
-            }
-        },
-    )?;
+    if !crate::os_lock::try_lock_exclusive(&file)? {
+        // Ein belegtes Lock ist der reguläre Fall „GUI und CLI gleichzeitig".
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            tr("Die Operations-Queue wird bereits von einem anderen Doppeldecker-Prozess (GUI oder CLI) verwendet", "Another Doppeldecker process (GUI or CLI) is already using the operations queue"),
+        ));
+    }
     Ok(file)
 }
 
@@ -9486,7 +10549,10 @@ fn write_snapshot_bound(
     if payload.len() as u64 > MAX_JOURNAL_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Queue-Journal überschreitet die Größenbegrenzung",
+            tr(
+                "Queue-Journal überschreitet die Größenbegrenzung",
+                "The queue journal exceeds the size limit",
+            ),
         ));
     }
     write_queue_payload(root, path, &payload, ".operations-queue-", mode)
@@ -9500,15 +10566,17 @@ fn write_queue_payload(
     mode: AtomicWriteMode,
 ) -> io::Result<()> {
     if path.parent() != Some(root.path()) || !root.is_current()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Queue-Datei verlor ihren gehaltenen Elternordner",
-        ));
+            "The queue file lost its bound parent folder",
+        )));
     }
     let vfs = LocalVfs::rooted(root.path())?;
     if Vfs::anchored_identity(&vfs) != Some(root.identity()) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Queueordner wechselte vor dem Journalwrite",
-        ));
+            "The queue folder changed before writing the journal",
+        )));
     }
     crate::atomic_write::atomic_write_vfs_with_mode(
         &vfs,

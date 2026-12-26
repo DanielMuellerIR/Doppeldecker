@@ -1,6 +1,6 @@
 # Pane-Tabs: Zustand und Persistenz
 
-Stand: 2026-10-07. Tab-Leisten, Pane-Anbindung und Sitzungsformat 2 sind umgesetzt.
+Stand: 2026-12-25.
 Browserprüfung und native macOS-GUI-Abnahme einschließlich echtem App-Neustart
 mit wiederhergestellten Tabs, Pfaden, aktiver Pane und Auswahl bestehen.
 
@@ -48,8 +48,16 @@ wieder her und begrenzt die Scrollposition auf die tatsächliche Liste.
 
 ## Bedienung
 
-Jede Pane besitzt eine eigene Tab-Leiste mit aktivem Tab, Schließen-Knöpfen und
-„Neuer Tab“. `Cmd+T` beziehungsweise `Ctrl+T` öffnet einen Tab der aktiven Pane;
+Der Klick auf einen übergeordneten Ordner im Pfad öffnet ihn. Ein Klick auf
+den aktuellen Ordner oder `Cmd+Shift+G` beziehungsweise `Ctrl+Shift+G` öffnet die
+Pfadbearbeitung. Enter übernimmt den Pfad. Escape verwirft die Eingabe.
+`Cmd+F` beziehungsweise `Ctrl+F` zeigt den Schnellfilter der aktiven Liste.
+Escape leert und schließt ihn. Mit zusätzlicher Umschalttaste startet die
+Namenssuche in Unterordnern.
+
+Das Plus im Kopf jeder Pane öffnet einen weiteren Tab. Sobald eine Seite
+mehrere Tabs enthält, erscheinen beide Tab-Leisten auf gleicher Höhe.
+`Cmd+T` beziehungsweise `Ctrl+T` öffnet einen Tab der aktiven Pane.
 `Ctrl+Tab` und `Ctrl+Shift+Tab` wechseln vorwärts beziehungsweise rückwärts.
 `Cmd+Shift+W` beziehungsweise `Ctrl+Shift+W` schließt den aktiven Tab. Das native
 macOS-Kürzel `Cmd+W` schließt weiterhin das Fenster. Auf einem fokussierten Tab
@@ -66,7 +74,7 @@ oder `Enter` im aktiven Tab. Der ursprüngliche Tab führt zum Ausgangsordner zu
 
 ## Sitzungsdatei
 
-`desktop-settings.json` verwendet Format 2. Je Fenster enthält `tabs` getrennte
+`desktop-settings.json` verwendet Format 3. Je Fenster enthält `tabs` getrennte
 `left`-/`right`-Modelle mit `activeId` und einer Liste der Navigationsstände.
 Der aktive Endpunkt muss mit dem bisherigen Pane-Endpunkt übereinstimmen.
 `remember_window` nimmt den optionalen Tab-Stand entgegen; ohne ihn wird der
@@ -76,7 +84,7 @@ Sitzungswiederherstellung bleibt maßgeblich.
 
 Format 1 wird beim Lesen ausschließlich im RAM zu einem Tab je Pane migriert.
 Einstellungen, Revision und Fensterdaten bleiben erhalten. Erst der nächste normale
-Schreibvorgang ersetzt die alte Datei atomar durch Format 2. Unbekannte Felder,
+Schreibvorgang ersetzt die alte Datei atomar durch Format 3. Unbekannte Felder,
 Versionsnummern oder ungültige Zustände sind Lesefehler; eine solche Datei wird vom
 Store nicht überschrieben. Das Frontend serialisiert eine feste Feldliste;
 Provider-Handles, Lese-Tokens, Secrets, Queue und Permits werden nie gespeichert.

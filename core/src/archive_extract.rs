@@ -6,6 +6,7 @@ use crate::archive_read::{
 use crate::atomic_file::finish_staging_scope;
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
 use crate::fileops::{self, FileConflictProof, TargetCommitEffect, TempCommitFailure};
+use crate::i18n::{is_en, tr};
 use crate::remote_rename::folded_name;
 use crate::vfs::{FileCommitClass, FileReplaceClass, LocalRootIdentity};
 use crate::{Cancel, LocalVfs, Vfs};
@@ -55,7 +56,10 @@ impl ArchiveExtractSelection {
             {
                 Ok(())
             }
-            _ => Err(invalid("Ungültige Entpackauswahl")),
+            _ => Err(invalid(tr(
+                "Ungültige Entpackauswahl",
+                "Invalid extraction selection",
+            ))),
         }
     }
 }
@@ -75,7 +79,10 @@ impl ArchiveSnapshotSource {
             || self.origin.len() > 8192
             || self.origin.chars().any(char::is_control)
         {
-            return Err(invalid("Ungültige Herkunft der Archivmomentaufnahme"));
+            return Err(invalid(tr(
+                "Ungültige Herkunft der Archivmomentaufnahme",
+                "Invalid origin of the archive snapshot",
+            )));
         }
         Ok(())
     }
@@ -254,14 +261,17 @@ fn cancelled(cancel: &Cancel) -> io::Result<()> {
         Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Entpacken abgebrochen",
+            tr("Entpacken abgebrochen", "Extraction cancelled"),
         ))
     } else {
         Ok(())
     }
 }
 fn budget() -> io::Error {
-    invalid("Entpackindex überschreitet sein Metadaten-/Knotenbudget; noch nichts entpackt")
+    invalid(tr(
+        "Entpackindex überschreitet sein Metadaten-/Knotenbudget; noch nichts entpackt",
+        "Extraction index exceeds its metadata/node budget; nothing extracted yet",
+    ))
 }
 struct TargetNameGroup {
     count: usize,
@@ -281,17 +291,19 @@ fn index_target_names(
 ) -> io::Result<BTreeMap<String, TargetNameGroup>> {
     cancelled(cancel)?;
     if !listing.complete {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Unvollständiges oder nicht sicher dekodierbares Ziel-Elternlisting",
-        ));
+            "Incomplete or not safely decodable target parent listing",
+        )));
     }
     let mut groups = BTreeMap::<String, TargetNameGroup>::new();
     for item in listing.entries {
         cancelled(cancel)?;
         if !item.raw_name.is_empty() && std::str::from_utf8(&item.raw_name).is_err() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Unvollständiges oder nicht sicher dekodierbares Ziel-Elternlisting",
-            ));
+                "Incomplete or not safely decodable target parent listing",
+            )));
         }
         let exact_name = item.entry.name;
         let folded = folded_name(&exact_name);
@@ -326,14 +338,16 @@ fn optional_stat(vfs: &dyn Vfs, path: &Path) -> io::Result<Option<crate::vfs::En
 }
 fn display_name(entry: &crate::archive_read::ArchiveCatalogEntry) -> String {
     entry.name.clone().unwrap_or_else(|| {
-        format!(
-            "[Rohname hex: {}]",
-            entry
-                .raw_name
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<String>()
-        )
+        let hex = entry
+            .raw_name
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>();
+        if is_en() {
+            format!("[raw name hex: {hex}]")
+        } else {
+            format!("[Rohname hex: {hex}]")
+        }
     })
 }
 fn issue(preview: &mut ArchiveExtractPreview, path: String, reason: &str, omitted: bool) {
@@ -354,34 +368,38 @@ impl ArchiveExtractRequest {
     pub fn validate(&self) -> io::Result<()> {
         self.selection.validate()?;
         if fileops::validate_file_operation_root(&self.target_dir)? != self.target_dir {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Entpackabsicht benötigt einen unveränderten absoluten Zielpfad",
-            ));
+                "Extraction request requires an unmodified absolute target path",
+            )));
         }
         if let Some(snapshot) = &self.snapshot {
             snapshot.validate()?;
             if !self.source_root.as_os_str().is_empty() || !self.source_path.as_os_str().is_empty()
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Eine Archivmomentaufnahme erlaubt keine externen Quellpfade",
-                ));
+                    "An archive snapshot does not allow external source paths",
+                )));
             }
         } else if fileops::validate_file_operation_root(&self.source_root)? != self.source_root
             || fileops::validate_file_operation_root(&self.source_path)? != self.source_path
             || self.source_path == self.source_root
             || !self.source_path.starts_with(&self.source_root)
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Entpackabsicht benötigt unveränderte absolute Pane-/Quellpfade",
-            ));
+                "Extraction request requires unmodified absolute pane/source paths",
+            )));
         }
         Ok(())
     }
     pub fn prepare(&self, cancel: &Cancel) -> io::Result<PreparedArchiveExtract> {
         if self.snapshot.is_some() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Archivmomentaufnahme benötigt den bekannten Snapshotstore; Archiv erneut öffnen",
-            ));
+                "Archive snapshot requires the known snapshot store; reopen the archive",
+            )));
         }
         prepare(self, None, cancel)
     }
@@ -392,7 +410,10 @@ impl ArchiveExtractRequest {
     ) -> io::Result<PreparedArchiveExtract> {
         self.validate()?;
         if self.snapshot.as_ref().map(|source| &source.reference) != Some(snapshot.reference()) {
-            return Err(drift("Archivmomentaufnahme und bestätigte Quelle passen nicht zusammen; Archiv erneut öffnen"));
+            return Err(drift(tr(
+                "Archivmomentaufnahme und bestätigte Quelle passen nicht zusammen; Archiv erneut öffnen",
+                "Archive snapshot and confirmed source do not match; reopen the archive",
+            )));
         }
         prepare(self, Some(snapshot), cancel)
     }
@@ -428,12 +449,22 @@ fn selection_mapping(
     let root = match selection {
         ArchiveExtractSelection::All => return Ok((String::new(), String::new(), String::new())),
         ArchiveExtractSelection::Entry { ordinal, raw_name } => {
-            let entry = reader.entries().get(*ordinal).filter(|entry| entry.raw_name == *raw_name && entry.kind == ArchiveEntryKind::File)
-                .ok_or_else(|| drift("Archiv-Auswahlordinal oder exakter Eintragsname änderte sich; Datei erneut im Archiv auswählen"))?;
-            entry
-                .name
-                .as_deref()
-                .ok_or_else(|| invalid("Die Dateiauswahl benötigt einen UTF-8-Namen"))?
+            let entry = reader
+                .entries()
+                .get(*ordinal)
+                .filter(|entry| entry.raw_name == *raw_name && entry.kind == ArchiveEntryKind::File)
+                .ok_or_else(|| {
+                    drift(tr(
+                        "Archiv-Auswahlordinal oder exakter Eintragsname änderte sich; Datei erneut im Archiv auswählen",
+                        "Archive selection ordinal or exact entry name changed; select the file in the archive again",
+                    ))
+                })?;
+            entry.name.as_deref().ok_or_else(|| {
+                invalid(tr(
+                    "Die Dateiauswahl benötigt einen UTF-8-Namen",
+                    "File selection requires a UTF-8 name",
+                ))
+            })?
         }
         ArchiveExtractSelection::Subtree { prefix } => {
             if !reader.entries().iter().any(|entry| {
@@ -445,15 +476,19 @@ fn selection_mapping(
                             .is_some_and(|suffix| suffix.starts_with('/'))
                 })
             }) {
-                return Err(drift(
+                return Err(drift(tr(
                     "Virtueller Archivunterordner fehlt; Ordner erneut im Archiv auswählen",
-                ));
+                    "Virtual archive subfolder missing; select the folder in the archive again",
+                )));
             }
             prefix
         }
     };
     if !crate::archive_read::path_is_safe(root) {
-        return Err(invalid("Archivauswahl hat keinen sicheren Namen"));
+        return Err(invalid(tr(
+            "Archivauswahl hat keinen sicheren Namen",
+            "Archive selection does not have a safe name",
+        )));
     }
     let (base, leaf) = root.rsplit_once('/').unwrap_or(("", root));
     Ok((
@@ -490,7 +525,7 @@ fn prepare(
             request
                 .source_path
                 .strip_prefix(&request.source_root)
-                .map_err(|_| invalid("Ungültige Archivquelle"))?,
+                .map_err(|_| invalid(tr("Ungültige Archivquelle", "Invalid archive source")))?,
             request.format,
             CatalogBudget::default(),
             cancel,
@@ -534,21 +569,32 @@ fn prepare(
         directory_flush,
     };
     if let Some(stop) = reader.stop_reason() {
-        let scope = if request.selection.is_all() {
+        let count = reader.entries().len();
+        let message = if is_en() {
+            let scope = if request.selection.is_all() {
+                format!("Only the {count} known central entries are part of this run")
+            } else {
+                format!("The catalog knows {count} central entries; only the known selected portion is part of this run")
+            };
             format!(
-                "Nur die {} bekannten zentralen Einträge sind Gegenstand dieses Laufs",
-                reader.entries().len()
+                "Partial catalog: {}. {scope}; further entries are unknown.",
+                stop.message
             )
         } else {
-            format!("Der Katalog kennt {} zentrale Einträge; nur der bekannte ausgewählte Teil ist Gegenstand dieses Laufs", reader.entries().len())
+            let scope = if request.selection.is_all() {
+                format!("Nur die {count} bekannten zentralen Einträge sind Gegenstand dieses Laufs")
+            } else {
+                format!("Der Katalog kennt {count} zentrale Einträge; nur der bekannte ausgewählte Teil ist Gegenstand dieses Laufs")
+            };
+            format!(
+                "Teilkatalog: {}. {scope}; weitere Einträge sind unbekannt.",
+                stop.message
+            )
         };
         issue(
             &mut preview,
             request.source_path.display().to_string(),
-            &format!(
-                "Teilkatalog: {}. {scope}; weitere Einträge sind unbekannt.",
-                stop.message
-            ),
+            &message,
             false,
         );
     }
@@ -637,31 +683,52 @@ fn prepare(
             return Err(budget());
         }
         if !entry.issues.is_empty() {
-            issue(
-                &mut preview,
-                name,
-                &format!("Archiveintrag nicht ausführbar: {:?}", entry.issues),
-                true,
-            );
+            let reason = if is_en() {
+                format!("Archive entry cannot be extracted: {:?}", entry.issues)
+            } else {
+                format!("Archiveintrag nicht ausführbar: {:?}", entry.issues)
+            };
+            issue(&mut preview, name, &reason, true);
             continue;
         }
         let original_relative = entry
             .name
             .as_ref()
-            .ok_or_else(|| invalid("Archiveintrag ohne UTF-8-Namen"))?
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Archiveintrag ohne UTF-8-Namen",
+                    "Archive entry without a UTF-8 name",
+                ))
+            })?
             .trim_end_matches('/');
         if prefixes(original_relative)
             .iter()
             .any(|p| blocked.contains(p))
         {
-            issue(&mut preview,name,"Mehrdeutige Duplikat-/Case-/Unicode- oder Datei-/Ordnergruppe vollständig ausgelassen",true);
+            issue(
+                &mut preview,
+                name,
+                tr(
+                    "Mehrdeutige Duplikat-/Case-/Unicode- oder Datei-/Ordnergruppe vollständig ausgelassen",
+                    "Ambiguous duplicate/case/Unicode or file/folder group completely omitted",
+                ),
+                true,
+            );
             continue;
         }
         let relative = original_relative
             .strip_prefix(&selection_base)
-            .ok_or_else(|| invalid("Archivauswahl verlässt ihre relative Wurzel"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Archivauswahl verlässt ihre relative Wurzel",
+                    "Archive selection leaves its relative root",
+                ))
+            })?;
         if !crate::archive_read::path_is_safe(relative) {
-            return Err(invalid("Ungültige relative Zielabbildung des Archivs"));
+            return Err(invalid(tr(
+                "Ungültige relative Zielabbildung des Archivs",
+                "Invalid relative target mapping in archive",
+            )));
         }
         let paths = prefixes(relative);
         let dst_path = request.target_dir.join(relative);
@@ -669,7 +736,10 @@ fn prepare(
             issue(
                 &mut preview,
                 name,
-                "Ziel würde die Archivquelle oder einen ihrer Eltern ersetzen",
+                tr(
+                    "Ziel würde die Archivquelle oder einen ihrer Eltern ersetzen",
+                    "Target would replace the archive source or one of its parents",
+                ),
                 true,
             );
             continue;
@@ -678,9 +748,9 @@ fn prepare(
         let mut replacement = None;
         for (i, prefix) in paths.iter().enumerate() {
             let path = request.target_dir.join(prefix);
-            let parent = path
-                .parent()
-                .ok_or_else(|| invalid("Ziel ohne Elternordner"))?;
+            let parent = path.parent().ok_or_else(|| {
+                invalid(tr("Ziel ohne Elternordner", "Target without parent folder"))
+            })?;
             let exists_parent = optional_stat(&target, parent)?.is_some();
             if !exists_parent {
                 continue;
@@ -699,13 +769,16 @@ fn prepare(
             let leaf = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .ok_or_else(|| invalid("Zielname nicht UTF-8"))?;
+                .ok_or_else(|| invalid(tr("Zielname nicht UTF-8", "Target name is not UTF-8")))?;
             let matching = parent_names[parent].get(&folded_name(leaf));
             if matching.is_some_and(|group| group.count > 1 || group.exact_name != leaf) {
                 issue(
                     &mut preview,
                     name.clone(),
-                    "Mehrdeutiger Case-/Unicode-Zielname ausgelassen",
+                    tr(
+                        "Mehrdeutiger Case-/Unicode-Zielname ausgelassen",
+                        "Ambiguous case/Unicode target name omitted",
+                    ),
                     true,
                 );
                 target_blocked = true;
@@ -714,13 +787,18 @@ fn prepare(
             let actual = optional_stat(&target, &path)?;
             let needs_dir = i + 1 < paths.len() || entry.kind == ArchiveEntryKind::Directory;
             if let Some(actual) = &actual {
-                if Some(source_identity.0) == actual.device
-                    && Some(source_identity.1) == actual.inode
+                if Some(source_identity.volume) == actual.device
+                    && Some(source_identity.file_id_lo) == actual.inode
+                    && (source_identity.file_id_hi == 0
+                        || actual.inode_high == Some(source_identity.file_id_hi))
                 {
                     issue(
                         &mut preview,
                         name.clone(),
-                        "Ziel ist ein Identitätsalias der Archivquelle",
+                        tr(
+                            "Ziel ist ein Identitätsalias der Archivquelle",
+                            "Target is an identity alias of the archive source",
+                        ),
                         true,
                     );
                     target_blocked = true;
@@ -731,7 +809,15 @@ fn prepare(
                     || needs_dir != actual.is_dir
                 {
                     preview.type_conflicts.push(fileops::path_to_utf8(&path)?);
-                    issue(&mut preview,name.clone(),"Ziel-Typkonflikt, Symlink oder Spezialziel ausgelassen; bestehender Bestand bleibt erhalten",true);
+                    issue(
+                        &mut preview,
+                        name.clone(),
+                        tr(
+                            "Ziel-Typkonflikt, Symlink oder Spezialziel ausgelassen; bestehender Bestand bleibt erhalten",
+                            "Target type conflict, symlink, or special target omitted; existing items remain intact",
+                        ),
+                        true,
+                    );
                     target_blocked = true;
                     break;
                 }
@@ -782,14 +868,22 @@ fn prepare(
             preview.source_bytes = preview
                 .source_bytes
                 .checked_add(entry.uncompressed_bytes)
-                .ok_or_else(|| invalid("Summe der Archiv-Inhaltsgrößen läuft über"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "Summe der Archiv-Inhaltsgrößen läuft über",
+                        "Sum of archive content sizes overflowed",
+                    ))
+                })?;
             let mut existing_parent = dst_path
                 .parent()
-                .ok_or_else(|| invalid("Ziel ohne Eltern"))?;
+                .ok_or_else(|| invalid(tr("Ziel ohne Eltern", "Target without parent")))?;
             while optional_stat(&target, existing_parent)?.is_none() {
-                existing_parent = existing_parent
-                    .parent()
-                    .ok_or_else(|| invalid("Ziel ohne existierenden Elternordner"))?;
+                existing_parent = existing_parent.parent().ok_or_else(|| {
+                    invalid(tr(
+                        "Ziel ohne existierenden Elternordner",
+                        "Target without an existing parent folder",
+                    ))
+                })?;
             }
             let parent_identity = target.local_root_identity(existing_parent)?;
             let commit_class = target.file_commit_class_at(existing_parent)?;
@@ -811,7 +905,15 @@ fn prepare(
                 flush,
             });
         }
-        issue(&mut preview,name,"Inhalte und Ordnerstruktur; archivierte Zeiten, Rechte, Owner, ACL, xattrs, Forks und Sparse-/Hardlinkbeziehungen werden nicht wiederhergestellt",false);
+        issue(
+            &mut preview,
+            name,
+            tr(
+                "Inhalte und Ordnerstruktur; archivierte Zeiten, Rechte, Owner, ACL, xattrs, Forks und Sparse-/Hardlinkbeziehungen werden nicht wiederhergestellt",
+                "Contents and folder structure; archived timestamps, permissions, owner, ACL, xattrs, forks, and sparse/hardlink relations are not restored",
+            ),
+            false,
+        );
     }
     preview.files = files.len() as u64;
     preview.directories = needed_dirs.len() as u64;
@@ -862,9 +964,10 @@ impl PreparedArchiveExtract {
     pub fn verify_selection_source(&self, expected: [u8; 32]) -> io::Result<()> {
         self.reader.verify_source(&self.cancel)?;
         if self.source_digest != expected {
-            return Err(drift(
+            return Err(drift(tr(
                 "Archivquelle änderte sich seit der Browserauswahl; Archiv erneut öffnen",
-            ));
+                "Archive source changed since selection in browser; reopen the archive",
+            )));
         }
         Ok(())
     }
@@ -880,9 +983,10 @@ impl PreparedArchiveExtract {
             request.prepare(cancel)?
         };
         if next.evidence != self.evidence {
-            return Err(drift(
+            return Err(drift(tr(
                 "Archivquelle oder Zielbestand haben sich seit der Entscheidung geändert",
-            ));
+                "Archive source or target contents changed since the decision",
+            )));
         }
         Ok(next)
     }
@@ -932,7 +1036,10 @@ impl PreparedArchiveExtract {
             || dst.file_flush_guarantees_at(&self.request.target_dir)?
                 != (self.root_capabilities.1, self.root_capabilities.2)
         {
-            return Err(drift("Zielwurzel oder Fähigkeiten änderten sich"));
+            return Err(drift(tr(
+                "Zielwurzel oder Fähigkeiten änderten sich",
+                "Target root or capabilities changed",
+            )));
         }
         Ok(())
     }
@@ -946,7 +1053,10 @@ impl PreparedArchiveExtract {
                 let actual = dst.stat(parent)?;
                 if actual.is_symlink || !actual.is_dir || &(actual.device, actual.inode) != expected
                 {
-                    return Err(drift("Ziel-Elternordner wurde ausgetauscht"));
+                    return Err(drift(tr(
+                        "Ziel-Elternordner wurde ausgetauscht",
+                        "Target parent folder was replaced",
+                    )));
                 }
             }
         }
@@ -1002,9 +1112,10 @@ impl PreparedArchiveExtract {
         let result = (|| -> io::Result<()> {
             cancelled(&self.cancel)?;
             if !self.preview.catalog_complete && !self.request.options.allow_partial {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Teilkatalog benötigt ausdrückliche Entscheidung für den bekannten Umfang",
-                ));
+                    "Partial catalog requires an explicit decision for the known scope",
+                )));
             }
             self.reader.verify_source(&self.cancel)?;
             self.verify_root(&dst)?;
@@ -1024,7 +1135,12 @@ impl PreparedArchiveExtract {
                             && proof.size == actual.size
                             && proof.mtime == actual.mtime => {}
                     (None, None) => {}
-                    _ => return Err(drift("Zielbestand änderte sich seit der Vorbereitung")),
+                    _ => {
+                        return Err(drift(tr(
+                            "Zielbestand änderte sich seit der Vorbereitung",
+                            "Target contents changed since preparation",
+                        )))
+                    }
                 }
             }
             for path in &self.directories {
@@ -1037,15 +1153,22 @@ impl PreparedArchiveExtract {
                             && !e.is_symlink
                             && self.directory_identities.get(path)
                                 == Some(&(e.device, e.inode)) => {}
-                    Some(_) => return Err(drift("Zielordner inzwischen durch anderen Typ belegt")),
+                    Some(_) => {
+                        return Err(drift(tr(
+                            "Zielordner inzwischen durch anderen Typ belegt",
+                            "Target folder is now occupied by another type",
+                        )))
+                    }
                     None => {
-                        let parent = path.parent().ok_or_else(|| invalid("Ordner ohne Eltern"))?;
+                        let parent = path.parent().ok_or_else(|| {
+                            invalid(tr("Ordner ohne Eltern", "Folder without parent"))
+                        })?;
                         fileops::create_dir(
                             &dst,
                             parent,
-                            path.file_name()
-                                .and_then(|s| s.to_str())
-                                .ok_or_else(|| invalid("Ungültiger Ordnername"))?,
+                            path.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+                                invalid(tr("Ungültiger Ordnername", "Invalid folder name"))
+                            })?,
                             &self.request.sandbox,
                         )?;
                         report.directories += 1;
@@ -1135,22 +1258,26 @@ impl PreparedArchiveExtract {
         let parent = item
             .target
             .parent()
-            .ok_or_else(|| invalid("Ziel ohne Eltern"))?;
+            .ok_or_else(|| invalid(tr("Ziel ohne Eltern", "Target without parent")))?;
         if dst.local_root_identity(&item.parent_identity.display_path)? != item.parent_identity
             || dst.local_root_identity(parent)?.mount != item.parent_identity.mount
             || dst.file_commit_class_at(parent)? != item.commit_class
             || dst.file_flush_guarantees_at(parent)? != item.flush
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "Ziel-Elternvolume oder Commit-/Flushklasse änderte sich",
-            ));
+                "Target parent volume or commit/flush class changed",
+            )));
         }
         if let Ok(available) = dst.available_bytes(parent) {
             if item.size > available {
                 return Err(coded_error(
                     io::ErrorKind::StorageFull,
                     ErrorCode::StorageFull,
-                    "Nicht genug verfügbarer Platz für den angekündigten Archiveintrag",
+                    tr(
+                        "Nicht genug verfügbarer Platz für den angekündigten Archiveintrag",
+                        "Not enough available space for the declared archive entry",
+                    ),
                 ));
             }
         }
@@ -1172,13 +1299,13 @@ impl PreparedArchiveExtract {
             let io = item
                 .compressed
                 .checked_add(256 * 1024)
-                .ok_or_else(|| invalid("Lesebudget läuft über"))?;
+                .ok_or_else(|| invalid(tr("Lesebudget läuft über", "Read budget overflowed")))?;
             let calls = item
                 .compressed
                 .checked_add(8191)
                 .and_then(|n| n.checked_div(8192))
                 .and_then(|n| n.checked_add(1024))
-                .ok_or_else(|| invalid("Aufrufbudget läuft über"))?;
+                .ok_or_else(|| invalid(tr("Aufrufbudget läuft über", "Call budget overflowed")))?;
             let receipt = self.reader.read_entry_to(
                 self.reader.entries()[item.index].id,
                 ReadBudget {
@@ -1213,18 +1340,22 @@ impl PreparedArchiveExtract {
                 if n == 0 {
                     break;
                 }
-                count = count
-                    .checked_add(n as u64)
-                    .ok_or_else(|| invalid("Readbackgröße läuft über"))?;
+                count = count.checked_add(n as u64).ok_or_else(|| {
+                    invalid(tr("Readbackgröße läuft über", "Readback size overflowed"))
+                })?;
                 if count > receipt.output_bytes {
-                    return Err(invalid("Tempdatei nach dem Entpacken gewachsen"));
+                    return Err(invalid(tr(
+                        "Tempdatei nach dem Entpacken gewachsen",
+                        "Temporary file grew after extraction",
+                    )));
                 }
                 check.update(&buf[..n]);
             }
             if count != receipt.output_bytes || check.finalize().as_bytes() != &hash {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Temporäre Datei besteht BLAKE3-/Größenreadback nicht",
-                ));
+                    "Temporary file failed BLAKE3/size readback",
+                )));
             }
             self.reader.verify_source(&self.cancel)?;
             self.verify_root(dst)?;
@@ -1249,7 +1380,10 @@ impl PreparedArchiveExtract {
                     &path,
                     proof.as_ref(),
                     error,
-                    "Inhaltsprüfung vor Commit scheiterte",
+                    tr(
+                        "Inhaltsprüfung vor Commit scheiterte",
+                        "Content verification before commit failed",
+                    ),
                 )
                 .error)
             }
@@ -1270,10 +1404,9 @@ impl PreparedArchiveExtract {
         match result {
             Ok(effect) => {
                 report.files += 1;
-                report.bytes = report
-                    .bytes
-                    .checked_add(bytes)
-                    .ok_or_else(|| invalid("Ergebnisgröße läuft über"))?;
+                report.bytes = report.bytes.checked_add(bytes).ok_or_else(|| {
+                    invalid(tr("Ergebnisgröße läuft über", "Result size overflowed"))
+                })?;
                 report.unstarted -= 1;
                 report.has_effect = true;
                 if effect == TargetCommitEffect::CopyNewBestEffort {
@@ -1293,7 +1426,7 @@ impl PreparedArchiveExtract {
                     &path,
                     proof.as_ref(),
                     error,
-                    "Zielcommit scheiterte",
+                    tr("Zielcommit scheiterte", "Target commit failed"),
                 )
                 .error)
             }

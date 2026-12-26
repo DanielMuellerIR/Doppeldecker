@@ -149,7 +149,11 @@ pub(crate) fn disconnect_remote_profile(
         other => {
             return Err(AppError::new(
                 "app",
-                format!("Unbekanntes Protokoll zum Trennen: {other}"),
+                if doppeldecker_core::i18n::is_en() {
+                    format!("Unknown protocol to disconnect: {other}")
+                } else {
+                    format!("Unbekanntes Protokoll zum Trennen: {other}")
+                },
             ))
         }
     };

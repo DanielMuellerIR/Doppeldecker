@@ -1,6 +1,7 @@
 //! Validierung von Queue-Absichten, Journalzuständen und gebundenen Pfaden.
 
 use super::*;
+use crate::i18n::{is_en, tr};
 
 fn validate_conflict_proofs(
     destination: &Path,
@@ -22,7 +23,7 @@ fn validate_conflict_proofs(
     if proof_paths != conflicts
         || proofs.iter().any(|proof| {
             let path = Path::new(&proof.path);
-            !path.is_absolute()
+            !crate::path::is_local_or_remote_absolute(path)
                 || !path.starts_with(destination)
                 || path == destination
                 || proof.raw_name.is_empty()
@@ -31,7 +32,10 @@ fn validate_conflict_proofs(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Konfliktbelege passen nicht exakt zu den bestätigten Zielpfaden",
+            tr(
+                "Konfliktbelege passen nicht exakt zu den bestätigten Zielpfaden",
+                "Conflict evidence does not exactly match the confirmed destination paths",
+            ),
         ));
     }
     Ok(())
@@ -127,9 +131,10 @@ pub(super) fn validate_generated_entry(entry: &QueueEntry, config: &Path) -> io:
     {
         if generation.target_dir() != workspace.path_in(config)? || entry.generated_source.is_some()
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Archivphase besitzt keinen passenden privaten Zwischenstand",
-            ));
+                "The archive stage has no matching private intermediate state",
+            )));
         }
     }
     if let QueueOperation::ProviderFile { source, .. } = &entry.operation {
@@ -139,7 +144,10 @@ pub(super) fn validate_generated_entry(entry: &QueueEntry, config: &Path) -> io:
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Interne Ergebnisquelle besitzt keine versiegelte Referenz",
+                tr(
+                    "Interne Ergebnisquelle besitzt keine versiegelte Referenz",
+                    "The generated source has no sealed reference",
+                ),
             ));
         }
     }
@@ -159,7 +167,10 @@ fn validate_generated_operation(
         if Path::new(source.root()) != reference.path_in(config)? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ergebnisquelle und Queueordner unterscheiden sich",
+                tr(
+                    "Ergebnisquelle und Queueordner unterscheiden sich",
+                    "The generated source directory and the queue directory differ",
+                ),
             ));
         }
     }
@@ -169,7 +180,7 @@ fn validate_generated_operation(
         && !matches!(target.as_ref(),BidirectionalQueueEndpoint::Local {..}))
     {
         return Err(io::Error::new(io::ErrorKind::InvalidData,
-            "Erzeugte Quelle darf ausschließlich einen lokalen Copy zu einem entfernten Ziel binden"));
+            tr("Erzeugte Quelle darf ausschließlich einen lokalen Copy zu einem entfernten Ziel binden", "A generated source may only bind a local copy to a remote destination")));
     }
     Ok(())
 }
@@ -194,9 +205,10 @@ pub(super) fn resolve_generated_operation_source(
     let mut actual_items: Vec<_> = items.iter().map(PathBuf::from).collect();
     actual_items.sort();
     if expected_items != actual_items {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Die erzeugte Auswahl darf nicht nachträglich verändert werden",
-        ));
+            "The generated selection cannot be changed afterwards",
+        )));
     }
     let vfs = Arc::new(resolved.read_vfs(cancel)?);
     Ok((resolved, vfs))
@@ -221,7 +233,10 @@ pub(super) fn validate_persisted_entry_state(entry: &QueueEntry, config: &Path) 
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Namenstausch-Recovery darf kein ausführbarer Queueauftrag werden",
+                tr(
+                    "Namenstausch-Recovery darf kein ausführbarer Queueauftrag werden",
+                    "Rename swap recovery cannot become an executable queue operation",
+                ),
             ));
         }
     }
@@ -235,7 +250,10 @@ pub(super) fn validate_persisted_entry_state(entry: &QueueEntry, config: &Path) 
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "FTPS-Recovery darf keine ausführbare Operation werden",
+            tr(
+                "FTPS-Recovery darf keine ausführbare Operation werden",
+                "FTPS recovery cannot become an executable operation",
+            ),
         ));
     }
 
@@ -243,7 +261,10 @@ pub(super) fn validate_persisted_entry_state(entry: &QueueEntry, config: &Path) 
     if awaits_confirmation != entry.attention.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Bestätigungszustand und Bestätigungsdaten passen nicht zusammen",
+            tr(
+                "Bestätigungszustand und Bestätigungsdaten passen nicht zusammen",
+                "The confirmation state and confirmation data do not match",
+            ),
         ));
     }
     if let Some(attention) = &entry.attention {
@@ -252,7 +273,10 @@ pub(super) fn validate_persisted_entry_state(entry: &QueueEntry, config: &Path) 
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Bestätigungsdaten enthalten keinen Grund oder keine Phrase",
+                tr(
+                    "Bestätigungsdaten enthalten keinen Grund oder keine Phrase",
+                    "The confirmation data lacks a reason or a phrase",
+                ),
             ));
         }
     }
@@ -284,7 +308,10 @@ pub(super) fn validate_enqueue_operation(operation: &QueueOperation) -> io::Resu
     ) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ein Recovery-Eintrag kann nur aus einem dauerhaften Intent entstehen",
+            tr(
+                "Ein Recovery-Eintrag kann nur aus einem dauerhaften Intent entstehen",
+                "A recovery entry can only be created from a persisted intent",
+            ),
         ));
     }
     if matches!(
@@ -296,7 +323,10 @@ pub(super) fn validate_enqueue_operation(operation: &QueueOperation) -> io::Resu
     ) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Neuer Auftrag darf keinen alten Teilkopiebeleg übernehmen",
+            tr(
+                "Neuer Auftrag darf keinen alten Teilkopiebeleg übernehmen",
+                "A new operation cannot reuse evidence from an earlier partial copy",
+            ),
         ));
     }
     validate_operation(operation)?;
@@ -319,7 +349,10 @@ fn validate_archive_extract(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Entpackabsicht und bestätigter Umfang passen nicht zusammen",
+            tr(
+                "Entpackabsicht und bestätigter Umfang passen nicht zusammen",
+                "The extraction request and the confirmed scope do not match",
+            ),
         ));
     }
     Ok(())
@@ -336,7 +369,10 @@ fn validate_archive_pack(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "ZIP-Queueabsicht und bestätigte Wirkung passen nicht zusammen",
+            tr(
+                "ZIP-Queueabsicht und bestätigte Wirkung passen nicht zusammen",
+                "The queued ZIP request and the confirmed effects do not match",
+            ),
         ));
     }
     Ok(())
@@ -345,11 +381,15 @@ fn validate_archive_pack(
 fn validate_remote_sync_roots(local_root: &str, remote_root: &str, label: &str) -> io::Result<()> {
     if local_root.trim().is_empty()
         || remote_root.trim().is_empty()
-        || !Path::new(remote_root).is_absolute()
+        || !crate::path::is_remote_absolute(Path::new(remote_root))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{label}-Queue-Eintrag braucht gültige lokale und entfernte Roots"),
+            if is_en() {
+                format!("The {label} queue entry requires valid local and remote roots")
+            } else {
+                format!("{label}-Queue-Eintrag braucht gültige lokale und entfernte Roots")
+            },
         ));
     }
     Ok(())
@@ -360,7 +400,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Forwardqueue benötigt vollständige Vorschau- und Konfliktdigests",
+            tr(
+                "Forwardqueue benötigt vollständige Vorschau- und Konfliktdigests",
+                "The forward queue requires complete preview and conflict digests",
+            ),
         ));
     }
     match operation {
@@ -375,7 +418,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             if matches!(target.as_ref(), BidirectionalQueueEndpoint::Local { .. }) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Archivupload benötigt ein entferntes Ziel",
+                    tr(
+                        "Archivupload benötigt ein entferntes Ziel",
+                        "Archive upload requires a remote destination",
+                    ),
                 ));
             }
             match generation.as_ref() {
@@ -399,11 +445,17 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             account_digest,
         } => {
             identity.validate()?;
-            validate_normalized_absolute_path(&identity.virtual_root, "FTPS-Recoveryroot")?;
+            validate_normalized_absolute_path(
+                &identity.virtual_root,
+                tr("FTPS-Recoveryroot", "FTPS recovery root"),
+            )?;
             if account_digest == &[0; 32] || account_digest == blake3::hash(&[]).as_bytes() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "FTPS-Recovery fehlt die Kontobindung",
+                    tr(
+                        "FTPS-Recovery fehlt die Kontobindung",
+                        "FTPS recovery lacks an account binding",
+                    ),
                 ));
             }
             Ok(())
@@ -421,7 +473,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             if items.is_empty() || destination.trim().is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Dateioperation braucht Quellen und Zielordner",
+                    tr(
+                        "Dateioperation braucht Quellen und Zielordner",
+                        "The file operation requires source items and a destination folder",
+                    ),
                 ));
             }
             if local_replace_best_effort_expected == &Some(true)
@@ -429,7 +484,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Lokale Best-Effort-Ersetzung ist ohne bestätigten Zielkonflikt unzulässig",
+                    tr(
+                        "Lokale Best-Effort-Ersetzung ist ohne bestätigten Zielkonflikt unzulässig",
+                        "Local best-effort replacement requires a confirmed destination conflict",
+                    ),
                 ));
             }
             let item_paths = items.iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -437,7 +495,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             if !keep_both_targets.is_empty() && *overwrite {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Beide behalten darf keine Ersetzung erlauben",
+                    tr(
+                        "Beide behalten darf keine Ersetzung erlauben",
+                        "Keep Both cannot allow replacement",
+                    ),
                 ));
             }
             crate::fileops::validate_keep_both_targets(
@@ -469,13 +530,19 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Mirror verwendet den getrennten Assistenten",
+                    tr(
+                        "Mirror verwendet den getrennten Assistenten",
+                        "Mirror uses the separate wizard",
+                    ),
                 ));
             }
             if source.trim().is_empty() || target.trim().is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Sync-Operation braucht Quelle und Ziel",
+                    tr(
+                        "Sync-Operation braucht Quelle und Ziel",
+                        "A sync operation requires a source and a destination",
+                    ),
                 ));
             }
             Ok(())
@@ -570,7 +637,7 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
                 if !supported {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Baumbeleg benötigt eine Kopie mit passendem Vollständigkeitsvertrag",
+                        tr("Baumbeleg benötigt eine Kopie mit passendem Vollständigkeitsvertrag", "Tree evidence requires a copy operation with a matching completeness contract"),
                     ));
                 }
                 tree.validate()?;
@@ -591,12 +658,15 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
                     }) {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "Ausgelassener Quellpfad verlässt die ausgewählten Teilbäume",
+                            tr(
+                                "Ausgelassener Quellpfad verlässt die ausgewählten Teilbäume",
+                                "An omitted source path is outside the selected subtrees",
+                            ),
                         ));
                     }
                     validate_normalized_absolute_path(
                         &omission.path,
-                        "Ausgelassener Quellbaumpfad",
+                        tr("Ausgelassener Quellbaumpfad", "Omitted source tree path"),
                     )?;
                 }
             }
@@ -606,20 +676,33 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
                     &items.iter().map(PathBuf::from).collect::<Vec<_>>(),
                 )?;
             }
-            let source_root =
-                validate_normalized_absolute_path(source.root(), "Provider-Quellroot")?;
-            let target_root =
-                validate_normalized_absolute_path(target.root(), "Provider-Zielroot")?;
-            let destination_path =
-                validate_normalized_absolute_path(destination, "Provider-Zielordner")?;
+            let source_root = validate_normalized_absolute_path(
+                source.root(),
+                tr("Provider-Quellroot", "Provider source root"),
+            )?;
+            let target_root = validate_normalized_absolute_path(
+                target.root(),
+                tr("Provider-Zielroot", "Provider destination root"),
+            )?;
+            let destination_path = validate_normalized_absolute_path(
+                destination,
+                tr("Provider-Zielordner", "Provider destination folder"),
+            )?;
             if items.is_empty() || destination_path != target_root {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Provider-Dateioperation besitzt ungebundene Quellen oder Zielpfade",
+                    tr(
+                        "Provider-Dateioperation besitzt ungebundene Quellen oder Zielpfade",
+                        "The provider file operation has unbound source or destination paths",
+                    ),
                 ));
             }
             for item in items {
-                validate_normalized_scoped_child(&source_root, item, "Provider-Dateiquelle")?;
+                validate_normalized_scoped_child(
+                    &source_root,
+                    item,
+                    tr("Provider-Dateiquelle", "Provider source item"),
+                )?;
             }
             let item_paths = items.iter().map(PathBuf::from).collect::<Vec<_>>();
             let (validated_root, validated_items) =
@@ -627,20 +710,26 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             if validated_root != source_root || validated_items != item_paths {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Provider-Dateiauswahl ist nicht eindeutig normalisiert",
+                    tr(
+                        "Provider-Dateiauswahl ist nicht eindeutig normalisiert",
+                        "The provider file selection is not unambiguously normalized",
+                    ),
                 ));
             }
             for conflict in expected_conflicts {
                 validate_normalized_scoped_child(
                     &destination_path,
                     conflict,
-                    "Provider-Konfliktziel",
+                    tr("Provider-Konfliktziel", "Conflicting provider destination"),
                 )?;
             }
             if !keep_both_targets.is_empty() && *overwrite {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Beide behalten darf keine Ersetzung erlauben",
+                    tr(
+                        "Beide behalten darf keine Ersetzung erlauben",
+                        "Keep Both cannot allow replacement",
+                    ),
                 ));
             }
             crate::fileops::validate_keep_both_targets(
@@ -660,37 +749,53 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             ..
         } => {
             validate_bidirectional_endpoint(endpoint)?;
-            let root = validate_normalized_absolute_path(endpoint.root(), "Provider-Löschroot")?;
-            let plan_root =
-                validate_normalized_absolute_path(&expected_plan.root, "Provider-Löschplanroot")?;
+            let root = validate_normalized_absolute_path(
+                endpoint.root(),
+                tr("Provider-Löschroot", "Provider deletion root"),
+            )?;
+            let plan_root = validate_normalized_absolute_path(
+                &expected_plan.root,
+                tr("Provider-Löschplanroot", "Provider deletion plan root"),
+            )?;
             if root != plan_root
                 || endpoint.root() != expected_plan.root
                 || expected_plan.items.is_empty()
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Provider-Löschoperation besitzt keinen gebundenen Plan",
+                    tr(
+                        "Provider-Löschoperation besitzt keinen gebundenen Plan",
+                        "The provider deletion operation has no bound plan",
+                    ),
                 ));
             }
             for item in &expected_plan.items {
-                let item_path =
-                    validate_normalized_scoped_child(&root, &item.path, "Provider-Löschauswahl")?;
+                let item_path = validate_normalized_scoped_child(
+                    &root,
+                    &item.path,
+                    tr("Provider-Löschauswahl", "Provider deletion selection"),
+                )?;
                 if item_path.parent() != Some(root.as_path())
                     || item.records.is_empty()
                     || item.records[0].path != item.path
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Provider-Löschplan enthält keine direkte, vollständige Auswahl",
+                        tr("Provider-Löschplan enthält keine direkte, vollständige Auswahl", "The provider deletion plan lacks a complete selection of direct children"),
                     ));
                 }
                 for record in &item.records {
-                    let record_path =
-                        validate_normalized_absolute_path(&record.path, "Provider-Löschplanpfad")?;
+                    let record_path = validate_normalized_absolute_path(
+                        &record.path,
+                        tr("Provider-Löschplanpfad", "Provider deletion plan path"),
+                    )?;
                     if !record_path.starts_with(&item_path) {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "Provider-Löschplanpfad verlässt seine gebundene Auswahl",
+                            tr(
+                                "Provider-Löschplanpfad verlässt seine gebundene Auswahl",
+                                "The provider deletion plan path is outside its bound selection",
+                            ),
                         ));
                     }
                 }
@@ -747,8 +852,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             expected_baseline_digest,
             expected_plan_digest,
         } => {
-            let baseline =
-                validate_normalized_absolute_path(baseline_path, "Bidirektionaler Baseline-Pfad")?;
+            let baseline = validate_normalized_absolute_path(
+                baseline_path,
+                tr("Bidirektionaler Baseline-Pfad", "Two-way baseline path"),
+            )?;
             validate_bidirectional_resolutions(resolutions)?;
             if pair_id.0 == [0; 16]
                 || pair_name.trim() != pair_name
@@ -764,7 +871,10 @@ pub(super) fn validate_operation(operation: &QueueOperation) -> io::Result<()> {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Bidirektionaler Queue-Eintrag besitzt ungültige Paar- oder Digestdaten",
+                    tr(
+                        "Bidirektionaler Queue-Eintrag besitzt ungültige Paar- oder Digestdaten",
+                        "The two-way queue entry has invalid pair or digest data",
+                    ),
                 ));
             }
             Ok(())
@@ -780,7 +890,10 @@ fn validate_bidirectional_resolutions(resolutions: &[ConflictResolution]) -> io:
         if !decision_paths.insert(&resolution.path) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Bidirektionale Konfliktentscheidung enthält einen Pfad mehrfach",
+                tr(
+                    "Bidirektionale Konfliktentscheidung enthält einen Pfad mehrfach",
+                    "A two-way conflict decision contains a duplicate path",
+                ),
             ));
         }
         if let crate::ConflictDecision::KeepBoth { conflict_path, .. } = &resolution.decision {
@@ -795,7 +908,10 @@ fn validate_bidirectional_resolutions(resolutions: &[ConflictResolution]) -> io:
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Eltern- und Kindkonflikt dürfen nicht gemeinsam entschieden werden",
+                tr(
+                    "Eltern- und Kindkonflikt dürfen nicht gemeinsam entschieden werden",
+                    "Parent and child conflicts must be resolved separately",
+                ),
             ));
         }
     }
@@ -811,7 +927,10 @@ fn validate_bidirectional_resolutions(resolutions: &[ConflictResolution]) -> io:
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Bidirektionaler Konfliktname kollidiert mit einer anderen Entscheidung",
+                tr(
+                    "Bidirektionaler Konfliktname kollidiert mit einer anderen Entscheidung",
+                    "A two-way conflict name collides with another decision",
+                ),
             ));
         }
     }
@@ -831,7 +950,10 @@ fn validate_binary_relative_path(path: &crate::BinaryRelativePath) -> io::Result
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Bidirektionale Konfliktentscheidung enthält einen ungültigen relativen Pfad",
+            tr(
+                "Bidirektionale Konfliktentscheidung enthält einen ungültigen relativen Pfad",
+                "A two-way conflict decision contains an invalid relative path",
+            ),
         ));
     }
     Ok(())
@@ -865,7 +987,10 @@ pub(super) fn validate_resumable_copy_profiles(
         if !valid {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Auftrag für Teilkopie besitzt keine passende Profilbindung",
+                tr(
+                    "Auftrag für Teilkopie besitzt keine passende Profilbindung",
+                    "The partial copy operation has no matching profile binding",
+                ),
             ));
         }
     }
@@ -881,7 +1006,10 @@ pub(super) fn validate_profile_bindings(
         if !identities.insert((binding.protocol, binding.profile_id.as_str())) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Queue-Eintrag enthält dieselbe Profilbindung mehrfach",
+                tr(
+                    "Queue-Eintrag enthält dieselbe Profilbindung mehrfach",
+                    "The queue entry contains a duplicate profile binding",
+                ),
             ));
         }
     }
@@ -891,7 +1019,13 @@ pub(super) fn validate_profile_bindings(
 pub(super) fn validate_bidirectional_endpoint(
     endpoint: &BidirectionalQueueEndpoint,
 ) -> io::Result<()> {
-    validate_normalized_absolute_path(endpoint.root(), "Bidirektionaler Queue-Endpunktroot")?;
+    validate_normalized_absolute_path(
+        endpoint.root(),
+        tr(
+            "Bidirektionaler Queue-Endpunktroot",
+            "Two-way queue endpoint root",
+        ),
+    )?;
     match endpoint {
         BidirectionalQueueEndpoint::Local { .. } => Ok(()),
         BidirectionalQueueEndpoint::Sftp { connection, .. } => connection.validate(),
@@ -906,14 +1040,22 @@ fn validate_normalized_absolute_path(path: &str, role: &str) -> io::Result<PathB
     let normalized = crate::fileops::validate_file_operation_root(original).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{role} ist ungültig: {error}"),
+            if is_en() {
+                format!("{role} is invalid: {error}")
+            } else {
+                format!("{role} ist ungültig: {error}")
+            },
         )
     })?;
     let normalized_text = crate::fileops::path_to_utf8(&normalized)?;
     if path.trim() != path || path != normalized_text {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{role} muss absolut und lexikalisch normalisiert sein"),
+            if is_en() {
+                format!("{role} must be absolute and lexically normalized")
+            } else {
+                format!("{role} muss absolut und lexikalisch normalisiert sein")
+            },
         ));
     }
     Ok(normalized)
@@ -924,7 +1066,11 @@ fn validate_normalized_scoped_child(root: &Path, path: &str, role: &str) -> io::
     if path == root || !path.starts_with(root) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{role} verlässt den gebundenen Root"),
+            if is_en() {
+                format!("{role} is outside the bound root")
+            } else {
+                format!("{role} verlässt den gebundenen Root")
+            },
         ));
     }
     Ok(path)

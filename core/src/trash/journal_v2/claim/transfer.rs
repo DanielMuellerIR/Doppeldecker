@@ -11,10 +11,18 @@ impl ClaimRun {
             .journal
             .entries
             .get(index)
-            .ok_or_else(|| denied("Unbekannter Transfer-Eintrag"))?
+            .ok_or_else(|| {
+                denied(crate::i18n::tr(
+                    "Unbekannter Transfer-Eintrag",
+                    "Unknown transfer entry",
+                ))
+            })?
             .clone();
         if entry.phase != EntryPhase::Claimed || entry.claimed.as_ref() != Some(&entry.expected) {
-            return Err(denied("Transfer benötigt den passenden privaten Claim"));
+            return Err(denied(crate::i18n::tr(
+                "Transfer benötigt den passenden privaten Claim",
+                "The transfer requires a matching private claim",
+            )));
         }
         self.check_claim(index)?;
         if self.layout.info.is_some() {
@@ -48,9 +56,10 @@ impl ClaimRun {
                 != entry.claimed.as_ref()
                 || identity(area.fd(), os_name(&entry.private_name))?.is_some()
             {
-                return Err(denied(
+                return Err(denied(crate::i18n::tr(
                     "Trash-Ziel stimmt nicht mit dem privaten Claim überein",
-                ));
+                    "The trash destination does not match the private claim",
+                )));
             }
             self.check_published_info(index)?;
             Ok(())
@@ -86,7 +95,10 @@ impl ClaimRun {
             != entry.claimed.as_ref()
             || entry.claimed.as_ref() != Some(&entry.expected)
         {
-            return Err(denied("Privater Transferclaim änderte seine Identität"));
+            return Err(denied(crate::i18n::tr(
+                "Privater Transferclaim änderte seine Identität",
+                "The private transfer claim changed identity",
+            )));
         }
         Ok(())
     }
@@ -102,30 +114,41 @@ impl ClaimRun {
                     if RootHandle::open_nofollow(parent)?.current_mount_identity()?
                         == root.current_mount_identity()?
                     {
-                        return Err(denied(
+                        return Err(denied(crate::i18n::tr(
                             "Relativer Info-Ursprung benötigt die tatsächliche Mountwurzel",
-                        ));
+                            "A relative original path requires the actual mount root",
+                        )));
                     }
                 }
                 if mount_evidence(&root.current_mount_identity()?)?
                     != self.journal.trash.files.mount
                 {
-                    return Err(denied("Info-Ursprung liegt auf anderem Mount"));
+                    return Err(denied(crate::i18n::tr(
+                        "Info-Ursprung liegt auf anderem Mount",
+                        "The original path is on a different mount",
+                    )));
                 }
                 let checked = RootHandle::open_beneath(root, self.source(index)?.path())?;
                 if snapshot(&checked)? != entry.source_parent {
-                    return Err(denied(
+                    return Err(denied(crate::i18n::tr(
                         "Relativer Info-Ursprung ist nicht an die Quelle gebunden",
-                    ));
+                        "The relative original path is not bound to the source",
+                    )));
                 }
-                let relative = original
-                    .strip_prefix(root.path())
-                    .map_err(|_| denied("Info-Ursprung liegt außerhalb der Mountwurzel"))?;
+                let relative = original.strip_prefix(root.path()).map_err(|_| {
+                    denied(crate::i18n::tr(
+                        "Info-Ursprung liegt außerhalb der Mountwurzel",
+                        "The original path is outside the mount root",
+                    ))
+                })?;
                 if relative
                     .components()
                     .any(|part| !matches!(part, std::path::Component::Normal(_)))
                 {
-                    return Err(denied("Relativer Info-Ursprung ist ungültig"));
+                    return Err(denied(crate::i18n::tr(
+                        "Relativer Info-Ursprung ist ungültig",
+                        "Invalid relative original path",
+                    )));
                 }
                 relative.to_path_buf()
             }
@@ -137,7 +160,10 @@ impl ClaimRun {
         )
         .into_bytes();
         if content.len() > 16 * 1024 {
-            return Err(invalid("Info-Datei überschreitet die Größenbegrenzung"));
+            return Err(invalid(crate::i18n::tr(
+                "Info-Datei überschreitet die Größenbegrenzung",
+                "The trash metadata file exceeds the size limit",
+            )));
         }
         let area = self.area.as_ref().expect("area_ready").clone();
         let name: OsString = format!("info-{index}").into();
@@ -197,13 +223,17 @@ impl ClaimRun {
                 )?
                 .is_some()
                 {
-                    return Err(denied(
+                    return Err(denied(crate::i18n::tr(
                         "Info liegt gleichzeitig privat und veröffentlicht vor",
-                    ));
+                        "Both private and published trash metadata exist",
+                    )));
                 }
                 Ok(())
             }
-            _ => Err(denied("Info-Paarung fehlt")),
+            _ => Err(denied(crate::i18n::tr(
+                "Info-Paarung fehlt",
+                "Matching trash metadata is missing",
+            ))),
         }
     }
 }
@@ -220,7 +250,10 @@ pub(super) fn verify_info(
         Mode::empty(),
     )?;
     if from_stat(&fstat(&fd)?) != expected.identity {
-        return Err(denied("Info-Datei änderte ihre Identität"));
+        return Err(denied(crate::i18n::tr(
+            "Info-Datei änderte ihre Identität",
+            "The trash metadata file changed identity",
+        )));
     }
     let mut content = Vec::new();
     File::from(fd)
@@ -229,7 +262,10 @@ pub(super) fn verify_info(
     if content.len() as u64 != expected.bytes
         || blake3::hash(&content).as_bytes() != &expected.digest
     {
-        return Err(denied("Info-Datei änderte ihren Inhalt"));
+        return Err(denied(crate::i18n::tr(
+            "Info-Datei änderte ihren Inhalt",
+            "The trash metadata file contents changed",
+        )));
     }
     Ok(())
 }

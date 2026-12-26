@@ -33,7 +33,10 @@ impl SyncJobEndpoint {
         if normalized != path || self.path.contains('\0') {
             return Err(AppError::new(
                 "invalid_input",
-                "Der Ordnerpfad muss absolut und lexikalisch normalisiert sein",
+                doppeldecker_core::i18n::tr(
+                    "Der Ordnerpfad muss absolut und lexikalisch normalisiert sein",
+                    "The folder path must be absolute and lexically normalized",
+                ),
             ));
         }
 
@@ -41,7 +44,10 @@ impl SyncJobEndpoint {
             (FavoriteProvider::Local, None) => Ok(()),
             (FavoriteProvider::Local, Some(_)) => Err(AppError::new(
                 "invalid_input",
-                "Ein lokaler Ordner darf keine Profil-ID enthalten",
+                doppeldecker_core::i18n::tr(
+                    "Ein lokaler Ordner darf keine Profil-ID enthalten",
+                    "A local folder must not include a profile ID",
+                ),
             )),
             (_, Some(id))
                 if !id.is_empty()
@@ -54,7 +60,10 @@ impl SyncJobEndpoint {
             }
             _ => Err(AppError::new(
                 "invalid_input",
-                "Ein Remote-Ordner braucht eine gültige Profil-ID",
+                doppeldecker_core::i18n::tr(
+                    "Ein Remote-Ordner braucht eine gültige Profil-ID",
+                    "A remote folder requires a valid profile ID",
+                ),
             )),
         }
     }
@@ -96,7 +105,10 @@ impl SavedSyncJob {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(AppError::new(
                 "invalid_input",
-                "Der Sync-Auftrag braucht einen gültigen Namen",
+                doppeldecker_core::i18n::tr(
+                    "Der Sync-Auftrag braucht einen gültigen Namen",
+                    "The sync job requires a valid name",
+                ),
             ));
         }
         self.left.validate()?;
@@ -113,7 +125,11 @@ struct SyncJobDocument {
 }
 
 fn load_jobs(path: &Path) -> Result<SyncJobDocument, AppError> {
-    let Some(bytes) = read_config_bytes(path, "Sync-Auftragsdatei")? else {
+    let Some(bytes) = read_config_bytes(
+        path,
+        doppeldecker_core::i18n::tr("Sync-Auftragsdatei", "Sync jobs file"),
+    )?
+    else {
         return Ok(SyncJobDocument {
             version: VERSION,
             jobs: Vec::new(),
@@ -122,13 +138,20 @@ fn load_jobs(path: &Path) -> Result<SyncJobDocument, AppError> {
     let document: SyncJobDocument = serde_json::from_slice(&bytes).map_err(|error| {
         AppError::new(
             "invalid_data",
-            format!("Sync-Aufträge konnten nicht gelesen werden: {error}"),
+            if doppeldecker_core::i18n::is_en() {
+                format!("Sync jobs could not be read: {error}")
+            } else {
+                format!("Sync-Aufträge konnten nicht gelesen werden: {error}")
+            },
         )
     })?;
     if document.version != VERSION {
         return Err(AppError::new(
             "invalid_data",
-            "Unbekanntes Dateiformat der Sync-Aufträge",
+            doppeldecker_core::i18n::tr(
+                "Unbekanntes Dateiformat der Sync-Aufträge",
+                "Unknown sync jobs file format",
+            ),
         ));
     }
     let mut ids = BTreeSet::new();
@@ -140,7 +163,10 @@ fn load_jobs(path: &Path) -> Result<SyncJobDocument, AppError> {
         {
             return Err(AppError::new(
                 "invalid_data",
-                "Ungültige ID oder Revision in der Sync-Auftragsdatei",
+                doppeldecker_core::i18n::tr(
+                    "Ungültige ID oder Revision in der Sync-Auftragsdatei",
+                    "Invalid ID or revision in the sync jobs file",
+                ),
             ));
         }
         job.validate()?;
@@ -162,7 +188,10 @@ fn store_job(
             if document.jobs.iter().any(|job| job.id == id) {
                 return Err(AppError::new(
                     "conflict",
-                    "Die neue Auftrags-ID kollidiert. Erneut speichern.",
+                    doppeldecker_core::i18n::tr(
+                        "Die neue Auftrags-ID kollidiert. Erneut speichern.",
+                        "The new job ID collided. Please save again.",
+                    ),
                 ));
             }
             (id, 1, None)
@@ -172,22 +201,42 @@ fn store_job(
                 .jobs
                 .iter()
                 .position(|job| job.id == id)
-                .ok_or_else(|| AppError::new("not_found", "Der Sync-Auftrag fehlt"))?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        "not_found",
+                        doppeldecker_core::i18n::tr(
+                            "Der Sync-Auftrag fehlt",
+                            "The sync job is missing",
+                        ),
+                    )
+                })?;
             if document.jobs[index].revision != revision {
                 return Err(AppError::new(
                     "conflict",
-                    "Der Sync-Auftrag wurde inzwischen geändert. Öffnen Sie ihn erneut.",
+                    doppeldecker_core::i18n::tr(
+                        "Der Sync-Auftrag wurde inzwischen geändert. Öffnen Sie ihn erneut.",
+                        "The sync job was modified in the meantime. Please reopen it.",
+                    ),
                 ));
             }
-            let next_revision = revision
-                .checked_add(1)
-                .ok_or_else(|| AppError::new("invalid_data", "Ungültige Auftragsrevision"))?;
+            let next_revision = revision.checked_add(1).ok_or_else(|| {
+                AppError::new(
+                    "invalid_data",
+                    doppeldecker_core::i18n::tr(
+                        "Ungültige Auftragsrevision",
+                        "Invalid job revision",
+                    ),
+                )
+            })?;
             (id, next_revision, Some(index))
         }
         _ => {
             return Err(AppError::new(
                 "invalid_input",
-                "Beim Bearbeiten sind Auftrags-ID und Revision erforderlich",
+                doppeldecker_core::i18n::tr(
+                    "Beim Bearbeiten sind Auftrags-ID und Revision erforderlich",
+                    "Editing requires both a job ID and a revision",
+                ),
             ));
         }
     };
@@ -211,7 +260,10 @@ fn store_job(
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Sync-Auftragsdatei überschreitet die zulässige Größe",
+            doppeldecker_core::i18n::tr(
+                "Sync-Auftragsdatei überschreitet die zulässige Größe",
+                "Sync jobs file exceeds the allowed size",
+            ),
         ));
     }
     let warning = write_config_bytes(path, &bytes)?;
@@ -248,10 +300,17 @@ pub(crate) async fn save_sync_job(
             "settings-error",
             AppError::new(
                 &warning.code,
-                format!(
-                    "Der Sync-Auftrag wurde gespeichert. Der Konfigurationsordner konnte nicht synchronisiert werden: {}",
-                    warning.message
-                ),
+                if doppeldecker_core::i18n::is_en() {
+                    format!(
+                        "The sync job was saved. The configuration folder could not be synced: {}",
+                        warning.message
+                    )
+                } else {
+                    format!(
+                        "Der Sync-Auftrag wurde gespeichert. Der Konfigurationsordner konnte nicht synchronisiert werden: {}",
+                        warning.message
+                    )
+                },
             ),
         );
     }

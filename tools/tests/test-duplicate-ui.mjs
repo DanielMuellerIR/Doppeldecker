@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { mkdir, readFile } from "node:fs/promises";
 import { chromium } from "playwright";
-import { createBrowserCleanup } from "../browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "../browser-cleanup.mjs";
 
 const probe = createServer();
 probe.listen(0, "127.0.0.1");
@@ -14,7 +14,7 @@ await once(probe, "listening");
 const port = probe.address().port;
 probe.close();
 await once(probe, "close");
-const server = spawn("python3", ["tools/mock-ui-server.py", "--port", String(port)], {
+const server = spawn(pythonCommand(), ["tools/mock-ui-server.py", "--port", String(port)], {
   cwd: new URL("../..", import.meta.url), stdio: ["ignore", "ignore", "pipe"],
 });
 const cleanup = createBrowserCleanup(server);

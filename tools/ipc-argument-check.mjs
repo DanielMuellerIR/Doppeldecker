@@ -123,7 +123,7 @@ const knownObjects = uniqueInventory([
   ["TabSort", () => ({ key: "String", dir: "i8" })],
   ["TabViewOptions", () => ({
     columns: "Default<TabColumns>", foldersFirst: "Default<bool>", foldersAlphabetical: "Default<bool>",
-    boldFolders: "Default<bool>", zebraRows: "Default<bool>", relativeDates: "Default<bool>",
+    boldFolders: "Default<bool>", zebraRows: "Default<bool>", iconPreviews: "Default<bool>", relativeDates: "Default<bool>",
     showHidden: "Default<bool>", density: "Default<String>", textSize: "Default<String>",
   })],
   ["TabColumns", () => Object.fromEntries(
@@ -224,8 +224,10 @@ const knownObjects = uniqueInventory([
     expectedExecutionClass: "Option<RenameExecutionClass>",
   })],
   ["PreferencePatch", () => ({
+    language: "Option<UiLanguage>",
     icon: "Option<IconChoice>",
     theme: "Option<Theme>",
+    palette: "Option<Palette>",
     byteUnits: "Option<ByteUnits>",
     localFolderSizes: "Option<bool>",
     networkDiscovery: "Option<bool>",

@@ -5,6 +5,27 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
+- Oberfläche, Menüs, Dialoge, Fehlermeldungen und CLI stehen auf Deutsch und Englisch zur Verfügung. Beim ersten Start folgt die Sprache dem System. Ein Wechsel in den Einstellungen gilt nach dem Neustart. Zahlen und Datumsangaben verwenden das regionale Systemformat.
+- Windows 11 erhält benutzerlokale Installer für ARM64 und x64. Die App prüft auf Wunsch automatisch auf neue Versionen bei GitHub und installiert das signierte Update nach Bestätigung.
+- Lizenz- und Drittkomponenten-Verzeichnis (`THIRD-PARTY-NOTICES.md`) für die gelinkten Rust- und vendorten Laufzeitabhängigkeiten samt Plattform-Laufzeithinweisen ergänzt, in beiden READMEs verlinkt und zusammen mit `LICENSE` in den macOS-, Linux- und Windows-Paketen mitgeliefert.
+- Unter Windows deaktiviert jedes WebView2-Fenster die eingebauten Browser-Tastaturkürzel (`SetAreBrowserAcceleratorKeysEnabled(false)`), sodass `Strg+Umschalt+P` (Inspektor), `F5`, `F3`, `Strg+F`, `Strg+J` und `Alt+Pfeile` zuverlässig an Doppeldecker statt an Edge-Dialoge gehen.
+- Vollständige Windows-11-Portierung (ARM64 und x64) auf demselben Rust-Kern, derselben Tauri-v2-App, derselben CLI (`doppeldecker-cli.exe`) und derselben Oberfläche: handle-relative NTFS-Operationen (`NtCreateFile`, 128-Bit-`FILE_ID_INFO`, atomares POSIX-No-Replace, Junction-/Reparse-Schutz, DACLs, ADS, Sparse, Hardlinks), nativer Papierkorb (`IFileOperation`) mit strikter Sandbox-Isolierung, journalgestütztes Stapelumbenennen, Windows-Anmeldeinformationsverwaltung und Win32-Passwortdialog, OpenSSH-Named-Pipe/Pageant, Explorer-/Zwischenablage- (`CF_HDROP`) / Laufwerks- / Icon- / WIC-Miniatur- / HiDPI-Drag-&-Drop- / Dunkelmodus-Integration, Sandbox-Launcher (`tools/run-test-sandbox.ps1`), NSIS-Installer sowie Windows-CI- und Releasewerkzeuge.
+- „Übertragungen“ trennt laufende und wartende Aufträge von Fehlern und Rückfragen. Gewöhnliche Fehlermeldungen lassen sich einzeln oder gemeinsam schließen. Die nächste Sitzung beginnt ohne alte Erfolgsmeldungen und einfache Fehler ohne Fortschritt. Offene Wiederherstellungen bleiben erhalten.
+
+- Die Liste zeigt lokale Programmsymbole und auf Wunsch Bildminiaturen. „Symbolvorschau einblenden“ lässt sich pro Ordner über ⌘J oder Strg+J ändern. Unter macOS stehen die Fensterknöpfe mittig im Fensterkopf und übersetzte Ordnernamen entsprechen dem Finder.
+- Der bidirektionale Abgleich spart Sicherungsordner aus und schützt ihre übergeordneten Ordner vor Löschung und Typwechsel. Bei umfangreichen endgültigen Ersetzungen auf schwachen lokalen Zielen weist schon die Vorschau auf die fehlende Sicherung hin.
+- Linux erkennt mehrdeutige Dateiendungen ohne falsches Leersymbol. Beim Umsortieren der Werkzeugleiste kann ein zweiter Zeiger das Ziehen nicht mehr unterbrechen.
+
+- Mirror erhält frühere Sicherungen auch auf Servern und warnt bei leerer Quelle oder umfangreichen Ersetzungen und Entfernungen. Eine überlappende Quelle verhindert die Sicherungsprobe.
+- Wechsel von Ziel oder Richtung halten die Sync-Optionen konsistent. Die Sicherungsanzeige aktualisiert sich auch nach Schließen des Dialogs. Globale Tastenkürzel funktionieren im Inspektor, Escape bricht das Umsortieren von Verbindungen ab.
+
+- macOS und Linux nutzen eine gemeinsame Werkzeugleiste und zwei durchgehende Dateilisten. Der Pfad führt direkt zu übergeordneten Ordnern. Tableisten erscheinen ab dem zweiten Tab, der Schnellfilter mit ⌘F oder Strg+F.
+- Unter „Einstellungen“ stehen die Farbwelten Graphit, Atlantik, Kupfer und Petrol mit automatischer, heller oder dunkler Darstellung zur Wahl.
+- Der Fensterkopf zeigt die Version. Die Werkzeugleiste lässt sich per Rechtsklick oder in den Einstellungen anpassen. macOS und Linux verwenden die Dateitypsymbole des Systems auch für entfernte Einträge.
+- Der Inspektor zeigt die Eigenschaften der Auswahl und lädt Text- oder Bildvorschauen auf Wunsch. In schmalen Fenstern erscheint er unter den Listen. ⌘⇧P oder Strg+Umschalt+P blendet ihn ein und aus.
+
 ## [1.0.5] - 2026-12-17
 
 - Beim Aktualisieren oder Spiegeln auf ein lokales Ziel lässt sich die Sicherung früherer Versionen für einen Durchlauf ausschalten. Die Vorschau zeigt, was dauerhaft ersetzt oder entfernt wird. Bereits vorhandene Sicherungen bleiben erhalten.

@@ -8,6 +8,8 @@
          Inline-Script wegen der strikten CSP; Details in theme-boot.js). -->
     <script src="theme-boot.js"></script>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="inspector.css" />
+    <link rel="stylesheet" href="toolbar.css" />
     <link rel="stylesheet" href="duplicate.css" />
     <link rel="stylesheet" href="archive-pack.css" />
     <link rel="stylesheet" href="archive-read.css" />
@@ -15,38 +17,38 @@
   </head>
   <body>
     <div id="app">
+      <!-- Tauri beginnt das Ziehen nur auf direkt markierten Treffern. Der
+           freie Bereich bleibt deshalb auch zwischen den Werkzeugen ziehbar. -->
+      <header class="window-head" data-tauri-drag-region>
+        <span class="window-title" data-tauri-drag-region>Doppeldecker<small class="window-version" data-tauri-drag-region></small></span>
+        <div class="window-drag-region" data-tauri-drag-region></div>
+        <button id="btn-sync-mode" type="button" data-glyph="sync" aria-pressed="false"
+                data-i18n="header.sync.label" data-i18n-aria-label="header.sync.label" data-i18n-title="header.sync.title"
+                title="Synchronisieren öffnen oder schließen">Synchronisieren</button>
+        <button class="header-queue-toggle" id="btn-queue" type="button" data-glyph="queue"
+                data-i18n="header.queue.label" data-i18n-aria-label="header.queue.aria" data-i18n-title="header.queue.title"
+                aria-label="Übertragungen öffnen" aria-expanded="false"
+                aria-controls="queue-popover" title="Übertragungen anzeigen">
+          Übertragungen <span class="quarantine-count" id="queue-count">0</span>
+        </button>
+        <button id="btn-inspector" type="button" data-glyph="info" aria-controls="inspector"
+                aria-expanded="false" data-i18n="header.inspector.label" data-i18n-aria-label="header.inspector.label"
+                data-i18n-title="header.inspector.title" data-i18n-shortcut="mod+shift+p"
+                title="Inspektor ein- oder ausblenden (⌘/Ctrl+Shift+P)">Inspektor</button>
+        <button id="btn-settings" type="button" data-glyph="settings"
+                data-i18n-aria-label="header.settings.aria" data-i18n-title="header.settings.title"
+                aria-label="Einstellungen" title="Einstellungen"></button>
+      </header>
       <!-- Dauerhafte Kennzeichnung realer, aber auf einen markierten Wegwerfbereich
-           begrenzter Testläufe. Außerhalb davon bleibt Sync immer reine Simulation. -->
+           begrenzter Testläufe. -->
       <div class="test-mode-banner" id="test-mode-banner" hidden></div>
       <!-- Ein echter Datenlauf ist technisch vom Testmodus getrennt. Während
            Vorbereitung und Ausführung bleibt diese rote Kennzeichnung sichtbar. -->
       <div class="real-mode-banner" id="real-mode-banner" hidden></div>
 
-      <!-- Arbeitsbereich nach Fastra-Vorbild: flache Seitenleiste in voller Höhe,
-           daneben ein ziehbarer Splitter; rechts nutzen die Panes die volle
-           Fensterhöhe. Der einzige schlanke Kopf trägt Version und Queue. -->
       <div class="workspace">
-      <!-- Seitenleiste: Marke oben (unter den macOS-Ampelknöpfen), darunter
-           Schnellzugriff-Favoriten (Klick navigiert die aktive Pane). Ordner lassen
-           sich per Drag & Drop aus den Panes ablegen und umsortieren. Verbindungen
-           aller Protokolle teilen sich eine Liste; das Protokoll ist am farbigen
-           Icon erkennbar. -->
+      <!-- Schnellzugriffe lassen sich mit der Maus und der Tastatur umsortieren. -->
       <aside class="sidebar">
-        <!-- Schlanker Fensterkopf: unter macOS nutzt er den Freiraum neben den
-             nativen Ampelknöpfen, unter Linux sitzt er unter der Titelleiste.
-             Version und Queue bleiben dadurch immer erreichbar. Er bleibt Zieh-Fläche
-             des rahmenlosen Fensters — Tauri startet das Ziehen nur, wenn das direkt
-             getroffene Element data-tauri-drag-region selbst trägt; der Queue-Knopf
-             ist absichtlich keine Zieh-Fläche. -->
-        <div class="side-brand" data-tauri-drag-region>
-          <span class="side-version" id="side-version" data-tauri-drag-region></span>
-          <button class="header-queue-toggle" id="btn-queue" type="button"
-                  aria-label="Operations-Queue öffnen" aria-expanded="false"
-                  aria-controls="queue-popover" title="Operations-Queue anzeigen, pausieren und ordnen">
-            <span class="queue-icon" aria-hidden="true"></span>
-            <span class="quarantine-count" id="queue-count">0</span>
-          </button>
-        </div>
         <!-- Die drei Hauptkategorien teilen sich einen Scrollbereich. Eigene
              Container geben ihnen bereits eine stabile Identität; G4.3 ergänzt
              darauf die umsortierbare Reihenfolge. -->
@@ -54,26 +56,30 @@
           <section class="side-section" data-sidebar-section="devices" aria-labelledby="side-devices-title">
             <div class="side-head">
               <button class="side-section-handle" type="button" draggable="true" aria-grabbed="false"
+                      data-i18n-aria-label="sidebar.devices.reorderAria" data-i18n-title="sidebar.reorderTitle"
                       aria-label="Geräte umsortieren" title="Kategorie ziehen oder mit Pfeiltasten verschieben"><span aria-hidden="true"></span></button>
-              <span class="side-title" id="side-devices-title">Geräte</span>
+              <span class="side-title" id="side-devices-title" data-i18n="sidebar.devices.title">Geräte</span>
             </div>
             <ul class="device-list" id="device-list"></ul>
           </section>
           <section class="side-section" data-sidebar-section="shares" aria-labelledby="side-shares-title">
             <div class="side-head">
               <button class="side-section-handle" type="button" draggable="true" aria-grabbed="false"
+                      data-i18n-aria-label="sidebar.shares.reorderAria" data-i18n-title="sidebar.reorderTitle"
                       aria-label="Freigaben umsortieren" title="Kategorie ziehen oder mit Pfeiltasten verschieben"><span aria-hidden="true"></span></button>
-              <span class="side-title" id="side-shares-title">Freigaben</span>
+              <span class="side-title" id="side-shares-title" data-i18n="sidebar.shares.title">Freigaben</span>
             </div>
             <ul class="share-list" id="share-list"></ul>
             <div class="side-subhead network-discovery-head">
-              <span class="side-subtitle">Im Netzwerk</span>
+              <span class="side-subtitle" data-i18n="sidebar.network.title">Im Netzwerk</span>
               <span class="network-discovery-controls">
-                <label class="network-discovery-toggle" title="Aktive LAN-Suche über mDNS/Bonjour ein- oder ausschalten">
+                <label class="network-discovery-toggle" data-i18n-title="sidebar.network.toggleTitle"
+                       title="Aktive LAN-Suche über mDNS/Bonjour ein- oder ausschalten">
                   <input id="network-discovery-enabled" type="checkbox" />
-                  <span>Suche</span>
+                  <span data-i18n="sidebar.network.search">Suche</span>
                 </label>
                 <button class="icon-btn" id="network-discovery-refresh" type="button"
+                        data-i18n-aria-label="sidebar.network.refreshAria" data-i18n-title="sidebar.network.refreshTitle"
                         aria-label="LAN erneut durchsuchen" title="LAN erneut durchsuchen">↻</button>
               </span>
             </div>
@@ -82,26 +88,31 @@
           <section class="side-section" data-sidebar-section="favorites" aria-labelledby="side-favorites-title">
             <div class="side-head">
               <button class="side-section-handle" type="button" draggable="true" aria-grabbed="false"
+                      data-i18n-aria-label="sidebar.favorites.reorderAria" data-i18n-title="sidebar.reorderTitle"
                       aria-label="Favoriten umsortieren" title="Kategorie ziehen oder mit Pfeiltasten verschieben"><span aria-hidden="true"></span></button>
-              <span class="side-title" id="side-favorites-title">Favoriten</span>
-              <button class="icon-btn" id="fav-add" title="Aktuellen Ordner der aktiven Pane zu den Favoriten hinzufügen — oder Ordner einfach hierher ziehen">+</button>
+              <span class="side-title" id="side-favorites-title" data-i18n="sidebar.favorites.title">Favoriten</span>
+              <button class="icon-btn" id="fav-add" data-i18n-title="sidebar.favorites.addTitle"
+                      title="Aktuellen Ordner der aktiven Pane zu den Favoriten hinzufügen — oder Ordner einfach hierher ziehen">+</button>
             </div>
             <ul class="fav-list" id="fav-list"></ul>
             <div class="side-subhead">
-              <span class="side-subtitle">Gespeicherte Verbindungen</span>
-              <button class="icon-btn" id="conn-add" aria-label="Server-Verbindung hinzufügen" title="Server-Verbindung hinzufügen (SFTP, FTP/FTPS, WebDAV oder SMB)">+</button>
+              <span class="side-subtitle" data-i18n="sidebar.connections.title">Gespeicherte Verbindungen</span>
+              <button class="icon-btn" id="conn-add" data-i18n-aria-label="sidebar.connections.addAria"
+                      data-i18n-title="sidebar.connections.addTitle"
+                      aria-label="Server-Verbindung hinzufügen" title="Server-Verbindung hinzufügen (SFTP, FTP/FTPS, WebDAV oder SMB)">+</button>
             </div>
             <ul class="connection-list" id="connection-list"></ul>
           </section>
         </div>
-        <button class="quarantine-shortcut" id="btn-remote-edits" hidden title="Geöffnete Remote-Bearbeitungen zurückspeichern">
+        <button class="quarantine-shortcut" id="btn-remote-edits" hidden
+                data-i18n-title="sidebar.remoteEdits.title" title="Geöffnete Remote-Bearbeitungen zurückspeichern">
           <span aria-hidden="true">✎</span>
-          <span>Remote-Bearbeitung</span>
+          <span data-i18n="sidebar.remoteEdits.label">Remote-Bearbeitung</span>
           <span class="quarantine-count" id="remote-edit-count">0</span>
         </button>
         <button class="quarantine-shortcut" id="btn-quarantine" hidden>
           <span class="quarantine-icon" aria-hidden="true"></span>
-          <span id="quarantine-label">Sicherungen prüfen</span>
+          <span id="quarantine-label" data-i18n="sidebar.quarantine.label">Sicherungen prüfen</span>
           <span class="quarantine-count" id="quarantine-count">0</span>
         </button>
       </aside>
@@ -109,171 +120,201 @@
       <!-- Splitter: per Maus ziehbar, per Pfeiltasten bedienbar; die Breite wird
            lokal gemerkt. Doppelklick setzt auf die Standardbreite zurück. -->
       <div class="splitter" id="splitter" role="separator" aria-orientation="vertical"
-           aria-label="Breite der Seitenleiste anpassen" tabindex="0"></div>
+           data-i18n-aria-label="sidebar.splitter.aria" aria-label="Breite der Seitenleiste anpassen" tabindex="0"></div>
 
       <!-- Die beiden Dateiansichten bleiben neutral links und rechts. Quelle und Ziel
            werden nur in der bewusst betretenen Sync-Ansicht fachlich benannt. -->
       <main class="panes">
         <section class="pane active" data-side="left">
           <div class="pane-head">
-            <button class="icon-btn nav-back" title="Zurück (⌘[)">‹</button>
-            <button class="icon-btn nav-fwd" title="Vor (⌘])">›</button>
-            <button class="icon-btn up" title="Übergeordneter Ordner (⌘↑)">↑</button>
-            <input class="path" spellcheck="false" autocomplete="off" />
-            <button class="icon-btn view-options-toggle" type="button"
-                    title="Darstellungsoptionen für diesen Ordner"
-                    aria-label="Darstellungsoptionen für die linke Pane"
-                    aria-haspopup="dialog" aria-expanded="false"><span aria-hidden="true"></span></button>
-            <!-- Tauri erkennt die Ziehfläche nur am direkt getroffenen Element.
-                 Die Fläche bleibt deshalb leer; Knöpfe und Pfadeingabe bleiben
-                 außerhalb davon ganz normale Bedienelemente. -->
-            <div class="pane-drag-region" data-tauri-drag-region aria-hidden="true"></div>
+            <div class="pane-location">
+              <input class="path" tabindex="-1" data-i18n-aria-label="pane.left.pathAria" aria-label="Pfad links" spellcheck="false" autocomplete="off" />
+              <div class="breadcrumbs" role="group" data-i18n-aria-label="pane.left.breadcrumbsAria" aria-label="Pfadsegmente links"></div>
+            </div>
+            <div class="pane-tools">
+              <button class="icon-btn nav-back" data-glyph="back" data-i18n-title="pane.nav.back" data-i18n-aria-label="pane.nav.back" title="Zurück" aria-label="Zurück"></button>
+              <button class="icon-btn nav-fwd" data-glyph="forward" data-i18n-title="pane.nav.forward" data-i18n-aria-label="pane.nav.forward" title="Vor" aria-label="Vor"></button>
+              <button class="icon-btn up" data-glyph="up" data-i18n-title="pane.nav.up" data-i18n-aria-label="pane.nav.up" title="Übergeordneter Ordner" aria-label="Übergeordneter Ordner"></button>
+              <button class="icon-btn filter-toggle" data-glyph="filter" data-i18n-title="pane.filter.title" data-i18n-shortcut="mod+f"
+                      title="Aktuellen Ordner filtern (⌘/Ctrl+F)"
+                      data-i18n-aria-label="pane.left.filterAria" aria-label="Filter links" aria-expanded="false" aria-controls="filter-left"><span data-i18n="pane.filter.label">Filter</span></button>
+              <button class="icon-btn pane-search" type="button" data-i18n-aria-label="pane.left.searchAria"
+                      data-i18n-title="pane.search.title" data-i18n-shortcut="mod+shift+f"
+                      aria-label="Linke Pane: Unterordner durchsuchen" title="Namen in Unterordnern suchen (⌘/Ctrl+Shift+F)" data-glyph="search"></button>
+              <button class="icon-btn view-options-toggle" type="button" data-glyph="view"
+                      data-i18n-title="pane.viewOptions.title" data-i18n-aria-label="pane.left.viewOptionsAria"
+                      title="Darstellungsoptionen für diesen Ordner" aria-label="Darstellungsoptionen für die linke Pane"
+                      aria-haspopup="dialog" aria-expanded="false"></button>
+              <button class="icon-btn pane-tab-add" data-glyph="plus" type="button"
+                      data-i18n-aria-label="pane.tab.newAria" data-i18n-title="pane.tab.newTitle" data-i18n-shortcut="mod+t"
+                      aria-label="Neuer Tab" title="Neuer Tab (⌘T / Ctrl+T)"></button>
+            </div>
           </div>
-          <!-- Spaltenkopf: Klick sortiert, die Trenner dazwischen ziehen die Breite.
-               Größe und Datum wachsen nach links; Doppelklick auf einen Trenner passt
-               die Spalte einmalig an den Inhalt an (siehe column-layout.js). -->
-          <div class="pane-tabs" role="tablist" aria-label="Linke Pane-Tabs"></div>
+          <div class="pane-tabs" role="tablist" data-i18n-aria-label="pane.left.tabsAria" aria-label="Linke Pane-Tabs"></div>
           <div class="pane-content" id="pane-panel-left" role="tabpanel">
-          <div class="pane-filter" role="group" aria-label="Linke Dateiliste filtern">
-            <input class="pane-filter-text" type="search" aria-label="Name oder Endung links filtern"
+          <div class="pane-filter" id="filter-left" hidden role="group" data-i18n-aria-label="pane.left.filterGroupAria" aria-label="Linke Dateiliste filtern">
+            <input class="pane-filter-text" type="search" data-i18n-aria-label="pane.left.filterTextAria"
+                   data-i18n-placeholder="pane.filter.placeholder" data-i18n-title="pane.filter.inputTitle"
+                   aria-label="Name oder Endung links filtern"
                    placeholder="Name oder Endung filtern" title="Filtert den geladenen Ordner, ohne Unterordner zu durchsuchen"
                    spellcheck="false" autocomplete="off" />
-            <select class="pane-filter-kind" aria-label="Dateityp links filtern">
-              <option value="all">Alle Typen</option><option value="files">Dateien</option><option value="folders">Ordner</option>
+            <select class="pane-filter-kind" data-i18n-aria-label="pane.left.filterKindAria" aria-label="Dateityp links filtern">
+              <option value="all" data-i18n="pane.filter.kind.all">Alle Typen</option><option value="files" data-i18n="pane.filter.kind.files">Dateien</option><option value="folders" data-i18n="pane.filter.kind.folders">Ordner</option>
             </select>
-            <button class="icon-btn pane-filter-clear" type="button" aria-label="Linken Filter leeren" title="Filter leeren (Escape)" disabled>×</button>
-            <button class="icon-btn pane-search" type="button" aria-label="Linke Pane: Unterordner durchsuchen" title="Namen in Unterordnern suchen (⌘/Ctrl+Shift+F)">⌕</button>
+            <button class="icon-btn pane-filter-clear" type="button" data-i18n-aria-label="pane.left.filterClearAria"
+                    data-i18n-title="pane.filter.clearTitle" aria-label="Linken Filter leeren" title="Filter leeren (Escape)" disabled>×</button>
           </div>
           <div class="list-header">
             <span class="col col-icon"></span>
-            <span class="col col-name" data-sort="name" role="button" tabindex="0">Name</span>
+            <span class="col col-name" data-sort="name" role="button" tabindex="0" data-i18n="column.name">Name</span>
             <span class="col-resize" data-col="size" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Größe anpassen"></span>
-            <span class="col col-size" data-sort="size" role="button" tabindex="0">Größe</span>
+                  tabindex="0" data-i18n-aria-label="column.size.resizeAria" aria-label="Breite der Spalte Größe anpassen"></span>
+            <span class="col col-size" data-sort="size" role="button" tabindex="0" data-i18n="column.size">Größe</span>
             <span class="col-resize" data-col="kind" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Art anpassen"></span>
-            <span class="col col-kind" data-sort="kind" role="button" tabindex="0">Art</span>
+                  tabindex="0" data-i18n-aria-label="column.kind.resizeAria" aria-label="Breite der Spalte Art anpassen"></span>
+            <span class="col col-kind" data-sort="kind" role="button" tabindex="0" data-i18n="column.kind">Art</span>
             <span class="col-resize" data-col="date" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Geändert anpassen"></span>
-            <span class="col col-date" data-sort="modified" role="button" tabindex="0">Geändert</span>
+                  tabindex="0" data-i18n-aria-label="column.modified.resizeAria" aria-label="Breite der Spalte Geändert anpassen"></span>
+            <span class="col col-date" data-sort="modified" role="button" tabindex="0" data-i18n="column.modified">Geändert</span>
             <span class="col-resize" data-col="created" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Erstellt anpassen"></span>
-            <span class="col col-created" data-sort="created" role="button" tabindex="0">Erstellt</span>
+                  tabindex="0" data-i18n-aria-label="column.created.resizeAria" aria-label="Breite der Spalte Erstellt anpassen"></span>
+            <span class="col col-created" data-sort="created" role="button" tabindex="0" data-i18n="column.created">Erstellt</span>
             <span class="col-resize" data-col="owner" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Eigentümer anpassen"></span>
-            <span class="col col-owner" data-sort="owner" role="button" tabindex="0">Eigentümer</span>
+                  tabindex="0" data-i18n-aria-label="column.owner.resizeAria" aria-label="Breite der Spalte Eigentümer anpassen"></span>
+            <span class="col col-owner" data-sort="owner" role="button" tabindex="0" data-i18n="column.owner">Eigentümer</span>
             <span class="col-resize" data-col="group" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Gruppe anpassen"></span>
-            <span class="col col-group" data-sort="group" role="button" tabindex="0">Gruppe</span>
+                  tabindex="0" data-i18n-aria-label="column.group.resizeAria" aria-label="Breite der Spalte Gruppe anpassen"></span>
+            <span class="col col-group" data-sort="group" role="button" tabindex="0" data-i18n="column.group">Gruppe</span>
             <span class="col-resize" data-col="permissions" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Berechtigungen anpassen"></span>
-            <span class="col col-permissions" data-sort="permissions" role="button" tabindex="0">Berechtigungen</span>
+                  tabindex="0" data-i18n-aria-label="column.permissions.resizeAria" aria-label="Breite der Spalte Berechtigungen anpassen"></span>
+            <span class="col col-permissions" data-sort="permissions" role="button" tabindex="0" data-i18n="column.permissions">Berechtigungen</span>
           </div>
-          <div class="listing" tabindex="0" role="listbox" aria-label="Linke Dateiliste" aria-multiselectable="true"></div>
+          <div class="listing" tabindex="0" role="listbox" data-i18n-aria-label="pane.left.listingAria" aria-label="Linke Dateiliste" aria-multiselectable="true"></div>
           <div class="pane-foot">
             <span class="count"></span>
             <button class="btn ghost small listing-omissions-toggle" type="button" aria-expanded="false" hidden></button>
-            <textarea class="listing-omissions-text" aria-label="Ausgelassene Einträge" readonly hidden></textarea>
+            <textarea class="listing-omissions-text" data-i18n-aria-label="pane.omissions.aria" aria-label="Ausgelassene Einträge" readonly hidden></textarea>
           </div>
           </div>
         </section>
 
         <section class="pane" data-side="right">
           <div class="pane-head">
-            <button class="icon-btn nav-back" title="Zurück (⌘[)">‹</button>
-            <button class="icon-btn nav-fwd" title="Vor (⌘])">›</button>
-            <button class="icon-btn up" title="Übergeordneter Ordner (⌘↑)">↑</button>
-            <input class="path" spellcheck="false" autocomplete="off" />
-            <button class="icon-btn view-options-toggle" type="button"
-                    title="Darstellungsoptionen für diesen Ordner"
-                    aria-label="Darstellungsoptionen für die rechte Pane"
-                    aria-haspopup="dialog" aria-expanded="false"><span aria-hidden="true"></span></button>
-            <div class="pane-drag-region" data-tauri-drag-region aria-hidden="true"></div>
+            <div class="pane-location">
+              <input class="path" tabindex="-1" data-i18n-aria-label="pane.right.pathAria" aria-label="Pfad rechts" spellcheck="false" autocomplete="off" />
+              <div class="breadcrumbs" role="group" data-i18n-aria-label="pane.right.breadcrumbsAria" aria-label="Pfadsegmente rechts"></div>
+            </div>
+            <div class="pane-tools">
+              <button class="icon-btn nav-back" data-glyph="back" data-i18n-title="pane.nav.back" data-i18n-aria-label="pane.nav.back" title="Zurück" aria-label="Zurück"></button>
+              <button class="icon-btn nav-fwd" data-glyph="forward" data-i18n-title="pane.nav.forward" data-i18n-aria-label="pane.nav.forward" title="Vor" aria-label="Vor"></button>
+              <button class="icon-btn up" data-glyph="up" data-i18n-title="pane.nav.up" data-i18n-aria-label="pane.nav.up" title="Übergeordneter Ordner" aria-label="Übergeordneter Ordner"></button>
+              <button class="icon-btn filter-toggle" data-glyph="filter" data-i18n-title="pane.filter.title" data-i18n-shortcut="mod+f"
+                      title="Aktuellen Ordner filtern (⌘/Ctrl+F)"
+                      data-i18n-aria-label="pane.right.filterAria" aria-label="Filter rechts" aria-expanded="false" aria-controls="filter-right"><span data-i18n="pane.filter.label">Filter</span></button>
+              <button class="icon-btn pane-search" type="button" data-i18n-aria-label="pane.right.searchAria"
+                      data-i18n-title="pane.search.title" data-i18n-shortcut="mod+shift+f"
+                      aria-label="Rechte Pane: Unterordner durchsuchen" title="Namen in Unterordnern suchen (⌘/Ctrl+Shift+F)" data-glyph="search"></button>
+              <button class="icon-btn view-options-toggle" type="button" data-glyph="view"
+                      data-i18n-title="pane.viewOptions.title" data-i18n-aria-label="pane.right.viewOptionsAria"
+                      title="Darstellungsoptionen für diesen Ordner" aria-label="Darstellungsoptionen für die rechte Pane"
+                      aria-haspopup="dialog" aria-expanded="false"></button>
+              <button class="icon-btn pane-tab-add" data-glyph="plus" type="button"
+                      data-i18n-aria-label="pane.tab.newAria" data-i18n-title="pane.tab.newTitle" data-i18n-shortcut="mod+t"
+                      aria-label="Neuer Tab" title="Neuer Tab (⌘T / Ctrl+T)"></button>
+            </div>
           </div>
-          <div class="pane-tabs" role="tablist" aria-label="Rechte Pane-Tabs"></div>
+          <div class="pane-tabs" role="tablist" data-i18n-aria-label="pane.right.tabsAria" aria-label="Rechte Pane-Tabs"></div>
           <div class="pane-content" id="pane-panel-right" role="tabpanel">
-          <div class="pane-filter" role="group" aria-label="Rechte Dateiliste filtern">
-            <input class="pane-filter-text" type="search" aria-label="Name oder Endung rechts filtern"
+          <div class="pane-filter" id="filter-right" hidden role="group" data-i18n-aria-label="pane.right.filterGroupAria" aria-label="Rechte Dateiliste filtern">
+            <input class="pane-filter-text" type="search" data-i18n-aria-label="pane.right.filterTextAria"
+                   data-i18n-placeholder="pane.filter.placeholder" data-i18n-title="pane.filter.inputTitle"
+                   aria-label="Name oder Endung rechts filtern"
                    placeholder="Name oder Endung filtern" title="Filtert den geladenen Ordner, ohne Unterordner zu durchsuchen"
                    spellcheck="false" autocomplete="off" />
-            <select class="pane-filter-kind" aria-label="Dateityp rechts filtern">
-              <option value="all">Alle Typen</option><option value="files">Dateien</option><option value="folders">Ordner</option>
+            <select class="pane-filter-kind" data-i18n-aria-label="pane.right.filterKindAria" aria-label="Dateityp rechts filtern">
+              <option value="all" data-i18n="pane.filter.kind.all">Alle Typen</option><option value="files" data-i18n="pane.filter.kind.files">Dateien</option><option value="folders" data-i18n="pane.filter.kind.folders">Ordner</option>
             </select>
-            <button class="icon-btn pane-filter-clear" type="button" aria-label="Rechten Filter leeren" title="Filter leeren (Escape)" disabled>×</button>
-            <button class="icon-btn pane-search" type="button" aria-label="Rechte Pane: Unterordner durchsuchen" title="Namen in Unterordnern suchen (⌘/Ctrl+Shift+F)">⌕</button>
+            <button class="icon-btn pane-filter-clear" type="button" data-i18n-aria-label="pane.right.filterClearAria"
+                    data-i18n-title="pane.filter.clearTitle" aria-label="Rechten Filter leeren" title="Filter leeren (Escape)" disabled>×</button>
           </div>
           <div class="list-header">
             <span class="col col-icon"></span>
-            <span class="col col-name" data-sort="name" role="button" tabindex="0">Name</span>
+            <span class="col col-name" data-sort="name" role="button" tabindex="0" data-i18n="column.name">Name</span>
             <span class="col-resize" data-col="size" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Größe anpassen"></span>
-            <span class="col col-size" data-sort="size" role="button" tabindex="0">Größe</span>
+                  tabindex="0" data-i18n-aria-label="column.size.resizeAria" aria-label="Breite der Spalte Größe anpassen"></span>
+            <span class="col col-size" data-sort="size" role="button" tabindex="0" data-i18n="column.size">Größe</span>
             <span class="col-resize" data-col="kind" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Art anpassen"></span>
-            <span class="col col-kind" data-sort="kind" role="button" tabindex="0">Art</span>
+                  tabindex="0" data-i18n-aria-label="column.kind.resizeAria" aria-label="Breite der Spalte Art anpassen"></span>
+            <span class="col col-kind" data-sort="kind" role="button" tabindex="0" data-i18n="column.kind">Art</span>
             <span class="col-resize" data-col="date" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Geändert anpassen"></span>
-            <span class="col col-date" data-sort="modified" role="button" tabindex="0">Geändert</span>
+                  tabindex="0" data-i18n-aria-label="column.modified.resizeAria" aria-label="Breite der Spalte Geändert anpassen"></span>
+            <span class="col col-date" data-sort="modified" role="button" tabindex="0" data-i18n="column.modified">Geändert</span>
             <span class="col-resize" data-col="created" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Erstellt anpassen"></span>
-            <span class="col col-created" data-sort="created" role="button" tabindex="0">Erstellt</span>
+                  tabindex="0" data-i18n-aria-label="column.created.resizeAria" aria-label="Breite der Spalte Erstellt anpassen"></span>
+            <span class="col col-created" data-sort="created" role="button" tabindex="0" data-i18n="column.created">Erstellt</span>
             <span class="col-resize" data-col="owner" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Eigentümer anpassen"></span>
-            <span class="col col-owner" data-sort="owner" role="button" tabindex="0">Eigentümer</span>
+                  tabindex="0" data-i18n-aria-label="column.owner.resizeAria" aria-label="Breite der Spalte Eigentümer anpassen"></span>
+            <span class="col col-owner" data-sort="owner" role="button" tabindex="0" data-i18n="column.owner">Eigentümer</span>
             <span class="col-resize" data-col="group" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Gruppe anpassen"></span>
-            <span class="col col-group" data-sort="group" role="button" tabindex="0">Gruppe</span>
+                  tabindex="0" data-i18n-aria-label="column.group.resizeAria" aria-label="Breite der Spalte Gruppe anpassen"></span>
+            <span class="col col-group" data-sort="group" role="button" tabindex="0" data-i18n="column.group">Gruppe</span>
             <span class="col-resize" data-col="permissions" role="separator" aria-orientation="vertical"
-                  tabindex="0" aria-label="Breite der Spalte Berechtigungen anpassen"></span>
-            <span class="col col-permissions" data-sort="permissions" role="button" tabindex="0">Berechtigungen</span>
+                  tabindex="0" data-i18n-aria-label="column.permissions.resizeAria" aria-label="Breite der Spalte Berechtigungen anpassen"></span>
+            <span class="col col-permissions" data-sort="permissions" role="button" tabindex="0" data-i18n="column.permissions">Berechtigungen</span>
           </div>
-          <div class="listing" tabindex="0" role="listbox" aria-label="Rechte Dateiliste" aria-multiselectable="true"></div>
+          <div class="listing" tabindex="0" role="listbox" data-i18n-aria-label="pane.right.listingAria" aria-label="Rechte Dateiliste" aria-multiselectable="true"></div>
           <div class="pane-foot">
             <span class="count"></span>
             <button class="btn ghost small listing-omissions-toggle" type="button" aria-expanded="false" hidden></button>
-            <textarea class="listing-omissions-text" aria-label="Ausgelassene Einträge" readonly hidden></textarea>
+            <textarea class="listing-omissions-text" data-i18n-aria-label="pane.omissions.aria" aria-label="Ausgelassene Einträge" readonly hidden></textarea>
           </div>
           </div>
         </section>
       </main>
+      <aside class="inspector" id="inspector" data-i18n-aria-label="inspector.title" aria-label="Inspektor" hidden>
+        <div class="inspector-head"><strong data-i18n="inspector.title">Inspektor</strong>
+          <button type="button" class="icon-btn" id="inspector-close" data-i18n-aria-label="inspector.closeAria" aria-label="Inspektor schließen">×</button>
+        </div>
+        <div id="inspector-body" tabindex="-1"></div>
+      </aside>
 
       <!-- Eigenständiger Sync-Modus: bewusst über Menü/Kürzel betreten,
            ersetzt die Pane-Ansicht durch die Plan-Vorschau. Das Frontend zeigt hier
            ausschließlich, was der Kern geplant hat; alle Gates bleiben im Backend. -->
-      <section class="sync-view" id="sync-view" hidden aria-label="Synchronisieren">
+      <section class="sync-view" id="sync-view" hidden data-i18n-aria-label="sync.viewAria" aria-label="Synchronisieren">
         <div class="sync-main">
           <div class="sync-chips">
             <div class="sync-chip">
-              <span class="sync-chip-role" id="sync-source-role">Quelle</span>
+              <span class="sync-chip-role" id="sync-source-role" data-i18n="sync.role.source">Quelle</span>
               <span class="sync-chip-path" id="sync-source-path"></span>
               <span class="sync-chip-proto" id="sync-source-proto"></span>
             </div>
             <span class="sync-arrow" id="sync-arrow" aria-hidden="true">→</span>
             <div class="sync-chip">
-              <span class="sync-chip-role" id="sync-target-role">Ziel</span>
+              <span class="sync-chip-role" id="sync-target-role" data-i18n="sync.role.target">Ziel</span>
               <span class="sync-chip-path" id="sync-target-path"></span>
               <span class="sync-chip-proto" id="sync-target-proto"></span>
             </div>
           </div>
-          <div class="sync-jobs-bar" aria-label="Sync-Aufträge">
-            <button class="btn ghost small" id="sync-job-open" type="button">Auftrag öffnen …</button>
-            <button class="btn ghost small" id="sync-job-save" type="button">Auswahl speichern …</button>
+          <div class="sync-jobs-bar" data-i18n-aria-label="sync.jobs.aria" aria-label="Sync-Aufträge">
+            <button class="btn ghost small" id="sync-job-open" type="button" data-i18n="sync.jobs.open">Auftrag öffnen …</button>
+            <button class="btn ghost small" id="sync-job-save" type="button" data-i18n="sync.jobs.save">Auswahl speichern …</button>
             <span id="sync-job-current" aria-live="polite" hidden></span>
           </div>
           <div class="sync-plan">
             <div class="sync-hint" id="sync-hint" hidden>
               <p id="sync-hint-text"></p>
-              <button class="btn ghost small" id="sync-preview-remote" hidden>Vorschau laden</button>
+              <button class="btn ghost small" id="sync-preview-remote" hidden data-i18n="sync.preview.load">Vorschau laden</button>
             </div>
             <div class="sync-plan-exclusions" id="sync-plan-exclusions" hidden></div>
-            <section class="sync-comparison" id="sync-comparison" hidden aria-label="Planvergleich">
+            <section class="sync-comparison" id="sync-comparison" hidden data-i18n-aria-label="sync.comparison.aria" aria-label="Planvergleich">
               <div class="sync-comparison-head" aria-hidden="true">
-                <span>Quelle · aktueller Bestand</span>
-                <span>Ziel · aktueller Bestand</span>
+                <span data-i18n="sync.comparison.sourceHead">Quelle · aktueller Bestand</span>
+                <span data-i18n="sync.comparison.targetHead">Ziel · aktueller Bestand</span>
               </div>
               <div class="sync-comparison-categories" id="sync-comparison-categories"></div>
               <div class="sync-comparison-list" id="sync-comparison-list" tabindex="0"
-                role="listbox" aria-label="Geänderte Einträge im Planvergleich"></div>
+                role="listbox" data-i18n-aria-label="sync.comparison.listAria" aria-label="Geänderte Einträge im Planvergleich"></div>
             </section>
             <!-- Fallback für ältere persistierte Queue-Pläne, die noch kein
                  Vergleichs-DTO enthalten. Neue Vorschauen verwenden die listbox. -->
@@ -282,49 +323,49 @@
           <div class="sync-footer">
             <div class="sync-summary" id="sync-summary" aria-live="polite"></div>
             <div class="sync-buttons">
-              <span id="sync-execution-note" class="sync-execution-note">Vorschau und Bestätigung folgen vor der echten Ausführung.</span>
-              <button class="btn ghost" id="btn-sync-simulate">Testlauf simulieren</button>
-              <button class="btn danger" id="btn-real" title="Einmaligen lokalen Realmodus sicher vorbereiten">Realmodus …</button>
-              <button class="btn ghost" id="btn-sync-close">Schließen</button>
-              <button class="btn primary" id="btn-sync">Sync-Ausführung vorbereiten</button>
+              <span id="sync-execution-note" class="sync-execution-note" data-i18n="sync.footer.note">Vorschau und Bestätigung folgen vor der echten Ausführung.</span>
+              <button class="btn ghost" id="btn-sync-simulate" data-i18n="sync.footer.simulate">Testlauf simulieren</button>
+              <button class="btn danger" id="btn-real" data-i18n="sync.footer.realMode" data-i18n-title="sync.footer.realModeTitle" title="Einmaligen lokalen Realmodus sicher vorbereiten">Realmodus …</button>
+              <button class="btn ghost" id="btn-sync-close" data-i18n="sync.footer.close">Schließen</button>
+              <button class="btn primary" id="btn-sync" data-i18n="sync.footer.prepare">Sync-Ausführung vorbereiten</button>
             </div>
           </div>
         </div>
         <!-- Optionen wirken nur auf die nächste Planung; der Kern validiert Modus,
              Vergleich und Profil unabhängig von dieser sichtbaren Auswahl erneut. -->
-        <aside class="sync-options" aria-label="Synchronisierungsoptionen">
-          <fieldset class="sync-group" id="sync-direction-group" title="Welche Seite ist die Quelle? „In beide Richtungen" gleicht beide Panes gegen eine dauerhafte Baseline ab.">
-            <legend>Richtung</legend>
-            <label><input type="radio" name="sync-direction" value="lr" checked /><span>Von links nach rechts</span></label>
-            <label><input type="radio" name="sync-direction" value="rl" /><span>Von rechts nach links</span></label>
-            <label><input type="radio" name="sync-direction" value="both" /><span>In beide Richtungen</span></label>
+        <aside class="sync-options" data-i18n-aria-label="sync.options.aria" aria-label="Synchronisierungsoptionen">
+          <fieldset class="sync-group" id="sync-direction-group" data-i18n-title="sync.direction.title" title="Welche Seite ist die Quelle? „In beide Richtungen" gleicht beide Panes gegen eine dauerhafte Baseline ab.">
+            <legend data-i18n="sync.direction.legend">Richtung</legend>
+            <label><input type="radio" name="sync-direction" value="lr" checked /><span data-i18n="sync.direction.lr">Von links nach rechts</span></label>
+            <label><input type="radio" name="sync-direction" value="rl" /><span data-i18n="sync.direction.rl">Von rechts nach links</span></label>
+            <label><input type="radio" name="sync-direction" value="both" /><span data-i18n="sync.direction.both">In beide Richtungen</span></label>
           </fieldset>
-          <fieldset class="sync-group" id="sync-effects-group" title="Die Vorschau zeigt, was sich im Zielordner ändert.">
-            <legend>Wirkung</legend>
-            <label><input type="checkbox" id="sync-add" checked disabled /><span>Fehlendes hinzufügen</span></label>
-            <label><input type="checkbox" id="sync-update" /><span>Vorhandenes aktualisieren</span></label>
-            <label><input type="checkbox" id="sync-mirror" /><span>Zusätzliche Zieldateien entfernen</span></label>
-            <label id="sync-backup-choice" hidden><input type="checkbox" id="sync-skip-backup" aria-describedby="sync-backup-help" /><span>Ohne Sicherung synchronisieren</span></label>
+          <fieldset class="sync-group" id="sync-effects-group" data-i18n-title="sync.effects.title" title="Die Vorschau zeigt, was sich im Zielordner ändert.">
+            <legend data-i18n="sync.effects.legend">Wirkung</legend>
+            <label><input type="checkbox" id="sync-add" checked disabled /><span data-i18n="sync.effects.add">Fehlendes hinzufügen</span></label>
+            <label><input type="checkbox" id="sync-update" /><span data-i18n="sync.effects.update">Vorhandenes aktualisieren</span></label>
+            <label><input type="checkbox" id="sync-mirror" /><span data-i18n="sync.effects.mirror">Zusätzliche Zieldateien entfernen</span></label>
+            <label id="sync-backup-choice" hidden><input type="checkbox" id="sync-skip-backup" aria-describedby="sync-backup-help" /><span data-i18n="sync.effects.skipBackup">Ohne Sicherung synchronisieren</span></label>
             <small id="sync-backup-help" hidden></small>
           </fieldset>
-          <fieldset class="sync-group" id="sync-compare-group" title="Schnell vergleicht Größe und Datum; Inhalt liest beide Dateien vollständig per BLAKE3.">
-            <legend>Vergleich</legend>
-            <label><input type="radio" name="sync-compare" value="SizeAndTime" checked /><span>Schnell (Größe und Datum)</span></label>
-            <label><input type="radio" name="sync-compare" value="ContentHash" /><span>Inhalt (BLAKE3)</span></label>
+          <fieldset class="sync-group" id="sync-compare-group" data-i18n-title="sync.compare.title" title="Schnell vergleicht Größe und Datum; Inhalt liest beide Dateien vollständig per BLAKE3.">
+            <legend data-i18n="sync.compare.legend">Vergleich</legend>
+            <label><input type="radio" name="sync-compare" value="SizeAndTime" checked /><span data-i18n="sync.compare.fast">Schnell (Größe und Datum)</span></label>
+            <label><input type="radio" name="sync-compare" value="ContentHash" /><span data-i18n="sync.compare.content">Inhalt (BLAKE3)</span></label>
           </fieldset>
-          <fieldset class="sync-group" id="sync-metadata-group" title="Portable überträgt Daten, mtime und normale Rechte. Native Profile prüfen zusätzlich alle unterstützten Metadatenklassen.">
-            <legend>Metadaten</legend>
-            <label><input type="radio" name="sync-metadata" value="Portable" checked /><span>Portable</span></label>
-            <label><input type="radio" name="sync-metadata" value="NativeBestEffort" /><span>Nativ (Best Effort)</span></label>
-            <label><input type="radio" name="sync-metadata" value="NativeStrict" /><span>Strikt</span></label>
+          <fieldset class="sync-group" id="sync-metadata-group" data-i18n-title="sync.metadata.title" title="Portable überträgt Daten, mtime und normale Rechte. Native Profile prüfen zusätzlich alle unterstützten Metadatenklassen.">
+            <legend data-i18n="sync.metadata.legend">Metadaten</legend>
+            <label><input type="radio" name="sync-metadata" value="Portable" checked /><span data-i18n="sync.metadata.portable">Portable</span></label>
+            <label><input type="radio" name="sync-metadata" value="NativeBestEffort" /><span data-i18n="sync.metadata.nativeBestEffort">Nativ (Best Effort)</span></label>
+            <label><input type="radio" name="sync-metadata" value="NativeStrict" /><span data-i18n="sync.metadata.nativeStrict">Strikt</span></label>
           </fieldset>
           <fieldset class="sync-group" id="sync-exclude-group">
-            <legend>Ausschlüsse</legend>
-            <label for="sync-exclude">Dateien und Ordner auslassen</label>
+            <legend data-i18n="sync.exclude.legend">Ausschlüsse</legend>
+            <label for="sync-exclude" data-i18n="sync.exclude.label">Dateien und Ordner auslassen</label>
             <textarea id="sync-exclude" rows="3" aria-describedby="sync-exclude-help" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-            <small id="sync-exclude-help">Ein Muster pro Zeile. Treffer auf beiden Seiten bleiben beim Sync unberührt.</small>
+            <small id="sync-exclude-help" data-i18n="sync.exclude.help">Ein Muster pro Zeile. Treffer auf beiden Seiten bleiben beim Sync unberührt.</small>
             <details class="sync-exclude-help">
-              <summary>Muster und Beispiele</summary>
+              <summary data-i18n="sync.exclude.examplesSummary">Muster und Beispiele</summary>
               <p><code>*.tmp</code> trifft auf jeder Ebene. <code>cache/**</code> erfasst den Ordner <code>cache</code> samt Inhalt direkt unter der gewählten Wurzel.</p>
               <p><code>*</code> steht für beliebig viele Zeichen, <code>?</code> für ein Zeichen und <code>**</code> für beliebig viele Ordnerebenen. Groß- und Kleinschreibung zählen.</p>
             </details>
@@ -335,7 +376,7 @@
                gesynct wird, dass ein Sync kein Backup mit Versionsständen ist. -->
           <div class="sync-metadata-note" id="sync-metadata-note">
             <strong id="sync-metadata-note-title"></strong>
-            <small>Ein Sync ersetzt kein Backup: Er überträgt nur den aktuellen Stand, ohne Versionsgeschichte.</small>
+            <small data-i18n="sync.backupNote">Ein Sync ersetzt kein Backup: Er überträgt nur den aktuellen Stand, ohne Versionsgeschichte.</small>
           </div>
         </aside>
       </section>
@@ -348,29 +389,29 @@
                aria-labelledby="queue-popover-title" hidden>
         <div class="queue-popover-head">
           <div>
-            <strong id="queue-popover-title">Operations-Queue</strong>
+            <strong id="queue-popover-title" data-i18n="queue.title">Übertragungen</strong>
             <small id="queue-popover-state"></small>
           </div>
+          <button class="btn ghost small" id="queue-dismiss-all" type="button" hidden></button>
           <button class="icon-btn" id="queue-popover-close" type="button"
-                  aria-label="Queue-Popover schließen">×</button>
-        </div>
-        <p class="queue-popover-note">Pro Fenster läuft höchstens eine Operation. Pause startet keine neue Operation; ein laufender Transfer endet sicher oder wird über „Abbrechen“ gestoppt.</p>
-        <div class="queue-popover-controls">
-          <button class="btn ghost small" id="queue-toggle-pause" type="button"></button>
-          <button class="btn ghost small" id="queue-toggle-stop" type="button"></button>
-          <button class="btn ghost small" id="queue-recovery" type="button">Wiederherstellung …</button>
+                  data-i18n-aria-label="queue.closeAria" aria-label="Übertragungen schließen">×</button>
         </div>
         <div class="queue-popover-pinned" id="queue-popover-pinned" hidden>
-          <small class="queue-popover-section-title">Läuft gerade</small>
+          <small class="queue-popover-section-title" data-i18n="queue.runningSection">Läuft gerade</small>
           <div id="queue-popover-running"></div>
         </div>
         <div class="queue-popover-list" id="queue-popover-list"></div>
+        <div class="queue-popover-controls">
+          <button class="btn ghost small" id="queue-toggle-pause" type="button" data-i18n-title="queue.pauseTitle" title="Pause verhindert den nächsten Start. Laufende Aufträge arbeiten weiter."></button>
+          <button class="btn ghost small" id="queue-toggle-stop" type="button"></button>
+          <button class="btn ghost small" id="queue-recovery" type="button" data-i18n="queue.recovery">Wiederherstellung …</button>
+        </div>
       </section>
 
-      <section class="dock" id="resume-preparation" aria-label="Downloadvorbereitung" hidden>
+      <section class="dock" id="resume-preparation" data-i18n-aria-label="dock.resumePrep.aria" aria-label="Downloadvorbereitung" hidden>
         <div class="dock-row">
           <div class="dock-summary" id="resume-preparation-summary" role="status"></div>
-          <button class="btn ghost small" id="btn-cancel-resume-preparation" type="button">Downloadvorbereitung abbrechen</button>
+          <button class="btn ghost small" id="btn-cancel-resume-preparation" type="button" data-i18n="dock.resumePrep.cancel">Downloadvorbereitung abbrechen</button>
         </div>
       </section>
 
@@ -379,9 +420,9 @@
         <div class="dock-row">
           <div class="dock-summary" id="dock-summary"></div>
           <div class="dock-actions">
-            <button class="btn ghost small" id="btn-toggle-list" hidden>Details</button>
-            <button class="btn danger small" id="btn-cancel" hidden>Abbrechen</button>
-            <button class="icon-btn" id="btn-dock-close" title="Schließen" aria-label="Schließen">×</button>
+            <button class="btn ghost small" id="btn-toggle-list" hidden data-i18n="dock.details">Details</button>
+            <button class="btn danger small" id="btn-cancel" hidden data-i18n="dock.cancel">Abbrechen</button>
+            <button class="icon-btn" id="btn-dock-close" data-i18n-title="dock.close" data-i18n-aria-label="dock.close" title="Schließen" aria-label="Schließen">×</button>
           </div>
         </div>
         <div class="progress" id="progress" hidden>
@@ -389,18 +430,18 @@
             <div class="prog-text" id="prog-text"></div>
             <span id="transfer-rate" hidden></span>
           </div>
-          <progress class="bar" id="bar-fill" aria-label="Fortschritt des Vorgangs" max="100" value="0"></progress>
+          <progress class="bar" id="bar-fill" data-i18n-aria-label="dock.progressAria" aria-label="Fortschritt des Vorgangs" max="100" value="0"></progress>
         </div>
         <details class="transfer-details" id="transfer-details" hidden>
-          <summary>Transferdetails</summary>
+          <summary data-i18n="dock.transfer.summary">Transferdetails</summary>
           <dl>
-            <div><dt>Dateien kopiert</dt><dd data-transfer="files"></dd></div>
-            <div><dt>Daten übertragen</dt><dd data-transfer="bytes"></dd></div>
-            <div><dt>Aktuelles Tempo</dt><dd data-transfer="rate"></dd></div>
-            <div><dt>Durchschnittstempo</dt><dd data-transfer="averageRate"></dd></div>
-            <div><dt>Vergangene Zeit</dt><dd data-transfer="elapsed"></dd></div>
-            <div><dt>Ø Dauer pro Datei</dt><dd data-transfer="averageFile"></dd></div>
-            <div><dt>Geschätzte Restzeit</dt><dd data-transfer="remaining"></dd></div>
+            <div><dt data-i18n="dock.transfer.files">Dateien kopiert</dt><dd data-transfer="files"></dd></div>
+            <div><dt data-i18n="dock.transfer.bytes">Daten übertragen</dt><dd data-transfer="bytes"></dd></div>
+            <div><dt data-i18n="dock.transfer.rate">Aktuelles Tempo</dt><dd data-transfer="rate"></dd></div>
+            <div><dt data-i18n="dock.transfer.averageRate">Durchschnittstempo</dt><dd data-transfer="averageRate"></dd></div>
+            <div><dt data-i18n="dock.transfer.elapsed">Vergangene Zeit</dt><dd data-transfer="elapsed"></dd></div>
+            <div><dt data-i18n="dock.transfer.averageFile">Ø Dauer pro Datei</dt><dd data-transfer="averageFile"></dd></div>
+            <div><dt data-i18n="dock.transfer.remaining">Geschätzte Restzeit</dt><dd data-transfer="remaining"></dd></div>
           </dl>
         </details>
         <ul class="actions-list" id="actions-list" hidden></ul>

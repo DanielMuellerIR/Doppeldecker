@@ -206,7 +206,13 @@ das später ausgeführt wird:
 - Grenzwerte für Pfadzahl, Pfadtiefe, Einzeldatei- und Gesamtscanbytes,
 - kanonischer Snapshot-Digest unabhängig von Listingreihenfolge.
 
-Ein einziger ausgelassener oder nicht sicher lesbarer Eintrag sperrt den gesamten
+Der reservierte Name `.doppeldecker-quarantine` gehört auf keiner Ebene
+zum Datenbestand. Der Snapshot berücksichtigt wie der Einwegplan auch
+abweichende Großschreibung. Er bindet die Eltern verschachtelter Sicherungen
+in seinem Digest, damit Löschungen und Typwechsel eines Vorfahren bereits
+vor dem Laufjournal abgewiesen werden. Sicherungen selbst sind keine Endpunkte.
+
+Ein einziger ausgelassener oder nicht sicher lesbarer Dateneintrag sperrt den gesamten
 bidirektionalen Plan. Anders als ein einseitiges AddOnly darf dieser Modus keine
 partielle Sicht als Erfolg behandeln.
 

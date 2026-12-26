@@ -6,10 +6,15 @@ use crate::directory_size::{
     record_result, DirectorySizeIssue, DirectorySizeIssueKind, DirectorySizeResult,
     DirectorySizeStats, DirectorySizeStatus,
 };
+use crate::i18n::tr;
 use crate::{Cancel, ErrorCode};
 use std::path::PathBuf;
 
 pub const SFTP_DIRECTORY_SIZE_LIMITATION: &str = "SFTP-Ordnergröße · Best Effort: beobachteter Bestand, keine atomare Momentaufnahme. SFTP v3 bindet OPENDIR nicht atomar an den Pane-Root; ein unbemerkter Pfadtausch zwischen den Prüfungen bleibt möglich. Die iterative Berechnung ist abbrechbar; jeder Request besitzt eine Frist, vollständige Belege brauchen Speicher proportional zum Bestand. Symlinks und nicht belegbare Metadaten werden ausgelassen. Kein Dateiinhalt wird geöffnet. Jede Berechnung liest frisch; kein dauerhafter Größencache.";
+
+pub fn sftp_directory_size_limitation() -> &'static str {
+    tr(SFTP_DIRECTORY_SIZE_LIMITATION, "SFTP directory size · Best effort: calculated from observed entries without an atomic snapshot. SFTP v3 does not atomically bind OPENDIR to the pane root, so a path can be swapped between checks without detection. The iterative calculation can be canceled and every request has a deadline. Memory for complete proofs scales with the number of entries. Symbolic links and unverifiable metadata are skipped. File contents are never opened. Every calculation reads the current entries without a persistent size cache.")
+}
 
 impl SftpVfs {
     /// Liefert pro ausgewähltem Ordner eine frische beobachtete Bilanz. Ein Fehler
@@ -44,7 +49,7 @@ impl SftpVfs {
                         entry_name: None,
                         kind: DirectorySizeIssueKind::Listing,
                         code: ErrorCode::Unsupported,
-                        message: omitted.reason.clone(),
+                        message: omitted.display_reason().to_owned(),
                     })
                     .collect::<Vec<_>>();
                 Ok(DirectorySizeResult {
@@ -60,7 +65,7 @@ impl SftpVfs {
                     },
                     issues,
                     cached: false,
-                    limitations: vec![SFTP_DIRECTORY_SIZE_LIMITATION.into()],
+                    limitations: vec![sftp_directory_size_limitation().into()],
                 })
             })();
             let result = measured.unwrap_or_else(|error| DirectorySizeResult {
@@ -82,7 +87,7 @@ impl SftpVfs {
                     message: error.to_string(),
                 }],
                 cached: false,
-                limitations: vec![SFTP_DIRECTORY_SIZE_LIMITATION.into()],
+                limitations: vec![sftp_directory_size_limitation().into()],
             });
             record_result(&mut stats, &result);
             on_result(&result);
@@ -96,7 +101,10 @@ fn check_generation(provider: &SftpVfs, expected: u64) -> io::Result<()> {
         Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "SFTP-Sitzung wechselte während der Größenberechnung",
+            tr(
+                "SFTP-Sitzung wechselte während der Größenberechnung",
+                "The SFTP session changed during size calculation",
+            ),
         ))
     } else {
         Ok(())

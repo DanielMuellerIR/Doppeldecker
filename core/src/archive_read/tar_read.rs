@@ -36,7 +36,10 @@ pub(super) fn expand_gzip(
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Entpacktes TAR überschreitet das Lesebudget von höchstens 64 MiB",
+                tr(
+                    "Entpacktes TAR überschreitet das Lesebudget von höchstens 64 MiB",
+                    "Decompressed TAR exceeds the 64 MiB read budget",
+                ),
             ));
         }
         let needed = expanded.len() + count;
@@ -59,7 +62,10 @@ fn fill_block(reader: &BoundedReader, offset: u64) -> io::Result<[u8; 512]> {
     while read < block.len() {
         let count = reader.read_at(&mut block[read..], offset + read as u64)?;
         if count == 0 {
-            return Err(invalid("TAR-Kopf oder Abschlussblock ist unvollständig"));
+            return Err(invalid(tr(
+                "TAR-Kopf oder Abschlussblock ist unvollständig",
+                "TAR header or trailer block is incomplete",
+            )));
         }
         read += count;
     }
@@ -75,7 +81,10 @@ fn parse_header(block: &[u8; 512]) -> io::Result<&tar::Header> {
         .sum::<u32>()
         + 8 * u32::from(b' ');
     if header.cksum().ok() != Some(checksum) {
-        return Err(invalid("TAR-Kopf besitzt eine ungültige Prüfsumme"));
+        return Err(invalid(tr(
+            "TAR-Kopf besitzt eine ungültige Prüfsumme",
+            "TAR header has an invalid checksum",
+        )));
     }
     Ok(header)
 }
@@ -90,9 +99,10 @@ struct NextHeader {
 impl NextHeader {
     fn set_name(&mut self, value: &[u8]) -> io::Result<()> {
         if value.is_empty() || value.contains(&0) || self.name.is_some() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "TAR-Erweiterung enthält mehrere oder ungültige Pfade",
-            ));
+                "TAR extension contains multiple or invalid paths",
+            )));
         }
         self.name = Some(value.to_vec());
         Ok(())
@@ -101,7 +111,10 @@ impl NextHeader {
     fn apply(&mut self, kind: tar::EntryType, bytes: &[u8]) -> io::Result<()> {
         if kind.is_pax_global_extensions() {
             if self.extension_seen {
-                return Err(invalid("Globaler PAX-Kopf nach lokalem Erweiterungskopf"));
+                return Err(invalid(tr(
+                    "Globaler PAX-Kopf nach lokalem Erweiterungskopf",
+                    "Global PAX header after local extension header",
+                )));
             }
             return read_pax(bytes, |key, value| self.pax(key, value, true));
         }
@@ -114,7 +127,10 @@ impl NextHeader {
             .position(|byte| *byte == 0)
             .unwrap_or(bytes.len());
         if end == 0 || bytes[end..].iter().any(|byte| *byte != 0) {
-            return Err(invalid("Ungültiger GNU-Pfad im TAR-Erweiterungskopf"));
+            return Err(invalid(tr(
+                "Ungültiger GNU-Pfad im TAR-Erweiterungskopf",
+                "Invalid GNU path in TAR extension header",
+            )));
         }
         if kind.is_gnu_longname() {
             self.set_name(&bytes[..end])?;
@@ -128,8 +144,9 @@ impl NextHeader {
         match key {
             "path" if !global => self.set_name(value)?,
             "size" if !global && self.size.is_none() => {
-                self.size =
-                    Some(parse_decimal(value).ok_or_else(|| invalid("Ungültige PAX-Dateigröße"))?);
+                self.size = Some(parse_decimal(value).ok_or_else(|| {
+                    invalid(tr("Ungültige PAX-Dateigröße", "Invalid PAX file size"))
+                })?);
             }
             "linkpath" if !global => {}
             "mtime"
@@ -169,21 +186,38 @@ fn read_pax(
             .iter()
             .take(21)
             .position(|byte| *byte == b' ')
-            .ok_or_else(|| invalid("Ungültige PAX-Satzlänge"))?;
+            .ok_or_else(|| invalid(tr("Ungültige PAX-Satzlänge", "Invalid PAX record length")))?;
         let len = parse_decimal(&bytes[..space])
             .and_then(|len| usize::try_from(len).ok())
             .filter(|len| *len > space + 3 && *len <= bytes.len())
-            .ok_or_else(|| invalid("PAX-Satz liegt außerhalb seines Kopfs"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "PAX-Satz liegt außerhalb seines Kopfs",
+                    "PAX record lies outside its header",
+                ))
+            })?;
         let record = &bytes[space + 1..len - 1];
         if bytes[len - 1] != b'\n' {
-            return Err(invalid("PAX-Satzende fehlt"));
+            return Err(invalid(tr(
+                "PAX-Satzende fehlt",
+                "PAX record terminator missing",
+            )));
         }
         let equals = record
             .iter()
             .position(|byte| *byte == b'=')
-            .ok_or_else(|| invalid("PAX-Satz enthält keinen Wert"))?;
-        let key = std::str::from_utf8(&record[..equals])
-            .map_err(|_| invalid("PAX-Feldname ist kein UTF-8"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "PAX-Satz enthält keinen Wert",
+                    "PAX record contains no value",
+                ))
+            })?;
+        let key = std::str::from_utf8(&record[..equals]).map_err(|_| {
+            invalid(tr(
+                "PAX-Feldname ist kein UTF-8",
+                "PAX field name is not UTF-8",
+            ))
+        })?;
         apply(key, &record[equals + 1..])?;
         bytes = &bytes[len..];
     }
@@ -194,20 +228,30 @@ fn unsupported_extension() -> io::Error {
     coded_error(
         io::ErrorKind::Unsupported,
         ErrorCode::Unsupported,
-        "TAR-Katalog endet an einer unbekannten oder nicht unterstützten Erweiterung",
+        tr(
+            "TAR-Katalog endet an einer unbekannten oder nicht unterstützten Erweiterung",
+            "TAR catalog ended at an unknown or unsupported extension",
+        ),
     )
 }
 
 fn padded_end(reader: &BoundedReader, data_offset: u64, size: u64) -> io::Result<u64> {
-    let padded = size
-        .checked_add(BLOCK - 1)
-        .ok_or_else(|| invalid("TAR-Länge liegt außerhalb des Archivs"))?
-        / BLOCK
+    let padded = size.checked_add(BLOCK - 1).ok_or_else(|| {
+        invalid(tr(
+            "TAR-Länge liegt außerhalb des Archivs",
+            "TAR length lies outside the archive",
+        ))
+    })? / BLOCK
         * BLOCK;
     data_offset
         .checked_add(padded)
         .filter(|next| *next <= reader.len())
-        .ok_or_else(|| invalid("TAR-Nutzdaten liegen außerhalb des Archivs"))
+        .ok_or_else(|| {
+            invalid(tr(
+                "TAR-Nutzdaten liegen außerhalb des Archivs",
+                "TAR payload lies outside the archive",
+            ))
+        })
 }
 
 fn extension_bytes(reader: &BoundedReader, offset: u64, size: u64) -> io::Result<Vec<u8>> {
@@ -222,7 +266,10 @@ fn extension_bytes(reader: &BoundedReader, offset: u64, size: u64) -> io::Result
     while read < bytes.len() {
         let count = reader.read_at(&mut bytes[read..], offset + read as u64)?;
         if count == 0 {
-            return Err(invalid("TAR-Erweiterung endet vor der angekündigten Länge"));
+            return Err(invalid(tr(
+                "TAR-Erweiterung endet vor der angekündigten Länge",
+                "TAR extension ended before declared length",
+            )));
         }
         read += count;
     }
@@ -246,11 +293,17 @@ pub(super) fn open_tar(
             let block = fill_block(&reader, offset)?;
             if block.iter().all(|byte| *byte == 0) {
                 if next_header.extension_seen {
-                    return Err(invalid("TAR-Erweiterung ohne nachfolgenden Eintrag"));
+                    return Err(invalid(tr(
+                        "TAR-Erweiterung ohne nachfolgenden Eintrag",
+                        "TAR extension without a following entry",
+                    )));
                 }
                 let last = fill_block(&reader, offset + BLOCK)?;
                 if last.iter().any(|byte| *byte != 0) {
-                    return Err(invalid("TAR besitzt keinen gültigen Abschluss"));
+                    return Err(invalid(tr(
+                        "TAR besitzt keinen gültigen Abschluss",
+                        "TAR does not have a valid trailer",
+                    )));
                 }
                 verify_padding(&reader, offset + 2 * BLOCK)?;
                 break;
@@ -260,9 +313,12 @@ pub(super) fn open_tar(
             if kind.is_gnu_sparse() {
                 return Err(unsupported_extension());
             }
-            let header_size = header
-                .entry_size()
-                .map_err(|_| invalid("TAR-Größenfeld ist ungültig"))?;
+            let header_size = header.entry_size().map_err(|_| {
+                invalid(tr(
+                    "TAR-Größenfeld ist ungültig",
+                    "TAR size field is invalid",
+                ))
+            })?;
             let extension = kind.is_pax_local_extensions()
                 || kind.is_pax_global_extensions()
                 || kind.is_gnu_longname()
@@ -382,9 +438,10 @@ fn verify_padding(reader: &BoundedReader, mut offset: u64) -> io::Result<()> {
     while offset < reader.len() {
         let read = reader.read_at(&mut bytes, offset)?;
         if read == 0 || bytes[..read].iter().any(|byte| *byte != 0) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "TAR besitzt unerwartete Daten hinter dem Abschluss",
-            ));
+                "TAR contains unexpected data after the trailer",
+            )));
         }
         offset += read as u64;
     }
@@ -403,7 +460,10 @@ pub(super) fn read_payload(
         let request = (size - copied).min(buffer.len() as u64) as usize;
         let read = reader.read_at(&mut buffer[..request], offset + copied)?;
         if read == 0 {
-            return Err(invalid("TAR-Nutzdaten enden vor der angekündigten Länge"));
+            return Err(invalid(tr(
+                "TAR-Nutzdaten enden vor der angekündigten Länge",
+                "TAR payload ended before declared length",
+            )));
         }
         sink.write_all(&buffer[..read])?;
         copied += read as u64;

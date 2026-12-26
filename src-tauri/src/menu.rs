@@ -1,10 +1,28 @@
-fn shortcut_label(label: &str, macos: &str, other: &str) -> String {
+use crate::desktop_settings::ResolvedLanguage;
+
+fn shortcut_label(
+    label: &str,
+    macos: &str,
+    other_de: &str,
+    other_en: &str,
+    lang: ResolvedLanguage,
+) -> String {
     let shortcut = if cfg!(target_os = "macos") {
         macos
+    } else if lang == ResolvedLanguage::En {
+        other_en
     } else {
-        other
+        other_de
     };
     format!("{label}  ({shortcut})")
+}
+
+#[inline]
+fn tr(lang: ResolvedLanguage, de: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        ResolvedLanguage::De => de,
+        ResolvedLanguage::En => en,
+    }
 }
 
 /// Datei- und Pane-Einträge senden ihre `id` als `menu`-Event ans Frontend.
@@ -12,6 +30,7 @@ fn shortcut_label(label: &str, macos: &str, other: &str) -> String {
 /// Vordefinierte Einträge bringen ihr natives Verhalten selbst mit.
 pub(crate) fn build_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
+    lang: ResolvedLanguage,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder};
 
@@ -26,16 +45,25 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         .separator()
         .text(
             "preferences",
-            shortcut_label("Einstellungen …", "⌘,", "Strg+,"),
+            shortcut_label(
+                tr(lang, "Einstellungen …", "Settings…"),
+                "⌘,",
+                "Strg+,",
+                "Ctrl+,",
+                lang,
+            ),
         )
         .separator()
-        .text("check_updates", "Nach Updates suchen …")
+        .text(
+            "check_updates",
+            tr(lang, "Nach Updates suchen …", "Check for Updates…"),
+        )
         .separator();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     let app_menu = app_menu.hide().quit();
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let app_menu = app_menu.item(
-        &tauri::menu::MenuItemBuilder::with_id("quit", "Beenden")
+        &tauri::menu::MenuItemBuilder::with_id("quit", tr(lang, "Beenden", "Quit"))
             .accelerator("Ctrl+Q")
             .build(app)?,
     );
@@ -43,37 +71,74 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
 
     // Datei- und Pane-Kürzel liegen im Frontend, damit Menü und Tastatur sich
     // nicht doppelt auslösen. Reine Fensteraktionen behandelt das native Menü.
-    let file = SubmenuBuilder::new(app, "Datei")
-        .text("open", shortcut_label("Öffnen", "⌘↓", "Strg+↓"))
+    let file = SubmenuBuilder::new(app, tr(lang, "Datei", "File"))
+        .text(
+            "open",
+            shortcut_label(tr(lang, "Öffnen", "Open"), "⌘↓", "Strg+↓", "Ctrl+↓", lang),
+        )
         .text(
             "information",
-            shortcut_label("Informationen", "⌘I", "Strg+I"),
+            shortcut_label(
+                tr(lang, "Informationen", "Get Info"),
+                "⌘I",
+                "Strg+I",
+                "Ctrl+I",
+                lang,
+            ),
         )
-        .text("file_preview", "Vorschau  (F3)")
-        .text("compare_files", "Dateien vergleichen")
+        .text("file_preview", tr(lang, "Vorschau  (F3)", "Preview  (F3)"))
+        .text(
+            "compare_files",
+            tr(lang, "Dateien vergleichen", "Compare Files"),
+        )
         .separator()
         .text(
             "new_folder",
-            shortcut_label("Neuer Ordner", "⌘⇧N", "Strg+Umschalt+N"),
+            shortcut_label(
+                tr(lang, "Neuer Ordner", "New Folder"),
+                "⌘⇧N",
+                "Strg+Umschalt+N",
+                "Ctrl+Shift+N",
+                lang,
+            ),
         )
         .separator()
-        .text("files_copy", "Dateien kopieren")
-        .text("files_paste", "Dateien einfügen");
-    #[cfg(target_os = "linux")]
-    let file = file.text("files_cut", "Dateien ausschneiden");
+        .text("files_copy", tr(lang, "Dateien kopieren", "Copy Files"))
+        .text("files_paste", tr(lang, "Dateien einfügen", "Paste Files"));
+    #[cfg(not(target_os = "macos"))]
+    let file = file.text("files_cut", tr(lang, "Dateien ausschneiden", "Cut Files"));
     #[cfg(target_os = "macos")]
-    let file = file.text("files_move", "Dateien hierher bewegen  (⌥⌘V)");
-    let file = file
-        .separator()
-        .text("trash", shortcut_label("Löschen …", "⌘⌫", "Strg+Rücktaste"));
+    let file = file.text(
+        "files_move",
+        tr(
+            lang,
+            "Dateien hierher bewegen  (⌥⌘V)",
+            "Move Files Here  (⌥⌘V)",
+        ),
+    );
+    let file = file.separator().text(
+        "trash",
+        shortcut_label(
+            tr(lang, "Löschen …", "Delete…"),
+            "⌘⌫",
+            "Strg+Rücktaste",
+            "Ctrl+Backspace",
+            lang,
+        ),
+    );
     // Nur macOS hat einen Finder; auf Linux gäbe der Eintrag keinen Sinn.
     #[cfg(target_os = "macos")]
-    let file = file
-        .separator()
-        .text("import_finder_favorites", "Finder-Favoriten übernehmen");
+    let file = file.separator().text(
+        "import_finder_favorites",
+        tr(
+            lang,
+            "Finder-Favoriten übernehmen",
+            "Import Finder Favorites",
+        ),
+    );
     let file = file.build()?;
 
-    let edit = SubmenuBuilder::new(app, "Bearbeiten")
+    let edit = SubmenuBuilder::new(app, tr(lang, "Bearbeiten", "Edit"))
         .undo()
         .redo()
         .separator()
@@ -82,104 +147,270 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         .paste()
         .select_all();
     #[cfg(target_os = "macos")]
-    let edit = edit
-        .separator()
-        .text("paste_move", "Dateien hierher bewegen  (⌥⌘V)");
+    let edit = edit.separator().text(
+        "paste_move",
+        tr(
+            lang,
+            "Dateien hierher bewegen  (⌥⌘V)",
+            "Move Files Here  (⌥⌘V)",
+        ),
+    );
     let edit = edit.build()?;
 
-    let view = SubmenuBuilder::new(app, "Darstellung")
+    let view = SubmenuBuilder::new(app, tr(lang, "Darstellung", "View"))
         .text(
             "view_options",
-            shortcut_label("Darstellungsoptionen …", "⌘J", "Strg+J"),
+            shortcut_label(
+                tr(lang, "Darstellungsoptionen …", "View Options…"),
+                "⌘J",
+                "Strg+J",
+                "Ctrl+J",
+                lang,
+            ),
         )
         .separator()
-        .text("theme_auto", "Darstellung: Automatisch")
-        .text("theme_light", "Darstellung: Hell")
-        .text("theme_dark", "Darstellung: Dunkel")
+        .text(
+            "inspector",
+            shortcut_label(
+                tr(lang, "Inspektor ein/aus", "Toggle Inspector"),
+                "⌘⇧P",
+                "Strg+Umschalt+P",
+                "Ctrl+Shift+P",
+                lang,
+            ),
+        )
+        .text(
+            "quick_filter",
+            shortcut_label(
+                tr(lang, "Aktuellen Ordner filtern", "Filter Current Folder"),
+                "⌘F",
+                "Strg+F",
+                "Ctrl+F",
+                lang,
+            ),
+        )
+        .separator()
+        .text(
+            "theme_auto",
+            tr(lang, "Darstellung: Automatisch", "Appearance: Automatic"),
+        )
+        .text(
+            "theme_light",
+            tr(lang, "Darstellung: Hell", "Appearance: Light"),
+        )
+        .text(
+            "theme_dark",
+            tr(lang, "Darstellung: Dunkel", "Appearance: Dark"),
+        )
         .separator()
         // Reine Anzeigewahl: dieselben rohen Bytes, andere Schreibweise. Die
         // Voreinstellung setzt das Frontend nach Plattform (macOS dezimal, Linux
         // binär); der Einstellungsdienst merkt jede Änderung prozessweit.
-        .text("units_decimal", "Größen: Dezimal (KB, MB, GB)")
-        .text("units_binary", "Größen: Binär (KiB, MiB, GiB)")
+        .text(
+            "units_decimal",
+            tr(
+                lang,
+                "Größen: Dezimal (KB, MB, GB)",
+                "Sizes: Decimal (KB, MB, GB)",
+            ),
+        )
+        .text(
+            "units_binary",
+            tr(
+                lang,
+                "Größen: Binär (KiB, MiB, GiB)",
+                "Sizes: Binary (KiB, MiB, GiB)",
+            ),
+        )
         .separator()
         .text(
             "toggle_hidden",
-            shortcut_label("Versteckte Dateien ein/aus", "⌘⇧.", "Strg+Umschalt+."),
+            shortcut_label(
+                tr(lang, "Versteckte Dateien ein/aus", "Toggle Hidden Files"),
+                "⌘⇧.",
+                "Strg+Umschalt+.",
+                "Ctrl+Shift+.",
+                lang,
+            ),
         )
-        .text("refresh", shortcut_label("Aktualisieren", "⌘R", "Strg+R"))
+        .text(
+            "refresh",
+            shortcut_label(
+                tr(lang, "Aktualisieren", "Refresh"),
+                "⌘R",
+                "Strg+R",
+                "Ctrl+R",
+                lang,
+            ),
+        )
         .separator()
-        .text("sort_name", "Sortieren nach Name")
-        .text("sort_size", "Sortieren nach Größe")
-        .text("sort_date", "Sortieren nach Datum")
+        .text("sort_name", tr(lang, "Sortieren nach Name", "Sort by Name"))
+        .text(
+            "sort_size",
+            tr(lang, "Sortieren nach Größe", "Sort by Size"),
+        )
+        .text(
+            "sort_date",
+            tr(lang, "Sortieren nach Datum", "Sort by Date"),
+        )
         .separator()
-        .text("swap_panes", "Panes tauschen")
+        .text("swap_panes", tr(lang, "Panes tauschen", "Swap Panes"))
         .build()?;
 
     // „Befehle" bündelt die Aktionen zwischen den Panes an einer festen Stelle.
     // Der Sync ist bewusst nur hier (und per Kürzel) erreichbar: Er öffnet einen
     // eigenen Modus mit Vorschau statt dauerhafter Kopfleisten-Steuerung.
-    let commands = SubmenuBuilder::new(app, "Befehle")
-        .text("duplicate", shortcut_label("Duplizieren", "⌘D", "Strg+D"))
-        .text("archive_pack", "ZIP-Archiv erstellen …")
-        .text("archive_extract", "Archiv entpacken …")
-        .text("archive_read", "Archivinhalt anzeigen …")
-        .text("copy_over", "Ins andere Pane kopieren  (F5)")
-        .text("resumable_copy", "Dateiinhalt fortsetzbar kopieren")
-        .text("move_over", "Ins andere Pane verschieben  (F6)")
-        .text("rename", "Umbenennen  (F2)")
-        .text("batch_rename", "Stapelumbenennen …")
+    let commands = SubmenuBuilder::new(app, tr(lang, "Befehle", "Commands"))
+        .text(
+            "duplicate",
+            shortcut_label(
+                tr(lang, "Duplizieren", "Duplicate"),
+                "⌘D",
+                "Strg+D",
+                "Ctrl+D",
+                lang,
+            ),
+        )
+        .text(
+            "archive_pack",
+            tr(lang, "ZIP-Archiv erstellen …", "Create ZIP Archive…"),
+        )
+        .text(
+            "archive_extract",
+            tr(lang, "Archiv entpacken …", "Extract Archive…"),
+        )
+        .text(
+            "archive_read",
+            tr(lang, "Archivinhalt anzeigen …", "Inspect Archive…"),
+        )
+        .text(
+            "copy_over",
+            tr(
+                lang,
+                "Ins andere Pane kopieren  (F5)",
+                "Copy to Other Pane  (F5)",
+            ),
+        )
+        .text(
+            "resumable_copy",
+            tr(
+                lang,
+                "Dateiinhalt fortsetzbar kopieren",
+                "Resumable File Copy",
+            ),
+        )
+        .text(
+            "move_over",
+            tr(
+                lang,
+                "Ins andere Pane verschieben  (F6)",
+                "Move to Other Pane  (F6)",
+            ),
+        )
+        .text("rename", tr(lang, "Umbenennen  (F2)", "Rename  (F2)"))
+        .text(
+            "batch_rename",
+            tr(lang, "Stapelumbenennen …", "Batch Rename…"),
+        )
         .separator()
         .text(
             "sync_mode",
-            shortcut_label("Synchronisieren …", "⇧⌘S", "Strg+Umschalt+S"),
+            shortcut_label(
+                tr(lang, "Synchronisieren …", "Synchronize…"),
+                "⇧⌘S",
+                "Strg+Umschalt+S",
+                "Ctrl+Shift+S",
+                lang,
+            ),
         )
         .build()?;
 
-    let go = SubmenuBuilder::new(app, "Gehe zu")
-        .text("back", shortcut_label("Zurück", "⌘[", "Strg+["))
-        .text("forward", shortcut_label("Vor", "⌘]", "Strg+]"))
+    let go = SubmenuBuilder::new(app, tr(lang, "Gehe zu", "Go"))
+        .text(
+            "back",
+            shortcut_label(tr(lang, "Zurück", "Back"), "⌘[", "Strg+[", "Ctrl+[", lang),
+        )
+        .text(
+            "forward",
+            shortcut_label(tr(lang, "Vor", "Forward"), "⌘]", "Strg+]", "Ctrl+]", lang),
+        )
         .text(
             "up",
-            shortcut_label("Übergeordneter Ordner", "⌘↑", "Strg+↑"),
+            shortcut_label(
+                tr(lang, "Übergeordneter Ordner", "Enclosing Folder"),
+                "⌘↑",
+                "Strg+↑",
+                "Ctrl+↑",
+                lang,
+            ),
         )
         .separator()
-        .text("home", "Benutzerordner")
+        .text("home", tr(lang, "Benutzerordner", "Home"))
         .text(
             "goto",
-            shortcut_label("Gehe zu Ordner…", "⌘⇧G", "Strg+Umschalt+G"),
+            shortcut_label(
+                tr(lang, "Gehe zu Ordner…", "Go to Folder…"),
+                "⌘⇧G",
+                "Strg+Umschalt+G",
+                "Ctrl+Shift+G",
+                lang,
+            ),
         )
         .text(
             "saved_connections",
-            shortcut_label("Gespeicherte Verbindungen", "⌘K", "Strg+K"),
+            shortcut_label(
+                tr(lang, "Gespeicherte Verbindungen", "Saved Connections"),
+                "⌘K",
+                "Strg+K",
+                "Ctrl+K",
+                lang,
+            ),
         )
         .separator()
-        .text("quarantine", "Frühere Versionen wiederherstellen…")
-        .text("recovery", "Wiederherstellung …")
+        .text(
+            "quarantine",
+            tr(
+                lang,
+                "Frühere Versionen wiederherstellen…",
+                "Restore Previous Versions…",
+            ),
+        )
+        .text("recovery", tr(lang, "Wiederherstellung …", "Recovery…"))
         .build()?;
 
-    let window = SubmenuBuilder::new(app, "Fenster")
+    let window = SubmenuBuilder::new(app, tr(lang, "Fenster", "Window"))
         .text(
             "new_window",
-            shortcut_label("Neues Fenster", "⌘N", "Strg+N"),
+            shortcut_label(
+                tr(lang, "Neues Fenster", "New Window"),
+                "⌘N",
+                "Strg+N",
+                "Ctrl+N",
+                lang,
+            ),
         )
         .separator();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     let window = window.minimize().separator().close_window();
-    // Tauri/Muda unterstützt diese vordefinierten Fensteraktionen unter Linux
-    // nicht. Eigene native Einträge verwenden weiterhin die normalen Exitgates.
-    #[cfg(target_os = "linux")]
+    // Auf Linux und Windows verwenden eigene Einträge weiterhin die normalen Exitgates.
+    #[cfg(not(target_os = "macos"))]
     let window = window
         .item(
-            &tauri::menu::MenuItemBuilder::with_id("minimize_window", "Minimieren")
-                .accelerator("Ctrl+M")
-                .build(app)?,
+            &tauri::menu::MenuItemBuilder::with_id(
+                "minimize_window",
+                tr(lang, "Minimieren", "Minimize"),
+            )
+            .accelerator("Ctrl+M")
+            .build(app)?,
         )
         .separator()
         .item(
-            &tauri::menu::MenuItemBuilder::with_id("close_window", "Fenster schließen")
-                .accelerator("Ctrl+W")
-                .build(app)?,
+            &tauri::menu::MenuItemBuilder::with_id(
+                "close_window",
+                tr(lang, "Fenster schließen", "Close Window"),
+            )
+            .accelerator("Ctrl+W")
+            .build(app)?,
         );
     let window = window.build()?;
 
@@ -198,7 +429,7 @@ pub(crate) fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::Menu
     use tauri::Manager;
 
     let id = event.id().0.as_str();
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     if id == "quit" {
         app.exit(0);
         return;
@@ -213,7 +444,7 @@ pub(crate) fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::Menu
         .find(|window| window.is_focused().unwrap_or(false))
         .or_else(|| app.get_webview_window("main"));
     if let Some(window) = target {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         match id {
             "minimize_window" => {
                 let _ = window.minimize();

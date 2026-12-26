@@ -9,13 +9,15 @@
  * Aufruf: `node tools/screenshots.mjs` (Node 20+, Playwright + Chromium).
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { mkdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBrowserCleanup } from "./browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "./browser-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 let playwright;
@@ -27,6 +29,24 @@ try {
 
 const ROOT = new URL("..", import.meta.url);
 const OUT = fileURLToPath(new URL("screenshots/", ROOT));
+
+// Systembilder des aufnehmenden Macs, auf anderen Plattformen die
+// plattformneutralen Ersatzsymbole. Die Demo enthält nur künstliche Namen.
+async function demoIcons() {
+  if (process.platform !== "darwin") return {};
+  const dir = await mkdtemp(join(tmpdir(), "dd-icons-"));
+  try {
+    const binary = join(dir, "symbols");
+    execFileSync("clang", ["-fobjc-arc", "-framework", "AppKit", "-framework", "UniformTypeIdentifiers", "-framework", "ImageIO", "-framework", "CoreGraphics",
+      "native/macos-file-icons.m", "tools/screenshot-icons.m", "-o", binary], { cwd: fileURLToPath(ROOT) });
+    const types = [":folder", "pdf", "jpg", "csv", "mov", "png", "vcf", "gpx", "md", "xlsx", "zip", "txt", "bak"];
+    const icons = execFileSync(binary, types, { encoding: "utf8" }).split("\n");
+    if (!icons[0]) throw Error("Kein Systembild für Ordner erhalten");
+    return Object.fromEntries(types.map((type, i) => [type, icons[i]]));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 async function freePort() {
   const probe = createServer();
@@ -56,7 +76,14 @@ async function waitForServer(url, cleanup) {
 const VIEWS = [
   {
     name: "overview",
-    async setup() {},
+    async setup(page) {
+      const left = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+      await left.getByText("notiz.txt").click();
+      await page.locator("#btn-inspector").click();
+      await page.getByRole("button", { name: "Vorschau laden" }).click();
+      await page.locator("#inspector pre").waitFor();
+      await page.mouse.move(0, 0);
+    },
   },
   {
     name: "sync",
@@ -72,7 +99,7 @@ const THEMES = ["light", "dark"];
 
 const port = await freePort();
 const baseUrl = `http://127.0.0.1:${port}`;
-const server = spawn("python3", ["tools/mock-ui-server.py", "--port", String(port)], {
+const server = spawn(pythonCommand(), ["tools/mock-ui-server.py", "--port", String(port)], {
   cwd: fileURLToPath(ROOT),
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -89,18 +116,59 @@ try {
   const executablePath = process.env.DOPPELDECKER_PLAYWRIGHT_EXECUTABLE || undefined;
   browser = await cleanup.launch(playwright.chromium, { headless: true, executablePath });
 
+  const icons = await demoIcons();
   for (const theme of THEMES) {
     const context = await browser.newContext({
       colorScheme: theme,
+      timezoneId: "Europe/Berlin",
       viewport: { width: 1360, height: 800 },
       deviceScaleFactor: 2,
     });
     // Vor dem Rendern: etwas breitere Seitenleiste (volle Verbindungsnamen) und
     // festes Theme, damit die Aufnahme reproduzierbar ist.
-    await context.addInitScript((chosenTheme) => {
-      localStorage.setItem("doppeldecker-sidebar-width", "214");
+    await context.addInitScript(({ chosenTheme, icons }) => {
+      window.__MOCK_FILE_ICONS__ = icons;
+      // Drei kleine, rein synthetische Bilddateien für die Nordsee-Demoliste.
+      // Auch bei der Aufnahme gelangt kein Bild aus einem Nutzerordner ins Repo.
+      const miniature = (sky, water, sand, map = false) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 40;
+        canvas.height = 30;
+        const ctx = canvas.getContext("2d");
+        const horizon = ctx.createLinearGradient(0, 0, 0, 16);
+        horizon.addColorStop(0, sky);
+        horizon.addColorStop(1, "#ffe9ca");
+        ctx.fillStyle = map ? "#dbe6ac" : horizon;
+        ctx.fillRect(0, 0, 40, 30);
+        ctx.fillStyle = "#ffda8b";
+        ctx.beginPath();
+        ctx.arc(27, 11, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = water;
+        ctx.fillRect(0, map ? 0 : 16, map ? 12 : 40, 30);
+        ctx.fillStyle = sand;
+        ctx.beginPath();
+        ctx.moveTo(0, 17);
+        ctx.quadraticCurveTo(10, 20, 40, 30);
+        ctx.lineTo(0, 30);
+        ctx.fill();
+        ctx.strokeStyle = map ? "#d54b36" : "#fcf4da";
+        ctx.lineWidth = map ? 3 : 1;
+        ctx.beginPath();
+        ctx.moveTo(6, map ? 29 : 19);
+        ctx.lineTo(25, map ? 13 : 25);
+        ctx.lineTo(36, map ? 1 : 28);
+        ctx.stroke();
+        return canvas.toDataURL().split(",")[1];
+      };
+      window.__MOCK_LIST_ICONS__ = {
+        "Dünen.jpg": miniature("#54b2eb", "#448c98", "#ebab56"),
+        "Nordsee.jpg": miniature("#ee8053", "#1a638f", "#29495a"),
+        "Karte.png": miniature("#dbe6ac", "#58bbe1", "#bfda88", true),
+      };
+      localStorage.setItem("doppeldecker-sidebar-width", "242");
       localStorage.setItem("doppeldecker-theme", chosenTheme);
-    }, theme);
+    }, { chosenTheme: theme, icons });
 
     for (const view of VIEWS) {
       const page = await context.newPage();
@@ -110,9 +178,16 @@ try {
 
       await page.goto(`${baseUrl}/?demo=1`, { waitUntil: "networkidle" });
       await page.getByRole("listbox", { name: /Linke Dateiliste/ }).waitFor();
-      // Neutraler Fensterkopf für die Aufnahme: ohne den macOS-spezifischen
-      // Ampel-Freiraum beginnt die Seitenleiste direkt oben (die echten
-      // Ampelknöpfe fehlen im Browser ohnehin und hinterließen sonst nur Leerraum).
+      if (view.name === "overview") {
+        await page.locator("#btn-settings").click();
+        await page.locator('input[name="palette"][value="petrol"]').check();
+        await page.waitForFunction(() => document.documentElement.dataset.palette === "petrol");
+        await page.locator(".toolbar-settings summary").click();
+        await page.getByRole("button", { name: "Aktualisieren hinzufügen" }).click();
+        await page.getByRole("button", { name: "Neuer Ordner hinzufügen" }).click();
+        await page.getByRole("button", { name: "Fertig", exact: true }).click();
+      }
+      // Der Browser hat keine nativen Ampelknöpfe im Fensterkopf.
       await page.evaluate(() => { document.documentElement.dataset.platform = "linux"; });
       await page.waitForTimeout(250);
       await view.setup(page);

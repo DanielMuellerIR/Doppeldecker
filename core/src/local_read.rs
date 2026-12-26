@@ -1,12 +1,12 @@
 //! Descriptor-relative Quellen und iterative Baumbeobachtung für Uploads.
 
+use crate::i18n::tr;
 use crate::local_fs::{list_upload_beneath, open_read_beneath, stat_beneath, RootHandle};
 use crate::vfs::{Entry, InteractiveSourceTree, ProofListEntry, SourceReadOmission};
 use crate::{coded_error, Cancel, ErrorCode};
 use std::collections::BTreeMap;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,23 +26,42 @@ pub(crate) struct VerifiedLocalFiles {
 }
 
 fn omitted_selection_version(root: &RootHandle, path: &Path) -> io::Result<Vec<u8>> {
-    let parent = RootHandle::open_beneath(root, path.parent().ok_or_else(drift)?)?;
-    let stat = rustix::fs::statat(
-        parent.fd(),
-        path.file_name().ok_or_else(drift)?,
-        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-    )?;
-    serde_json::to_vec(&(
-        stat.st_dev,
-        stat.st_ino,
-        stat.st_size,
-        stat.st_mode,
-        stat.st_mtime,
-        stat.st_mtime_nsec,
-        stat.st_ctime,
-        stat.st_ctime_nsec,
-    ))
-    .map_err(io::Error::other)
+    #[cfg(unix)]
+    {
+        let parent = RootHandle::open_beneath(root, path.parent().ok_or_else(drift)?)?;
+        let stat = rustix::fs::statat(
+            parent.fd(),
+            path.file_name().ok_or_else(drift)?,
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        serde_json::to_vec(&(
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mode,
+            stat.st_mtime,
+            stat.st_mtime_nsec,
+            stat.st_ctime,
+            stat.st_ctime_nsec,
+        ))
+        .map_err(io::Error::other)
+    }
+    #[cfg(not(unix))]
+    {
+        let entry = stat_beneath(root, path)?;
+        serde_json::to_vec(&(
+            entry.device,
+            entry.inode,
+            entry.inode_high,
+            entry.size,
+            entry.is_file,
+            entry.is_dir,
+            entry.is_symlink,
+            entry.mtime,
+            entry.created,
+        ))
+        .map_err(io::Error::other)
+    }
 }
 
 struct BoundDirectory {
@@ -54,9 +73,7 @@ struct BoundDirectory {
 }
 
 fn directory_version(handle: &RootHandle) -> io::Result<FileVersion> {
-    Ok(FileVersion::of(
-        &File::from(handle.fd().try_clone()?).metadata()?,
-    ))
+    FileVersion::from_file(&handle.clone_file()?)
 }
 
 fn listing_digest(entries: &[ProofListEntry]) -> io::Result<Vec<u8>> {
@@ -90,6 +107,8 @@ fn upload_children(
         }
     }
     let mut children = Vec::new();
+    // Die ausgelassenen Gründe gehen in den sprachunabhängigen Digest ein.
+    // Übersetzt wird erst beim Anzeigen des Belegs.
     let mut omitted = Vec::new();
     let mut has_name_groups = false;
     for child in observed {
@@ -113,7 +132,10 @@ fn upload_children(
             has_name_groups = true;
             // Keinen zufälligen Gewinner übertragen: Auch auf einer exakten Quelle
             // kann das entfernte Ziel alle Namen dieser Gruppe gleichsetzen.
-            (parent.join(name), "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen")
+            (
+                parent.join(name),
+                "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen",
+            )
         } else {
             children.push(child.clone());
             continue;
@@ -144,17 +166,22 @@ fn check_preparation(cancel: &Cancel) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Lokale Uploadvorbereitung abgebrochen",
+            tr(
+                "Lokale Uploadvorbereitung abgebrochen",
+                "Local upload preparation cancelled",
+            ),
         ));
     }
     Ok(())
 }
 
+type BoundParentIdentity = (u64, u64, Option<u64>);
+
 struct BoundFile {
     root: RootHandle,
     path: PathBuf,
     version: FileVersion,
-    parents: Vec<(PathBuf, (u64, u64))>,
+    parents: Vec<(PathBuf, BoundParentIdentity)>,
     cancel: Cancel,
 }
 
@@ -171,16 +198,35 @@ pub(crate) struct FileVersion {
     mode: u32,
 }
 impl FileVersion {
-    pub(crate) fn of(meta: &Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.len(),
-            mtime: meta.mtime(),
-            mtime_nanos: meta.mtime_nsec(),
-            ctime: meta.ctime(),
-            ctime_nanos: meta.ctime_nsec(),
-            mode: meta.mode(),
+    pub(crate) fn from_file(file: &File) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata()?;
+            Ok(Self {
+                device: meta.dev(),
+                inode: meta.ino(),
+                size: meta.len(),
+                mtime: meta.mtime(),
+                mtime_nanos: meta.mtime_nsec(),
+                ctime: meta.ctime(),
+                ctime_nanos: meta.ctime_nsec(),
+                mode: meta.mode(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let stamp = crate::os_io::file_version_stamp(file)?;
+            Ok(Self {
+                device: stamp.identity.volume,
+                inode: stamp.identity.file_id_lo,
+                size: stamp.len,
+                mtime: stamp.mtime_secs,
+                mtime_nanos: i64::from(stamp.mtime_nanos),
+                ctime: stamp.change_time_100ns,
+                ctime_nanos: stamp.identity.file_id_hi as i64,
+                mode: 0,
+            })
         }
     }
 }
@@ -189,7 +235,10 @@ fn drift() -> io::Error {
     coded_error(
         io::ErrorKind::Interrupted,
         ErrorCode::PlanDrift,
-        "Lokale Uploadquelle änderte ihre Identität oder ihren Inhalt",
+        tr(
+            "Lokale Uploadquelle änderte ihre Identität oder ihren Inhalt",
+            "Local upload source changed its identity or content",
+        ),
     )
 }
 
@@ -202,7 +251,8 @@ impl BoundFile {
             let current = stat_beneath(&self.root, path)?;
             if !current.is_dir
                 || current.is_symlink
-                || (current.device, current.inode) != (Some(expected.0), Some(expected.1))
+                || (current.device, current.inode, current.inode_high)
+                    != (Some(expected.0), Some(expected.1), expected.2)
             {
                 return Err(drift());
             }
@@ -213,8 +263,7 @@ impl BoundFile {
             || entry.device != Some(self.version.device)
             || entry.inode != Some(self.version.inode)
             || entry.size != self.version.size
-            || FileVersion::of(&open_read_beneath(&self.root, &self.path)?.metadata()?)
-                != self.version
+            || FileVersion::from_file(&open_read_beneath(&self.root, &self.path)?)? != self.version
         {
             return Err(drift());
         }
@@ -229,19 +278,25 @@ impl VerifiedLocalFiles {
 
     pub(crate) fn bind(root: &RootHandle, items: &[PathBuf], cancel: &Cancel) -> io::Result<Self> {
         if items.is_empty() {
-            return Err(limit(
+            return Err(limit(tr(
                 "WebDAV-Upload benötigt mindestens einen direkten Auswahleintrag",
-            ));
+                "WebDAV upload requires at least one direct selection entry",
+            )));
         }
         let mut exact_paths = std::collections::HashSet::new();
         let mut folded_names = BTreeMap::<String, usize>::new();
         for path in items {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| limit("Uploadauswahl braucht bedienbare UTF-8-Namen"))?;
+            let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                limit(tr(
+                    "Uploadauswahl braucht bedienbare UTF-8-Namen",
+                    "Upload selection requires usable UTF-8 names",
+                ))
+            })?;
             if !exact_paths.insert(path) {
-                return Err(limit("Uploadauswahl enthält denselben Quellpfad mehrfach"));
+                return Err(limit(tr(
+                    "Uploadauswahl enthält denselben Quellpfad mehrfach",
+                    "Upload selection contains the same source path multiple times",
+                )));
             }
             *folded_names
                 .entry(crate::remote_rename::folded_name(name))
@@ -288,7 +343,8 @@ impl VerifiedLocalFiles {
                     .insert(path.clone(), version);
                 omitted.push(SourceReadOmission {
                     path: path.to_string_lossy().into_owned(),
-                    reason: "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte direkte Namensgruppe nicht übertragen".into(),
+                    reason: "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte direkte Namensgruppe nicht übertragen"
+                    .into(),
                 });
                 result.omitted_entries.insert(path, meta);
                 continue;
@@ -311,9 +367,10 @@ impl VerifiedLocalFiles {
                     name,
                 )? != name
                 {
-                    return Err(limit(
+                    return Err(limit(tr(
                         "Direkter Uploadordner kann nicht ohne Namensänderung bedient werden",
-                    ));
+                        "Direct upload folder cannot be handled without changing its name",
+                    )));
                 }
                 result.bind_anchor(&path)?;
                 let handle = RootHandle::open_beneath(root, &path)?;
@@ -338,7 +395,7 @@ impl VerifiedLocalFiles {
                 continue;
             }
             let file = open_read_beneath(root, &path)?;
-            let version = FileVersion::of(&file.metadata()?);
+            let version = FileVersion::from_file(&file)?;
             total = add_bytes(total, version.size)?;
             let bound = BoundFile {
                 cancel: cancel.clone(),
@@ -348,11 +405,18 @@ impl VerifiedLocalFiles {
                 parents: result
                     .anchors
                     .iter()
-                    .filter(|(parent, _)| path.starts_with(parent))
+                    .filter(|(parent, _)| {
+                        crate::path::strip_windows_verbatim_prefix(&path)
+                            .starts_with(crate::path::strip_windows_verbatim_prefix(parent))
+                    })
                     .map(|(parent, entry)| {
                         (
                             parent.clone(),
-                            (entry.device.unwrap_or(0), entry.inode.unwrap_or(0)),
+                            (
+                                entry.device.unwrap_or(0),
+                                entry.inode.unwrap_or(0),
+                                entry.inode_high,
+                            ),
                         )
                     })
                     .collect(),
@@ -423,10 +487,12 @@ impl VerifiedLocalFiles {
         if !self.anchors.contains_key(path) {
             let handle = RootHandle::open_beneath(&self.root, path)?;
             let entry = stat_beneath(&self.root, path)?;
+            let handle_id = handle.bound_identity();
             if !entry.is_dir
                 || entry.is_symlink
-                || Some(handle.identity().0) != entry.device
-                || Some(handle.identity().1) != entry.inode
+                || Some(handle_id.device) != entry.device
+                || Some(handle_id.inode) != entry.inode
+                || handle_id.inode_high != entry.inode_high
             {
                 return Err(drift());
             }
@@ -435,7 +501,9 @@ impl VerifiedLocalFiles {
         Ok(())
     }
     fn bind_parents(&mut self, path: &Path) -> io::Result<()> {
-        let relative = path.strip_prefix(self.root.path()).map_err(|_| drift())?;
+        let clean_path = crate::path::strip_windows_verbatim_prefix(path);
+        let clean_root = crate::path::strip_windows_verbatim_prefix(self.root.path());
+        let relative = clean_path.strip_prefix(&clean_root).map_err(|_| drift())?;
         let mut parent = self.root.path().to_path_buf();
         for component in relative.parent().unwrap_or(Path::new("")).components() {
             parent.push(component);
@@ -456,6 +524,7 @@ impl VerifiedLocalFiles {
                 || current.is_symlink
                 || current.device != expected.device
                 || current.inode != expected.inode
+                || current.inode_high != expected.inode_high
             {
                 return Err(drift());
             }
@@ -587,7 +656,7 @@ impl VerifiedLocalFiles {
         let bound = self.files.get(path).ok_or_else(drift)?.clone();
         bound.verify()?;
         let file = open_read_beneath(&self.root, path)?;
-        if FileVersion::of(&file.metadata()?) != bound.version {
+        if FileVersion::from_file(&file)? != bound.version {
             return Err(drift());
         }
         Ok(Box::new(VerifiedReader {
@@ -615,12 +684,12 @@ impl Read for VerifiedReader {
         check_preparation(&self.bound.cancel)?;
         // ctime und Nanosekunden erkennen auch eine absichtlich zurückgesetzte mtime.
         self.bound.verify()?;
-        if FileVersion::of(&self.file.metadata()?) != self.bound.version {
+        if FileVersion::from_file(&self.file)? != self.bound.version {
             return Err(drift());
         }
-        let count = self.file.read_at(buffer, self.offset)?;
+        let count = crate::os_io::read_at(&self.file, buffer, self.offset)?;
         self.bound.verify()?;
-        if FileVersion::of(&self.file.metadata()?) != self.bound.version {
+        if FileVersion::from_file(&self.file)? != self.bound.version {
             return Err(drift());
         }
         self.offset = self.offset.checked_add(count as u64).ok_or_else(drift)?;
@@ -788,6 +857,20 @@ mod tests {
         let bound =
             VerifiedLocalFiles::bind(&root, std::slice::from_ref(&tree), &Cancel::new()).unwrap();
         let summary = bound.tree().unwrap().unwrap();
+        crate::i18n::with_language(crate::i18n::UiLang::En, || {
+            let other =
+                VerifiedLocalFiles::bind(&root, std::slice::from_ref(&tree), &Cancel::new())
+                    .unwrap();
+            assert_eq!(
+                bound.binding_digest().unwrap(),
+                other.binding_digest().unwrap()
+            );
+            assert_eq!(other.tree().unwrap().as_ref(), Some(&summary));
+            let notes = summary.limitations().join("\n");
+            assert!(notes.contains("Symbolic link"));
+            assert!(notes.contains("raw bytes"));
+            assert!(!notes.contains("nicht übertragen"));
+        });
         assert_eq!(
             (
                 summary.entries,

@@ -5,6 +5,7 @@
 //! als Symlinks sichtbar gemacht. Reale Schreibfähigkeit entsteht erst nach einer
 //! künstlichen Create-/FLUSH-/Rename-/Readback-Probe.
 
+use crate::i18n::{is_en, tr};
 #[path = "smb_read.rs"]
 mod content_read;
 #[path = "smb_mtime.rs"]
@@ -13,7 +14,7 @@ mod mtime;
 mod named_streams;
 #[path = "smb_security.rs"]
 mod security;
-pub(crate) use content_read::SMB_CONTENT_READ_LIMITATION;
+pub(crate) use content_read::smb_content_read_limitation;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -96,7 +97,10 @@ pub struct SmbServerDiscovery {
 pub fn discover_smb_server(host: &str, port: u16) -> io::Result<SmbServerDiscovery> {
     crate::remote::validate_host(host)?;
     if port == 0 {
-        return Err(invalid("SMB-Port 0 ist ungültig"));
+        return Err(invalid(tr(
+            "SMB-Port 0 ist ungültig",
+            "SMB port 0 is invalid",
+        )));
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let runtime = RuntimeBuilder::new_current_thread().enable_all().build()?;
@@ -105,9 +109,12 @@ pub fn discover_smb_server(host: &str, port: u16) -> io::Result<SmbServerDiscove
             .await
             .map_err(smb_error)?;
         connection.negotiate().await.map_err(smb_error)?;
-        let params = connection
-            .params()
-            .ok_or_else(|| invalid("SMB-NEGOTIATE lieferte keine Parameter"))?;
+        let params = connection.params().ok_or_else(|| {
+            invalid(tr(
+                "SMB-NEGOTIATE lieferte keine Parameter",
+                "SMB NEGOTIATE returned no parameters",
+            ))
+        })?;
         Ok(SmbServerDiscovery {
             server_guid: guid_bytes(params.server_guid),
             dialect: params.dialect as u16,
@@ -182,7 +189,10 @@ impl SmbVfs {
         if session.identity != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SMB-Identität änderte sich beim Reconnect",
+                tr(
+                    "SMB-Identität änderte sich beim Reconnect",
+                    "SMB identity changed during reconnect",
+                ),
             ));
         }
         let mut state = lock(&self.state);
@@ -213,24 +223,39 @@ impl SmbVfs {
                 Ok(()) => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "SMB-Verzeichnis-Create akzeptierte einen vorhandenen Namen",
+                        tr(
+                            "SMB-Verzeichnis-Create akzeptierte einen vorhandenen Namen",
+                            "SMB directory create accepted an existing name",
+                        ),
                     ));
                 }
                 Err(error) => return Err(error),
             }
             let entry = self.stat_unchecked(&base)?;
             if !entry.is_dir || entry.is_symlink {
-                return Err(invalid("SMB-mkdir-Readback meldet kein echtes Verzeichnis"));
+                return Err(invalid(tr(
+                    "SMB-mkdir-Readback meldet kein echtes Verzeichnis",
+                    "SMB mkdir readback did not show a real directory",
+                )));
             }
             Ok(())
         })();
         let cleanup = cleanup_after_probe(&result, &base, || self.remove_dir_unchecked(&base));
-        self.finish_probe("SMB-mkdir", &base, generation, result, cleanup)?;
+        self.finish_probe(
+            tr("SMB-mkdir", "SMB mkdir"),
+            &base,
+            generation,
+            result,
+            cleanup,
+        )?;
         let mut state = lock(&self.state);
         if state.generation != generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SMB-Sitzung wechselte während der mkdir-Probe",
+                tr(
+                    "SMB-Sitzung wechselte während der mkdir-Probe",
+                    "SMB session changed during the mkdir probe",
+                ),
             ));
         }
         state.capabilities.exclusive_directory_create = true;
@@ -260,13 +285,19 @@ impl SmbVfs {
                 Ok(()) => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "SMB-No-Replace-Rename ersetzte einen vorhandenen Eintrag",
+                        tr(
+                            "SMB-No-Replace-Rename ersetzte einen vorhandenen Eintrag",
+                            "SMB no-replace rename replaced an existing entry",
+                        ),
                     ));
                 }
                 Err(error) => return Err(error),
             }
             if !self.stat_unchecked(&source)?.is_dir || !self.stat_unchecked(&collision)?.is_dir {
-                return Err(invalid("SMB-Rename-Kollision veränderte den Bestand"));
+                return Err(invalid(tr(
+                    "SMB-Rename-Kollision veränderte den Bestand",
+                    "SMB rename collision changed the directory contents",
+                )));
             }
             Ok(())
         })();
@@ -281,12 +312,21 @@ impl SmbVfs {
                 ],
             )
         });
-        self.finish_probe("SMB-Rename", &base, generation, result, cleanup)?;
+        self.finish_probe(
+            tr("SMB-Rename", "SMB rename"),
+            &base,
+            generation,
+            result,
+            cleanup,
+        )?;
         let mut state = lock(&self.state);
         if state.generation != generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SMB-Sitzung wechselte während der Rename-Probe",
+                tr(
+                    "SMB-Sitzung wechselte während der Rename-Probe",
+                    "SMB session changed during the rename probe",
+                ),
             ));
         }
         state.capabilities.atomic_noreplace_rename = true;
@@ -301,7 +341,10 @@ impl SmbVfs {
         if state.generation != expected_generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SMB-Sitzung wechselte während der Quarantäneprobe",
+                tr(
+                    "SMB-Sitzung wechselte während der Quarantäneprobe",
+                    "SMB session changed during the quarantine probe",
+                ),
             ));
         }
         if !state.capabilities.permits_add_only()
@@ -312,7 +355,10 @@ impl SmbVfs {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Quarantäne benötigt getrennt geprüfte Lösch- sowie AddOnly-/Replace-Fähigkeiten für ihr Manifest",
+                tr(
+                    "SMB-Quarantäne benötigt getrennt geprüfte Lösch- sowie AddOnly-/Replace-Fähigkeiten für ihr Manifest",
+                    "SMB quarantine requires separate checks of delete and AddOnly/Replace capabilities for its manifest",
+                ),
             ));
         }
         state.capabilities.quarantine = true;
@@ -341,9 +387,10 @@ impl SmbVfs {
             self.create_dir_unchecked(&directory)?;
             let listing = self.list_complete(&base)?;
             if !listing.complete || listing.entries.len() != 2 {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "SMB-Löschprobe erhielt kein vollständiges Zweier-Listing",
-                ));
+                    "SMB delete probe did not get a complete listing of both entries",
+                )));
             }
             let file_ok = listing.entries.iter().any(|listed| {
                 listed.entry.name == "file"
@@ -355,9 +402,10 @@ impl SmbVfs {
                 listed.entry.name == "directory" && listed.entry.is_dir && !listed.entry.is_symlink
             });
             if !file_ok || !directory_ok {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "SMB-Löschprobe konnte Datei und Verzeichnis nicht eindeutig binden",
-                ));
+                    "SMB delete probe could not uniquely identify the file and directory",
+                )));
             }
 
             self.remove_file_unchecked(&file)?;
@@ -366,9 +414,10 @@ impl SmbVfs {
                 match self.stat_unchecked(path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Ok(_) => {
-                        return Err(invalid(
+                        return Err(invalid(tr(
                             "SMB-Löschprobe ließ einen entfernten Eintrag sichtbar",
-                        ))
+                            "SMB delete probe left a deleted entry visible",
+                        )));
                     }
                     Err(error) => return Err(error),
                 }
@@ -401,12 +450,21 @@ impl SmbVfs {
             }
             crate::remote::fold_cleanup_errors(cleanup_errors)
         });
-        self.finish_probe("SMB-Lösch", &base, generation, probe, cleanup)?;
+        self.finish_probe(
+            tr("SMB-Lösch", "SMB delete"),
+            &base,
+            generation,
+            probe,
+            cleanup,
+        )?;
         let mut state = lock(&self.state);
         if state.generation != generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SMB-Sitzung wechselte während der Löschprobe",
+                tr(
+                    "SMB-Sitzung wechselte während der Löschprobe",
+                    "SMB session changed during the delete probe",
+                ),
             ));
         }
         state.capabilities.entry_delete = true;
@@ -439,7 +497,10 @@ impl SmbVfs {
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "SMB-Server ignoriert exklusives Create",
+                        tr(
+                            "SMB-Server ignoriert exklusives Create",
+                            "SMB server ignores exclusive create",
+                        ),
                     ));
                 }
                 Err(error) => return Err(error),
@@ -454,7 +515,10 @@ impl SmbVfs {
                 Ok(()) => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "SMB-No-Replace-Rename ersetzte ein vorhandenes Ziel",
+                        tr(
+                            "SMB-No-Replace-Rename ersetzte ein vorhandenes Ziel",
+                            "SMB no-replace rename replaced an existing target",
+                        ),
                     ));
                 }
                 Err(error) => return Err(error),
@@ -468,13 +532,21 @@ impl SmbVfs {
             require_bytes(self, &replace_target, b"neu")?;
             match self.stat_unchecked(&replace_source) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Ok(_) => return Err(invalid("SMB-Replace-Rename ließ die Quelle zurück")),
+                Ok(_) => {
+                    return Err(invalid(tr(
+                        "SMB-Replace-Rename ließ die Quelle zurück",
+                        "SMB replace rename left the source behind",
+                    )));
+                }
                 Err(error) => return Err(error),
             }
 
             let available = self.available_bytes_unchecked(&base)?;
             if available == 0 {
-                return Err(invalid("SMB-Freigabe meldet keinen verfügbaren Speicher"));
+                return Err(invalid(tr(
+                    "SMB-Freigabe meldet keinen verfügbaren Speicher",
+                    "SMB share reports no available space",
+                )));
             }
             let durable_directory_flush = self.flush_directory_unchecked(&base).is_ok();
             Ok(durable_directory_flush)
@@ -492,13 +564,21 @@ impl SmbVfs {
                 ],
             )
         });
-        let durable_directory_flush =
-            self.finish_probe("SMB-Fähigkeits", &base, generation, result, cleanup)?;
+        let durable_directory_flush = self.finish_probe(
+            tr("SMB-Fähigkeits", "SMB capability"),
+            &base,
+            generation,
+            result,
+            cleanup,
+        )?;
         let mut state = lock(&self.state);
         if state.generation != generation {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "SMB-Sitzung wechselte während der Fähigkeitsermittlung",
+                tr(
+                    "SMB-Sitzung wechselte während der Fähigkeitsermittlung",
+                    "SMB session changed during capability detection",
+                ),
             ));
         }
         state.capabilities.exclusive_directory_create = true;
@@ -523,9 +603,10 @@ impl SmbVfs {
         if self.capabilities().permits_add_only() {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "SMB-Schreibfähigkeiten wurden für diese Sitzung nicht sicher geprüft",
-            ))
+                "SMB write capabilities were not verified for this session",
+            )))
         }
     }
 
@@ -533,9 +614,10 @@ impl SmbVfs {
         if self.capabilities().permits_entry_delete() {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "SMB-Löschen wurde für diese Sitzung nicht getrennt geprüft",
-            ))
+                "SMB deletion was not tested separately for this session",
+            )))
         }
     }
 
@@ -543,9 +625,10 @@ impl SmbVfs {
         if self.capabilities().permits_directory_create() {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "SMB-Verzeichnis-Create wurde für diese Sitzung noch nicht sicher geprüft",
-            ))
+                "SMB directory create has not been verified for this session",
+            )))
         }
     }
 
@@ -553,9 +636,10 @@ impl SmbVfs {
         if self.capabilities().atomic_noreplace_rename {
             Ok(())
         } else {
-            Err(capability_probe_required(
+            Err(capability_probe_required(tr(
                 "SMB-No-Replace-Rename wurde für diese Sitzung noch nicht geprüft",
-            ))
+                "SMB no-replace rename has not been tested for this session",
+            )))
         }
     }
 
@@ -590,7 +674,10 @@ impl SmbVfs {
     pub(crate) fn batch_rename_source(&self, path: &Path) -> io::Result<(Entry, [u8; 32])> {
         let observed = self.stat_unchecked(path)?;
         if observed.file_id == 0 {
-            return Err(invalid("SMB-Stapelquelle besitzt keine File-ID"));
+            return Err(invalid(tr(
+                "SMB-Stapelquelle besitzt keine File-ID",
+                "SMB batch source has no file ID",
+            )));
         }
         let entry = observed.entry();
         let digest = *blake3::hash(
@@ -624,30 +711,34 @@ impl SmbVfs {
                 to.file_name().and_then(|s| s.to_str()).unwrap_or(""),
             )
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Schreibweisenwirkung liegt nicht im gebundenen Pane-Root",
-            ));
+                "SMB case-only rename is outside the bound pane root",
+            )));
         }
         if self.root_identity(root)? != *identity || self.batch_rename_source(from)?.1 != source {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Quelle, Root oder Sitzung änderte sich unmittelbar vor SET_INFO",
-            ));
+                "SMB source, root, or session changed immediately before SET_INFO",
+            )));
         }
         let remote_from = self.remote_path(from)?;
         let remote_to = self.remote_path(to)?;
         let mut state = lock(&self.state);
         let crate::RootIdentity::Smb(expected) = identity else {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Schreibweisenwirkung benötigt eine SMB-Rootbindung",
-            ));
+                "SMB case-only rename requires a bound SMB root",
+            )));
         };
         if state.generation != expected.session_generation
             || state.session.tree.tree_id.0 != expected.tree_id
             || state.session.identity != expected.server
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Sitzung wechselte vor dem Rename-Aufruf",
-            ));
+                "SMB session changed before the rename call",
+            )));
         }
         let tree = state.session.tree.clone();
         self.runtime.block_on(async {
@@ -663,7 +754,11 @@ impl SmbVfs {
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Rename-Öffnen fehlgeschlagen: {error}"),
+                    if is_en() {
+                        format!("Could not open SMB handle for rename: {error}")
+                    } else {
+                        format!("SMB-Rename-Öffnen fehlgeschlagen: {error}")
+                    },
                 )
             })?;
             // execute-Fehler können eine verlorene Antwort nach erfolgter Wirkung
@@ -684,7 +779,11 @@ impl SmbVfs {
                         crate::coded_error(
                             io::ErrorKind::Other,
                             crate::ErrorCode::OutcomeUnclear,
-                            format!("SMB-Sitzung nach SET_INFO unklar: {error}"),
+                            if is_en() {
+                                format!("SMB session state is unclear after SET_INFO: {error}")
+                            } else {
+                                format!("SMB-Sitzung nach SET_INFO unklar: {error}")
+                            },
                         )
                     } else {
                         error
@@ -693,7 +792,11 @@ impl SmbVfs {
                 Err(error) => Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-SET_INFO-Antwort unklar: {}", smb_error(error)),
+                    if is_en() {
+                        format!("SMB SET_INFO response is unclear: {}", smb_error(error))
+                    } else {
+                        format!("SMB-SET_INFO-Antwort unklar: {}", smb_error(error))
+                    },
                 )),
             };
             let close = tree
@@ -703,7 +806,14 @@ impl SmbVfs {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("SMB-Rename-Handleabschluss unklar: {}", smb_error(error)),
+                        if is_en() {
+                            format!(
+                                "Closing the SMB rename handle had an unclear outcome: {}",
+                                smb_error(error)
+                            )
+                        } else {
+                            format!("SMB-Rename-Handleabschluss unklar: {}", smb_error(error))
+                        },
                     )
                 });
             close?;
@@ -805,7 +915,12 @@ impl SmbVfs {
     fn require_rename_readback(&self, from: &Path, to: &Path) -> io::Result<()> {
         match self.stat_unchecked(from) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Ok(_) => return Err(invalid("SMB-Rename ließ die Quelle sichtbar")),
+            Ok(_) => {
+                return Err(invalid(tr(
+                    "SMB-Rename ließ die Quelle sichtbar",
+                    "SMB rename left the source visible",
+                )));
+            }
             Err(error) => return Err(error),
         }
         self.stat_unchecked(to).map(|_| ())
@@ -839,7 +954,13 @@ impl SmbVfs {
     fn create_probe_directory(&self, base: &Path, generation: u64) -> io::Result<()> {
         match self.create_dir_unchecked(base) {
             Ok(()) => Ok(()),
-            Err(error) => self.finish_probe("SMB-Create", base, generation, Err(error), Ok(())),
+            Err(error) => self.finish_probe(
+                tr("SMB-Create", "SMB create"),
+                base,
+                generation,
+                Err(error),
+                Ok(()),
+            ),
         }
     }
 
@@ -862,7 +983,10 @@ impl SmbVfs {
             if observed_generation != generation {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "SMB-Sitzung wechselte während der Restprüfung",
+                    tr(
+                        "SMB-Sitzung wechselte während der Restprüfung",
+                        "SMB session changed while checking for leftover probe entries",
+                    ),
                 ));
             }
             Ok(entries.into_iter().map(|entry| entry.name).collect())
@@ -917,14 +1041,24 @@ impl SmbVfs {
             Ok(_) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "SMB meldete die Löschung von {remote} als erfolgreich, der Pfad ist aber weiterhin sichtbar"
-                ),
+                if is_en() {
+                    format!(
+                        "SMB reported successful deletion of {remote}, but the path is still visible"
+                    )
+                } else {
+                    format!(
+                        "SMB meldete die Löschung von {remote} als erfolgreich, der Pfad ist aber weiterhin sichtbar"
+                    )
+                },
             )),
             Err(error) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Löschung von {remote} ist unbestätigt: {error}"),
+                if is_en() {
+                    format!("SMB deletion of {remote} could not be confirmed: {error}")
+                } else {
+                    format!("SMB-Löschung von {remote} ist unbestätigt: {error}")
+                },
             )),
         }
     }
@@ -1044,7 +1178,10 @@ impl Vfs for SmbVfs {
                     if !entry.is_dir || entry.is_symlink {
                         return Err(io::Error::new(
                             io::ErrorKind::AlreadyExists,
-                            "SMB-Pfadkomponente ist kein echtes Verzeichnis",
+                            tr(
+                                "SMB-Pfadkomponente ist kein echtes Verzeichnis",
+                                "SMB path component is not a real directory",
+                            ),
                         ));
                     }
                 }
@@ -1095,7 +1232,10 @@ impl Vfs for SmbVfs {
                 .block_on(tree.close_handle(&mut connection, opened.file_id));
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SMB-Reparse-Point wird nicht als Datei geöffnet",
+                tr(
+                    "SMB-Reparse-Point wird nicht als Datei geöffnet",
+                    "SMB reparse point cannot be opened as a file",
+                ),
             ));
         }
         Ok(Box::new(SmbRead {
@@ -1113,7 +1253,10 @@ impl Vfs for SmbVfs {
     fn open_write(&self, _path: &Path) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "SMB schreibt ausschließlich neue Temp-Dateien",
+            tr(
+                "SMB schreibt ausschließlich neue Temp-Dateien",
+                "SMB writes only to new temporary files",
+            ),
         ))
     }
 
@@ -1139,7 +1282,10 @@ impl Vfs for SmbVfs {
         if !self.capabilities().complete_listing {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SMB-Namespace-Readback benötigt ein vollständiges Listing",
+                tr(
+                    "SMB-Namespace-Readback benötigt ein vollständiges Listing",
+                    "SMB namespace readback requires a complete listing",
+                ),
             ));
         }
         if self.capabilities().durable_directory_flush {
@@ -1149,7 +1295,10 @@ impl Vfs for SmbVfs {
             if entry.is_dir && !entry.is_symlink {
                 Ok(())
             } else {
-                Err(invalid("SMB-Namespace-Readback benötigt ein Verzeichnis"))
+                Err(invalid(tr(
+                    "SMB-Namespace-Readback benötigt ein Verzeichnis",
+                    "SMB namespace readback requires a directory",
+                )))
             }
         }
     }
@@ -1162,7 +1311,10 @@ impl Vfs for SmbVfs {
     fn set_mode(&self, _path: &Path, _mode: u32) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "SMB besitzt in diesem Profil keine portable POSIX-Rechtesemantik",
+            tr(
+                "SMB besitzt in diesem Profil keine portable POSIX-Rechtesemantik",
+                "This SMB profile has no portable POSIX permission semantics",
+            ),
         ))
     }
 
@@ -1213,7 +1365,10 @@ impl Vfs for SmbVfs {
         if !self.capabilities().atomic_replace_rename {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Replace-Rename wurde nicht geprüft",
+                tr(
+                    "SMB-Replace-Rename wurde nicht geprüft",
+                    "SMB replace rename was not tested",
+                ),
             ));
         }
         self.rename_replace_unchecked(from, to)
@@ -1224,7 +1379,10 @@ impl Vfs for SmbVfs {
         if !self.capabilities().atomic_noreplace_rename {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-No-Replace-Rename wurde nicht geprüft",
+                tr(
+                    "SMB-No-Replace-Rename wurde nicht geprüft",
+                    "SMB no-replace rename was not tested",
+                ),
             ));
         }
         self.rename_noreplace_unchecked(from, to)
@@ -1234,7 +1392,10 @@ impl Vfs for SmbVfs {
         if !self.capabilities().available_space {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Speicherabfrage wurde nicht geprüft",
+                tr(
+                    "SMB-Speicherabfrage wurde nicht geprüft",
+                    "SMB free space query was not tested",
+                ),
             ));
         }
         self.available_bytes_unchecked(path)
@@ -1243,9 +1404,10 @@ impl Vfs for SmbVfs {
     fn root_identity(&self, path: &Path) -> io::Result<crate::real_mode::RootIdentity> {
         let entry = self.stat_unchecked(path)?;
         if !entry.is_dir || entry.is_symlink || entry.file_id == 0 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Root-Identität benötigt ein echtes Verzeichnis",
-            ));
+                "SMB root identity requires a real directory",
+            )));
         }
         let state = lock(&self.state);
         let identity = SmbRootIdentity {
@@ -1290,6 +1452,7 @@ impl SmbListedEntry {
             mode: None,
             device: None,
             inode: (self.file_id != 0).then_some(self.file_id),
+            inode_high: None,
             hard_links: self.hard_links,
         }
     }
@@ -1349,12 +1512,18 @@ impl Read for SmbRead {
         let response =
             ReadResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
         if response.data.len() > length as usize || response.data.len() > buffer.len() {
-            return Err(invalid("SMB-READ lieferte mehr Bytes als angefordert"));
+            return Err(invalid(tr(
+                "SMB-READ lieferte mehr Bytes als angefordert",
+                "SMB READ returned more bytes than requested",
+            )));
         }
         if response.data.is_empty() && self.offset < self.size {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "SMB-Datei endete vor der beim Öffnen gebundenen Größe",
+                tr(
+                    "SMB-Datei endete vor der beim Öffnen gebundenen Größe",
+                    "SMB file ended before reaching the size bound at open",
+                ),
             ));
         }
         let count = response.data.len();
@@ -1405,9 +1574,10 @@ impl SmbWrite {
         ))?;
         let inode = read_u64(&bytes, 0)?;
         if inode == 0 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-CREATE-Handle lieferte keinen Dateisystem-Identitätsbeleg",
-            ));
+                "SMB CREATE handle returned no filesystem identity proof",
+            )));
         }
         Ok(inode)
     }
@@ -1418,7 +1588,10 @@ impl Write for SmbWrite {
         if self.finished {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "SMB-Schreibstrom wurde bereits abgeschlossen",
+                tr(
+                    "SMB-Schreibstrom wurde bereits abgeschlossen",
+                    "SMB write stream has already been completed",
+                ),
             ));
         }
         if buffer.is_empty() {
@@ -1449,7 +1622,10 @@ impl Write for SmbWrite {
         let response =
             WriteResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
         if response.count == 0 || response.count as usize > count {
-            return Err(invalid("SMB-WRITE meldete eine ungültige Bytezahl"));
+            return Err(invalid(tr(
+                "SMB-WRITE meldete eine ungültige Bytezahl",
+                "SMB WRITE reported an invalid byte count",
+            )));
         }
         self.offset += u64::from(response.count);
         Ok(response.count as usize)
@@ -1496,21 +1672,29 @@ async fn connect_once(
         .map_err(smb_error)?;
     connection.set_compression_requested(false);
     connection.negotiate().await.map_err(smb_error)?;
-    let params = connection
-        .params()
-        .cloned()
-        .ok_or_else(|| invalid("SMB-Verhandlung lieferte keine Parameter"))?;
+    let params = connection.params().cloned().ok_or_else(|| {
+        invalid(tr(
+            "SMB-Verhandlung lieferte keine Parameter",
+            "SMB negotiation returned no parameters",
+        ))
+    })?;
     if params.dialect != Dialect::Smb3_1_1 || params.cipher.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Doppeldecker verlangt SMB 3.1.1 mit Preauth-Integrität und Verschlüsselung",
+            tr(
+                "Doppeldecker verlangt SMB 3.1.1 mit Preauth-Integrität und Verschlüsselung",
+                "Doppeldecker requires SMB 3.1.1 with pre-authentication integrity and encryption",
+            ),
         ));
     }
     let observed_guid = guid_bytes(params.server_guid);
     if observed_guid != config.server_guid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Server-GUID stimmt nicht mit dem Profil-Pin überein",
+            tr(
+                "SMB-Server-GUID stimmt nicht mit dem Profil-Pin überein",
+                "SMB server GUID does not match the profile pin",
+            ),
         ));
     }
     let password = secrets.resolve(&config.password_reference)?;
@@ -1526,17 +1710,24 @@ async fn connect_once(
     if !session.should_sign {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB-Sitzung besitzt keine aktive Signatur",
+            tr(
+                "SMB-Sitzung besitzt keine aktive Signatur",
+                "SMB session signing is inactive",
+            ),
         ));
     }
-    let encryption_key = session
-        .encryption_key
-        .clone()
-        .ok_or_else(|| invalid("SMB3-Sitzung lieferte keinen Verschlüsselungsschlüssel"))?;
-    let decryption_key = session
-        .decryption_key
-        .clone()
-        .ok_or_else(|| invalid("SMB3-Sitzung lieferte keinen Entschlüsselungsschlüssel"))?;
+    let encryption_key = session.encryption_key.clone().ok_or_else(|| {
+        invalid(tr(
+            "SMB3-Sitzung lieferte keinen Verschlüsselungsschlüssel",
+            "SMB3 session did not provide an encryption key",
+        ))
+    })?;
+    let decryption_key = session.decryption_key.clone().ok_or_else(|| {
+        invalid(tr(
+            "SMB3-Sitzung lieferte keinen Entschlüsselungsschlüssel",
+            "SMB3 session did not provide a decryption key",
+        ))
+    })?;
     let cipher = params
         .cipher
         .expect("SMB-3.1.1-Cipher wurde unmittelbar zuvor geprüft");
@@ -1549,14 +1740,20 @@ async fn connect_once(
     if tree.is_dfs {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "DFS-Freigaben bleiben bis zur identitätsgebundenen Referral-Unterstützung gesperrt",
+            tr(
+                "DFS-Freigaben bleiben bis zur identitätsgebundenen Referral-Unterstützung gesperrt",
+                "DFS shares are unavailable until identity-bound referrals are supported",
+            ),
         ));
     }
     let diagnostics = connection.diagnostics();
     if !diagnostics.signing.active || !diagnostics.encryption.active {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "SMB3-Signing oder -Verschlüsselung ist nicht aktiv",
+            tr(
+                "SMB3-Signing oder -Verschlüsselung ist nicht aktiv",
+                "SMB3 signing or encryption is inactive",
+            ),
         ));
     }
     let canonical_root = normalize_configured_root(&config.requested_root)?;
@@ -1653,7 +1850,10 @@ async fn query_directory_complete(
         loop {
             pages += 1;
             if pages > 1_000_000 {
-                return Err(invalid("SMB-Paging überschreitet das Sicherheitslimit"));
+                return Err(invalid(tr(
+                    "SMB-Paging überschreitet das Sicherheitslimit",
+                    "SMB pagination exceeded the safety limit",
+                )));
             }
             let request = QueryDirectoryRequest {
                 file_information_class: FileInformationClass::FileIdBothDirectoryInformation,
@@ -1684,13 +1884,17 @@ async fn query_directory_complete(
             // ein Server, der endlos solche Seiten sendet, trifft das Seitenlimit.
             for entry in page {
                 if !names.insert(entry.name.clone()) {
-                    return Err(invalid("SMB-Listing enthält einen doppelten Namen"));
+                    return Err(invalid(tr(
+                        "SMB-Listing enthält einen doppelten Namen",
+                        "SMB listing contains a duplicate name",
+                    )));
                 }
                 entries.push(entry);
                 if entries.len() > 10_000_000 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "SMB-Verzeichnis überschreitet das Sicherheitslimit",
-                    ));
+                        "SMB directory exceeds the safety limit",
+                    )));
                 }
             }
         }
@@ -1737,7 +1941,10 @@ async fn query_handle_entry(
     let standard = query_info(connection, tree, file_id, FILE_STANDARD_INFORMATION, 24).await?;
     let internal = query_info(connection, tree, file_id, FILE_INTERNAL_INFORMATION, 8).await?;
     if basic.len() < 36 || standard.len() < 22 || internal.len() < 8 {
-        return Err(invalid("SMB-QUERY_INFO-Antwort ist zu kurz"));
+        return Err(invalid(tr(
+            "SMB-QUERY_INFO-Antwort ist zu kurz",
+            "SMB QUERY_INFO response is too short",
+        )));
     }
     let attributes = read_u32(&basic, 32)?;
     Ok(SmbListedEntry {
@@ -1916,7 +2123,7 @@ fn classify_rename_readback(result: io::Result<()>, from: &Path, to: &Path) -> i
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Rename wurde bestätigt, sein Ergebnis aber nicht vollständig zurückgelesen: {error}"),
+                if is_en() { format!("SMB rename was acknowledged, but its result could not be fully read back: {error}") } else { format!("SMB-Rename wurde bestätigt, sein Ergebnis aber nicht vollständig zurückgelesen: {error}") },
             ),
             &[from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned()],
         )
@@ -1928,10 +2135,17 @@ fn probe_cleanup_recovery(path: &Path, error: impl std::fmt::Display) -> io::Err
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!(
-            "SMB-Probe-Cleanup erhält nicht eindeutig eigenen Bestand; Recoverypfad {}: {error}",
-            path.display()
-        ),
+            if is_en() {
+                format!(
+                    "SMB probe cleanup could not establish exclusive ownership of the entries; recovery path {}: {error}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "SMB-Probe-Cleanup erhält nicht eindeutig eigenen Bestand; Recoverypfad {}: {error}",
+                    path.display()
+                )
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )
@@ -1945,7 +2159,10 @@ fn cleanup_after_probe<T>(
     if result.is_err() {
         return Err(probe_cleanup_recovery(
             base,
-            "Fehlgeschlagene Probe: kollidierte oder unklare Kinder bleiben erhalten",
+            tr(
+                "Fehlgeschlagene Probe: kollidierte oder unklare Kinder bleiben erhalten",
+                "Probe failed; entries with collisions or uncertain ownership were kept",
+            ),
         ));
     }
     cleanup()
@@ -1964,7 +2181,10 @@ fn plan_probe_cleanup(
         {
             return Err(probe_cleanup_recovery(
                 &base.join(&entry.name),
-                "Unerwarteter Name oder Typ wurde nicht entfernt",
+                tr(
+                    "Unerwarteter Name oder Typ wurde nicht entfernt",
+                    "Entry with an unexpected name or type was left in place",
+                ),
             ));
         }
     }
@@ -1980,19 +2200,29 @@ fn verify_probe_absence(
 ) -> io::Result<()> {
     let root = base
         .parent()
-        .ok_or_else(|| invalid("SMB-Probe besitzt keinen Root"))?;
+        .ok_or_else(|| invalid(tr("SMB-Probe besitzt keinen Root", "SMB probe has no root")))?;
     let name = base
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid("SMB-Probename ist ungültig"))?;
+        .ok_or_else(|| invalid(tr("SMB-Probename ist ungültig", "Invalid SMB probe name")))?;
     let mut errors = Vec::new();
-    for (label, path) in [("gewählter Root", root), ("Profilroot", Path::new("/"))] {
+    for (label, path) in [
+        (tr("gewählter Root", "selected root"), root),
+        (tr("Profilroot", "profile root"), Path::new("/")),
+    ] {
         match list(path) {
             Ok(names) if names.iter().any(|entry| entry == name) => {
                 errors.push(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Probenrest im {label}: {}", path.join(name).display()),
+                    if is_en() {
+                        format!(
+                            "SMB probe left an entry under the {label}: {}",
+                            path.join(name).display()
+                        )
+                    } else {
+                        format!("SMB-Probenrest im {label}: {}", path.join(name).display())
+                    },
                 ));
             }
             Ok(_) => {}
@@ -2025,26 +2255,39 @@ fn parse_file_id_both_directory_info(bytes: &[u8]) -> io::Result<Vec<SmbListedEn
     let mut offset = 0usize;
     loop {
         if bytes.len().saturating_sub(offset) < 104 {
-            return Err(invalid("SMB-FileIdBothDirectoryInformation ist zu kurz"));
+            return Err(invalid(tr(
+                "SMB-FileIdBothDirectoryInformation ist zu kurz",
+                "SMB FileIdBothDirectoryInformation is too short",
+            )));
         }
         let next = read_u32(bytes, offset)? as usize;
         let name_bytes = read_u32(bytes, offset + 60)? as usize;
         if !name_bytes.is_multiple_of(2) || name_bytes > 65_510 {
-            return Err(invalid("SMB-Dateiname besitzt eine ungültige UTF-16-Länge"));
+            return Err(invalid(tr(
+                "SMB-Dateiname besitzt eine ungültige UTF-16-Länge",
+                "SMB file name has an invalid UTF-16 length",
+            )));
         }
         let end = offset
             .checked_add(104)
             .and_then(|start| start.checked_add(name_bytes))
-            .ok_or_else(|| invalid("SMB-Verzeichniseintrag läuft über"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Verzeichniseintrag läuft über",
+                    "SMB directory entry length overflowed",
+                ))
+            })?;
         if end > bytes.len() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Verzeichniseintrag endet außerhalb der Antwort",
-            ));
+                "SMB directory entry extends beyond the response",
+            )));
         }
         if next != 0 && end > offset.saturating_add(next) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Verzeichniseintrag überlappt den nächsten Eintrag",
-            ));
+                "SMB directory entry overlaps the next entry",
+            )));
         }
         let name = decode_utf16(&bytes[offset + 104..end])?;
         if name != "." && name != ".." {
@@ -2066,13 +2309,22 @@ fn parse_file_id_both_directory_info(bytes: &[u8]) -> io::Result<Vec<SmbListedEn
             break;
         }
         if next < 104 || !next.is_multiple_of(8) {
-            return Err(invalid("SMB-NextEntryOffset ist ungültig"));
+            return Err(invalid(tr(
+                "SMB-NextEntryOffset ist ungültig",
+                "Invalid SMB NextEntryOffset",
+            )));
         }
-        offset = offset
-            .checked_add(next)
-            .ok_or_else(|| invalid("SMB-NextEntryOffset läuft über"))?;
+        offset = offset.checked_add(next).ok_or_else(|| {
+            invalid(tr(
+                "SMB-NextEntryOffset läuft über",
+                "SMB NextEntryOffset overflowed",
+            ))
+        })?;
         if offset >= bytes.len() {
-            return Err(invalid("SMB-NextEntryOffset zeigt außerhalb der Antwort"));
+            return Err(invalid(tr(
+                "SMB-NextEntryOffset zeigt außerhalb der Antwort",
+                "SMB NextEntryOffset points beyond the response",
+            )));
         }
     }
     Ok(result)
@@ -2084,7 +2336,12 @@ fn decode_utf16(bytes: &[u8]) -> io::Result<String> {
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
     char::decode_utf16(units)
         .collect::<Result<String, _>>()
-        .map_err(|_| invalid("SMB-Dateiname enthält ungültiges UTF-16"))
+        .map_err(|_| {
+            invalid(tr(
+                "SMB-Dateiname enthält ungültiges UTF-16",
+                "SMB file name contains invalid UTF-16",
+            ))
+        })
 }
 
 fn rename_buffer(path: &str, replace: bool) -> Vec<u8> {
@@ -2111,9 +2368,10 @@ fn require_bytes(vfs: &SmbVfs, path: &Path, expected: &[u8]) -> io::Result<()> {
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
     if bytes != expected {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Probe-Readback stimmt nicht mit den Schreibdaten überein",
-        ));
+            "SMB probe readback does not match the written data",
+        )));
     }
     Ok(())
 }
@@ -2161,7 +2419,10 @@ pub(crate) fn map_virtual_path(root: &str, path: &Path) -> io::Result<String> {
     let mapped = parts.join("\\");
     // CREATE kodiert die UTF-16-Bytelänge des vollständigen Pfads in einem u16.
     if mapped.encode_utf16().count() > MAX_PATH_UTF16_UNITS {
-        return Err(invalid("SMB-Pfad überschreitet das Protokoll-Längenfeld"));
+        return Err(invalid(tr(
+            "SMB-Pfad überschreitet das Protokoll-Längenfeld",
+            "SMB path exceeds the protocol length field",
+        )));
     }
     Ok(mapped)
 }
@@ -2172,13 +2433,21 @@ fn virtual_components(path: &Path) -> io::Result<impl Iterator<Item = &str>> {
         match component {
             Component::RootDir => {}
             Component::Normal(value) => {
-                let value = value
-                    .to_str()
-                    .ok_or_else(|| invalid("SMB-Pfad ist nicht UTF-8"))?;
+                let value = value.to_str().ok_or_else(|| {
+                    invalid(tr(
+                        "SMB-Pfad ist nicht UTF-8",
+                        "SMB path is not valid UTF-8",
+                    ))
+                })?;
                 validate_name(value)?;
                 values.push(value);
             }
-            _ => return Err(invalid("SMB-Pfad enthält Traversal oder ein Präfix")),
+            _ => {
+                return Err(invalid(tr(
+                    "SMB-Pfad enthält Traversal oder ein Präfix",
+                    "SMB path contains traversal or a prefix",
+                )));
+            }
         }
     }
     Ok(values.into_iter())
@@ -2191,7 +2460,7 @@ fn validate_name(name: &str) -> io::Result<()> {
         || name.contains(['/', '\\', '\0'])
         || name.chars().any(char::is_control)
     {
-        return Err(invalid("SMB-Name ist ungültig"));
+        return Err(invalid(tr("SMB-Name ist ungültig", "Invalid SMB name")));
     }
     Ok(())
 }
@@ -2206,10 +2475,12 @@ fn normalize_configured_root(root: &str) -> io::Result<String> {
 }
 
 fn normalize_virtual_path(path: &Path) -> io::Result<String> {
-    normalize_configured_root(
-        path.to_str()
-            .ok_or_else(|| invalid("SMB-Root ist nicht UTF-8"))?,
-    )
+    normalize_configured_root(path.to_str().ok_or_else(|| {
+        invalid(tr(
+            "SMB-Root ist nicht UTF-8",
+            "SMB root is not valid UTF-8",
+        ))
+    })?)
 }
 
 fn guid_bytes(guid: Guid) -> [u8; 16] {
@@ -2235,7 +2506,7 @@ fn filetime_to_unix(raw: u64) -> Option<i64> {
 fn read_u32(bytes: &[u8], offset: usize) -> io::Result<u32> {
     let value = bytes
         .get(offset..offset + 4)
-        .ok_or_else(|| invalid("SMB-Antwort ist zu kurz"))?;
+        .ok_or_else(|| invalid(tr("SMB-Antwort ist zu kurz", "SMB response is too short")))?;
     Ok(u32::from_le_bytes(
         value.try_into().expect("Länge wurde geprüft"),
     ))
@@ -2244,7 +2515,7 @@ fn read_u32(bytes: &[u8], offset: usize) -> io::Result<u32> {
 fn read_u64(bytes: &[u8], offset: usize) -> io::Result<u64> {
     let value = bytes
         .get(offset..offset + 8)
-        .ok_or_else(|| invalid("SMB-Antwort ist zu kurz"))?;
+        .ok_or_else(|| invalid(tr("SMB-Antwort ist zu kurz", "SMB response is too short")))?;
     Ok(u64::from_le_bytes(
         value.try_into().expect("Länge wurde geprüft"),
     ))
@@ -2252,8 +2523,13 @@ fn read_u64(bytes: &[u8], offset: usize) -> io::Result<u64> {
 
 fn random_hex() -> io::Result<String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| io::Error::other(format!("Zufallsquelle fehlgeschlagen: {error}")))?;
+    getrandom::fill(&mut bytes).map_err(|error| {
+        io::Error::other(if is_en() {
+            format!("Random number source failed: {error}")
+        } else {
+            format!("Zufallsquelle fehlgeschlagen: {error}")
+        })
+    })?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -2521,8 +2797,10 @@ mod tests {
                 mock.close();
             }
         });
-        assert!(accepted_unprotected.is_empty(),
-            "Als verschlüsselt gebundene Sitzung akzeptierte ungeschützte Antworten: {accepted_unprotected:?}");
+        assert!(
+            accepted_unprotected.is_empty(),
+            "Als verschlüsselt gebundene Sitzung akzeptierte ungeschützte Antworten: {accepted_unprotected:?}"
+        );
     }
 
     #[test]
@@ -2981,8 +3259,10 @@ mod tests {
         let boundary = format!("/{}", vec!["a".repeat(255); 128].join("/"));
         let mapped = map_virtual_path("/", Path::new(&boundary)).unwrap();
         assert_eq!(mapped.encode_utf16().count(), 32_767);
-        assert!(map_virtual_path("/", Path::new(&format!("{boundary}/a"))).is_err(),
-            "CREATE darf den vollständigen Pfad nicht durch ein überlaufendes NameLength-Feld abschneiden");
+        assert!(
+            map_virtual_path("/", Path::new(&format!("{boundary}/a"))).is_err(),
+            "CREATE darf den vollständigen Pfad nicht durch ein überlaufendes NameLength-Feld abschneiden"
+        );
         assert!(
             map_virtual_path("/profil", Path::new(&boundary)).is_err(),
             "Der Profilroot gehört zum protokollseitigen Längenbudget"

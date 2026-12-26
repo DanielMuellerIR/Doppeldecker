@@ -1,11 +1,40 @@
 # Integrierte Dateivorschau
 
-Stand: 2026-10-23.
+Stand: 2026-12-25.
 
 F3, „Datei → Vorschau“ und das Dateikontextmenü öffnen für genau eine reguläre
 Datei einen lesenden Dialog. Escape oder „Schließen“ kehrt zum vorherigen Fokus
 zurück. Derselbe Weg gilt lokal und für die verbundenen Remote-Provider. Symlinks,
 Spezialdateien und nicht eindeutig dekodierte Namen erhalten keine Inhaltsvorschau.
+
+## Symbolvorschau in der Liste
+
+Sichtbare lokale Bilddateien erhalten eine Miniatur mit höchstens 40 Pixeln
+Kantenlänge. Die Originaldaten bleiben im Hintergrundprozess. Im Fenster
+liegen bis zu 256 Ergebnisse im Arbeitsspeicher. Es entsteht keine Kopie
+auf der Platte. Die Darstellungsoptionen (⌘J oder Strg+J) schalten diese
+Funktion ordnerweise ein oder aus.
+
+Doppeldecker verwendet ImageIO auf dem Mac und die verfügbaren GdkPixbuf-Module
+unter Linux für PNG, JPEG, GIF, TIFF, WebP, HEIC/HEIF und AVIF. Die Grenzen
+liegen bei 32 MiB und 64 Millionen Pixeln. Fehlt der Decoder oder scheitert
+das Lesen, bleibt das Dateitypsymbol. Servereinträge, Symlinks und unter macOS
+als nicht lokal verfügbar markierte Cloud-Dateien erhalten keine Miniatur.
+Die folgenden Grenzen für F3 und den Inspektor gelten separat.
+
+## Inspektor
+
+Die Schaltfläche „Inspektor“ oder `Cmd+Shift+P` beziehungsweise `Ctrl+Shift+P`
+zeigt die Eigenschaften der aktiven Auswahl neben den Listen. Bei Fensterbreiten
+bis 1100 Pixeln erscheint der Inspektor darunter. Die Größenangabe bei einer
+Mehrfachauswahl summiert nur bekannte Dateigrößen und zählt unbekannte separat.
+Ordnerinhalte werden dafür nicht gelesen.
+
+„Vorschau laden“ beziehungsweise „Vorschau vom Server laden“ ruft dieselbe
+schreibgeschützte Momentaufnahme wie F3 ab. Ein Auswahl- oder Ortswechsel
+verwirft die Ansicht und verspätete Ergebnisse. In der Textvorschau scrollen
+die Navigationstasten im Text. Markierter Text lässt sich kopieren.
+„Informationen …“ öffnet den vollständigen Eigenschaftendialog.
 
 ## Unterstützte Inhalte und Ressourcen
 

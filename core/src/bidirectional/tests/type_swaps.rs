@@ -241,6 +241,131 @@
     }
 
     #[test]
+    fn typwechsel_zwischenzustand_tauscht_nicht_bei_neuer_sicherung_im_staging() {
+        let fixture = Fixture::new();
+        write(&fixture.left.join("knoten"), "gewinner");
+        std::fs::create_dir(fixture.right.join("knoten")).unwrap();
+        write(&fixture.right.join("knoten/kind"), "verlierer");
+        let baseline_path = fixture._temp.path().join("state/pair.json");
+        let prepared = prepare_local_bidirectional_with_decisions(
+            PairId([57; 16]),
+            "TypresumeSicherung",
+            &fixture.left,
+            &fixture.right,
+            &baseline_path,
+            &[resolution("knoten", ConflictDecision::KeepLeft)],
+        )
+        .unwrap();
+        let phrase = prepared.preview().confirmation_phrase.clone();
+        let run = prepared.confirm(&phrase, true).unwrap();
+        let LocalBidirectionalRun {
+            staging: _staging,
+            left_root,
+            right_root,
+            left_vfs: _,
+            right_vfs,
+            store,
+            runs,
+            run_ordinals,
+            deferred_run_ordinals,
+            ..
+        } = run;
+        assert_eq!(run_ordinals, vec![0]);
+        assert_eq!(deferred_run_ordinals, vec![1]);
+        store
+            .update_run_journal(|journal| {
+                journal.state = BidirectionalRunState::Running;
+                journal.projections[0].state = BidirectionalProjectionState::Running;
+                Ok(())
+            })
+            .unwrap();
+        let result = runs
+            .into_iter()
+            .next()
+            .unwrap()
+            .execute(&crate::Cancel::new(), &mut ignore_progress)
+            .unwrap();
+        store
+            .update_run_journal(|journal| {
+                journal.projections[0].state = BidirectionalProjectionState::Committed;
+                journal.projections[0].quarantine = result.quarantine.clone();
+                journal.projections[1].state = BidirectionalProjectionState::Running;
+                Ok(())
+            })
+            .unwrap();
+        let journal = store.load_run_journal().unwrap().unwrap();
+        let BidirectionalProjectionKind::TypeSwap {
+            path, staging_path, ..
+        } = &journal.projections[1].projection
+        else {
+            panic!("zweite Projektion ist kein Typwechsel");
+        };
+        let relative = path.to_path_buf().unwrap();
+        let staging_relative = staging_path.to_path_buf().unwrap();
+        let base = right_root
+            .parent()
+            .unwrap()
+            .join(".doppeldecker-quarantine");
+        crate::real_mode::ensure_quarantine_root(
+            right_vfs.as_ref(),
+            right_root.parent().unwrap(),
+            &base,
+        )
+        .unwrap();
+        let run_root =
+            crate::real_mode::reserve_quarantine_run_name(right_vfs.as_ref(), &base).unwrap();
+        store
+            .update_run_journal(|journal| {
+                journal.projections[1].quarantine = Some(run_root.to_string_lossy().into_owned());
+                journal.type_swap_step = Some(BidirectionalTypeSwapStep {
+                    ordinal: 1,
+                    side: EndpointSide::Right,
+                    path: path.clone(),
+                    staging_path: staging_path.clone(),
+                    quarantine_root: run_root.clone(),
+                    phase: BidirectionalTypeSwapPhase::Exchange,
+                });
+                Ok(())
+            })
+            .unwrap();
+        ensure_type_swap_quarantine_started(right_vfs.as_ref(), &run_root, &right_root).unwrap();
+        right_vfs
+            .rename_exchange(
+                &right_root.join(&relative),
+                &right_root.join(&staging_relative),
+            )
+            .unwrap();
+        right_vfs
+            .sync_dir(right_root.join(&relative).parent().unwrap())
+            .unwrap();
+        drop(store);
+
+        // Nach dem Abbruch entsteht unter dem ausgelagerten Ordnernamen eine neue Sicherung.
+        let staging_quarantine = fixture
+            .right
+            .join(&staging_relative)
+            .join(".doppeldecker-quarantine");
+        std::fs::create_dir(&staging_quarantine).unwrap();
+        write(&staging_quarantine.join("spaet"), "nicht verschieben");
+
+        let error = prepare_resume_local_bidirectional(
+            "TypresumeSicherung",
+            &left_root,
+            &right_root,
+            &baseline_path,
+        )
+        .err()
+        .expect("neue Sicherung im Staging-Ordner muss vor dem Rücktausch stoppen");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        // Weder Originaldatei noch ausgelagerter Ordner samt Sicherung wurden bewegt.
+        assert_eq!(
+            std::fs::read(fixture.right.join("knoten")).unwrap(),
+            b"gewinner"
+        );
+        assert!(staging_quarantine.join("spaet").is_file());
+    }
+
+    #[test]
     fn typwechsel_rollback_setzt_nach_staging_crash_atomar_fort() {
         let fixture = Fixture::new();
         write(&fixture.left.join("knoten"), "gewinner");

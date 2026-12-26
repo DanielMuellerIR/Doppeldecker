@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use crate::atomic_file::sync_parent;
+use crate::i18n::{is_en, tr};
 use crate::path::checked_join;
 use crate::progress::{Cancel, Progress};
 use crate::quarantine::complete_quarantine_run;
@@ -83,9 +84,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
     for observation in &plan.metadata_observations {
         crate::path::validate_relative_path(Path::new(&observation.path))?;
         if observation.target_digest.is_none() || !observed_paths.insert(&observation.path) {
-            return Err(invalid_plan(
+            return Err(invalid_plan(tr(
                 "Metadatenbeobachtung benötigt einen eindeutigen vorhandenen Zielpfad",
-            ));
+                "Metadata observation requires a unique existing target path",
+            )));
         }
     }
     let mut totals = PlanTotals::default();
@@ -118,9 +120,11 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 | Action::SkipUnsupported { .. }
         );
         if addresses_target && !paths.insert(path.as_str()) {
-            return Err(invalid_plan(format!(
-                "mehrere Aktionen adressieren denselben Pfad: {path}"
-            )));
+            return Err(invalid_plan(if is_en() {
+                format!("multiple actions address the same path: {path}")
+            } else {
+                format!("mehrere Aktionen adressieren denselben Pfad: {path}")
+            }));
         }
 
         let dacl_metadata = match action {
@@ -152,7 +156,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 || metadata.resource_fork
                 || metadata.directory_streams.is_some()
             {
-                return Err(invalid_plan("V7 benötigt einen neuen leeren Ordner ohne weitere mutierende Metadatenklassen"));
+                return Err(invalid_plan(tr(
+                    "V7 benötigt einen neuen leeren Ordner ohne weitere mutierende Metadatenklassen",
+                    "V7 requires a new empty folder without other mutating metadata classes",
+                )));
             }
         }
         if let Some(
@@ -179,7 +186,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 || metadata.resource_fork
                 || metadata.directory_streams.is_some()
             {
-                return Err(invalid_plan("V8 benötigt einen neuen nichtleeren Ordner ohne weitere mutierende Metadatenklassen"));
+                return Err(invalid_plan(tr(
+                    "V8 benötigt einen neuen nichtleeren Ordner ohne weitere mutierende Metadatenklassen",
+                    "V8 requires a new non-empty folder without other mutating metadata classes",
+                )));
             }
         }
         if let Some(crate::windows_dacl::WindowsDaclTransfer::DirectoryExact(dacl)) =
@@ -191,7 +201,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                     proof.validates_directory_action(path) && proof.inode.is_some()
                 })
             {
-                return Err(invalid_plan("Verzeichnis-DACL benötigt NativeBestEffort und einen vorhandenen gebundenen Zielordner"));
+                return Err(invalid_plan(tr(
+                    "Verzeichnis-DACL benötigt NativeBestEffort und einen vorhandenen gebundenen Zielordner",
+                    "Directory DACL requires NativeBestEffort and an existing bound target folder",
+                )));
             }
         }
 
@@ -206,9 +219,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
         | Action::CreateHardlink { metadata, .. } = action
         {
             if metadata.directory_streams.is_some() {
-                return Err(invalid_plan(
+                return Err(invalid_plan(tr(
                     "Dateiaktion enthält Verzeichnisstreamwirkungen",
-                ));
+                    "File action contains directory stream effects",
+                )));
             }
         }
 
@@ -217,9 +231,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 if let Some(metadata) = metadata {
                     validate_directory_metadata_transfer(metadata)?;
                     if metadata.target.is_some() {
-                        return Err(invalid_plan(
+                        return Err(invalid_plan(tr(
                             "CreateDir darf kein vorhandenes Zielmanifest enthalten",
-                        ));
+                            "CreateDir must not contain an existing target manifest",
+                        )));
                     }
                 }
                 totals.bytes_to_transfer = totals.bytes_to_transfer.saturating_add(
@@ -231,9 +246,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 if let Some(metadata) = metadata {
                     validate_metadata_transfer(metadata)?;
                     if metadata.target.is_some() {
-                        return Err(invalid_plan(
+                        return Err(invalid_plan(tr(
                             "CopyFile darf kein vorhandenes Zielmanifest enthalten",
-                        ));
+                            "CopyFile must not contain an existing target manifest",
+                        )));
                     }
                 }
                 totals.copy_count = totals.copy_count.saturating_add(1);
@@ -259,21 +275,24 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                     *target_mtime,
                     *target_mode,
                 ) {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "UpdateFile-Zielbeleg widerspricht Pfad oder Zielmetadaten",
-                    ));
+                        "UpdateFile target proof contradicts path or target metadata",
+                    )));
                 }
                 if let Some(metadata) = metadata {
                     validate_metadata_transfer(metadata)?;
                     if metadata.target.is_none() {
-                        return Err(invalid_plan(
+                        return Err(invalid_plan(tr(
                             "UpdateFile benötigt das bestätigte Zielmanifest",
-                        ));
+                            "UpdateFile requires the confirmed target manifest",
+                        )));
                     }
                 } else if *metadata_only {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "Reines Metadaten-Update enthält keinen Metadatenvertrag",
-                    ));
+                        "Metadata-only update contains no metadata contract",
+                    )));
                 }
                 totals.update_count = totals.update_count.saturating_add(1);
                 totals.bytes_to_transfer = totals
@@ -300,19 +319,22 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                     metadata.windows_dacl,
                     Some(crate::windows_dacl::WindowsDaclTransfer::Exact(_))
                 ) {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "Windows-DACL-Transfer benötigt eine neue eigene Basisdatei",
-                    ));
+                        "Windows DACL transfer requires a new separate base file",
+                    )));
                 }
                 if !metadata.hardlinks || metadata.source.hardlink_group.is_none() {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "CreateHardlink enthält keine gebundene Hardlink-Gruppe",
-                    ));
+                        "CreateHardlink contains no bound hardlink group",
+                    )));
                 }
                 if target_size.is_some() != metadata.target.is_some() {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "Hardlink-Zielzustand und Zielmanifest widersprechen einander",
-                    ));
+                        "Hardlink target state and target manifest contradict each other",
+                    )));
                 }
                 if target_size.is_some() != target_proof.is_some()
                     || target_proof.as_ref().is_some_and(|proof| {
@@ -324,9 +346,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                         )
                     })
                 {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "Hardlink-Zielbeleg widerspricht Pfad oder Zielzustand",
-                    ));
+                        "Hardlink target proof contradicts path or target state",
+                    )));
                 }
                 if target_size.is_some() {
                     totals.update_count = totals.update_count.saturating_add(1);
@@ -354,9 +377,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                         .map(|hash| *hash.as_bytes())
                         != Some(effect.content.digest)
                 {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "Datei-DACL-Quellinhalt oder Aliasbindung ist ungültig",
-                    ));
+                        "File DACL source content or alias binding is invalid",
+                    )));
                 }
                 totals.metadata_count = totals.metadata_count.saturating_add(1);
                 totals.updates = totals
@@ -372,18 +396,20 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                             .as_ref()
                             .is_some_and(|proof| proof.validates_directory_action(path))
                         {
-                            return Err(invalid_plan(
+                            return Err(invalid_plan(tr(
                                 "Ordnerstreamplan besitzt keinen passenden Zielordnerbeleg",
-                            ));
+                                "Directory stream plan has no matching target folder proof",
+                            )));
                         }
                     }
                     totals.bytes_to_transfer = totals.bytes_to_transfer.saturating_add(
                         super::plan::planned_directory_stream_bytes(Some(metadata)),
                     );
                     if metadata.target.is_none() {
-                        return Err(invalid_plan(
+                        return Err(invalid_plan(tr(
                             "SetDirectoryMetadata benötigt das bestätigte Zielmanifest",
-                        ));
+                            "SetDirectoryMetadata requires the confirmed target manifest",
+                        )));
                     }
                 }
                 totals.metadata_count = totals.metadata_count.saturating_add(1);
@@ -398,9 +424,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 ..
             } => {
                 if !target_proof.validates_file_action(path, *size, *target_mtime, *target_mode) {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "DeleteFile-Zielbeleg widerspricht Pfad oder Zielmetadaten",
-                    ));
+                        "DeleteFile target proof contradicts path or target metadata",
+                    )));
                 }
                 totals.delete_count = totals.delete_count.saturating_add(1);
                 totals.delete_bytes = totals.delete_bytes.saturating_add(*size);
@@ -414,12 +441,16 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
                 ..
             } => {
                 if !target_proof.validates_directory_action(path) {
-                    return Err(invalid_plan(
+                    return Err(invalid_plan(tr(
                         "DeleteDir-Zielbeleg widerspricht Pfad oder Zieltyp",
-                    ));
+                        "DeleteDir target proof contradicts path or target type",
+                    )));
                 }
                 if *entries == 0 {
-                    return Err(invalid_plan("DeleteDir enthält keine Einträge"));
+                    return Err(invalid_plan(tr(
+                        "DeleteDir enthält keine Einträge",
+                        "DeleteDir contains no entries",
+                    )));
                 }
                 totals.delete_count = totals.delete_count.saturating_add(*entries);
                 totals.delete_bytes = totals.delete_bytes.saturating_add(*bytes);
@@ -439,9 +470,11 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
         if paths.iter().any(|&other| {
             other != delete_path && Path::new(other).starts_with(Path::new(delete_path))
         }) {
-            return Err(invalid_plan(format!(
-                "DeleteDir überlappt eine weitere Planaktion: {delete_path}"
-            )));
+            return Err(invalid_plan(if is_en() {
+                format!("DeleteDir overlaps another plan action: {delete_path}")
+            } else {
+                format!("DeleteDir überlappt eine weitere Planaktion: {delete_path}")
+            }));
         }
     }
 
@@ -453,14 +486,16 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
         || plan.delete_bytes != totals.delete_bytes
         || plan.bytes_to_transfer != totals.bytes_to_transfer
     {
-        return Err(invalid_plan(
+        return Err(invalid_plan(tr(
             "Aktions-, Byte- oder Metadatenzähler stimmen nicht mit den Planaktionen überein",
-        ));
+            "Action, byte, or metadata counters do not match the plan actions",
+        )));
     }
     if plan.delete_count > plan.target_count {
-        return Err(invalid_plan(
+        return Err(invalid_plan(tr(
             "Löschzahl ist größer als der bestätigte Zielbestand",
-        ));
+            "Deletion count exceeds the confirmed target inventory",
+        )));
     }
 
     // Alte Queue-Journale besitzen noch keine Vergleichszeilen. Sobald der DTO aber
@@ -483,9 +518,10 @@ fn validate_plan_consistency(plan: &SyncPlan) -> io::Result<()> {
             || plan.comparison.categories.quarantines != totals.quarantines
             || plan.comparison.categories.skipped != totals.skipped)
     {
-        return Err(invalid_plan(
+        return Err(invalid_plan(tr(
             "Vergleichsansicht stimmt nicht mit den Planaktionen überein",
-        ));
+            "Comparison view does not match the plan actions",
+        )));
     }
     Ok(())
 }
@@ -561,7 +597,10 @@ fn execute_with_stats(
             {
                 return Err(plan_changed(
                     &parent.to_string_lossy(),
-                    "Lokale Ziel-Vererbung änderte sich seit der Vorschau",
+                    tr(
+                        "Lokale Ziel-Vererbung änderte sich seit der Vorschau",
+                        "Local target inheritance changed since the preview",
+                    ),
                 ));
             }
         }
@@ -647,7 +686,10 @@ fn execute_with_stats(
         let binding = quarantine_binding.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantäneabschluss besitzt keine Laufbindung",
+                tr(
+                    "Quarantäneabschluss besitzt keine Laufbindung",
+                    "Quarantine completion has no run binding",
+                ),
             )
         })?;
         verify_sync_quarantine_run(dst, run_root, binding)?;
@@ -707,16 +749,25 @@ fn execute_copy_phase<'a>(
             } => {
                 if !dry {
                     let target = checked_join(dst_root, path)?;
-                    guard_path(safety.sandbox(), &target, "Schreibziel")?;
+                    guard_path(safety.sandbox(), &target, tr("Schreibziel", "Write target"))?;
                     if optional_stat(dst, &target)?.is_some() {
-                        return Err(plan_changed(path, "Zielordner existiert inzwischen"));
+                        return Err(plan_changed(
+                            path,
+                            tr(
+                                "Zielordner existiert inzwischen",
+                                "Target folder now exists",
+                            ),
+                        ));
                     }
                     if let Some((metadata, selection)) = metadata.as_ref().and_then(|m| match &m.windows_dacl {
                         Some(crate::windows_dacl::WindowsDaclTransfer::CreatedDirectoryBeforeChildrenExact(s)) => Some((m, s.as_ref())),
                         _ => None,
                     }) {
                         if safety.content_sync_permit().is_none() {
-                            return Err(invalid_plan("V8 benötigt bestätigten gewöhnlichen Inhaltssync"));
+                            return Err(invalid_plan(tr(
+                                "V8 benötigt bestätigten gewöhnlichen Inhaltssync",
+                                "V8 requires confirmed ordinary content sync",
+                            )));
                         }
                         let source_path = checked_join(src_root, path)?;
                         if let Some(omission) = validate_created_nonempty_source(src, &source_path, *source_mtime, metadata, &selection.source_children)? {
@@ -818,9 +869,10 @@ fn execute_copy_phase<'a>(
                         })
                     {
                         if safety.content_sync_permit().is_none() {
-                            return Err(invalid_plan(
+                            return Err(invalid_plan(tr(
                                 "V7 benötigt den gewöhnlichen bestätigten Inhaltssync",
-                            ));
+                                "V7 requires confirmed ordinary content sync",
+                            )));
                         }
                         let source_path = checked_join(src_root, path)?;
                         if let Some(omission) = validate_created_empty_source(
@@ -1086,9 +1138,12 @@ fn execute_copy_phase<'a>(
                     if safety.content_sync_permit().is_some() {
                         let scope = dst.staging_scope(&target, safety.sandbox())?;
                         let directory_vfs = scope.as_deref().unwrap_or(dst);
-                        let result = directory_vfs
-                            .create_dir(&target)
-                            .and_then(|()| sync_parent(directory_vfs, &target));
+                        let created = directory_vfs.create_dir(&target);
+                        if created.is_ok() {
+                            prog.had_effect = true;
+                            on_progress(prog);
+                        }
+                        let result = created.and_then(|()| sync_parent(directory_vfs, &target));
                         crate::atomic_file::finish_staging_scope(
                             directory_vfs,
                             result,
@@ -1096,6 +1151,8 @@ fn execute_copy_phase<'a>(
                         )?;
                     } else {
                         dst.create_dir(&target)?;
+                        prog.had_effect = true;
+                        on_progress(prog);
                         sync_parent(dst, &target)?;
                     }
                     if metadata
@@ -1402,8 +1459,12 @@ fn execute_copy_phase<'a>(
                 pending.path,
                 reason,
             );
-        } else if !pending.is_new {
-            stats.metadata_updated = stats.metadata_updated.saturating_add(1);
+        } else {
+            prog.had_effect = true;
+            if !pending.is_new {
+                stats.metadata_updated = stats.metadata_updated.saturating_add(1);
+            }
+            on_progress(prog);
         }
     }
 
@@ -1462,6 +1523,7 @@ fn execute_removal_phase(
         phase: "quarantine".into(),
         files_total: plan.delete_count,
         files_done: stats.files_deleted,
+        had_effect: prog.had_effect || stats.files_copied > 0 || stats.files_deleted > 0,
         ..Progress::default()
     };
     for action in &plan.actions {
@@ -1489,7 +1551,10 @@ fn execute_removal_phase(
                     if current != (*size, *target_mtime, *target_mode) {
                         return Err(plan_changed(
                             path,
-                            "Zieldatei wurde seit der Vorschau geändert",
+                            tr(
+                                "Zieldatei wurde seit der Vorschau geändert",
+                                "Target file changed since the preview",
+                            ),
                         ));
                     }
                     super::atomic::verify_target_proof(dst, &target, Some(target_proof))?;
@@ -1497,7 +1562,10 @@ fn execute_removal_phase(
                         if hash_file_hex(dst, &target)? != *expected_hash {
                             return Err(plan_changed(
                                 path,
-                                "Zieldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                                tr(
+                                    "Zieldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                                    "Target file content changed since the hash preview",
+                                ),
                             ));
                         }
                     }
@@ -1537,7 +1605,10 @@ fn execute_removal_phase(
                     if !current.is_dir || current.is_symlink {
                         return Err(plan_changed(
                             path,
-                            "Löschziel ist nicht mehr derselbe Ordner",
+                            tr(
+                                "Löschziel ist nicht mehr derselbe Ordner",
+                                "Deletion target is no longer the same folder",
+                            ),
                         ));
                     }
                     super::atomic::verify_target_proof(dst, &target, Some(target_proof))?;
@@ -1545,20 +1616,32 @@ fn execute_removal_phase(
                     if measured != (*entries, *bytes) {
                         return Err(plan_changed(
                             path,
-                            "Zielordner wurde seit der Vorschau geändert",
+                            tr(
+                                "Zielordner wurde seit der Vorschau geändert",
+                                "Target folder changed since the preview",
+                            ),
                         ));
                     }
                     if let Some(expected_hash) = target_tree_hash {
                         if hash_tree(dst, &target)?.0 != *expected_hash {
                             return Err(plan_changed(
                                 path,
-                                "Zielordner-Inhalt änderte sich seit der Hash-Vorschau",
+                                tr(
+                                    "Zielordner-Inhalt änderte sich seit der Hash-Vorschau",
+                                    "Target folder content changed since the hash preview",
+                                ),
                             ));
                         }
                     }
                     if let Some(expected) = target_tree_metadata_digest {
                         if super::atomic::tree_metadata_digest(dst, &target)? != *expected {
-                            return Err(plan_changed(path, "Zielordner-Metadaten änderten sich"));
+                            return Err(plan_changed(
+                                path,
+                                tr(
+                                    "Zielordner-Metadaten änderten sich",
+                                    "Target folder metadata changed",
+                                ),
+                            ));
                         }
                     }
                     validate_anchor_identity(src, dst, safety)?;
@@ -1626,8 +1709,12 @@ fn execute_final_metadata(
                 pending.path,
                 reason,
             );
-        } else if !pending.is_new {
-            stats.metadata_updated = stats.metadata_updated.saturating_add(1);
+        } else {
+            prog.had_effect = true;
+            if !pending.is_new {
+                stats.metadata_updated = stats.metadata_updated.saturating_add(1);
+            }
+            on_progress(prog);
         }
     }
 
@@ -1708,7 +1795,11 @@ fn execute_final_metadata(
             validate_anchor_identity(src, dst, safety)?;
             let source_path = checked_join(src_root, pending.path)?;
             let target_path = checked_join(dst_root, pending.path)?;
-            guard_path(safety.sandbox(), &target_path, "Metadaten-Ziel")?;
+            guard_path(
+                safety.sandbox(),
+                &target_path,
+                tr("Metadaten-Ziel", "Metadata target"),
+            )?;
             let projected = super::directory_streams::project_completed_streams(pending.metadata)?;
             let (omitted_mtime, omitted_mode) = apply_directory_metadata(
                 DirectoryMetadataRequest {
@@ -1746,7 +1837,10 @@ fn execute_final_metadata(
                 return Err(crate::coded_error(
                     io::ErrorKind::InvalidData,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Ordnerstrommenge änderte sich nach dem Metadatenabschluss",
+                    tr(
+                        "Ordnerstrommenge änderte sich nach dem Metadatenabschluss",
+                        "Directory stream set changed after metadata completion",
+                    ),
                 ));
             }
             let changed = pending.metadata.directory_streams.is_some()
@@ -1823,7 +1917,13 @@ fn execute_final_metadata(
         for alias in &effect.alias_scope.selected_paths {
             let source_path = checked_join(src_root, alias)?;
             if hash_file_hex(src, &source_path)? != *source_hash {
-                return Err(plan_changed(alias, "Datei-DACL-Quellinhalt änderte sich"));
+                return Err(plan_changed(
+                    alias,
+                    tr(
+                        "Datei-DACL-Quellinhalt änderte sich",
+                        "File DACL source content changed",
+                    ),
+                ));
             }
             let expected = plan
                 .file_dacl_selections
@@ -1834,7 +1934,11 @@ fn execute_final_metadata(
             crate::metadata::verify_metadata_manifest(src, &source_path, expected)?;
         }
         let target_path = checked_join(dst_root, path)?;
-        guard_path(safety.sandbox(), &target_path, "Datei-DACL-Ziel")?;
+        guard_path(
+            safety.sandbox(),
+            &target_path,
+            tr("Datei-DACL-Ziel", "File DACL target"),
+        )?;
         prog.phase = "metadata".into();
         prog.current = path.clone();
         let mut transaction = match dst.begin_file_dacl_transaction(&target_path, effect) {
@@ -2032,7 +2136,10 @@ fn apply_pending_mode(
     if !dst.supports_mode_write_at(dst_root)? {
         return Err(plan_changed(
             path,
-            "Ziel kann Rechte nicht schreiben; der Plan stammt aus einer anderen Zielfähigkeit",
+            tr(
+                "Ziel kann Rechte nicht schreiben; der Plan stammt aus einer anderen Zielfähigkeit",
+                "Target cannot write permissions; the plan came from a different target capability",
+            ),
         ));
     }
     if !dry {
@@ -2041,19 +2148,31 @@ fn apply_pending_mode(
         if source.is_symlink || source.is_dir != is_dir || source.mode != Some(source_mode) {
             return Err(plan_changed(
                 path,
-                "Quellrechte änderten sich seit der Vorschau",
+                tr(
+                    "Quellrechte änderten sich seit der Vorschau",
+                    "Source permissions changed since the preview",
+                ),
             ));
         }
 
         let target_path = checked_join(dst_root, path)?;
         let target = dst.stat(&target_path)?;
         if target.is_symlink || target.is_dir != is_dir {
-            return Err(plan_changed(path, "Metadaten-Ziel änderte seinen Typ"));
+            return Err(plan_changed(
+                path,
+                tr(
+                    "Metadaten-Ziel änderte seinen Typ",
+                    "Metadata target changed its type",
+                ),
+            ));
         }
         if !is_new && target.mode != target_mode {
             return Err(plan_changed(
                 path,
-                "Zielrechte änderten sich seit der Vorschau",
+                tr(
+                    "Zielrechte änderten sich seit der Vorschau",
+                    "Target permissions changed since the preview",
+                ),
             ));
         }
         if let Some(expected_hash) = content_hash {
@@ -2062,11 +2181,18 @@ fn apply_pending_mode(
             if source_hash != expected_hash || target_hash != expected_hash {
                 return Err(plan_changed(
                     path,
-                    "Dateiinhalt änderte sich seit der Hash-Vorschau",
+                    tr(
+                        "Dateiinhalt änderte sich seit der Hash-Vorschau",
+                        "File content changed since the hash preview",
+                    ),
                 ));
             }
         }
-        guard_path(safety.sandbox(), &target_path, "Metadaten-Ziel")?;
+        guard_path(
+            safety.sandbox(),
+            &target_path,
+            tr("Metadaten-Ziel", "Metadata target"),
+        )?;
         if let Err(error) = dst.set_mode(&target_path, source_mode) {
             if let Some(reason) = safety.normal_mode_omission_reason(&error) {
                 return Ok(Some(reason.to_owned()));
@@ -2081,10 +2207,17 @@ fn apply_pending_mode(
                 crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Rechte von {} wurden gesetzt, aber nicht dauerhaft bestätigt: {error}",
-                        target_path.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Permissions of {} were set, but not durably confirmed: {error}",
+                            target_path.display()
+                        )
+                    } else {
+                        format!(
+                            "Rechte von {} wurden gesetzt, aber nicht dauerhaft bestätigt: {error}",
+                            target_path.display()
+                        )
+                    },
                 ),
                 &[&error],
                 &[&target_path],
@@ -2100,7 +2233,10 @@ fn apply_pending_mode(
         if actual.is_symlink || actual.is_dir != is_dir || actual.mode != Some(source_mode) {
             return Err(unconfirmed(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Typ oder Rechte weichen beim Rücklesen vom bestätigten Ziel ab",
+                tr(
+                    "Typ oder Rechte weichen beim Rücklesen vom bestätigten Ziel ab",
+                    "Type or permissions differ from the confirmed target on readback",
+                ),
             )));
         }
     }
@@ -2128,10 +2264,17 @@ fn apply_directory_time(
     {
         return Err(plan_changed(
             path,
-            "Ordner oder Quellzeit änderte sich vor der Zeitübernahme",
+            tr(
+                "Ordner oder Quellzeit änderte sich vor der Zeitübernahme",
+                "Folder or source timestamp changed before applying timestamp",
+            ),
         ));
     }
-    guard_path(request.safety.sandbox(), &target_path, "Ordnerzeit-Ziel")?;
+    guard_path(
+        request.safety.sandbox(),
+        &target_path,
+        tr("Ordnerzeit-Ziel", "Folder timestamp target"),
+    )?;
     if let Err(error) = request.dst.set_mtime(&target_path, expected) {
         if let Some(reason) = request.safety.mtime_omission_reason(&error) {
             return Ok(Some(reason.to_owned()));
@@ -2143,10 +2286,17 @@ fn apply_directory_time(
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Ordnerzeit von {} wurde gesetzt, aber ihr Abschluss ist unklar: {error}",
-                    target_path.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Timestamp of folder {} was set, but its completion is unclear: {error}",
+                        target_path.display()
+                    )
+                } else {
+                    format!(
+                        "Ordnerzeit von {} wurde gesetzt, aber ihr Abschluss ist unklar: {error}",
+                        target_path.display()
+                    )
+                },
             ),
             &[&error],
             &[&target_path],
@@ -2158,7 +2308,10 @@ fn apply_directory_time(
     if actual.is_symlink || !actual.is_dir || actual.mtime != Some(expected) {
         return Err(unconfirmed(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Ordnerzeit weicht beim Rücklesen ab",
+            tr(
+                "Ordnerzeit weicht beim Rücklesen ab",
+                "Folder timestamp differs on readback",
+            ),
         )));
     }
     Ok(None)
@@ -2200,7 +2353,10 @@ fn preflight_hardlinks(
         {
             return Err(plan_changed(
                 path,
-                "Quell-Hardlink-Gruppe änderte sich seit der Vorschau",
+                tr(
+                    "Quell-Hardlink-Gruppe änderte sich seit der Vorschau",
+                    "Source hardlink group changed since the preview",
+                ),
             ));
         }
         let target_path = checked_join(dst_root, path)?;
@@ -2208,7 +2364,10 @@ fn preflight_hardlinks(
         if current_optional_copy_snapshot(dst, &target_path)? != expected_target {
             return Err(plan_changed(
                 path,
-                "Hardlink-Ziel änderte sich seit der Vorschau",
+                tr(
+                    "Hardlink-Ziel änderte sich seit der Vorschau",
+                    "Hardlink target changed since the preview",
+                ),
             ));
         }
         super::atomic::verify_target_proof(dst, &target_path, target_proof.as_ref())?;
@@ -2217,7 +2376,10 @@ fn preflight_hardlinks(
             if hash_file_hex(dst, &target_path)? != *expected_hash {
                 return Err(plan_changed(
                     path,
-                    "Hardlink-Zielinhalt änderte sich seit der Vorschau",
+                    tr(
+                        "Hardlink-Zielinhalt änderte sich seit der Vorschau",
+                        "Hardlink target content changed since the preview",
+                    ),
                 ));
             }
         }
@@ -2250,7 +2412,13 @@ fn preflight_directory_metadata(
                     metadata,
                 )?;
                 if optional_stat(dst, &checked_join(dst_root, path)?)?.is_some() {
-                    return Err(plan_changed(path, "Zielordner existiert inzwischen"));
+                    return Err(plan_changed(
+                        path,
+                        tr(
+                            "Zielordner existiert inzwischen",
+                            "Target folder now exists",
+                        ),
+                    ));
                 }
             }
             Action::SetDirectoryMetadata {
@@ -2264,12 +2432,21 @@ fn preflight_directory_metadata(
                 validate_directory_source(src, &source_path, *source_mtime, metadata)?;
                 let target_entry = dst.stat(&target_path)?;
                 if target_entry.is_symlink || !target_entry.is_dir {
-                    return Err(plan_changed(path, "Metadaten-Ziel ist kein echter Ordner"));
+                    return Err(plan_changed(
+                        path,
+                        tr(
+                            "Metadaten-Ziel ist kein echter Ordner",
+                            "Metadata target is not a real folder",
+                        ),
+                    ));
                 }
                 if target_entry.mtime != *target_mtime {
                     return Err(plan_changed(
                         path,
-                        "Zielordner-Zeit änderte sich seit der Vorschau",
+                        tr(
+                            "Zielordner-Zeit änderte sich seit der Vorschau",
+                            "Target folder timestamp changed since the preview",
+                        ),
                     ));
                 }
                 verify_planned_metadata(src, &source_path, dst, &target_path, Some(metadata))?;
@@ -2287,7 +2464,10 @@ fn preflight_directory_metadata(
                         _ => {
                             return Err(plan_changed(
                                 path,
-                                "Verzeichnis-DACL-Probekontext änderte sich seit der Vorschau",
+                                tr(
+                                    "Verzeichnis-DACL-Probekontext änderte sich seit der Vorschau",
+                                    "Directory DACL probe context changed since the preview",
+                                ),
                             ))
                         }
                     }
@@ -2305,9 +2485,10 @@ fn validate_directory_metadata_transfer(metadata: &MetadataTransfer) -> io::Resu
         metadata.windows_dacl,
         Some(crate::windows_dacl::WindowsDaclTransfer::Exact(_))
     ) {
-        return Err(invalid_plan(
+        return Err(invalid_plan(tr(
             "Verzeichnis-DACL besitzt keinen bestätigten Einzelwirkungsvertrag",
-        ));
+            "Directory DACL has no confirmed single-effect contract",
+        )));
     }
     Ok(())
 }
@@ -2322,14 +2503,20 @@ pub(super) fn validate_directory_source(
     if metadata.resource_fork || metadata.named_streams {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Ordneraktion darf keine Metadaten-Inhaltsströme enthalten",
+            tr(
+                "Ordneraktion darf keine Metadaten-Inhaltsströme enthalten",
+                "Folder action must not contain metadata content streams",
+            ),
         ));
     }
     let source = src.stat(source_path)?;
     if source.is_symlink || !source.is_dir || source.mtime != source_mtime {
         return Err(plan_changed(
             &source_path.to_string_lossy(),
-            "Quellordner änderte sich seit der Vorschau",
+            tr(
+                "Quellordner änderte sich seit der Vorschau",
+                "Source folder changed since the preview",
+            ),
         ));
     }
     crate::metadata::verify_metadata_manifest(src, source_path, &metadata.source)
@@ -2388,7 +2575,10 @@ fn apply_directory_metadata(
     if target.is_symlink || !target.is_dir {
         return Err(plan_changed(
             &target_path.to_string_lossy(),
-            "Metadaten-Ziel ist kein echter Ordner",
+            tr(
+                "Metadaten-Ziel ist kein echter Ordner",
+                "Metadata target is not a real folder",
+            ),
         ));
     }
     if created_key.is_some_and(|key| {
@@ -2396,7 +2586,10 @@ fn apply_directory_metadata(
     }) {
         return Err(plan_changed(
             &target_path.to_string_lossy(),
-            "Neuordneridentität änderte sich vor finalen Metadaten",
+            tr(
+                "Neuordneridentität änderte sich vor finalen Metadaten",
+                "New folder identity changed before final metadata",
+            ),
         ));
     }
     if created_dacl_applied {
@@ -2406,7 +2599,10 @@ fn apply_directory_metadata(
         if metadata.target.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Neuer Ordner enthält unerwartet ein Zielmanifest",
+                tr(
+                    "Neuer Ordner enthält unerwartet ein Zielmanifest",
+                    "New folder unexpectedly contains a target manifest",
+                ),
             ));
         }
     } else {
@@ -2420,7 +2616,10 @@ fn apply_directory_metadata(
         if summarize_xattrs(&values) != metadata.source.xattrs {
             return Err(plan_changed(
                 &source_path.to_string_lossy(),
-                "Quell-xattrs änderten sich seit der Vorschau",
+                tr(
+                    "Quell-xattrs änderten sich seit der Vorschau",
+                    "Source xattrs changed since the preview",
+                ),
             ));
         }
         Some(values)
@@ -2433,7 +2632,10 @@ fn apply_directory_metadata(
         let owner = metadata.source.owner.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Owner-Transfer benötigt numerischen Nutzer und Gruppe",
+                tr(
+                    "Owner-Transfer benötigt numerischen Nutzer und Gruppe",
+                    "Owner transfer requires numeric user and group",
+                ),
             )
         })?;
         dst.set_metadata_owner(target_path, owner)?;
@@ -2503,7 +2705,10 @@ fn apply_directory_metadata(
             return Err(crate::coded_error(
                 io::ErrorKind::InvalidData,
                 crate::ErrorCode::OutcomeUnclear,
-                "Neuordneridentität nach Metadatenabschluss unklar",
+                tr(
+                    "Neuordneridentität nach Metadatenabschluss unklar",
+                    "New folder identity unclear after metadata completion",
+                ),
             ));
         }
     }
@@ -2514,7 +2719,10 @@ fn apply_directory_metadata(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Ordner-mtime stimmt nach dem Schreiben nicht exakt überein",
+            tr(
+                "Ordner-mtime stimmt nach dem Schreiben nicht exakt überein",
+                "Folder mtime does not match exactly after writing",
+            ),
         ));
     }
     Ok((omitted_mtime, omitted_mode))
@@ -2530,7 +2738,10 @@ fn verify_before_children_rights(
         selection,
     )) = &metadata.windows_dacl
     else {
-        return Err(invalid_plan("V8-Rechteabschluss ohne V8-Auswahl"));
+        return Err(invalid_plan(tr(
+            "V8-Rechteabschluss ohne V8-Auswahl",
+            "V8 permissions completion without V8 selection",
+        )));
     };
     let observed = dst.metadata_manifest(path)?;
     let context_matches = observed.windows_security.as_ref().is_some_and(|security| {
@@ -2549,7 +2760,10 @@ fn verify_before_children_rights(
             } else {
                 crate::ErrorCode::PlanDrift
             },
-            "Früh bestätigte Ordnerrechte oder SID-Kontext änderten sich vor dem Gesamtabschluss",
+            tr(
+                "Früh bestätigte Ordnerrechte oder SID-Kontext änderten sich vor dem Gesamtabschluss",
+                "Early-confirmed folder permissions or SID context changed before final completion",
+            ),
         ));
     }
     Ok(())
@@ -2600,10 +2814,16 @@ fn preflight_file_dacl(
         if !safety.content_sync_permit().is_some_and(|permit| {
             permit.metadata_profile() == crate::MetadataProfile::NativeBestEffort
         }) {
-            return Err(invalid_plan("Datei-DACL-Inplace ist ausschließlich für bestätigten NativeBestEffort-Inhaltssync zulässig"));
+            return Err(invalid_plan(tr(
+                "Datei-DACL-Inplace ist ausschließlich für bestätigten NativeBestEffort-Inhaltssync zulässig",
+                "In-place file DACL is only permitted for confirmed NativeBestEffort content sync",
+            )));
         }
         if !objects.insert((effect.object_namespace, effect.file_id)) {
-            return Err(invalid_plan("Datei-DACL-Objekt wurde mehrfach geplant"));
+            return Err(invalid_plan(tr(
+                "Datei-DACL-Objekt wurde mehrfach geplant",
+                "File DACL object was planned multiple times",
+            )));
         }
         for alias in &effect.alias_scope.selected_paths {
             let source_path = checked_join(src_root, alias)?;
@@ -2616,7 +2836,10 @@ fn preflight_file_dacl(
             {
                 return Err(plan_changed(
                     alias,
-                    "Datei-DACL-Inhalt oder Objekt änderte sich seit der Vorschau",
+                    tr(
+                        "Datei-DACL-Inhalt oder Objekt änderte sich seit der Vorschau",
+                        "File DACL content or object changed since the preview",
+                    ),
                 ));
             }
             let expected = plan
@@ -2633,12 +2856,18 @@ fn preflight_file_dacl(
             {
                 return Err(plan_changed(
                     alias,
-                    "Datei-DACL oder ADS änderten sich seit der Vorschau",
+                    tr(
+                        "Datei-DACL oder ADS änderten sich seit der Vorschau",
+                        "File DACL or ADS changed since the preview",
+                    ),
                 ));
             }
         }
         if !effect.alias_scope.selected_paths.contains(path) {
-            return Err(invalid_plan("Datei-DACL-Hauptpfad fehlt im Aliasumfang"));
+            return Err(invalid_plan(tr(
+                "Datei-DACL-Hauptpfad fehlt im Aliasumfang",
+                "File DACL primary path is missing from the alias scope",
+            )));
         }
     }
     Ok(())
@@ -2671,13 +2900,32 @@ impl CreatedSourceOmission {
         );
         if let Some(issue) = report.issues.last_mut() {
             issue.reason = match (self, before_children) {
-            (Self::ListingDenied, true) => "Die zusätzliche ungefilterte Unterbestandsabfrage des Quellordners wurde verweigert; nur die Rechteänderung wird ausgelassen",
-            (Self::ListingUnknown, true) => "Die zusätzliche vollständige Beobachtung des direkten Quellunterbestands ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
-            (Self::ListingDenied, false) => "Die zusätzliche Leerheitsabfrage des Quellordners wurde verweigert; nur die Rechteänderung wird ausgelassen",
-            (Self::ListingUnknown, false) => "Die zusätzliche vollständige Leerheitsbeobachtung des Quellordners ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
-            (Self::StreamsDenied, _) => "Die zusätzliche Beobachtung der Quell-Ordnerdatenströme wurde verweigert; nur die Rechteänderung wird ausgelassen",
-            (Self::StreamsUnknown, _) => "Die zusätzliche vollständige Quellmetadaten- und Ordnerstrombeobachtung ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
-        }.into();
+                (Self::ListingDenied, true) => tr(
+                    "Die zusätzliche ungefilterte Unterbestandsabfrage des Quellordners wurde verweigert; nur die Rechteänderung wird ausgelassen",
+                    "The additional unfiltered child listing query on the source folder was denied; only the permission change is omitted",
+                ),
+                (Self::ListingUnknown, true) => tr(
+                    "Die zusätzliche vollständige Beobachtung des direkten Quellunterbestands ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
+                    "The additional complete observation of direct source children is unavailable; only the permission change is omitted",
+                ),
+                (Self::ListingDenied, false) => tr(
+                    "Die zusätzliche Leerheitsabfrage des Quellordners wurde verweigert; nur die Rechteänderung wird ausgelassen",
+                    "The additional emptiness query on the source folder was denied; only the permission change is omitted",
+                ),
+                (Self::ListingUnknown, false) => tr(
+                    "Die zusätzliche vollständige Leerheitsbeobachtung des Quellordners ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
+                    "The additional complete emptiness observation of the source folder is unavailable; only the permission change is omitted",
+                ),
+                (Self::StreamsDenied, _) => tr(
+                    "Die zusätzliche Beobachtung der Quell-Ordnerdatenströme wurde verweigert; nur die Rechteänderung wird ausgelassen",
+                    "The additional observation of source folder streams was denied; only the permission change is omitted",
+                ),
+                (Self::StreamsUnknown, _) => tr(
+                    "Die zusätzliche vollständige Quellmetadaten- und Ordnerstrombeobachtung ist nicht verfügbar; nur die Rechteänderung wird ausgelassen",
+                    "The additional complete source metadata and folder stream observation is unavailable; only the permission change is omitted",
+                ),
+            }
+            .into();
         }
     }
 }
@@ -2768,9 +3016,10 @@ fn validate_created_source(
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Quellordner verschwand während der zusätzlichen Leerheitsprüfung",
-            ))
+                "Source folder disappeared during the additional emptiness check",
+            )))
         }
         Err(error) => {
             return Ok(Some(if error.kind() == io::ErrorKind::PermissionDenied {
@@ -2781,9 +3030,10 @@ fn validate_created_source(
         }
     };
     if children.is_none() && !listing.entries.is_empty() {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Quellordner besitzt inzwischen bekannte Kinder",
-        ));
+            "Source folder now contains known children",
+        )));
     }
     if !listing.complete {
         return Ok(Some(CreatedSourceOmission::ListingUnknown));
@@ -2792,12 +3042,16 @@ fn validate_created_source(
         let actual =
             crate::created_directory_dacl::CreatedDirectoryChildrenProof::from_listing(&listing)
                 .map_err(|_| {
-                    crate::real_mode::plan_drift("Ungefilterter Quellunterbestand änderte sich")
+                    crate::real_mode::plan_drift(tr(
+                        "Ungefilterter Quellunterbestand änderte sich",
+                        "Unfiltered source child inventory changed",
+                    ))
                 })?;
         if &actual != expected {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Rohe Quellnamen oder Kindtypen änderten sich",
-            ));
+                "Raw source names or child types changed",
+            )));
         }
     }
     let observed = src.metadata_manifest(path);
@@ -2856,18 +3110,20 @@ fn validate_created_source(
                         .is_some_and(|(actual, planned)| actual != planned)
             })
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Bekannte Quellrechte oder SIDs änderten sich während der Zusatzbeobachtung",
-        ));
+            "Known source permissions or SIDs changed during the additional observation",
+        )));
     }
     if observed
         .named_streams
         .as_ref()
         .is_some_and(|streams| !streams.is_empty())
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Quellordner besitzt inzwischen bekannte Ordnerdatenströme",
-        ));
+            "Source folder now contains known directory streams",
+        )));
     }
     if observed.named_streams.is_none()
         || (metadata.source.acl.is_some() && observed.acl.is_none())
@@ -2879,9 +3135,10 @@ fn validate_created_source(
         return Ok(Some(CreatedSourceOmission::StreamsUnknown));
     }
     if observed.digest != metadata.source.digest {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Quellmetadaten änderten sich während der zusätzlichen Leerheitsprüfung",
-        ));
+            "Source metadata changed during the additional emptiness check",
+        )));
     }
     Ok(None)
 }

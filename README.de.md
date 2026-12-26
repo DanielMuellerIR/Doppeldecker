@@ -4,31 +4,33 @@
 
 # Doppeldecker
 
-**Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
+**🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
-Ein Two-Pane-Dateimanager für macOS und Linux: lokale und entfernte Dateien
-kopieren, verschieben, durchsuchen und synchronisieren. Die Oberfläche ist deutsch.
+Doppeldecker ist ein Dateimanager mit zwei Dateilisten für macOS, Linux und Windows, mit dem sich lokale und entfernte Dateien kopieren, verschieben, durchsuchen und synchronisieren lassen.
+
+Oberfläche und CLI unterstützen Deutsch und Englisch. Die App wählt auf deutschsprachigen Systemen Deutsch, sonst Englisch. Eine andere Sprache lässt sich in den Einstellungen wählen und wird nach dem Neustart wirksam.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-dark.png">
-  <img src="screenshots/overview-light.png" alt="Zwei Dateipanes mit Favoriten und Verbindungen">
+  <img src="screenshots/overview-light.png" alt="Zwei Dateilisten mit Favoriten, Verbindungen und einer Textvorschau im Inspektor">
 </picture>
 
 ## Download
 
-**Aktuelle Version: 1.0.5.**
+**Aktuelle Version: 1.1.0.**
 
 | System | Paket |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.0.5/Doppeldecker_1.0.5_amd64.AppImage) |
+| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_amd64.AppImage) |
+| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.0/Doppeldecker_1.1.0_x64-setup.exe) |
 
-Unter macOS die App aus dem DMG nach Programme ziehen. Andere Distributionen und
-Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen …** prüft
-nur auf Wunsch; Download und Installation benötigen eine eigene Bestätigung.
+Unter macOS die App aus dem DMG nach Programme ziehen. Andere Linux-Distributionen
+und Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen …**
+prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch prüfen. Download und Installation erfordern eine Bestätigung.
 
-[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.0.5).
-[Änderungen in 1.0.5](docs/release-notes-1.0.5.md).
+[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.0).
+[Änderungen in 1.1.0](docs/release-notes-1.1.0.md).
 
 ## Funktionen
 
@@ -36,19 +38,32 @@ nur auf Wunsch; Download und Installation benötigen eine eigene Bestätigung.
   lokale Objekte duplizieren, Drag & Drop und native Datei-Zwischenablage.
   Gewöhnliche Aktionen starten direkt; Kollisionen erhalten passende Entscheidungen.
 - **Remote-Panes:** SFTP, FTP/FTPS, WebDAV und SMB, auch zum Öffnen und externen
-  Bearbeiten mit ausdrücklichem Zurückspeichern. Passwörter bleiben im Schlüsselbund.
+  Bearbeiten mit ausdrücklichem Zurückspeichern. Passwörter bleiben im
+  Systemschlüsselbund (macOS-Schlüsselbund, Linux Secret Service,
+  Windows-Anmeldeinformationsverwaltung).
 - **Gespeicherte Verbindungen** lassen sich ziehen oder mit Alt und den Pfeiltasten verschieben. Im Kontextmenü kannst du häufige Ziele oben anheften.
 - **Navigation:** mehrere Fenster mit eigener Queue, unabhängige Pane-Tabs,
   Favoriten, Schnellfilter, rekursive Namenssuche und manuelle Ordnergrößen.
-  Während Übertragungen bleibt die Navigation bedienbar.
+  Ein Klick auf einen Ordner im Pfad führt direkt dorthin. ⌘F oder Strg+F
+  filtert die aktuelle Liste. Die Navigation bleibt bei Übertragungen bedienbar.
+- **Darstellung:** Graphit, Atlantik, Kupfer und Petrol stehen in Hell und Dunkel
+  zur Wahl. Auf Wunsch folgt die Helligkeit dem System. Ein Rechtsklick auf
+  die Werkzeugleiste öffnet „Werkzeugleiste anpassen“. Dateitypsymbole
+  kommen unter macOS und Windows vom System und unter Linux aus dem
+  GTK-Symbolthema. Die Liste zeigt lokale Programmsymbole und unter macOS die
+  Ordnernamen des Finders. Mit ⌘J oder Strg+J schaltest du Bildminiaturen pro
+  Ordner um.
 - **Vorschau:** F3 zeigt lokale und entfernte UTF-8-Texte sowie PNG-/JPEG-Bilder.
+  Der Inspektor (⌘⇧P oder Strg+Umschalt+P) zeigt die Eigenschaften der Auswahl
+  neben oder unter den Listen. Inhalte lädt er erst auf Klick.
 - **Stapel und Archive:** Namen per Vorschau ändern, einschließlich Namenzyklen;
   lokale Auswahlen als ZIP packen und zur entfernten Pane hochladen.
   ZIP, TAR, TAR.GZ und TGZ durchsuchen und ganze Archive oder ausgewählte Inhalte
   in lokale oder entfernte Ziele entpacken.
-- **Dateieigenschaften:** normale Unix-Rechte lokal/SFTP/FTP ändern, auch rekursiv;
-  lokale Eigentümer/Gruppe bearbeiten, auf macOS und Linux optional mit Administratorfreigabe.
-  Dort auch Finder-Tags, Kommentare, Sichtbarkeit und Dateisperren ändern.
+- **Dateieigenschaften:** normale Unix-Rechte lokal unter macOS und Linux sowie
+  über SFTP/FTP ändern (auch rekursiv); lokale Eigentümer/Gruppe unter macOS und
+  Linux bearbeiten, optional mit Administratorfreigabe. Auf macOS zusätzlich
+  Finder-Tags, Kommentare, Sichtbarkeit und Dateisperren.
 - **Synchronisation:** Nur hinzufügen, Aktualisieren und Spiegeln mit konkreter
   Vorschau. Einweg-Aufträge mit Ausschlussmustern speichern oder in beide Richtungen
   gegen einen gespeicherten Vergleichsstand abgleichen.
@@ -76,15 +91,18 @@ hängen vom Ziel ab. Normale Kopien haben ihren eigenen Metadatenumfang.
 `doppeldecker-cli` verwendet denselben Kern, gespeicherte Profile und gebundene
 Ausführungspläne. `--json` liefert JSON Lines; Secrets werden nicht als Argumente
 angenommen. Die macOS-App bietet eine optionale CLI-Einrichtung an, ohne vorhandene
-Befehle zu ersetzen; Linux-Pakete enthalten beide Programme.
-[CLI-Bedienung](docs/headless-cli.md).
+Befehle zu ersetzen; Linux-Pakete und Windows-NSIS-Installer enthalten beide
+Programme. [CLI-Bedienung](docs/headless-cli.md).
 
 [Linux-Funktionen, benutzereigene Installation und GitHub-Updates](docs/linux.md).
+[Windows-11-Portierung (ARM64/x64), Sicherheitsvertrag und lokaler Bau](docs/windows.md).
 
 Voraussetzung ist [Rust](https://rustup.rs); Linux-GUI-Builds benötigen außerdem
-`libwebkit2gtk-4.1-dev` und `build-essential`. Die App verwendet Tauri mit dem
-System-WebView und benötigt kein Node. Das Packen eines AppImage benötigt
-zusätzlich `patchelf`, `gstreamer1.0-tools` und `gstreamer1.0-plugins-base`.
+`libwebkit2gtk-4.1-dev` und `build-essential`, Windows-Builds die Visual Studio
+C++ Build Tools (MSVC + Windows 11 SDK). Die App verwendet Tauri mit dem
+System-WebView (WKWebView, WebKitGTK 4.1 oder WebView2) und benötigt zur Laufzeit
+kein Node. Das Packen eines AppImage benötigt zusätzlich `patchelf`,
+`gstreamer1.0-tools` und `gstreamer1.0-plugins-base`.
 
 ```bash
 cargo run -p doppeldecker
@@ -100,8 +118,13 @@ Für Browserprüfungen: Node 20+, `pnpm install --frozen-lockfile`,
 
 ## Lizenz, Support und Datenschutz
 
-[MIT](LICENSE), © 2026 Daniel Müller. Hinweise zu Drittbibliotheken einschließlich
-des vendorten SMB-Patches liegen bei ihren Quellen.
+[MIT](LICENSE), © 2026 Daniel Müller.
+
+Doppeldecker linkt und bündelt Drittsoftware (darunter Tauri, `russh`,
+`rustls`, `ring`, `suppaftp`, `reqwest`, `blake3` sowie den vendorten
+`smb2`-Patch). Deren Lizenzen und Copyright-Vermerke sind in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) gesammelt und liegen ab dem
+aktuellen Entwicklungsstand (`Unreleased`) den ausgelieferten Paketen bei.
 
 [Fehler melden](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Impressum](https://dm0.de/impressum.html) ·

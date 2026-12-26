@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 import { sanitizeViewOptions } from "./view-options-state.js";
 
 // Navigationszustand je Tab. Provider-Handles, Queue und Permits bleiben im Backend.
@@ -58,11 +59,11 @@ export function createPaneTabs(location, viewOptions, {
   let activeId = saved ? saved.activeId : tabs[0].id;
   if (!tabs.length || tabs.length > 32 || new Set(tabs.map(tab => tab.id)).size !== tabs.length
       || !tabs.some(tab => tab.id === activeId)) {
-    throw new Error("Ungültiger Tab-Zustand");
+    throw new Error(t("ws.tabs.err.invalidState"));
   }
   const find = id => {
     const tab = tabs.find(item => item.id === id);
-    if (!tab) throw new Error("Tab nicht vorhanden");
+    if (!tab) throw new Error(t("ws.tabs.err.notFound"));
     return tab;
   };
   function invalidateReads(tab) {
@@ -74,9 +75,9 @@ export function createPaneTabs(location, viewOptions, {
     get active() { return find(activeId); },
     get tabs() { return [...tabs]; },
     add(nextLocation, nextOptions = find(activeId).viewOptions) {
-      if (tabs.length === 32) throw new Error("Höchstens 32 Tabs je Pane");
+      if (tabs.length === 32) throw new Error(t("ws.tabs.err.maxTabs"));
       const id = idFactory();
-      if (tabs.some(tab => tab.id === id)) throw new Error("Doppelte Tab-ID");
+      if (tabs.some(tab => tab.id === id)) throw new Error(t("ws.tabs.err.duplicateId"));
       const tab = freshTab(nextLocation, nextOptions, id);
       tabs.push(tab);
       return tab;
@@ -91,7 +92,7 @@ export function createPaneTabs(location, viewOptions, {
     },
     close(id) {
       const tab = find(id);
-      if (tabs.length === 1) throw new Error("Der letzte Tab einer Pane bleibt offen");
+      if (tabs.length === 1) throw new Error(t("ws.tabs.err.lastTab"));
       const index = tabs.indexOf(tab);
       invalidateReads(tab);
       tabs = tabs.filter(item => item !== tab);
@@ -100,7 +101,7 @@ export function createPaneTabs(location, viewOptions, {
     },
     beginRead(id, kind) {
       const tab = find(id);
-      if (id !== activeId) throw new Error("Nur der aktive Tab startet Lesevorgänge");
+      if (id !== activeId) throw new Error(t("ws.tabs.err.activeTabOnly"));
       const token = Object.freeze({ tabId: id, kind, generation: ++tab.runtime.generation });
       tab.runtime.reads.set(kind, token);
       tab.runtime.status = "loading";

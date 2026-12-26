@@ -6,7 +6,7 @@ name = "doppeldecker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Eleganter, plattformübergreifender Dual-Pane-Dateimanager (macOS + Linux)"
+description = "Eleganter, plattformübergreifender Dual-Pane-Dateimanager (macOS, Linux und Windows)"
 
 [lints]
 workspace = true
@@ -16,6 +16,7 @@ cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
@@ -23,10 +24,12 @@ serde_json = "1"
 doppeldecker-core = { path = "../core" }
 keyring = "4.1.4" # Passwörter ausschließlich im nativen System-Schlüsselbund speichern
 zeroize = "1" # kurzlebige Secret-Strings nach dem Schlüsselbundzugriff überschreiben
-libc = "0.2" # O_NOFOLLOW für geheimnisfreies lokales Fehlerlog
 getrandom = "0.3" # kryptografische Einmal-IDs für Secrets und Schlüsselbundreferenzen
 url = "2" # native Datei-URIs der Systemzwischenablage
-tokio = { version = "1", features = ["time"] } # Ablauf nativer Secret-Einmalwerte ohne Blockierthread
+tokio = { version = "1", features = ["time", "sync"] } # Secret-Ablauf und Antworten vom UI-Thread
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # O_NOFOLLOW für geheimnisfreies lokales Fehlerlog
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-services = { version = "0.3.2", default-features = false, features = ["AE", "AEDataModel", "AEPackObject"] }
@@ -42,16 +45,44 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-base64 = "0.22"
 minisign-verify = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 sha2 = "0.10"
 gtk = "0.18.2"
 tempfile = "3" # kurzlebiger Administratorhelfer außerhalb des FUSE-Mounts
-# Nur Linux setzt ein Fenstericon über `tauri::image`; macOS setzt das Dockicon
-# direkt über AppKit und zieht den PNG-Decoder deshalb nicht in das App-Binary.
+# Nur Linux und Windows setzen Fenstericons über `tauri::image` (PNG-Bytes);
+# macOS setzt das Dockicon direkt über AppKit.
 tauri = { version = "2", features = ["image-png"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri = { version = "2", features = ["image-png"] }
+png = "0.17"
+webview2-com = "0.38"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_WNet",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Imaging",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_UI_Shell",
+] }
 
 [dev-dependencies]
 heck = "0.5"

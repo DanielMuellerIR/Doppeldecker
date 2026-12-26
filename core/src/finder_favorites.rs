@@ -16,6 +16,7 @@
 
 use std::io;
 
+use crate::i18n::{is_en, tr};
 use plist::Value;
 
 /// Obergrenzen gegen unplausible oder böswillig aufgeblähte Eingaben. Reale
@@ -63,29 +64,53 @@ pub struct FinderSidebarList {
 /// unplausibel viele Einträge) sind ein Fehler. Einzelne unlesbare Einträge
 /// brechen dagegen nicht den ganzen Import ab, sondern werden gezählt.
 pub fn parse_favorite_items(bytes: &[u8]) -> io::Result<FinderSidebarList> {
-    let value = Value::from_reader(io::Cursor::new(bytes))
-        .map_err(|error| invalid(format!("Kein lesbares Binär-Plist: {error}")))?;
-    let document = value
-        .as_dictionary()
-        .ok_or_else(|| invalid("Plist-Wurzel ist kein Dictionary"))?;
+    let value = Value::from_reader(io::Cursor::new(bytes)).map_err(|error| {
+        invalid(if is_en() {
+            format!("Not a readable binary plist: {error}")
+        } else {
+            format!("Kein lesbares Binär-Plist: {error}")
+        })
+    })?;
+    let document = value.as_dictionary().ok_or_else(|| {
+        invalid(tr(
+            "Plist-Wurzel ist kein Dictionary",
+            "Plist root is not a dictionary",
+        ))
+    })?;
     let objects = document
         .get("$objects")
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid("NSKeyedArchiver-Objekttabelle ($objects) fehlt"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "NSKeyedArchiver-Objekttabelle ($objects) fehlt",
+                "NSKeyedArchiver object table ($objects) is missing",
+            ))
+        })?;
     let root = document
         .get("$top")
         .and_then(Value::as_dictionary)
         .and_then(|top| top.get("root"))
         .and_then(|root| deref(objects, root))
-        .ok_or_else(|| invalid("NSKeyedArchiver-Wurzelverweis ($top.root) fehlt"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "NSKeyedArchiver-Wurzelverweis ($top.root) fehlt",
+                "NSKeyedArchiver root reference ($top.root) is missing",
+            ))
+        })?;
     let items = ns_dictionary_get(objects, root, "items")
         .and_then(|items| ns_array(objects, items))
-        .ok_or_else(|| invalid("Favoritenliste (items) fehlt oder hat falsche Form"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "Favoritenliste (items) fehlt oder hat falsche Form",
+                "Favorites list (items) is missing or malformed",
+            ))
+        })?;
     if items.len() > MAX_ITEMS {
-        return Err(invalid(format!(
-            "Unplausibel viele Einträge ({} > {MAX_ITEMS})",
-            items.len()
-        )));
+        return Err(invalid(if is_en() {
+            format!("Implausibly many entries ({} > {MAX_ITEMS})", items.len())
+        } else {
+            format!("Unplausibel viele Einträge ({} > {MAX_ITEMS})", items.len())
+        }));
     }
 
     let mut result = FinderSidebarList::default();
@@ -113,7 +138,11 @@ pub fn parse_favorite_items(bytes: &[u8]) -> io::Result<FinderSidebarList> {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("Finder-Favoriten: {}", message.into()),
+        if is_en() {
+            format!("Finder favorites: {}", message.into())
+        } else {
+            format!("Finder-Favoriten: {}", message.into())
+        },
     )
 }
 

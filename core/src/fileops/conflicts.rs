@@ -1,5 +1,6 @@
 //! Lesende Konfliktvorschau, Zielnamenplanung und Datei- bzw. Ordnerbelege.
 
+use crate::i18n::{is_en, tr};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,11 @@ use super::{
 /// Bildet den Zielpfad, unter dem ein ausgewählter Eintrag im Zielordner landet.
 fn target_path_in(dst_dir: &Path, source: &Path) -> io::Result<PathBuf> {
     let name = file_name(source).ok_or_else(undecodable_name_error)?;
-    Ok(dst_dir.join(name))
+    if crate::path::is_remote_absolute(dst_dir) && !dst_dir.is_absolute() {
+        Ok(crate::path::join_remote_path(dst_dir, &name))
+    } else {
+        Ok(dst_dir.join(name))
+    }
 }
 
 /// Nur additive Copy-Quellen dürfen den ausdrücklich schwächeren Baumvertrag
@@ -149,7 +154,12 @@ fn file_conflict_views_inner(
                     .ok()
                     .map(|tail| item.join(tail))
             })
-            .ok_or_else(|| invalid_transfer("Konflikt liegt außerhalb der Auswahl"))?;
+            .ok_or_else(|| {
+                invalid_transfer(tr(
+                    "Konflikt liegt außerhalb der Auswahl",
+                    "The conflict is outside the selection",
+                ))
+            })?;
         let source_proof = if metadata_only {
             capture_file_metadata_proofs(src, &[path_to_utf8(&source)?])?
         } else {
@@ -196,7 +206,12 @@ pub fn validate_keep_both_targets(
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
-            .ok_or_else(|| invalid_transfer("Konfliktkopie benötigt einen sicheren Namen"))?;
+            .ok_or_else(|| {
+                invalid_transfer(tr(
+                    "Konfliktkopie benötigt einen sicheren Namen",
+                    "A conflict copy requires a safe name",
+                ))
+            })?;
         validate_file_name(name)?;
         if !items.iter().any(|item| item == source)
             || path.parent() != Some(destination)
@@ -216,7 +231,7 @@ pub fn validate_keep_both_targets(
                 != 1
         {
             return Err(invalid_transfer(
-                "Konfliktkopie verlässt den Zielordner oder kollidiert mit der Auswahl",
+                tr("Konfliktkopie verlässt den Zielordner oder kollidiert mit der Auswahl", "The conflict copy would leave the destination folder or collide with the selection"),
             ));
         }
         names.push(name);
@@ -241,11 +256,17 @@ pub fn verify_keep_both_targets(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Beide behalten benötigt hier einen atomaren kollisionsfreien Commit",
+            tr(
+                "Beide behalten benötigt hier einen atomaren kollisionsfreien Commit",
+                "Keep Both requires an atomic commit that cannot replace an existing item here",
+            ),
         ));
     }
     let listing = dst.list_complete(destination)?;
-    require_complete_safe_listing(&listing, "Konfliktkopie-Ziel")?;
+    require_complete_safe_listing(
+        &listing,
+        tr("Konfliktkopie-Ziel", "Conflict copy destination"),
+    )?;
     let sources = capture_file_source_proofs(
         src,
         &targets
@@ -257,14 +278,24 @@ pub fn verify_keep_both_targets(
         let name = Path::new(&target.target)
             .file_name()
             .and_then(|value| value.to_str())
-            .ok_or_else(|| invalid_transfer("Konfliktname fehlt"))?;
+            .ok_or_else(|| {
+                invalid_transfer(tr("Konfliktname fehlt", "Conflict name is missing"))
+            })?;
         if listing
             .entries
             .iter()
             .any(|entry| names_may_collide(&entry.entry.name, name))
             || !sources.contains(&target.source_proof)
         {
-            return Err(coded_error(io::ErrorKind::Interrupted, ErrorCode::PlanDrift, format!("Der bestätigte Konfliktkopie-Name ist inzwischen belegt oder die Quelle geändert: {}. Bitte neu planen.", target.target)));
+            return Err(coded_error(
+                io::ErrorKind::Interrupted,
+                ErrorCode::PlanDrift,
+                if is_en() {
+                    format!("The confirmed conflict copy name is now in use or the source has changed: {}. Please create a new plan.", target.target)
+                } else {
+                    format!("Der bestätigte Konfliktkopie-Name ist inzwischen belegt oder die Quelle geändert: {}. Bitte neu planen.", target.target)
+                },
+            ));
         }
     }
     Ok(())
@@ -281,7 +312,10 @@ pub fn prepare_keep_both_targets(
         return Ok(Vec::new());
     }
     let listing = dst.list_complete(destination)?;
-    require_complete_safe_listing(&listing, "Konfliktkopie-Namensvergabe")?;
+    require_complete_safe_listing(
+        &listing,
+        tr("Konfliktkopie-Namensvergabe", "Conflict copy naming"),
+    )?;
     let mut names = listing
         .entries
         .iter()
@@ -317,7 +351,7 @@ pub fn prepare_keep_both_targets(
         }
         let original = crate::BinaryRelativePath(vec![source
             .file_name()
-            .ok_or_else(|| invalid_transfer("Quellname fehlt"))?
+            .ok_or_else(|| invalid_transfer(tr("Quellname fehlt", "Source name is missing")))?
             .as_encoded_bytes()
             .to_vec()]);
         let mut generated = None;
@@ -333,8 +367,12 @@ pub fn prepare_keep_both_targets(
                 break;
             }
         }
-        let name =
-            generated.ok_or_else(|| invalid_transfer("Kein freier Konfliktname gefunden"))?;
+        let name = generated.ok_or_else(|| {
+            invalid_transfer(tr(
+                "Kein freier Konfliktname gefunden",
+                "No available conflict copy name was found",
+            ))
+        })?;
         targets.push(FileKeepBothTarget {
             source: source_text,
             target: path_to_utf8(&destination.join(name))?,
@@ -356,7 +394,10 @@ pub fn prepare_local_duplicate_targets(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Duplizieren ist derzeit nur für lokale Dateien und Ordner umgesetzt",
+            tr(
+                "Duplizieren ist derzeit nur für lokale Dateien und Ordner umgesetzt",
+                "Duplicate currently supports local files and folders only",
+            ),
         ));
     }
     validate_local_duplicate_selection(items, parent)?;
@@ -369,7 +410,7 @@ pub fn prepare_local_duplicate_targets(
     let targets = prepare_keep_both_targets(vfs, vfs, parent, items, &originals)?;
     if targets.len() != items.len() {
         return Err(coded_error(io::ErrorKind::Unsupported, ErrorCode::Unsupported,
-            "Die Auswahl kann nicht vollständig dupliziert werden: Sie enthält nicht unterstützte Quellen oder unsichere Namen, oder das Ziel bietet keinen atomaren kollisionsfreien Neunamencommit"));
+            tr("Die Auswahl kann nicht vollständig dupliziert werden: Sie enthält nicht unterstützte Quellen oder unsichere Namen, oder das Ziel bietet keinen atomaren kollisionsfreien Neunamencommit", "The entire selection cannot be duplicated. It includes unsupported sources or unsafe names, or the destination lacks an atomic way to commit under a new name without replacing an existing item.")));
     }
     Ok(targets)
 }
@@ -380,7 +421,7 @@ pub(super) fn validate_local_duplicate_selection(
 ) -> io::Result<()> {
     validate_file_operation_paths(items, parent)?;
     if items.is_empty() || items.iter().any(|item| item.parent() != Some(parent)) {
-        return Err(invalid_transfer("Duplizieren benötigt eine nichtleere Auswahl direkter Kinder desselben lokalen Ordners"));
+        return Err(invalid_transfer(tr("Duplizieren benötigt eine nichtleere Auswahl direkter Kinder desselben lokalen Ordners", "To duplicate items, select one or more direct children of the same local folder")));
     }
     Ok(())
 }
@@ -418,6 +459,8 @@ pub struct FileConflictProof {
     pub mode: Option<u32>,
     pub device: Option<u64>,
     pub inode: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inode_high: Option<u64>,
     pub content_hash: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_inheritance: Option<crate::metadata::LocalParentInheritance>,
@@ -457,6 +500,7 @@ impl FileConflictProof {
             mode: entry.mode,
             device: entry.device,
             inode: entry.inode,
+            inode_high: entry.inode_high,
             content_hash,
             parent_inheritance: None,
         })
@@ -473,6 +517,7 @@ impl FileConflictProof {
             && self.mode == listed.entry.mode
             && self.device == listed.entry.device
             && self.inode == listed.entry.inode
+            && self.inode_high == listed.entry.inode_high
     }
 }
 
@@ -506,14 +551,20 @@ fn capture_file_proofs(
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Konfliktpfad besitzt keinen Elternordner",
+                tr(
+                    "Konfliktpfad besitzt keinen Elternordner",
+                    "Conflict path has no parent folder",
+                ),
             )
         })?;
         let name = file_name(path).ok_or_else(|| {
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Konfliktname ist nicht sicher dekodierbar",
+                tr(
+                    "Konfliktname ist nicht sicher dekodierbar",
+                    "Conflict name cannot be decoded safely",
+                ),
             )
         })?;
         paths_by_parent
@@ -525,7 +576,7 @@ fn capture_file_proofs(
     let mut proofs = Vec::with_capacity(conflicts.len());
     for (parent, paths) in paths_by_parent {
         let listing = dst.list_complete(parent)?;
-        require_complete_safe_listing(&listing, "Konfliktbindung")?;
+        require_complete_safe_listing(&listing, tr("Konfliktbindung", "Conflict verification"))?;
         let parent_inheritance = match dst.local_parent_inheritance(parent) {
             Ok(proof) => proof,
             Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
@@ -567,15 +618,18 @@ pub fn capture_file_source_proofs(
                 || Some(entry.name.as_str()) != path.file_name().and_then(|name| name.to_str())
             {
                 return Err(invalid_transfer(
-                    "Interaktiver Quellbeleg ist keine eindeutig benannte reguläre Datei",
+                    tr("Interaktiver Quellbeleg ist keine eindeutig benannte reguläre Datei", "The source record for this operation does not identify a regular file with an unambiguous name"),
                 ));
             }
             let hash = *hash_vfs_file(src, path)?.as_bytes();
             // Der Inhaltsreader prüft EOF und Handle; der letzte Stat erhält auch
             // einen Generationstausch unmittelbar nach dem Readback als Fehler.
-            let final_entry = src
-                .interactive_regular_file_source(path)?
-                .ok_or_else(|| invalid_transfer("Interaktiver Quellbeleg ging verloren"))?;
+            let final_entry = src.interactive_regular_file_source(path)?.ok_or_else(|| {
+                invalid_transfer(tr(
+                    "Interaktiver Quellbeleg ging verloren",
+                    "The source record for this operation was lost",
+                ))
+            })?;
             let proof = FileConflictProof::from_entry(
                 path,
                 &entry,
@@ -594,7 +648,10 @@ pub fn capture_file_source_proofs(
                 return Err(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::PlanDrift,
-                    "Interaktive Quelle änderte sich bei der Konfliktbindung",
+                    tr(
+                        "Interaktive Quelle änderte sich bei der Konfliktbindung",
+                        "The source changed while the conflict was being verified",
+                    ),
                 ));
             }
             proofs.push(proof);
@@ -612,7 +669,10 @@ pub fn capture_file_source_proofs(
                         return Err(coded_error(
                             io::ErrorKind::Interrupted,
                             ErrorCode::PlanDrift,
-                            "Quellordner änderte sich während seiner Inhaltsbindung",
+                            tr(
+                                "Quellordner änderte sich während seiner Inhaltsbindung",
+                                "The source folder changed while its contents were being verified",
+                            ),
                         ));
                     }
                     proof.content_hash = Some(hash);
@@ -630,7 +690,14 @@ pub fn capture_file_source_proofs(
 // je Datei würde große lokale Ordner quadratisch statt linear durchlaufen.
 fn capture_native_directory_content_hash(src: &dyn Vfs, path: &Path) -> io::Result<[u8; 32]> {
     let mut listing = src.list_complete(path)?;
-    require_complete_source_listing(&listing, "Quellordner-Inhaltsbindung", true)?;
+    require_complete_source_listing(
+        &listing,
+        tr(
+            "Quellordner-Inhaltsbindung",
+            "Source folder content verification",
+        ),
+        true,
+    )?;
     listing.entries.sort_by(|a, b| a.raw_name.cmp(&b.raw_name));
     let mut children = Vec::with_capacity(listing.entries.len());
     for child in listing.entries.iter().filter(|child| child.safely_decoded) {
@@ -647,7 +714,14 @@ fn capture_native_directory_content_hash(src: &dyn Vfs, path: &Path) -> io::Resu
         children.push(FileConflictProof::from_listed(&child_path, child, hash)?);
     }
     let mut final_listing = src.list_complete(path)?;
-    require_complete_source_listing(&final_listing, "Quellordner nach Inhaltsbindung", true)?;
+    require_complete_source_listing(
+        &final_listing,
+        tr(
+            "Quellordner nach Inhaltsbindung",
+            "Source folder after content verification",
+        ),
+        true,
+    )?;
     final_listing
         .entries
         .sort_by(|a, b| a.raw_name.cmp(&b.raw_name));
@@ -681,7 +755,10 @@ fn capture_native_directory_content_hash(src: &dyn Vfs, path: &Path) -> io::Resu
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "Quellordnerbestand änderte sich während seiner Inhaltsbindung",
+            tr(
+                "Quellordnerbestand änderte sich während seiner Inhaltsbindung",
+                "The source folder listing changed while its contents were being verified",
+            ),
         ));
     }
     let encoded = if listing.entries.iter().any(|child| !child.safely_decoded) {
@@ -702,11 +779,19 @@ fn capture_interactive_directory_proof(
 ) -> io::Result<FileConflictProof> {
     let entry = src.stat(path)?;
     if !entry.is_dir || entry.is_symlink {
-        return Err(invalid_transfer(
+        return Err(invalid_transfer(tr(
             "Interaktiver Baumbeleg benötigt einen echten Ordner",
-        ));
+            "Recording the source tree requires a real folder",
+        )));
     }
-    let children = copy_source_children(src, path, "Interaktive Quellversion")?;
+    let children = copy_source_children(
+        src,
+        path,
+        tr(
+            "Interaktive Quellversion",
+            "Source version for this operation",
+        ),
+    )?;
     let paths = children
         .iter()
         .map(|child| path_to_utf8(&path.join(&child.entry.name)))
@@ -721,7 +806,14 @@ fn capture_interactive_directory_proof(
     let proof =
         FileConflictProof::from_entry(path, &entry, entry.name.as_bytes(), None, Some(hash))?;
     let final_entry = src.stat(path)?;
-    copy_source_children(src, path, "Interaktive Quellversion nach Inhaltsbindung")?;
+    copy_source_children(
+        src,
+        path,
+        tr(
+            "Interaktive Quellversion nach Inhaltsbindung",
+            "Source version after content verification",
+        ),
+    )?;
     if FileConflictProof::from_entry(
         path,
         &final_entry,
@@ -733,7 +825,10 @@ fn capture_interactive_directory_proof(
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "Interaktiver Ordner änderte sich während seiner Inhaltsbindung",
+            tr(
+                "Interaktiver Ordner änderte sich während seiner Inhaltsbindung",
+                "The folder changed while its contents were being verified",
+            ),
         ));
     }
     Ok(proof)
@@ -761,7 +856,7 @@ pub fn verify_file_conflict_proofs(
     let current = capture_file_conflict_proofs(vfs, &paths).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             coded_error(io::ErrorKind::Interrupted, ErrorCode::PlanDrift,
-                format!("Ein angezeigter Konflikteintrag ist nicht mehr vorhanden ({error}); bitte neu planen"))
+                if is_en() { format!("A displayed conflict item no longer exists ({error}). Please create a new plan.") } else { format!("Ein angezeigter Konflikteintrag ist nicht mehr vorhanden ({error}); bitte neu planen") })
         } else { error }
     })?;
     compare_file_proofs(&current, expected)
@@ -774,9 +869,10 @@ pub fn verify_file_metadata_proofs(
     expected: &[FileConflictProof],
 ) -> io::Result<()> {
     if expected.iter().any(|proof| proof.content_hash.is_some()) {
-        return Err(invalid_transfer(
+        return Err(invalid_transfer(tr(
             "Metadatenprüfung akzeptiert keinen Inhaltsbeleg",
-        ));
+            "A content record cannot be used for a metadata check",
+        )));
     }
     let paths = expected
         .iter()
@@ -786,7 +882,7 @@ pub fn verify_file_metadata_proofs(
         capture_file_metadata_proofs(vfs, &paths).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 coded_error(io::ErrorKind::Interrupted, ErrorCode::PlanDrift,
-                "Ein angezeigter Metadateneintrag ist nicht mehr vorhanden; bitte neu vorbereiten")
+                tr("Ein angezeigter Metadateneintrag ist nicht mehr vorhanden; bitte neu vorbereiten", "A displayed metadata item no longer exists. Please prepare the operation again."))
             } else {
                 error
             }
@@ -809,7 +905,7 @@ fn compare_file_proofs(
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "Quelle oder Ziel änderte sich seit dem Konfliktdialog; bitte neu planen",
+            tr("Quelle oder Ziel änderte sich seit dem Konfliktdialog; bitte neu planen", "The source or destination changed after the conflict dialog. Please create a new plan."),
         ));
     }
     Ok(())
@@ -848,7 +944,15 @@ fn validate_best_effort_replacement(
         Err(error) => return Err(error),
     };
     if source_entry.is_dir && target_entry.is_dir && !target_entry.is_symlink {
-        let listing = copy_source_listing(src, source, "Best-Effort-Ersetzungsprüfung", true)?;
+        let listing = copy_source_listing(
+            src,
+            source,
+            tr(
+                "Best-Effort-Ersetzungsprüfung",
+                "Best-effort replacement check",
+            ),
+            true,
+        )?;
         for child in listing.entries {
             validate_best_effort_replacement(
                 src,
@@ -865,10 +969,17 @@ fn validate_best_effort_replacement(
     Err(coded_error(
         io::ErrorKind::Unsupported,
         ErrorCode::Unsupported,
-        format!(
+        if is_en() {
+            format!(
+            "Best-effort replacement without quarantine for the conflict at “{}” requires a regular source file and either a regular destination file or a confirmed destination symlink",
+            target.display()
+        )
+        } else {
+            format!(
             "Best-Effort-Ersetzen ohne Quarantäne ist am Konflikt „{}“ ausschließlich für eine reguläre Quelldatei und eine reguläre Zieldatei oder einen bestätigten Ziel-Symlink erlaubt",
             target.display()
-        ),
+        )
+        },
     ))
 }
 
@@ -889,7 +1000,12 @@ fn collect_conflicts(
         Err(error) => return Err(error),
     };
     if source_entry.is_dir && target_entry.is_dir && !target_entry.is_symlink {
-        let listing = copy_source_listing(src, source, "Rekursive Konfliktprüfung", true)?;
+        let listing = copy_source_listing(
+            src,
+            source,
+            tr("Rekursive Konfliktprüfung", "Recursive conflict check"),
+            true,
+        )?;
         for child in listing.entries {
             collect_conflicts(
                 src,

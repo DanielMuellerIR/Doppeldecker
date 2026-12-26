@@ -1,17 +1,23 @@
 //! Gebundene Elternkette und begrenzte Lesephasen gewöhnlicher Namespaceaktionen.
 
 use super::*;
+use crate::i18n::tr;
 use std::time::Instant;
 
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(60);
 
 pub(super) fn validate_path(path: &Path) -> io::Result<()> {
-    let normalized =
-        normalize_virtual_path(path).map_err(|_| input("Unsicherer WebDAV-Namespacepfad"))?;
+    let normalized = normalize_virtual_path(path).map_err(|_| {
+        input(tr(
+            "Unsicherer WebDAV-Namespacepfad",
+            "Unsafe WebDAV namespace path",
+        ))
+    })?;
     if normalized.len() > 4096 || virtual_components(path)?.len() > 64 {
-        return Err(input(
+        return Err(input(tr(
             "WebDAV-Namespacepfad überschreitet 4096 UTF-8-Bytes oder 64 Komponenten",
-        ));
+            "The WebDAV namespace path exceeds 4096 UTF-8 bytes or 64 components",
+        )));
     }
     Ok(())
 }
@@ -54,7 +60,10 @@ pub(super) fn check_deadline(deadline: Instant) -> io::Result<()> {
         Err(coded_error(
             io::ErrorKind::TimedOut,
             ErrorCode::ConnectionLost,
-            "WebDAV-Namespaceprüfung überschritt 60 Sekunden",
+            tr(
+                "WebDAV-Namespaceprüfung überschritt 60 Sekunden",
+                "WebDAV namespace verification exceeded 60 seconds",
+            ),
         ))
     } else {
         Ok(())

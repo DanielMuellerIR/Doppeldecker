@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{is_en, tr};
 use crate::metadata::MetadataProfile;
 use crate::metadata::{ForkKind, MetadataCapabilities, MetadataManifest, XattrValue};
 use crate::path::validate_relative_path;
@@ -85,19 +86,22 @@ impl LocalProjectedVfs {
         aliases: BTreeMap<PathBuf, PathBuf>,
     ) -> io::Result<Self> {
         if selected.is_empty() && deleted.is_empty() {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Projektion benötigt mindestens einen Wirkungspfad",
-            ));
+                "Projection requires at least one affected path",
+            )));
         }
         if selected.iter().any(|path| deleted.contains(path)) {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Projektionspfad darf nicht zugleich gewählt und gelöscht sein",
-            ));
+                "A projection path cannot be both selected and deleted",
+            )));
         }
         if aliases.keys().any(|path| !selected.contains(path)) {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Alias muss zugleich ein ausgewählter Projektionspfad sein",
-            ));
+                "An alias must also be a selected projection path",
+            )));
         }
         let mut hash = blake3::Hasher::new();
         hash.update(&[1]);
@@ -136,8 +140,12 @@ impl LocalProjectedVfs {
     }
 
     fn relative<'a>(&self, path: &'a Path) -> io::Result<&'a Path> {
-        path.strip_prefix(&self.target_root)
-            .map_err(|_| invalid_input("Pfad liegt außerhalb der projizierten Zielwurzel"))
+        path.strip_prefix(&self.target_root).map_err(|_| {
+            invalid_input(tr(
+                "Pfad liegt außerhalb der projizierten Zielwurzel",
+                "Path lies outside the projected target root",
+            ))
+        })
     }
 
     fn source_path(&self, relative: &Path) -> PathBuf {
@@ -174,7 +182,10 @@ impl LocalProjectedVfs {
         if self.is_deleted(relative) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "Pfad fehlt absichtlich in der Löschprojektion",
+                tr(
+                    "Pfad fehlt absichtlich in der Löschprojektion",
+                    "Path is intentionally absent from the deletion projection",
+                ),
             ));
         }
         if self.uses_source(relative) {
@@ -187,7 +198,10 @@ impl LocalProjectedVfs {
     fn read_only() -> io::Error {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "ProjectedVfs ist strikt schreibgeschützt",
+            tr(
+                "ProjectedVfs ist strikt schreibgeschützt",
+                "ProjectedVfs is strictly read-only",
+            ),
         )
     }
 }
@@ -218,7 +232,10 @@ impl Vfs for LocalProjectedVfs {
         if !uses_source && !has_selected_descendant && !has_deleted_descendant {
             let target_listing = self.target.list_complete(path)?;
             if !target_listing.complete {
-                return Err(invalid_data("Projiziertes Ziellisting ist unvollständig"));
+                return Err(invalid_data(tr(
+                    "Projiziertes Ziellisting ist unvollständig",
+                    "Projected target listing is incomplete",
+                )));
             }
             return Ok(target_listing);
         }
@@ -226,7 +243,10 @@ impl Vfs for LocalProjectedVfs {
             let source_path = self.source_path(relative);
             let listing = self.source.list_complete(&source_path)?;
             if !listing.complete {
-                return Err(invalid_data("Projiziertes Quelllisting ist unvollständig"));
+                return Err(invalid_data(tr(
+                    "Projiziertes Quelllisting ist unvollständig",
+                    "Projected source listing is incomplete",
+                )));
             }
             Some(listing)
         } else {
@@ -235,7 +255,12 @@ impl Vfs for LocalProjectedVfs {
 
         let target_listing = match self.target.list_complete(path) {
             Ok(listing) if listing.complete => Some(listing),
-            Ok(_) => return Err(invalid_data("Projiziertes Ziellisting ist unvollständig")),
+            Ok(_) => {
+                return Err(invalid_data(tr(
+                    "Projiziertes Ziellisting ist unvollständig",
+                    "Projected target listing is incomplete",
+                )));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound && uses_source => None,
             Err(error) => return Err(error),
         };
@@ -268,16 +293,23 @@ impl Vfs for LocalProjectedVfs {
                 if source.file_name() == target.file_name() {
                     continue;
                 }
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "Verschachtelter Konfliktalias ändert einen Kindnamen",
-                ));
+                    "A nested conflict alias changes a child name",
+                )));
             }
-            let source_name = source
-                .file_name()
-                .ok_or_else(|| invalid_data("Konfliktalias besitzt keinen Quellnamen"))?;
-            let target_name = target
-                .file_name()
-                .ok_or_else(|| invalid_data("Konfliktalias besitzt keinen Zielnamen"))?;
+            let source_name = source.file_name().ok_or_else(|| {
+                invalid_data(tr(
+                    "Konfliktalias besitzt keinen Quellnamen",
+                    "Conflict alias has no source name",
+                ))
+            })?;
+            let target_name = target.file_name().ok_or_else(|| {
+                invalid_data(tr(
+                    "Konfliktalias besitzt keinen Zielnamen",
+                    "Conflict alias has no target name",
+                ))
+            })?;
             let source_raw = source_name.as_encoded_bytes();
             let mut listed = source_listing
                 .as_ref()
@@ -291,12 +323,18 @@ impl Vfs for LocalProjectedVfs {
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::Interrupted,
-                        "Quelle des Konfliktalias fehlt im vollständigen Listing",
+                        tr(
+                            "Quelle des Konfliktalias fehlt im vollständigen Listing",
+                            "Conflict alias source is missing from the complete listing",
+                        ),
                     )
                 })?;
-            let target_name = target_name
-                .to_str()
-                .ok_or_else(|| invalid_data("Konfliktalias ist nicht verlustfrei UTF-8"))?;
+            let target_name = target_name.to_str().ok_or_else(|| {
+                invalid_data(tr(
+                    "Konfliktalias ist nicht verlustfrei UTF-8",
+                    "Conflict alias cannot be represented losslessly in UTF-8",
+                ))
+            })?;
             listed.entry.name = target_name.to_owned();
             listed.raw_name = target_name.as_bytes().to_vec();
             source_names.insert(listed.raw_name.clone());
@@ -308,9 +346,12 @@ impl Vfs for LocalProjectedVfs {
             .iter()
             .filter(|item| item.starts_with(relative))
         {
-            let remainder = selected
-                .strip_prefix(relative)
-                .map_err(|_| invalid_data("Projektionsauswahl verlor ihren Elternpfad"))?;
+            let remainder = selected.strip_prefix(relative).map_err(|_| {
+                invalid_data(tr(
+                    "Projektionsauswahl verlor ihren Elternpfad",
+                    "Projection selection lost its parent path",
+                ))
+            })?;
             let Some(first) = remainder.components().next() else {
                 continue;
             };
@@ -318,7 +359,10 @@ impl Vfs for LocalProjectedVfs {
             if !source_names.contains(raw) {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Ausgewählter Quellpfad fehlt im vollständigen Listing",
+                    tr(
+                        "Ausgewählter Quellpfad fehlt im vollständigen Listing",
+                        "Selected source path is missing from the complete listing",
+                    ),
                 ));
             }
         }
@@ -500,14 +544,20 @@ impl PairId {
         let mut value = [0_u8; 16];
         getrandom::fill(&mut value).map_err(|error| io::Error::other(error.to_string()))?;
         if value == [0; 16] {
-            return Err(invalid_data("Zufallsgenerator lieferte eine leere Paar-ID"));
+            return Err(invalid_data(tr(
+                "Zufallsgenerator lieferte eine leere Paar-ID",
+                "Random generator returned an empty pair ID",
+            )));
         }
         Ok(Self(value))
     }
 
     fn validate(self) -> io::Result<()> {
         if self.0 == [0; 16] {
-            Err(invalid_data("Paar-ID darf nicht leer sein"))
+            Err(invalid_data(tr(
+                "Paar-ID darf nicht leer sein",
+                "Pair ID must not be empty",
+            )))
         } else {
             Ok(())
         }
@@ -531,6 +581,8 @@ pub struct LocalEndpointBinding {
     pub canonical_root: PathBuf,
     pub device: u64,
     pub inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inode_high: Option<u64>,
     pub fsid: Vec<u8>,
     pub volume_id: Option<[u8; 16]>,
     pub fs_type: String,
@@ -591,12 +643,16 @@ const fn legacy_endpoint_binding_schema() -> u32 {
 impl EndpointBinding {
     pub fn local(identity: &RootIdentity) -> io::Result<Self> {
         let RootIdentity::Local(identity) = identity else {
-            return Err(invalid_input("Root-Identität ist nicht lokal"));
+            return Err(invalid_input(tr(
+                "Root-Identität ist nicht lokal",
+                "Root identity is not local",
+            )));
         };
         Ok(Self::Local(LocalEndpointBinding {
             canonical_root: identity.display_path.clone(),
             device: identity.device,
             inode: identity.inode,
+            inode_high: identity.inode_high,
             fsid: identity.mount.fsid.clone(),
             volume_id: identity.mount.volume_id,
             fs_type: identity.mount.fs_type.clone(),
@@ -608,7 +664,10 @@ impl EndpointBinding {
     /// draußen; Konto, Serveridentität und konkreter virtueller Root bleiben gebunden.
     pub fn remote(identity: &RootIdentity, account_digest: [u8; 32]) -> io::Result<Self> {
         if account_digest == [0; 32] {
-            return Err(invalid_data("Remote-Kontodigest darf nicht leer sein"));
+            return Err(invalid_data(tr(
+                "Remote-Kontodigest darf nicht leer sein",
+                "Remote account digest must not be empty",
+            )));
         }
         let (schema_version, canonical_root, public_identity_digest) = match identity {
             RootIdentity::Sftp(value) => {
@@ -624,9 +683,10 @@ impl EndpointBinding {
             RootIdentity::WebDav(value) => {
                 value.validate()?;
                 if value.server.account_digest != account_digest {
-                    return Err(invalid_data(
+                    return Err(invalid_data(tr(
                         "WebDAV-Kontodigest passt nicht zur Serveridentität",
-                    ));
+                        "WebDAV account digest does not match the server identity",
+                    )));
                 }
                 let public = serializable_digest(&(2_u32, "webdav", &value.server))?;
                 (2, value.virtual_root.clone(), public)
@@ -634,15 +694,19 @@ impl EndpointBinding {
             RootIdentity::Smb(value) => {
                 value.validate()?;
                 if value.server.account_digest != account_digest {
-                    return Err(invalid_data(
+                    return Err(invalid_data(tr(
                         "SMB-Kontodigest passt nicht zur Serveridentität",
-                    ));
+                        "SMB account digest does not match the server identity",
+                    )));
                 }
                 let public = serializable_digest(&(1_u32, "smb", &value.server))?;
                 (1, value.virtual_root.clone(), public)
             }
             RootIdentity::Local(_) => {
-                return Err(invalid_input("Root-Identität ist nicht remote"));
+                return Err(invalid_input(tr(
+                    "Root-Identität ist nicht remote",
+                    "Root identity is not remote",
+                )));
             }
         };
         let value = RemoteEndpointBinding {
@@ -669,7 +733,10 @@ impl EndpointBinding {
                     || value.fsid.is_empty()
                     || value.fs_type.is_empty()
                 {
-                    return Err(invalid_data("Lokale Endpunktbindung ist unvollständig"));
+                    return Err(invalid_data(tr(
+                        "Lokale Endpunktbindung ist unvollständig",
+                        "Local endpoint binding is incomplete",
+                    )));
                 }
             }
             Self::Sftp(value) | Self::Ftps(value) | Self::WebDav(value) | Self::Smb(value) => {
@@ -678,7 +745,10 @@ impl EndpointBinding {
                     || value.account_digest == [0; 32]
                     || value.public_identity_digest == [0; 32]
                 {
-                    return Err(invalid_data("Remote-Endpunktbindung ist unvollständig"));
+                    return Err(invalid_data(tr(
+                        "Remote-Endpunktbindung ist unvollständig",
+                        "Remote endpoint binding is incomplete",
+                    )));
                 }
             }
         }
@@ -700,7 +770,10 @@ pub struct BinaryRelativePath(pub Vec<Vec<u8>>);
 impl BinaryRelativePath {
     fn validate(&self) -> io::Result<()> {
         if self.0.is_empty() || self.0.len() > 256 {
-            return Err(invalid_data("Relativer Pfad hat eine ungültige Tiefe"));
+            return Err(invalid_data(tr(
+                "Relativer Pfad hat eine ungültige Tiefe",
+                "Relative path has an invalid depth",
+            )));
         }
         for component in &self.0 {
             if component.is_empty()
@@ -709,9 +782,10 @@ impl BinaryRelativePath {
                 || component.contains(&0)
                 || component.contains(&b'/')
             {
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "Relativer Pfad enthält eine ungültige Komponente",
-                ));
+                    "Relative path contains an invalid component",
+                )));
             }
         }
         Ok(())
@@ -729,8 +803,12 @@ impl BinaryRelativePath {
         self.validate()?;
         let mut path = PathBuf::new();
         for component in &self.0 {
-            let component = std::str::from_utf8(component)
-                .map_err(|_| invalid_data("Projektionspfad ist nicht verlustfrei UTF-8"))?;
+            let component = std::str::from_utf8(component).map_err(|_| {
+                invalid_data(tr(
+                    "Projektionspfad ist nicht verlustfrei UTF-8",
+                    "Projection path cannot be represented losslessly in UTF-8",
+                ))
+            })?;
             path.push(component);
         }
         validate_projected_relative(&path)?;
@@ -761,10 +839,16 @@ pub struct SnapshotEntry {
 impl SnapshotEntry {
     fn validate(&self) -> io::Result<()> {
         if (self.kind == SnapshotEntryKind::File) != self.content_digest.is_some() {
-            return Err(invalid_data("Inhaltsdigest passt nicht zum Eintragstyp"));
+            return Err(invalid_data(tr(
+                "Inhaltsdigest passt nicht zum Eintragstyp",
+                "Content digest does not match the entry type",
+            )));
         }
         if self.entry_digest != self.canonical_digest() {
-            return Err(invalid_data("Eintragsdigest ist ungültig"));
+            return Err(invalid_data(tr(
+                "Eintragsdigest ist ungültig",
+                "Entry digest is invalid",
+            )));
         }
         Ok(())
     }
@@ -810,6 +894,10 @@ pub struct TreeSnapshot {
     pub root_identity: RootIdentity,
     pub metadata_profile: MetadataProfile,
     pub entries: Vec<SnapshotRecord>,
+    // Nur die Eltern merken. Sicherungsinhalte gehören weder in die Baseline
+    // noch in eine Projektion. Der leere Satz erhält alte Journal-Digests.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub protected_parents: BTreeSet<BinaryRelativePath>,
     pub total_file_bytes: u64,
     pub snapshot_digest: [u8; 32],
 }
@@ -817,25 +905,41 @@ pub struct TreeSnapshot {
 impl TreeSnapshot {
     fn validate(&self) -> io::Result<()> {
         if self.metadata_profile != MetadataProfile::Portable {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Bidirektionaler Snapshot verwendet kein portables Metadatenprofil",
-            ));
+                "Bidirectional snapshot does not use a portable metadata profile",
+            )));
         }
         validate_records(&self.entries)?;
         let total_file_bytes = self.entries.iter().try_fold(0_u64, |total, record| {
             if record.entry.kind == SnapshotEntryKind::File {
-                total
-                    .checked_add(record.entry.size)
-                    .ok_or_else(|| invalid_data("Snapshot-Dateisumme läuft über"))
+                total.checked_add(record.entry.size).ok_or_else(|| {
+                    invalid_data(tr(
+                        "Snapshot-Dateisumme läuft über",
+                        "Total snapshot file size overflowed",
+                    ))
+                })
             } else {
                 Ok(total)
             }
         })?;
         if self.total_file_bytes != total_file_bytes {
-            return Err(invalid_data("Snapshot-Dateisumme ist ungültig"));
+            return Err(invalid_data(tr(
+                "Snapshot-Dateisumme ist ungültig",
+                "Total snapshot file size is invalid",
+            )));
         }
-        if self.snapshot_digest != snapshot_digest(self.metadata_profile, &self.entries) {
-            return Err(invalid_data("Snapshot-Digest ist ungültig"));
+        if self.snapshot_digest
+            != snapshot_digest(
+                self.metadata_profile,
+                &self.entries,
+                &self.protected_parents,
+            )
+        {
+            return Err(invalid_data(tr(
+                "Snapshot-Digest ist ungültig",
+                "Snapshot digest is invalid",
+            )));
         }
         Ok(())
     }
@@ -856,15 +960,43 @@ pub fn build_tree_snapshot(
     metadata_profile: MetadataProfile,
     limits: SnapshotLimits,
 ) -> io::Result<TreeSnapshot> {
+    build_tree_snapshot_with_options(vfs, root, metadata_profile, limits, false)
+}
+
+/// Interner Scanmodus für das Verwerfen unveränderter Altjournale, die vor dem
+/// Ausschluss von `.doppeldecker-quarantine` gespeichert wurden: Nur so lässt
+/// sich der unveränderte Alt-Digest einschließlich des Quarantäne-Teilbaums
+/// bytegenau beweisen.
+fn build_tree_snapshot_with_quarantine(
+    vfs: &dyn Vfs,
+    root: &Path,
+    metadata_profile: MetadataProfile,
+    limits: SnapshotLimits,
+) -> io::Result<TreeSnapshot> {
+    build_tree_snapshot_with_options(vfs, root, metadata_profile, limits, true)
+}
+
+fn build_tree_snapshot_with_options(
+    vfs: &dyn Vfs,
+    root: &Path,
+    metadata_profile: MetadataProfile,
+    limits: SnapshotLimits,
+    include_quarantine: bool,
+) -> io::Result<TreeSnapshot> {
+    crate::sync::exclude::validate_not_quarantine_target(root)?;
     if crate::resumable_copy::is_stage_path(root) {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Arbeitsordner einer fortsetzbaren Kopie sind keine Sync-Endpunkte",
-        ));
+            "Working folders for resumable copies cannot be used as sync endpoints",
+        )));
     }
     if metadata_profile != MetadataProfile::Portable {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Native bidirektionale Profile benötigen den symmetrischen Fähigkeitsvertrag",
+            tr(
+                "Native bidirektionale Profile benötigen den symmetrischen Fähigkeitsvertrag",
+                "Native bidirectional profiles require symmetric capabilities",
+            ),
         ));
     }
     let identity_before = vfs.root_identity(root).map_err(|error| {
@@ -872,21 +1004,34 @@ pub fn build_tree_snapshot(
             crate::coded_error(
                 error.kind(),
                 crate::error_code(&error),
-                format!("Root-Identität vor dem Scan konnte nicht gelesen werden: {error}"),
+                if is_en() {
+                    format!("Could not read the root identity before the scan: {error}")
+                } else {
+                    format!("Root-Identität vor dem Scan konnte nicht gelesen werden: {error}")
+                },
             ),
             &[&error],
             &[],
         )
     })?;
-    let mut records = Vec::new();
-    let mut total_file_bytes = 0_u64;
-    scan_directory(vfs, root, &[], limits, &mut records, &mut total_file_bytes)?;
+    let mut state = ScanState {
+        limits,
+        include_quarantine,
+        records: Vec::new(),
+        total_file_bytes: 0,
+        protected_parents: BTreeSet::new(),
+    };
+    scan_directory(vfs, root, &[], &mut state)?;
     let identity_after = vfs.root_identity(root).map_err(|error| {
         crate::error::with_recovery_context(
             crate::coded_error(
                 error.kind(),
                 crate::error_code(&error),
-                format!("Root-Identität nach dem Scan konnte nicht gelesen werden: {error}"),
+                if is_en() {
+                    format!("Could not read the root identity after the scan: {error}")
+                } else {
+                    format!("Root-Identität nach dem Scan konnte nicht gelesen werden: {error}")
+                },
             ),
             &[&error],
             &[],
@@ -895,49 +1040,67 @@ pub fn build_tree_snapshot(
     if identity_before != identity_after {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Root-Identität änderte sich während des bidirektionalen Scans",
+            tr(
+                "Root-Identität änderte sich während des bidirektionalen Scans",
+                "Root identity changed during the bidirectional scan",
+            ),
         ));
     }
-    records.sort_by(|left, right| left.path.cmp(&right.path));
-    validate_records(&records)?;
-    let digest = snapshot_digest(metadata_profile, &records);
+    state
+        .records
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    validate_records(&state.records)?;
+    let digest = snapshot_digest(metadata_profile, &state.records, &state.protected_parents);
     Ok(TreeSnapshot {
         root_identity: identity_before,
         metadata_profile,
-        entries: records,
-        total_file_bytes,
+        entries: state.records,
+        protected_parents: state.protected_parents,
+        total_file_bytes: state.total_file_bytes,
         snapshot_digest: digest,
     })
+}
+
+struct ScanState {
+    limits: SnapshotLimits,
+    include_quarantine: bool,
+    records: Vec<SnapshotRecord>,
+    total_file_bytes: u64,
+    protected_parents: BTreeSet<BinaryRelativePath>,
 }
 
 fn scan_directory(
     vfs: &dyn Vfs,
     physical: &Path,
     relative: &[Vec<u8>],
-    limits: SnapshotLimits,
-    records: &mut Vec<SnapshotRecord>,
-    total_file_bytes: &mut u64,
+    state: &mut ScanState,
 ) -> io::Result<()> {
-    if relative.len() > limits.max_depth {
-        return Err(invalid_data(
+    if relative.len() > state.limits.max_depth {
+        return Err(invalid_data(tr(
             "Bidirektionaler Scan überschreitet die maximale Pfadtiefe",
-        ));
+            "Bidirectional scan exceeds the maximum path depth",
+        )));
     }
     let listing = vfs.list_complete(physical).map_err(|error| {
         crate::error::with_recovery_context(
             crate::coded_error(
                 error.kind(),
                 crate::error_code(&error),
-                format!("Verzeichnisliste konnte nicht vollständig gelesen werden: {error}"),
+                if is_en() {
+                    format!("Could not read the complete directory listing: {error}")
+                } else {
+                    format!("Verzeichnisliste konnte nicht vollständig gelesen werden: {error}")
+                },
             ),
             &[&error],
             &[],
         )
     })?;
     if !listing.complete {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Provider bestätigte die Verzeichnisliste nicht als vollständig",
-        ));
+            "Provider did not confirm that the directory listing was complete",
+        )));
     }
     let listing_token_before = listing.provider_token;
     let mut entries = listing.entries;
@@ -946,15 +1109,29 @@ fn scan_directory(
         .windows(2)
         .any(|pair| pair[0].raw_name == pair[1].raw_name)
     {
-        return Err(invalid_data("Verzeichnisliste enthält doppelte rohe Namen"));
+        return Err(invalid_data(tr(
+            "Verzeichnisliste enthält doppelte rohe Namen",
+            "Directory listing contains duplicate raw names",
+        )));
     }
     let listing_before = canonical_listing_digest(&entries);
     for listed in entries {
         validate_listed_entry(&listed)?;
-        if records.len() as u64 >= limits.max_entries {
-            return Err(invalid_data(
+        if !state.include_quarantine
+            && crate::sync::exclude::is_quarantine_dir_name(&listed.entry.name)
+        {
+            if !relative.is_empty() {
+                state
+                    .protected_parents
+                    .insert(BinaryRelativePath(relative.to_vec()));
+            }
+            continue;
+        }
+        if state.records.len() as u64 >= state.limits.max_entries {
+            return Err(invalid_data(tr(
                 "Bidirektionaler Scan überschreitet die Pfadgrenze",
-            ));
+                "Bidirectional scan exceeds the path limit",
+            )));
         }
         let mut child_relative = relative.to_vec();
         child_relative.push(listed.raw_name.clone());
@@ -962,18 +1139,23 @@ fn scan_directory(
         relative_path.validate()?;
         let child = physical.join(&listed.entry.name);
         let content_digest = if listed.entry.is_file {
-            if listed.entry.size > limits.max_file_bytes {
-                return Err(invalid_data(
+            if listed.entry.size > state.limits.max_file_bytes {
+                return Err(invalid_data(tr(
                     "Datei überschreitet die bidirektionale Scangrenze",
-                ));
+                    "File exceeds the bidirectional scan limit",
+                )));
             }
-            *total_file_bytes = total_file_bytes
+            state.total_file_bytes = state
+                .total_file_bytes
                 .checked_add(listed.entry.size)
-                .ok_or_else(|| invalid_data("Dateisumme läuft über"))?;
-            if *total_file_bytes > limits.max_total_bytes {
-                return Err(invalid_data(
+                .ok_or_else(|| {
+                    invalid_data(tr("Dateisumme läuft über", "Total file size overflowed"))
+                })?;
+            if state.total_file_bytes > state.limits.max_total_bytes {
+                return Err(invalid_data(tr(
                     "Bidirektionaler Scan überschreitet die Bytegrenze",
-                ));
+                    "Bidirectional scan exceeds the byte limit",
+                )));
             }
             Some(hash_file_stable(vfs, &child, &listed.entry)?)
         } else {
@@ -995,19 +1177,12 @@ fn scan_directory(
             entry_digest: [0; 32],
         };
         snapshot.entry_digest = snapshot.canonical_digest();
-        records.push(SnapshotRecord {
+        state.records.push(SnapshotRecord {
             path: relative_path,
             entry: snapshot,
         });
         if listed.entry.is_dir {
-            scan_directory(
-                vfs,
-                &child,
-                &child_relative,
-                limits,
-                records,
-                total_file_bytes,
-            )?;
+            scan_directory(vfs, &child, &child_relative, state)?;
         }
     }
     // Ein zweites Listing nach allen Kindscans schließt die Lücke, in der parallel
@@ -1015,9 +1190,10 @@ fn scan_directory(
     // wiederholt zusätzlich den ganzen Snapshot und bindet dessen Digest.
     let final_listing = vfs.list_complete(physical)?;
     if !final_listing.complete {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Provider bestätigte das abschließende Verzeichnislisting nicht",
-        ));
+            "Provider did not confirm the final directory listing",
+        )));
     }
     let mut final_entries = final_listing.entries;
     final_entries.sort_by(|left, right| left.raw_name.cmp(&right.raw_name));
@@ -1025,9 +1201,10 @@ fn scan_directory(
         .windows(2)
         .any(|pair| pair[0].raw_name == pair[1].raw_name)
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Abschließendes Verzeichnislisting enthält doppelte rohe Namen",
-        ));
+            "Final directory listing contains duplicate raw names",
+        )));
     }
     for listed in &final_entries {
         validate_listed_entry(listed)?;
@@ -1037,10 +1214,14 @@ fn scan_directory(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            format!(
-                "Verzeichnis änderte sich während des Snapshots: {}",
-                physical.display()
-            ),
+            if is_en() {
+                format!("Folder changed during the snapshot: {}", physical.display())
+            } else {
+                format!(
+                    "Verzeichnis änderte sich während des Snapshots: {}",
+                    physical.display()
+                )
+            },
         ));
     }
     Ok(())
@@ -1067,19 +1248,24 @@ fn canonical_listing_digest(entries: &[ProofListEntry]) -> [u8; 32] {
 
 fn validate_listed_entry(listed: &ProofListEntry) -> io::Result<()> {
     if !listed.safely_decoded || listed.entry.name.as_bytes() != listed.raw_name {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Dateiname ist nicht verlustfrei als UTF-8 gebunden",
-        ));
+            "File name cannot be represented losslessly in UTF-8",
+        )));
     }
     if listed.entry.is_symlink || listed.entry.is_dir == listed.entry.is_file {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Symlink, Spezialdatei oder mehrdeutiger Dateityp im Baum",
-        ));
+            "Tree contains a symlink, special file, or ambiguous file type",
+        )));
     }
     if crate::resumable_copy::is_stage_name(&listed.entry.name) {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Ein Sync-Ordner enthält eine Teilkopie. Kopie abschließen oder in der Queue prüfen.",
+            tr(
+                "Ein Sync-Ordner enthält eine Teilkopie. Kopie abschließen oder in der Queue prüfen.",
+                "A sync folder contains a partial copy. Finish the copy or check the queue.",
+            ),
         ));
     }
     Ok(())
@@ -1102,10 +1288,14 @@ fn hash_file_stable(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            format!(
-                "Datei änderte sich während des Snapshots: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!("File changed during the snapshot: {}", path.display())
+            } else {
+                format!(
+                    "Datei änderte sich während des Snapshots: {}",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(first)
@@ -1137,10 +1327,17 @@ fn snapshot_size_drift(path: &Path) -> io::Error {
     crate::coded_error(
         io::ErrorKind::Interrupted,
         crate::ErrorCode::PlanDrift,
-        format!(
-            "Dateistream entspricht nicht der gebundenen Größe: {}",
-            path.display()
-        ),
+        if is_en() {
+            format!(
+                "File stream does not match the expected size: {}",
+                path.display()
+            )
+        } else {
+            format!(
+                "Dateistream entspricht nicht der gebundenen Größe: {}",
+                path.display()
+            )
+        },
     )
 }
 
@@ -1151,7 +1348,11 @@ fn portable_metadata_digest(mode: Option<u32>) -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-fn snapshot_digest(profile: MetadataProfile, records: &[SnapshotRecord]) -> [u8; 32] {
+fn snapshot_digest(
+    profile: MetadataProfile,
+    records: &[SnapshotRecord],
+    protected_parents: &BTreeSet<BinaryRelativePath>,
+) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&[1, metadata_profile_byte(profile)]);
     for record in records {
@@ -1159,6 +1360,12 @@ fn snapshot_digest(profile: MetadataProfile, records: &[SnapshotRecord]) -> [u8;
         hash.update(&record.entry.entry_digest);
         hash.update(&record.entry.mtime.unwrap_or(i64::MIN).to_be_bytes());
         encode_optional_bytes(&mut hash, record.entry.provider_id.as_deref());
+    }
+    if !protected_parents.is_empty() {
+        hash.update(b"protected-parents");
+        for path in protected_parents {
+            encode_path(&mut hash, path);
+        }
     }
     *hash.finalize().as_bytes()
 }
@@ -1216,9 +1423,10 @@ impl BidirectionalBaseline {
         if left.metadata_profile != right.metadata_profile
             || !snapshots_semantically_equal(left, right)
         {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Erstbaseline benötigt zwei semantisch identische Bäume",
-            ));
+                "The first baseline requires two semantically identical trees",
+            )));
         }
         let mut baseline = Self {
             version: BASELINE_VERSION,
@@ -1245,20 +1453,27 @@ impl BidirectionalBaseline {
 
     pub fn validate(&self) -> io::Result<()> {
         if !matches!(self.version, LEGACY_BASELINE_VERSION | BASELINE_VERSION) {
-            return Err(invalid_data("Unbekannte bidirektionale Baseline-Version"));
+            return Err(invalid_data(tr(
+                "Unbekannte bidirektionale Baseline-Version",
+                "Unknown bidirectional baseline version",
+            )));
         }
         self.pair_id.validate()?;
         if self.generation == 0 || self.metadata_profile == MetadataProfile::NativeBestEffort {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Baseline-Generation oder Metadatenprofil ist ungültig",
-            ));
+                "Baseline generation or metadata profile is invalid",
+            )));
         }
         self.left_binding.validate()?;
         self.right_binding.validate()?;
         validate_baseline_records(&self.entries)?;
         validate_tombstones(&self.tombstones, &self.entries)?;
         if self.body_digest != self.canonical_digest()? {
-            return Err(invalid_data("Baseline-Digest ist ungültig"));
+            return Err(invalid_data(tr(
+                "Baseline-Digest ist ungültig",
+                "Baseline digest is invalid",
+            )));
         }
         Ok(())
     }
@@ -1284,19 +1499,27 @@ impl BidirectionalBaseline {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Finale Bäume stimmen nicht mit dem Baseline-Vertrag überein",
+                tr(
+                    "Finale Bäume stimmen nicht mit dem Baseline-Vertrag überein",
+                    "Final trees do not match the baseline requirements",
+                ),
             ));
         }
         if plan.pair_id != self.pair_id || plan.baseline_digest != Some(self.body_digest) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Finaler Plan gehört nicht zur fortzuschreibenden Baseline",
+                tr(
+                    "Finaler Plan gehört nicht zur fortzuschreibenden Baseline",
+                    "Final plan does not match the baseline to be updated",
+                ),
             ));
         }
-        let generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| invalid_data("Baseline-Generation läuft über"))?;
+        let generation = self.generation.checked_add(1).ok_or_else(|| {
+            invalid_data(tr(
+                "Baseline-Generation läuft über",
+                "Baseline generation overflowed",
+            ))
+        })?;
         let committed_unix_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -1341,10 +1564,12 @@ impl BidirectionalBaseline {
         let entries = resolved_baseline_entries(Some(self), left, right, &skipped)?;
         // Eine ausdrücklich wiederbelebte und nun wieder gleiche Datei darf nicht
         // gleichzeitig als gelöscht markiert bleiben. Übersprungene Pfade behalten
-        // dagegen ihren alten Tombstone unverändert.
+        // dagegen ihren alten Tombstone unverändert. Reservierte Quarantänepfade
+        // aus Alt-Baselines werden beim Commit ohne Löschmarkierung entfernt.
         tombstones.retain(|item| {
-            path_is_skipped(&item.path, &skipped)
-                || !entries.iter().any(|record| record.path == item.path)
+            !path_has_quarantine_component(&item.path)
+                && (path_is_skipped(&item.path, &skipped)
+                    || !entries.iter().any(|record| record.path == item.path))
         });
         tombstones.sort_by(|left, right| left.path.cmp(&right.path));
         let mut baseline = Self {
@@ -1432,7 +1657,10 @@ pub fn resolve_conflicts(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Konfliktentscheidungen gehören nicht zu diesen Snapshots",
+            tr(
+                "Konfliktentscheidungen gehören nicht zu diesen Snapshots",
+                "Conflict decisions do not belong to these snapshots",
+            ),
         ));
     }
 
@@ -1443,7 +1671,10 @@ pub fn resolve_conflicts(
             .insert(&resolution.path, &resolution.decision)
             .is_some()
         {
-            return Err(invalid_input("Konfliktpfad wurde doppelt entschieden"));
+            return Err(invalid_input(tr(
+                "Konfliktpfad wurde doppelt entschieden",
+                "A decision was supplied twice for the same conflict path",
+            )));
         }
     }
     let decision_paths: Vec<_> = decisions.keys().copied().collect();
@@ -1452,9 +1683,10 @@ pub fn resolve_conflicts(
             .iter()
             .any(|other| binary_path_contains(path, other) || binary_path_contains(other, path))
         {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Eltern- und Kindkonflikt dürfen nicht gemeinsam entschieden werden",
-            ));
+                "Parent and child conflicts cannot be resolved together",
+            )));
         }
     }
     // Neue Konfliktnamen stehen noch in keinem Snapshot. Auch untereinander
@@ -1485,12 +1717,16 @@ pub fn resolve_conflicts(
                             || binary_path_contains(conflict_path, other))
                 })
             {
-                return Err(invalid_input(
+                return Err(invalid_input(tr(
                     "Konfliktname kollidiert mit einer anderen Pfadentscheidung",
-                ));
+                    "Conflict name collides with another path decision",
+                )));
             }
             if *original == conflict_path {
-                return Err(invalid_input("Konfliktname entspricht dem Originalpfad"));
+                return Err(invalid_input(tr(
+                    "Konfliktname entspricht dem Originalpfad",
+                    "Conflict name matches the original path",
+                )));
             }
         }
     }
@@ -1532,7 +1768,10 @@ pub fn resolve_conflicts(
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Konflikteintrag änderte sich seit der Planung",
+                tr(
+                    "Konflikteintrag änderte sich seit der Planung",
+                    "Conflicting entry changed since planning",
+                ),
             ));
         }
         match decision {
@@ -1569,11 +1808,39 @@ pub fn resolve_conflicts(
         }
     }
     if used.len() != decisions.len() {
-        return Err(invalid_input(
+        return Err(invalid_input(tr(
             "Entscheidung verweist nicht auf einen offenen Konflikt",
-        ));
+            "Decision does not refer to an unresolved conflict",
+        )));
     }
     validate_internal_resolution_paths(&actions)?;
+    // Auch ein später ausgeführter Typwechsel oder eine Löschung eines
+    // Vorfahren würde die ausgesparte Sicherung mitnehmen. Vor dem Journal prüfen.
+    for action in &actions {
+        if let BidirectionalAction::Delete {
+            path, direction, ..
+        }
+        | BidirectionalAction::TypeSwap {
+            path, direction, ..
+        } = action
+        {
+            let target = match direction {
+                SyncDirection::LeftToRight => right,
+                SyncDirection::RightToLeft => left,
+            };
+            if target
+                .protected_parents
+                .range(path..)
+                .next()
+                .is_some_and(|parent| parent.0.starts_with(&path.0))
+            {
+                return Err(invalid_input(tr(
+                    "Ein zu entfernender oder zu ersetzender Ordner enthält frühere Versionen. Bitte zuerst die Sicherungen prüfen.",
+                    "A folder marked for removal or replacement contains previous versions. Check the backups first.",
+                )));
+            }
+        }
+    }
     let conflicts = actions
         .iter()
         .filter(|action| matches!(action, BidirectionalAction::Conflict { .. }))
@@ -1595,9 +1862,10 @@ fn validate_plan_derived_fields(plan: &BidirectionalPlan) -> io::Result<()> {
         .filter(|action| matches!(action, BidirectionalAction::Conflict { .. }))
         .count() as u64;
     if plan.conflicts != conflicts || plan.executable != (conflicts == 0) {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Konfliktzahl oder Ausführbarkeit passt nicht zu den Planaktionen",
-        ));
+            "Conflict count or executability does not match the planned actions",
+        )));
     }
     Ok(())
 }
@@ -1622,9 +1890,10 @@ fn validate_internal_resolution_paths(actions: &[BidirectionalAction]) -> io::Re
                     || binary_path_contains(staging_path, target)
             })
         {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Interner Typwechsel-Stagingpfad kollidiert mit einem Konfliktziel",
-            ));
+                "Internal staging path for the type change collides with a conflict destination",
+            )));
         }
     }
     Ok(())
@@ -1649,9 +1918,10 @@ fn resolve_subtree_winner(
         .filter(|path| *path == root || binary_path_contains(root, path))
         .collect();
     if paths.is_empty() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Konfliktunterbaum besitzt auf keiner Seite Einträge",
-        ));
+            "The conflict subtree has no entries on either side",
+        )));
     }
     let mut actions = Vec::new();
     let mut absorbed_type_roots = Vec::new();
@@ -1672,7 +1942,10 @@ fn resolve_subtree_winner(
             if left_map.contains_key(&staging_path) || right_map.contains_key(&staging_path) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Gebundener Typwechsel-Stagingname ist bereits belegt",
+                    tr(
+                        "Gebundener Typwechsel-Stagingname ist bereits belegt",
+                        "The assigned staging name for the type change is already in use",
+                    ),
                 ));
             }
             let mut subtree = Vec::new();
@@ -1713,9 +1986,10 @@ fn resolve_subtree_winner(
         }
     }
     if actions.is_empty() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Konfliktentscheidung erzeugte keine gebundene Unterbaumwirkung",
-        ));
+            "Conflict decision did not produce an effect tied to the subtree",
+        )));
     }
     Ok(actions)
 }
@@ -1751,14 +2025,18 @@ fn resolve_keep_both(
         || right.map().contains_key(conflict_path)
         || !snapshot_name_available(conflict_path, left, right)
     {
-        return Err(invalid_input(
+        return Err(invalid_input(tr(
             "Konfliktname kollidiert oder liegt nicht neben dem Original",
-        ));
+            "Conflict name collides with another path or is not beside the original",
+        )));
     }
     let (Some(left_entry), Some(right_entry)) = (left_entry, right_entry) else {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Beide behalten benötigt zwei vorhandene Versionen",
+            tr(
+                "Beide behalten benötigt zwei vorhandene Versionen",
+                "Keep Both requires two existing versions",
+            ),
         ));
     };
     let losing_side = match primary {
@@ -1783,9 +2061,10 @@ fn resolve_keep_both(
         {
             let target_path = rebase_binary_path(source_path, original, conflict_path)?;
             if left_map.contains_key(&target_path) || right_map.contains_key(&target_path) {
-                return Err(invalid_input(
+                return Err(invalid_input(tr(
                     "Ein Pfad des Konflikt-Unterbaums ist bereits belegt",
-                ));
+                    "A path in the conflict subtree is already in use",
+                )));
             }
             subtree.push(ConflictCopyPath {
                 source_path: (*source_path).clone(),
@@ -1837,10 +2116,12 @@ fn type_swap_staging_path(
     hash.update(&target.entry_digest);
     let suffix = hash.finalize().to_hex()[..20].to_string();
     let mut components = original.0.clone();
-    *components
-        .last_mut()
-        .ok_or_else(|| invalid_data("Typwechselpfad besitzt keinen Namen"))? =
-        format!(".doppeldecker-swap-{suffix}").into_bytes();
+    *components.last_mut().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechselpfad besitzt keinen Namen",
+            "Path for the type change has no name",
+        ))
+    })? = format!(".doppeldecker-swap-{suffix}").into_bytes();
     let staging = BinaryRelativePath(components);
     staging.validate()?;
     Ok(staging)
@@ -1852,9 +2133,10 @@ fn rebase_binary_path(
     new_root: &BinaryRelativePath,
 ) -> io::Result<BinaryRelativePath> {
     if path == old_root || !binary_path_contains(old_root, path) {
-        return Err(invalid_input(
+        return Err(invalid_input(tr(
             "Unterbaumpfad liegt nicht unter seinem Alias-Root",
-        ));
+            "Subtree path is outside its alias root",
+        )));
     }
     let mut components = new_root.0.clone();
     components.extend_from_slice(&path.0[old_root.0.len()..]);
@@ -1913,8 +2195,8 @@ pub fn generate_conflict_path(
     losing_side: EndpointSide,
 ) -> io::Result<BinaryRelativePath> {
     let label = match losing_side {
-        EndpointSide::Left => "Konflikt links",
-        EndpointSide::Right => "Konflikt rechts",
+        EndpointSide::Left => tr("Konflikt links", "Conflict left"),
+        EndpointSide::Right => tr("Konflikt rechts", "Conflict right"),
     };
     generate_named_copy_path(original, label)
 }
@@ -1922,7 +2204,7 @@ pub fn generate_conflict_path(
 pub(crate) fn generate_file_copy_path(
     original: &BinaryRelativePath,
 ) -> io::Result<BinaryRelativePath> {
-    generate_named_copy_path(original, "Kopie")
+    generate_named_copy_path(original, tr("Kopie", "Copy"))
 }
 
 fn generate_named_copy_path(
@@ -1931,11 +2213,18 @@ fn generate_named_copy_path(
 ) -> io::Result<BinaryRelativePath> {
     original.validate()?;
     let mut parts = original.0.clone();
-    let raw_name = parts
-        .pop()
-        .ok_or_else(|| invalid_input("Originalpfad besitzt keinen Dateinamen"))?;
-    let name = std::str::from_utf8(&raw_name)
-        .map_err(|_| invalid_input("Konfliktname benötigt einen verlustfreien UTF-8-Namen"))?;
+    let raw_name = parts.pop().ok_or_else(|| {
+        invalid_input(tr(
+            "Originalpfad besitzt keinen Dateinamen",
+            "Original path has no file name",
+        ))
+    })?;
+    let name = std::str::from_utf8(&raw_name).map_err(|_| {
+        invalid_input(tr(
+            "Konfliktname benötigt einen verlustfreien UTF-8-Namen",
+            "Conflict name requires a losslessly encoded UTF-8 name",
+        ))
+    })?;
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
             (stem, format!(".{extension}"))
@@ -1947,7 +2236,12 @@ fn generate_named_copy_path(
         .map_err(io::Error::other)?
         .as_secs()
         .try_into()
-        .map_err(|_| invalid_data("UTC-Zeit liegt außerhalb des unterstützten Bereichs"))?;
+        .map_err(|_| {
+            invalid_data(tr(
+                "UTC-Zeit liegt außerhalb des unterstützten Bereichs",
+                "UTC time is outside the supported range",
+            ))
+        })?;
     let timestamp = utc_filename_timestamp(seconds)?;
     let mut nonce = [0_u8; 4];
     getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
@@ -1975,35 +2269,34 @@ fn shortened_conflict_name(stem: &str, extension: &str, suffix: &str) -> String 
     format!("{}{}{}", prefix(stem, budget), suffix, extension)
 }
 
-#[cfg(unix)]
 fn utc_filename_timestamp(seconds: i64) -> io::Result<String> {
-    let raw: libc::time_t = seconds;
-    let mut result = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // `gmtime_r` schreibt ausschließlich in unseren lokalen Puffer und verwendet
-    // damit keinen prozessweiten, nebenläufig veränderlichen Zeitzustand.
-    // SAFETY: raw zeigt auf die initialisierte Zeit, result auf beschreibbaren Speicher für tm.
-    let value = unsafe { libc::gmtime_r(&raw, result.as_mut_ptr()) };
-    if value.is_null() {
-        return Err(invalid_data("UTC-Zeit konnte nicht formatiert werden"));
-    }
-    // SAFETY: Ein Nicht-NULL-Ergebnis bestätigt, dass gmtime_r den lokalen tm geschrieben hat.
-    let value = unsafe { result.assume_init() };
-    Ok(format!(
-        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-        value.tm_year + 1900,
-        value.tm_mon + 1,
-        value.tm_mday,
-        value.tm_hour,
-        value.tm_min,
-        value.tm_sec
-    ))
-}
+    // Exakte gregorianische UTC-Zerlegung nach Howard Hinnant (`civil_from_days`),
+    // plattformunabhängig und ohne prozessweiten Zeitzonen-Zustand.
+    let days = seconds.div_euclid(86_400);
+    let secs_of_day = seconds.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
 
-#[cfg(not(unix))]
-fn utc_filename_timestamp(_seconds: i64) -> io::Result<String> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "UTC-Konfliktnamen sind auf dieser Plattform nicht implementiert",
+    let z = days.checked_add(719_468).ok_or_else(|| {
+        invalid_data(tr(
+            "UTC-Zeit liegt außerhalb des darstellbaren Bereichs",
+            "UTC time is outside the representable range",
+        ))
+    })?;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    Ok(format!(
+        "{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z"
     ))
 }
 
@@ -2227,7 +2520,10 @@ impl BidirectionalRunJournal {
         let mut run_id = [0_u8; 16];
         getrandom::fill(&mut run_id).map_err(|error| io::Error::other(error.to_string()))?;
         if run_id == [0; 16] {
-            return Err(invalid_data("Zufallsgenerator lieferte eine leere Lauf-ID"));
+            return Err(invalid_data(tr(
+                "Zufallsgenerator lieferte eine leere Lauf-ID",
+                "Random generator returned an empty run ID",
+            )));
         }
         let projections = planned_projections(plan)?;
         let mut journal = Self {
@@ -2263,7 +2559,10 @@ impl BidirectionalRunJournal {
         ) || self.run_id == [0; 16]
             || self.plan_digest == [0; 32]
         {
-            return Err(invalid_data("Bidirektionales Laufjournal ist ungültig"));
+            return Err(invalid_data(tr(
+                "Bidirektionales Laufjournal ist ungültig",
+                "Bidirectional run journal is invalid",
+            )));
         }
         self.pair_id.validate()?;
         self.left_binding.validate()?;
@@ -2284,9 +2583,10 @@ impl BidirectionalRunJournal {
             || self.left_snapshot.snapshot_digest != self.left_snapshot_digest
             || self.right_snapshot.snapshot_digest != self.right_snapshot_digest
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Plan oder Snapshots passen nicht zum Laufjournal",
-            ));
+                "Plan or snapshots do not match the run journal",
+            )));
         }
         if self.committed_baseline_digest.is_some()
             && (self
@@ -2300,9 +2600,10 @@ impl BidirectionalRunJournal {
                 || self.rollback_step.is_some()
                 || self.type_swap_step.is_some())
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Folgebaseline-Digest gehört nicht zu vollständig committed Projektionen",
-            ));
+                "The new baseline digest does not match a fully committed set of projections",
+            )));
         }
         if self.state == BidirectionalRunState::BaselineCommitted
             && (self
@@ -2312,9 +2613,10 @@ impl BidirectionalRunJournal {
                 || self.rollback_step.is_some()
                 || self.type_swap_step.is_some())
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Baseline-Abschluss besitzt noch eine offene Datenwirkung",
-            ));
+                "Baseline completion still has a pending data operation",
+            )));
         }
         if self.state == BidirectionalRunState::RollbackCommitted
             && (self.committed_baseline_digest.is_some()
@@ -2325,15 +2627,17 @@ impl BidirectionalRunJournal {
                 || self.rollback_step.is_some()
                 || self.type_swap_step.is_some())
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Rollback-Abschluss besitzt noch eine offene Datenwirkung",
-            ));
+                "Rollback completion still has a pending data operation",
+            )));
         }
         for (index, projection) in self.projections.iter().enumerate() {
             if projection.ordinal != index as u64 {
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "Projektionsreihenfolge im Journal ist ungültig",
-                ));
+                    "Projection order in the journal is invalid",
+                )));
             }
             validate_projection_kind(&projection.projection)?;
         }
@@ -2347,16 +2651,20 @@ impl BidirectionalRunJournal {
                 .iter()
                 .any(|item| !item.run_root.is_absolute())
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Rollback-Quarantänen im Journal sind ungültig",
-            ));
+                "Rollback quarantine entries in the journal are invalid",
+            )));
         }
         if let Some(step) = &self.rollback_step {
             step.path.validate()?;
             if step.ordinal as usize >= self.projections.len()
                 || self.state != BidirectionalRunState::RollingBack
             {
-                return Err(invalid_data("Rollback-Schritt im Journal ist ungültig"));
+                return Err(invalid_data(tr(
+                    "Rollback-Schritt im Journal ist ungültig",
+                    "Rollback step in the journal is invalid",
+                )));
             }
         }
         if let Some(step) = &self.type_swap_step {
@@ -2380,7 +2688,10 @@ impl BidirectionalRunJournal {
                             )
                     })
             {
-                return Err(invalid_data("Typwechsel-Schritt im Journal ist ungültig"));
+                return Err(invalid_data(tr(
+                    "Typwechsel-Schritt im Journal ist ungültig",
+                    "Type change step in the journal is invalid",
+                )));
             }
         }
         let expected = planned_projections(&self.plan)?;
@@ -2390,23 +2701,26 @@ impl BidirectionalRunJournal {
                 .zip(&self.projections)
                 .any(|(expected, actual)| expected.projection != actual.projection)
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Projektionsliste passt nicht zum gebundenen Plan",
-            ));
+                "Projection list does not match the bound plan",
+            )));
         }
         let mut seen_running = false;
         let mut seen_prepared = false;
         for projection in &self.projections {
             match projection.state {
                 BidirectionalProjectionState::Committed if seen_running || seen_prepared => {
-                    return Err(invalid_data(
+                    return Err(invalid_data(tr(
                         "Committed-Projektionen bilden keinen geordneten Präfix",
-                    ));
+                        "Committed projections do not form an ordered prefix",
+                    )));
                 }
                 BidirectionalProjectionState::Running if seen_running || seen_prepared => {
-                    return Err(invalid_data(
+                    return Err(invalid_data(tr(
                         "Journal besitzt mehrere laufende Projektionen",
-                    ));
+                        "Journal has multiple projections in progress",
+                    )));
                 }
                 BidirectionalProjectionState::Running => seen_running = true,
                 BidirectionalProjectionState::Prepared => seen_prepared = true,
@@ -2414,7 +2728,10 @@ impl BidirectionalRunJournal {
             }
         }
         if self.body_digest != self.canonical_digest()? {
-            return Err(invalid_data("Laufjournal-Digest ist ungültig"));
+            return Err(invalid_data(tr(
+                "Laufjournal-Digest ist ungültig",
+                "Run journal digest is invalid",
+            )));
         }
         Ok(())
     }
@@ -2585,9 +2902,10 @@ pub fn plan_bidirectional(
     validate_binding_matches_snapshot(left_binding, left)?;
     validate_binding_matches_snapshot(right_binding, right)?;
     if left.metadata_profile != right.metadata_profile {
-        return Err(invalid_input(
+        return Err(invalid_input(tr(
             "Snapshots verwenden verschiedene Metadatenprofile",
-        ));
+            "Snapshots use different metadata profiles",
+        )));
     }
     if let Some(baseline) = baseline {
         baseline.validate()?;
@@ -2598,7 +2916,10 @@ pub fn plan_bidirectional(
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Baseline gehört nicht zu diesem Paar oder diesen Endpunkten",
+                tr(
+                    "Baseline gehört nicht zu diesem Paar oder diesen Endpunkten",
+                    "Baseline does not belong to this pair or these endpoints",
+                ),
             ));
         }
     }
@@ -2610,12 +2931,20 @@ pub fn plan_bidirectional(
             value
                 .entries
                 .iter()
+                .filter(|record| !path_has_quarantine_component(&record.path))
                 .map(|record| (&record.path, &record.entry))
                 .collect()
         })
         .unwrap_or_default();
     let tombstones: BTreeSet<_> = baseline
-        .map(|value| value.tombstones.iter().map(|item| &item.path).collect())
+        .map(|value| {
+            value
+                .tombstones
+                .iter()
+                .filter(|item| !path_has_quarantine_component(&item.path))
+                .map(|item| &item.path)
+                .collect()
+        })
         .unwrap_or_default();
     let paths: BTreeSet<_> = left_map
         .keys()
@@ -2717,7 +3046,13 @@ pub struct BidirectionalConflictChoice {
 
 fn snapshot_root_text(identity: &RootIdentity) -> String {
     match identity {
-        RootIdentity::Local(value) => format!("Lokal · {}", value.display_path.display()),
+        RootIdentity::Local(value) => {
+            format!(
+                "{} · {}",
+                tr("Lokal", "Local"),
+                value.display_path.display()
+            )
+        }
         RootIdentity::Sftp(value) => format!(
             "SFTP · {}:{} · {}",
             value.server.host, value.server.port, value.virtual_root
@@ -2794,15 +3129,64 @@ fn bidirectional_conflict_views(
         }
         let mut choices = Vec::new();
         let skip_blocker = (plan.baseline_generation.is_none() && left_entry.is_some() != right_entry.is_some())
-            .then(|| "Die Erstbaseline kann diesen einseitigen Unterschied nicht als offenen Konflikt speichern. Eine Seite muss übernommen werden.".into());
+            .then(|| tr("Die Erstbaseline kann diesen einseitigen Unterschied nicht als offenen Konflikt speichern. Eine Seite muss übernommen werden.", "The first baseline cannot store this one-sided difference as an unresolved conflict. Choose one side to keep.").into());
         for (decision, explanation) in [
-            (ConflictDecision::KeepLeft, if left_entry.is_none() { "Links fehlt: Den rechten Eintrag einschließlich Unterbaum in Quarantäne entfernen." } else { "Linke Fassung am Originalpfad in beiden Bäumen übernehmen; abweichende rechte Fassung wird gesichert." }),
-            (ConflictDecision::KeepRight, if right_entry.is_none() { "Rechts fehlt: Den linken Eintrag einschließlich Unterbaum in Quarantäne entfernen." } else { "Rechte Fassung am Originalpfad in beiden Bäumen übernehmen; abweichende linke Fassung wird gesichert." }),
-            (ConflictDecision::Skip, "Beide Fassungen unverändert lassen. Eine bestehende Baseline bleibt für diesen Unterbaum erhalten."),
+            (
+                ConflictDecision::KeepLeft,
+                if left_entry.is_none() {
+                    tr(
+                        "Links fehlt: Den rechten Eintrag einschließlich Unterbaum in Quarantäne entfernen.",
+                        "Left side is missing. Move the right entry and its subtree to quarantine.",
+                    )
+                } else {
+                    tr(
+                        "Linke Fassung am Originalpfad in beiden Bäumen übernehmen; abweichende rechte Fassung wird gesichert.",
+                        "Keep the left version at the original path in both trees and back up the differing right version.",
+                    )
+                },
+            ),
+            (
+                ConflictDecision::KeepRight,
+                if right_entry.is_none() {
+                    tr(
+                        "Rechts fehlt: Den linken Eintrag einschließlich Unterbaum in Quarantäne entfernen.",
+                        "Right side is missing. Move the left entry and its subtree to quarantine.",
+                    )
+                } else {
+                    tr(
+                        "Rechte Fassung am Originalpfad in beiden Bäumen übernehmen; abweichende linke Fassung wird gesichert.",
+                        "Keep the right version at the original path in both trees and back up the differing left version.",
+                    )
+                },
+            ),
+            (
+                ConflictDecision::Skip,
+                tr(
+                    "Beide Fassungen unverändert lassen. Eine bestehende Baseline bleibt für diesen Unterbaum erhalten.",
+                    "Leave both versions unchanged. Keep the existing baseline for this subtree.",
+                ),
+            ),
         ] {
-            if matches!(decision, ConflictDecision::Skip) && skip_blocker.is_some() { continue; }
-            if resolve_conflicts(plan, left, right, &[ConflictResolution { path: path.clone(), decision: decision.clone() }]).is_ok() {
-                choices.push(BidirectionalConflictChoice { decision, explanation: explanation.into(), generated_name: None, blocker: None });
+            if matches!(decision, ConflictDecision::Skip) && skip_blocker.is_some() {
+                continue;
+            }
+            if resolve_conflicts(
+                plan,
+                left,
+                right,
+                &[ConflictResolution {
+                    path: path.clone(),
+                    decision: decision.clone(),
+                }],
+            )
+            .is_ok()
+            {
+                choices.push(BidirectionalConflictChoice {
+                    decision,
+                    explanation: explanation.into(),
+                    generated_name: None,
+                    blocker: None,
+                });
             }
         }
         if left_entry.is_some() && right_entry.is_some() {
@@ -2837,7 +3221,7 @@ fn bidirectional_conflict_views(
                     .is_ok()
                     {
                         choices.push(BidirectionalConflictChoice {
-                            decision, explanation: "Beide vollständigen Fassungen in beiden Bäumen erhalten. Die zweite Fassung bekommt den angezeigten neuen Namen.".into(),
+                            decision, explanation: tr("Beide vollständigen Fassungen in beiden Bäumen erhalten. Die zweite Fassung bekommt den angezeigten neuen Namen.", "Keep both complete versions in both trees. The second version gets the new name shown here.").into(),
                             generated_name: Some(crate::conflict_view::display_relative_name(&candidate.0)),
                             blocker: None,
                         });
@@ -3137,7 +3521,10 @@ pub fn plan_provider_bidirectional_for_queue(
     if store.load_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+            tr(
+                "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+                "An open bidirectional run journal requires recovery first",
+            ),
         ));
     }
     let baseline = store.load()?;
@@ -3154,9 +3541,11 @@ pub fn plan_provider_bidirectional_for_queue(
         plan,
         left_binding,
         right_binding,
-        stage_blocker:
-            "Remote-Ausführung wartet auf den providerweisen Quarantäne- und Recovery-Vertrag"
-                .into(),
+        stage_blocker: tr(
+            "Remote-Ausführung wartet auf den providerweisen Quarantäne- und Recovery-Vertrag",
+            "Remote execution requires the provider's quarantine and recovery support",
+        )
+        .into(),
     })
 }
 
@@ -3314,7 +3703,10 @@ fn prepare_provider_bidirectional_with_decisions_bound_for_queue_owned(
     if store.load_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+            tr(
+                "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+                "An open bidirectional run journal requires recovery first",
+            ),
         ));
     }
     let baseline = store.load()?;
@@ -3327,9 +3719,14 @@ fn prepare_provider_bidirectional_with_decisions_bound_for_queue_owned(
         &right_snapshot,
     )?;
     if expected_unresolved_digest.is_some_and(|digest| digest != unresolved.plan_digest) {
-        return Err(crate::error::coded_error(std::io::ErrorKind::Interrupted,
+        return Err(crate::error::coded_error(
+            std::io::ErrorKind::Interrupted,
             crate::error::ErrorCode::PlanDrift,
-            "Beide Bäume oder die Baseline haben sich seit dem Konfliktdialog geändert; bitte neu planen"));
+            tr(
+                "Beide Bäume oder die Baseline haben sich seit dem Konfliktdialog geändert; bitte neu planen",
+                "Both trees or the baseline changed since the conflict dialog. Plan the sync again.",
+            ),
+        ));
     }
     let plan = resolve_conflicts(&unresolved, &left_snapshot, &right_snapshot, resolutions)?;
     // Konflikte benötigen keine Schreibprobe. Besonders
@@ -3353,6 +3750,7 @@ fn prepare_provider_bidirectional_with_decisions_bound_for_queue_owned(
     let journal_required = stage_blocker.is_none()
         && (operation_id.is_some()
             || baseline.is_none()
+            || baseline.as_ref().is_some_and(baseline_has_quarantine_paths)
             || plan
                 .actions
                 .iter()
@@ -3544,16 +3942,18 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
     let (left_root, right_root) = crate::sync::validate_local_sync_roots(left, right)?;
     crate::real_mode::validate_real_target(&left_root)?;
     crate::real_mode::validate_real_target(&right_root)?;
-    let left_parent = std::fs::canonicalize(
-        left_root
-            .parent()
-            .ok_or_else(|| invalid_input("Linker Root besitzt keinen Elternordner"))?,
-    )?;
-    let right_parent = std::fs::canonicalize(
-        right_root
-            .parent()
-            .ok_or_else(|| invalid_input("Rechter Root besitzt keinen Elternordner"))?,
-    )?;
+    let left_parent = std::fs::canonicalize(left_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Linker Root besitzt keinen Elternordner",
+            "Left root has no parent folder",
+        ))
+    })?)?;
+    let right_parent = std::fs::canonicalize(right_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rechter Root besitzt keinen Elternordner",
+            "Right root has no parent folder",
+        ))
+    })?)?;
     let protect_quarantine =
         crate::real_mode::is_home_root(&left_root)? || crate::real_mode::is_home_root(&right_root)?;
     let left_vfs = local_sync_vfs(&left_parent, &left_root, protect_quarantine)?;
@@ -3580,7 +3980,10 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
     if store.load_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+            tr(
+                "Offenes bidirektionales Laufjournal verlangt zuerst Recovery",
+                "An open bidirectional run journal requires recovery first",
+            ),
         ));
     }
     let baseline = store.load()?;
@@ -3593,9 +3996,14 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
         &right_snapshot,
     )?;
     if expected_unresolved_digest.is_some_and(|digest| digest != unresolved_plan.plan_digest) {
-        return Err(crate::error::coded_error(std::io::ErrorKind::Interrupted,
+        return Err(crate::error::coded_error(
+            std::io::ErrorKind::Interrupted,
             crate::error::ErrorCode::PlanDrift,
-            "Beide Bäume oder die Baseline haben sich seit dem Konfliktdialog geändert; bitte neu planen"));
+            tr(
+                "Beide Bäume oder die Baseline haben sich seit dem Konfliktdialog geändert; bitte neu planen",
+                "Both trees or the baseline changed since the conflict dialog. Plan the sync again.",
+            ),
+        ));
     }
     let plan = resolve_conflicts(
         &unresolved_plan,
@@ -3620,6 +4028,7 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
     let journal_required = stage_blocker.is_none()
         && (operation_id.is_some()
             || baseline.is_none()
+            || baseline.as_ref().is_some_and(baseline_has_quarantine_paths)
             || plan
                 .actions
                 .iter()
@@ -3815,9 +4224,12 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
     // Ein terminales Journal bindet bereits die vollständige Datenwirkung. Dieser
     // lokale Check kommt vor Root-Scans, damit Resume keinen alten Plan mehr öffnet.
     let store = BaselineStore::open(baseline_path)?;
-    let mut journal = store
-        .load_run_journal()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Kein Laufjournal vorhanden"))?;
+    let mut journal = store.load_run_journal()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("Kein Laufjournal vorhanden", "No run journal present"),
+        )
+    })?;
     reject_completed_run_recovery(&journal)?;
     // Alte Journale können einen Plan enthalten, den die aktuelle Version wegen
     // eines einseitig übersprungenen Erstkonflikts nicht mehr ausführen darf. Die
@@ -3827,16 +4239,18 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
     let (left_root, right_root) = crate::sync::validate_local_sync_roots(left, right)?;
     crate::real_mode::validate_real_target(&left_root)?;
     crate::real_mode::validate_real_target(&right_root)?;
-    let left_parent = std::fs::canonicalize(
-        left_root
-            .parent()
-            .ok_or_else(|| invalid_input("Linker Root besitzt keinen Elternordner"))?,
-    )?;
-    let right_parent = std::fs::canonicalize(
-        right_root
-            .parent()
-            .ok_or_else(|| invalid_input("Rechter Root besitzt keinen Elternordner"))?,
-    )?;
+    let left_parent = std::fs::canonicalize(left_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Linker Root besitzt keinen Elternordner",
+            "Left root has no parent folder",
+        ))
+    })?)?;
+    let right_parent = std::fs::canonicalize(right_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rechter Root besitzt keinen Elternordner",
+            "Right root has no parent folder",
+        ))
+    })?)?;
     let protect_quarantine =
         crate::real_mode::is_home_root(&left_root)? || crate::real_mode::is_home_root(&right_root)?;
     let left_vfs = local_sync_vfs(&left_parent, &left_root, protect_quarantine)?;
@@ -3864,7 +4278,10 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Baseline oder Endpunktbindung änderte sich seit dem Lauf",
+            tr(
+                "Baseline oder Endpunktbindung änderte sich seit dem Lauf",
+                "Baseline or endpoint binding changed since the run",
+            ),
         ));
     }
     if stage_blocker.is_none()
@@ -3907,7 +4324,10 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
                     staging.clone(),
                 )
             },
-            "Resume-Vorbereitung verlor eine offene Journalprojektion",
+            tr(
+                "Resume-Vorbereitung verlor eine offene Journalprojektion",
+                "An open journal projection was lost while preparing to resume",
+            ),
         )?
     } else {
         (Vec::new(), Vec::new(), Vec::new())
@@ -4039,21 +4459,26 @@ fn prepare_local_bidirectional_rollback_for_queue_owned(
     // RollbackCommitted darf auch bei inzwischen gedrifteten Roots niemals als
     // zweiter Rollback interpretiert werden. Offen ist ausschließlich Cleanup.
     let store = BaselineStore::open(baseline_path)?;
-    let mut journal = store
-        .load_run_journal()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Kein Laufjournal vorhanden"))?;
+    let mut journal = store.load_run_journal()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("Kein Laufjournal vorhanden", "No run journal present"),
+        )
+    })?;
     reject_completed_run_recovery(&journal)?;
     let (left_root, right_root) = crate::sync::validate_local_sync_roots(left, right)?;
-    let left_parent = std::fs::canonicalize(
-        left_root
-            .parent()
-            .ok_or_else(|| invalid_input("Linker Root besitzt keinen Elternordner"))?,
-    )?;
-    let right_parent = std::fs::canonicalize(
-        right_root
-            .parent()
-            .ok_or_else(|| invalid_input("Rechter Root besitzt keinen Elternordner"))?,
-    )?;
+    let left_parent = std::fs::canonicalize(left_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Linker Root besitzt keinen Elternordner",
+            "Left root has no parent folder",
+        ))
+    })?)?;
+    let right_parent = std::fs::canonicalize(right_root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rechter Root besitzt keinen Elternordner",
+            "Right root has no parent folder",
+        ))
+    })?)?;
     let protect_quarantine =
         crate::real_mode::is_home_root(&left_root)? || crate::real_mode::is_home_root(&right_root)?;
     let left_vfs = local_sync_vfs(&left_parent, &left_root, protect_quarantine)?;
@@ -4080,7 +4505,10 @@ fn prepare_local_bidirectional_rollback_for_queue_owned(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Rollback-Baseline oder Endpunktbindung ist nicht mehr gültig",
+            tr(
+                "Rollback-Baseline oder Endpunktbindung ist nicht mehr gültig",
+                "Rollback baseline or endpoint binding is no longer valid",
+            ),
         ));
     }
     let committed = journal
@@ -4114,7 +4542,10 @@ fn prepare_local_bidirectional_rollback_for_queue_owned(
     if prefix == 0 && journal.state != BidirectionalRunState::RollingBack {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Rollback besitzt keinen committed Teilzustand; unverändert verwerfen verwenden",
+            tr(
+                "Rollback besitzt keinen committed Teilzustand; unverändert verwerfen verwenden",
+                "Rollback has no committed partial state. Discard the unchanged run instead.",
+            ),
         ));
     }
     for index in 0..prefix {
@@ -4235,9 +4666,12 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
     // Deshalb lesen wir diesen Zustand vor jedem neuen Providerkontakt: Resume darf
     // weder eine neue Sitzung öffnen noch die ursprünglichen Datenwirkungen starten.
     let store = BaselineStore::open(baseline_path)?;
-    let mut journal = store
-        .load_run_journal()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Kein Laufjournal vorhanden"))?;
+    let mut journal = store.load_run_journal()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("Kein Laufjournal vorhanden", "No run journal present"),
+        )
+    })?;
     reject_completed_run_recovery(&journal)?;
     let (left_vfs, left_root, left_binding) = left.bidirectional_snapshot_context()?;
     let (right_vfs, right_root, right_binding) = right.bidirectional_snapshot_context()?;
@@ -4260,7 +4694,10 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
     if provider_plan_stage_blocker(&journal.plan).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Laufjournal gehört nicht zu einer offenen Remote-Providerfreigabe",
+            tr(
+                "Laufjournal gehört nicht zu einer offenen Remote-Providerfreigabe",
+                "Run journal does not belong to an open remote provider authorization",
+            ),
         ));
     }
     let left_effects = provider_effect_capabilities(&left, &journal.plan, EndpointSide::Left);
@@ -4276,7 +4713,10 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Laufjournal gehört nicht zu einer offenen Remote-Providerfreigabe",
+            tr(
+                "Laufjournal gehört nicht zu einer offenen Remote-Providerfreigabe",
+                "Run journal does not belong to an open remote provider authorization",
+            ),
         ));
     }
     let baseline = store.load()?;
@@ -4286,7 +4726,10 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Baseline oder Remote-Endpunktbindung änderte sich seit dem Lauf",
+            tr(
+                "Baseline oder Remote-Endpunktbindung änderte sich seit dem Lauf",
+                "Baseline or remote endpoint binding changed since the run",
+            ),
         ));
     }
     if normalize_type_swap_step(
@@ -4326,7 +4769,10 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
                 staging.clone(),
             )
         },
-        "Remote-Resume verlor eine offene Journalprojektion",
+        tr(
+            "Remote-Resume verlor eine offene Journalprojektion",
+            "An open journal projection was lost while preparing to resume the remote run",
+        ),
     )?;
     let now = std::time::SystemTime::now();
     let expires_at = now + crate::REAL_PERMIT_LIFETIME;
@@ -4455,9 +4901,12 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
     // RollbackCommitted ist bereits vollständig zurückgerollt. Auch hier muss die
     // lokale Abschluss-Recovery vor jedem neuen Providerkontakt gewinnen.
     let store = BaselineStore::open(baseline_path)?;
-    let mut journal = store
-        .load_run_journal()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Kein Laufjournal vorhanden"))?;
+    let mut journal = store.load_run_journal()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("Kein Laufjournal vorhanden", "No run journal present"),
+        )
+    })?;
     reject_completed_run_recovery(&journal)?;
     let (left_vfs, left_root, left_binding) = left.bidirectional_snapshot_context()?;
     let (right_vfs, right_root, right_binding) = right.bidirectional_snapshot_context()?;
@@ -4480,7 +4929,10 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
     if provider_plan_stage_blocker(&journal.plan).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Remote-Rollback-Plan besitzt einen unbeantworteten Planblocker",
+            tr(
+                "Remote-Rollback-Plan besitzt einen unbeantworteten Planblocker",
+                "Remote rollback plan has an unresolved blocker",
+            ),
         ));
     }
     let left_effects = provider_effect_capabilities(&left, &journal.plan, EndpointSide::Left);
@@ -4499,7 +4951,10 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Remote-Rollback-Baseline oder Endpunktbindung ist nicht mehr gültig",
+            tr(
+                "Remote-Rollback-Baseline oder Endpunktbindung ist nicht mehr gültig",
+                "Remote rollback baseline or endpoint binding is no longer valid",
+            ),
         ));
     }
     let committed = journal
@@ -4531,9 +4986,10 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
         observed_projection_prefix(&journal, &left_snapshot, &right_snapshot, 0, maximum)?
     };
     if prefix == 0 && journal.state != BidirectionalRunState::RollingBack {
-        return Err(invalid_input(
+        return Err(invalid_input(tr(
             "Remote-Rollback besitzt keinen committed Teilzustand",
-        ));
+            "Remote rollback has no committed partial state",
+        )));
     }
     for index in 0..prefix {
         projection_rollback_units(&journal, index)?;
@@ -4588,9 +5044,10 @@ impl PreparedLocalBidirectionalRollback {
         effects_confirmed: bool,
     ) -> io::Result<LocalBidirectionalRollback> {
         if !effects_confirmed {
-            return Err(crate::real_mode::confirmation_mismatch(
+            return Err(crate::real_mode::confirmation_mismatch(tr(
                 "Die angezeigte Wiederherstellung wurde nicht bestätigt",
-            ));
+                "The displayed recovery was not confirmed",
+            )));
         }
         let phrase = self.preview.confirmation_phrase.clone();
         self.confirm(&phrase)
@@ -4600,19 +5057,28 @@ impl PreparedLocalBidirectionalRollback {
         if phrase != self.preview.confirmation_phrase {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Rollback-Bestätigungsphrase stimmt nicht exakt überein",
+                tr(
+                    "Rollback-Bestätigungsphrase stimmt nicht exakt überein",
+                    "The rollback confirmation phrase does not match exactly",
+                ),
             ));
         }
         if std::time::SystemTime::now() > self.expires_at {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Rollback-Vorbereitung ist älter als zehn Minuten",
+                tr(
+                    "Rollback-Vorbereitung ist älter als zehn Minuten",
+                    "Rollback preparation is more than ten minutes old",
+                ),
             ));
         }
         if self.store.load_run_journal()? != Some(self.journal.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Journal änderte sich seit der Vorschau",
+                tr(
+                    "Rollback-Journal änderte sich seit der Vorschau",
+                    "Rollback journal changed since the preview",
+                ),
             ));
         }
         let (left, right) = guarded_local_snapshots(
@@ -4625,7 +5091,10 @@ impl PreparedLocalBidirectionalRollback {
         if left != self.left_snapshot || right != self.right_snapshot {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Bäume änderten sich seit der Vorschau",
+                tr(
+                    "Rollback-Bäume änderten sich seit der Vorschau",
+                    "Rollback trees changed since the preview",
+                ),
             ));
         }
         Ok(LocalBidirectionalRollback {
@@ -4644,7 +5113,10 @@ fn check_bidirectional_confirmation_deadline(expires_at: std::time::SystemTime) 
     if std::time::SystemTime::now() > expires_at {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "Bidirektionale Vorbereitung ist älter als zehn Minuten",
+            tr(
+                "Bidirektionale Vorbereitung ist älter als zehn Minuten",
+                "Bidirectional preparation is more than ten minutes old",
+            ),
         ));
     }
     Ok(())
@@ -4700,9 +5172,10 @@ impl PreparedLocalBidirectionalRun {
         expected_digest: [u8; 32],
     ) -> io::Result<Vec<BidirectionalConflictView>> {
         if self.preview.plan.plan_digest != expected_digest {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Die Konfliktentscheidungen gehören zu einer anderen Vorbereitung",
-            ));
+                "Conflict decisions belong to a different preparation",
+            )));
         }
         let resolved = resolve_conflicts(
             &self.preview.plan,
@@ -4731,7 +5204,10 @@ impl PreparedLocalBidirectionalRun {
         if !self.discard_allowed {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Eine Resume-Vorbereitung darf das offene Recovery-Journal nicht verwerfen",
+                tr(
+                    "Eine Resume-Vorbereitung darf das offene Recovery-Journal nicht verwerfen",
+                    "A resume preparation cannot discard the open recovery journal",
+                ),
             ));
         }
         if self.journal_required {
@@ -4770,7 +5246,7 @@ impl PreparedLocalBidirectionalRun {
     pub fn finish_enqueue_transition(&self) -> io::Result<()> {
         self.finish_enqueue_transition_using(
             |journal| std::fs::remove_file(journal),
-            |parent| File::open(parent)?.sync_all(),
+            crate::os_io::sync_dir_if_supported,
         )
     }
 
@@ -4782,20 +5258,28 @@ impl PreparedLocalBidirectionalRun {
         if !self.discard_allowed {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Eine Resume-Vorbereitung kann nicht in eine neue Queueoperation übergehen",
+                tr(
+                    "Eine Resume-Vorbereitung kann nicht in eine neue Queueoperation übergehen",
+                    "A resume preparation cannot become a new queue operation",
+                ),
             ));
         }
         if !self.journal_required {
             return Ok(());
         }
-        let before = self
-            .store
-            .load_run_journal()?
-            .ok_or_else(|| invalid_data("Erwartetes Laufjournal fehlt vor dem Queueübergang"))?;
+        let before = self.store.load_run_journal()?.ok_or_else(|| {
+            invalid_data(tr(
+                "Erwartetes Laufjournal fehlt vor dem Queueübergang",
+                "Expected run journal is missing before the queue transition",
+            ))
+        })?;
         if !self.matches_prepared_journal(&before) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Laufjournal änderte sich vor dem Queueübergang",
+                tr(
+                    "Laufjournal änderte sich vor dem Queueübergang",
+                    "Run journal changed before the queue transition",
+                ),
             ));
         }
 
@@ -4810,15 +5294,25 @@ impl PreparedLocalBidirectionalRun {
                 Ok(Some(after)) if self.matches_prepared_journal(&after) => Err(remove_error),
                 Ok(Some(_)) => Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    format!(
-                        "Laufjournal änderte sich während des Queueübergangs: {remove_error}"
-                    ),
+                    if is_en() {
+                        format!("Run journal changed during the queue transition: {remove_error}")
+                    } else {
+                        format!(
+                            "Laufjournal änderte sich während des Queueübergangs: {remove_error}"
+                        )
+                    },
                 )),
                 Err(read_error) => Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "Queueübergang schlug fehl und das Laufjournal ist nicht lesbar: {remove_error}; {read_error}"
-                    ),
+                    if is_en() {
+                        format!(
+                            "Queue transition failed and the run journal is unreadable: {remove_error}; {read_error}"
+                        )
+                    } else {
+                        format!(
+                            "Queueübergang schlug fehl und das Laufjournal ist nicht lesbar: {remove_error}; {read_error}"
+                        )
+                    },
                 )),
             },
         }
@@ -4829,9 +5323,10 @@ impl PreparedLocalBidirectionalRun {
     /// Snapshot-, Journal- und Ablaufprüfungen bleiben unverändert verpflichtend.
     pub fn confirm_effects(self, effects_confirmed: bool) -> io::Result<LocalBidirectionalRun> {
         if !effects_confirmed {
-            return self.reject_before_mutation(crate::real_mode::confirmation_mismatch(
+            return self.reject_before_mutation(crate::real_mode::confirmation_mismatch(tr(
                 "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
-            ));
+                "The displayed bidirectional effects were not confirmed",
+            )));
         }
         let phrase = self.preview.confirmation_phrase.clone();
         self.confirm(&phrase, true)
@@ -4851,25 +5346,37 @@ impl PreparedLocalBidirectionalRun {
         if phrase != self.preview.confirmation_phrase {
             return self.reject_before_mutation(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Bidirektionale Bestätigungsphrase stimmt nicht exakt überein",
+                tr(
+                    "Bidirektionale Bestätigungsphrase stimmt nicht exakt überein",
+                    "The bidirectional confirmation phrase does not match exactly",
+                ),
             ));
         }
         if self.preview.backup_confirmation_required && !backup_confirmed {
             return self.reject_before_mutation(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Bidirektionale Ersetzungen benötigen ein bestätigtes unabhängiges Backup",
+                tr(
+                    "Bidirektionale Ersetzungen benötigen ein bestätigtes unabhängiges Backup",
+                    "Bidirectional replacements require a confirmed independent backup",
+                ),
             ));
         }
         if std::time::SystemTime::now() > self.expires_at {
             return self.reject_before_mutation(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Bidirektionale Vorbereitung ist älter als zehn Minuten",
+                tr(
+                    "Bidirektionale Vorbereitung ist älter als zehn Minuten",
+                    "Bidirectional preparation is more than ten minutes old",
+                ),
             ));
         }
         if self.store.load()? != self.baseline {
             return self.reject_before_mutation(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Baseline änderte sich seit der Vorschau",
+                tr(
+                    "Baseline änderte sich seit der Vorschau",
+                    "Baseline changed since the preview",
+                ),
             ));
         }
         match (self.journal_required, self.store.load_run_journal()?) {
@@ -4892,7 +5399,10 @@ impl PreparedLocalBidirectionalRun {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Laufjournal änderte sich seit der Vorschau",
+                    tr(
+                        "Laufjournal änderte sich seit der Vorschau",
+                        "Run journal changed since the preview",
+                    ),
                 ));
             }
         }
@@ -4906,7 +5416,10 @@ impl PreparedLocalBidirectionalRun {
         if fresh_left != self.left_snapshot || fresh_right != self.right_snapshot {
             return self.reject_before_mutation(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Linker oder rechter Baum änderte sich seit der Vorschau",
+                tr(
+                    "Linker oder rechter Baum änderte sich seit der Vorschau",
+                    "Left or right tree changed since the preview",
+                ),
             ));
         }
         if let Err(error) = self.confirmation_deadline() {
@@ -4925,6 +5438,7 @@ impl PreparedLocalBidirectionalRun {
                 baseline.version != BASELINE_VERSION
                     || baseline.left_binding != self.left_binding
                     || baseline.right_binding != self.right_binding
+                    || baseline_has_quarantine_paths(baseline)
             })
             || self
                 .preview
@@ -5024,7 +5538,10 @@ impl LocalBidirectionalRun {
         if store.load()? != baseline {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Baseline änderte sich nach der Permit-Ausgabe",
+                tr(
+                    "Baseline änderte sich nach der Permit-Ausgabe",
+                    "Baseline changed after the permit was issued",
+                ),
             ));
         }
         for (index, run) in run_ordinals.into_iter().zip(runs) {
@@ -5032,14 +5549,17 @@ impl LocalBidirectionalRun {
             staging.check(false, false)?;
             if journal_required {
                 store.update_run_journal(|journal| {
-                    let projection = journal
-                        .projections
-                        .get_mut(index)
-                        .ok_or_else(|| invalid_data("Journalprojektion fehlt"))?;
+                    let projection = journal.projections.get_mut(index).ok_or_else(|| {
+                        invalid_data(tr(
+                            "Journalprojektion fehlt",
+                            "Journal projection is missing",
+                        ))
+                    })?;
                     if projection.state != BidirectionalProjectionState::Prepared {
-                        return Err(invalid_data(
+                        return Err(invalid_data(tr(
                             "Journalprojektion besitzt vor dem Start falschen Zustand",
-                        ));
+                            "Journal projection is in the wrong state before execution",
+                        )));
                     }
                     projection.state = BidirectionalProjectionState::Running;
                     journal.state = BidirectionalRunState::Running;
@@ -5051,20 +5571,26 @@ impl LocalBidirectionalRun {
             let result = &stats[result_index];
             if result.cancelled {
                 return Err(cancelled_projection_error(
-                    "Bidirektionaler Lauf wurde vor dem Baseline-Commit abgebrochen",
+                    tr(
+                        "Bidirektionaler Lauf wurde vor dem Baseline-Commit abgebrochen",
+                        "Bidirectional run was canceled before committing the baseline",
+                    ),
                     result,
                 ));
             }
             if journal_required {
                 store.update_run_journal(|journal| {
-                    let projection = journal
-                        .projections
-                        .get_mut(index)
-                        .ok_or_else(|| invalid_data("Journalprojektion fehlt"))?;
+                    let projection = journal.projections.get_mut(index).ok_or_else(|| {
+                        invalid_data(tr(
+                            "Journalprojektion fehlt",
+                            "Journal projection is missing",
+                        ))
+                    })?;
                     if projection.state != BidirectionalProjectionState::Running {
-                        return Err(invalid_data(
+                        return Err(invalid_data(tr(
                             "Journalprojektion besitzt nach dem Lauf falschen Zustand",
-                        ));
+                            "Journal projection is in the wrong state after execution",
+                        )));
                     }
                     projection.state = BidirectionalProjectionState::Committed;
                     projection.quarantine = result.quarantine.clone();
@@ -5087,12 +5613,18 @@ impl LocalBidirectionalRun {
                 if cancel.is_cancelled() {
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
-                        "Bidirektionaler Lauf wurde vor der aufgeschobenen Projektion abgebrochen",
+                        tr(
+                            "Bidirektionaler Lauf wurde vor der aufgeschobenen Projektion abgebrochen",
+                            "Bidirectional run was canceled before the deferred projection",
+                        ),
                     ));
                 }
-                let journal = store
-                    .load_run_journal()?
-                    .ok_or_else(|| invalid_data("Aufgeschobene Projektion besitzt kein Journal"))?;
+                let journal = store.load_run_journal()?.ok_or_else(|| {
+                    invalid_data(tr(
+                        "Aufgeschobene Projektion besitzt kein Journal",
+                        "Deferred projection has no journal",
+                    ))
+                })?;
                 let (fresh_left, fresh_right) = guarded_local_snapshots(
                     left_vfs.as_ref(),
                     &left_root,
@@ -5105,29 +5637,44 @@ impl LocalBidirectionalRun {
                         expected_maps_after_prefix(&journal, index)?;
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
-                        format!(
-                            "Aufgeschobene Projektion driftete außerhalb der gebundenen Vorwirkungen: {}",
-                            first_pair_map_mismatch(
-                                &expected_left,
-                                &expected_right,
-                                &owned_snapshot_map(&fresh_left),
-                                &owned_snapshot_map(&fresh_right),
+                        if is_en() {
+                            format!(
+                                "Deferred projection changed beyond the effects already bound to the plan: {}",
+                                first_pair_map_mismatch(
+                                    &expected_left,
+                                    &expected_right,
+                                    &owned_snapshot_map(&fresh_left),
+                                    &owned_snapshot_map(&fresh_right),
+                                )
                             )
-                        ),
+                        } else {
+                            format!(
+                                "Aufgeschobene Projektion driftete außerhalb der gebundenen Vorwirkungen: {}",
+                                first_pair_map_mismatch(
+                                    &expected_left,
+                                    &expected_right,
+                                    &owned_snapshot_map(&fresh_left),
+                                    &owned_snapshot_map(&fresh_right),
+                                )
+                            )
+                        },
                     ));
                 }
                 // Der vorgeschaltete Scan darf die ursprüngliche Freigabe nicht
                 // überleben und danach erstmals einen Wirkungsabschnitt starten.
                 check_bidirectional_confirmation_deadline(expires_at)?;
                 store.update_run_journal(|journal| {
-                    let projection = journal
-                        .projections
-                        .get_mut(index)
-                        .ok_or_else(|| invalid_data("Aufgeschobene Journalprojektion fehlt"))?;
+                    let projection = journal.projections.get_mut(index).ok_or_else(|| {
+                        invalid_data(tr(
+                            "Aufgeschobene Journalprojektion fehlt",
+                            "Deferred journal projection is missing",
+                        ))
+                    })?;
                     if projection.state != BidirectionalProjectionState::Prepared {
-                        return Err(invalid_data(
+                        return Err(invalid_data(tr(
                             "Aufgeschobene Projektion besitzt falschen Zustand",
-                        ));
+                            "Deferred projection is in the wrong state",
+                        )));
                     }
                     projection.state = BidirectionalProjectionState::Running;
                     journal.state = BidirectionalRunState::Running;
@@ -5136,7 +5683,12 @@ impl LocalBidirectionalRun {
                 let projection = planned_projections(&plan)?
                     .get(index)
                     .map(|entry| entry.projection.clone())
-                    .ok_or_else(|| invalid_data("Aufgeschobene Projektion fehlt im Plan"))?;
+                    .ok_or_else(|| {
+                        invalid_data(tr(
+                            "Aufgeschobene Projektion fehlt im Plan",
+                            "Deferred projection is missing from the plan",
+                        ))
+                    })?;
                 if matches!(projection, BidirectionalProjectionKind::TypeSwap { .. }) {
                     execute_local_type_swap_projection(
                         &store,
@@ -5156,14 +5708,17 @@ impl LocalBidirectionalRun {
                 let (prepared, ordinals, deferred) =
                     prepare_projection_runs(&plan, &context, Some(&allowed), false)?;
                 if ordinals != vec![index] || !deferred.is_empty() || prepared.len() != 1 {
-                    return Err(invalid_data(
+                    return Err(invalid_data(tr(
                         "Aufgeschobene Einwegprojektion wurde nicht eindeutig vorbereitet",
-                    ));
+                        "Could not prepare exactly one deferred one-way projection",
+                    )));
                 }
-                let mut prepared = prepared
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| invalid_data("Aufgeschobene Löschprojektion fehlt"))?;
+                let mut prepared = prepared.into_iter().next().ok_or_else(|| {
+                    invalid_data(tr(
+                        "Aufgeschobene Löschprojektion fehlt",
+                        "Deferred deletion projection is missing",
+                    ))
+                })?;
                 // Frische Untervorbereitung ist kein neues Bestätigungsrecht.
                 prepared.limit_confirmation_deadline(expires_at)?;
                 check_bidirectional_confirmation_deadline(expires_at)?;
@@ -5177,19 +5732,25 @@ impl LocalBidirectionalRun {
                 let result = &stats[result_index];
                 if result.cancelled {
                     return Err(cancelled_projection_error(
-                        "Bidirektionale Löschprojektion wurde abgebrochen",
+                        tr(
+                            "Bidirektionale Löschprojektion wurde abgebrochen",
+                            "Bidirectional deletion projection was canceled",
+                        ),
                         result,
                     ));
                 }
                 store.update_run_journal(|journal| {
-                    let projection = journal
-                        .projections
-                        .get_mut(index)
-                        .ok_or_else(|| invalid_data("Aufgeschobene Journalprojektion fehlt"))?;
+                    let projection = journal.projections.get_mut(index).ok_or_else(|| {
+                        invalid_data(tr(
+                            "Aufgeschobene Journalprojektion fehlt",
+                            "Deferred journal projection is missing",
+                        ))
+                    })?;
                     if projection.state != BidirectionalProjectionState::Running {
-                        return Err(invalid_data(
+                        return Err(invalid_data(tr(
                             "Aufgeschobene Projektion verlor ihren Laufzustand",
-                        ));
+                            "Deferred projection lost its running state",
+                        )));
                     }
                     projection.state = BidirectionalProjectionState::Committed;
                     projection.quarantine = result.quarantine.clone();
@@ -5218,10 +5779,17 @@ impl LocalBidirectionalRun {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                format!(
-                    "Finale Doppelprüfung ergab keine zwei stabil identischen Bäume: {}",
-                    first_semantic_mismatch(&second_left, &second_right)
-                ),
+                if is_en() {
+                    format!(
+                        "The two final checks did not find stable, identical trees: {}",
+                        first_semantic_mismatch(&second_left, &second_right)
+                    )
+                } else {
+                    format!(
+                        "Finale Doppelprüfung ergab keine zwei stabil identischen Bäume: {}",
+                        first_semantic_mismatch(&second_left, &second_right)
+                    )
+                },
             ));
         }
 
@@ -5229,7 +5797,10 @@ impl LocalBidirectionalRun {
             if store.load()? != baseline {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Baseline änderte sich während der Ausführung",
+                    tr(
+                        "Baseline änderte sich während der Ausführung",
+                        "Baseline changed during execution",
+                    ),
                 ));
             }
             let next = match &baseline {
@@ -5255,9 +5826,10 @@ impl LocalBidirectionalRun {
                     if journal.projections.iter().any(|projection| {
                         projection.state != BidirectionalProjectionState::Committed
                     }) {
-                        return Err(invalid_data(
+                        return Err(invalid_data(tr(
                             "Folgebaseline darf erst nach allen Projektionen gebunden werden",
-                        ));
+                            "The next baseline can only be bound after all projections",
+                        )));
                     }
                     journal.state = BidirectionalRunState::Running;
                     journal.committed_baseline_digest = Some(next.body_digest);
@@ -5274,15 +5846,19 @@ impl LocalBidirectionalRun {
             }
             generation
         } else {
-            let unchanged = baseline
-                .as_ref()
-                .ok_or_else(|| invalid_data("No-op-Lauf besitzt keine Baseline"))?;
+            let unchanged = baseline.as_ref().ok_or_else(|| {
+                invalid_data(tr(
+                    "No-op-Lauf besitzt keine Baseline",
+                    "The run has no changes and no baseline",
+                ))
+            })?;
             if journal_required {
                 staging.check(false, false)?;
                 if store.load()?.as_ref() != Some(unchanged) {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Baseline änderte sich vor dem mutationslosen Queueabschluss",
-                    ));
+                        "Baseline changed before the queue could complete without changes",
+                    )));
                 }
                 store.sync_baseline(unchanged).map_err(|error| {
                     bidirectional_effect_error(error, &[&store.path, &store.run_journal_path()])
@@ -5292,7 +5868,10 @@ impl LocalBidirectionalRun {
                     if journal.projections.iter().any(|projection| {
                         projection.state != BidirectionalProjectionState::Committed
                     }) {
-                        return Err(invalid_data("No-op-Abschluss besitzt offene Projektionen"));
+                        return Err(invalid_data(tr(
+                            "No-op-Abschluss besitzt offene Projektionen",
+                            "A run with no changes still has open projections",
+                        )));
                     }
                     journal.committed_baseline_digest = Some(unchanged.body_digest);
                     journal.state = BidirectionalRunState::BaselineCommitted;
@@ -5328,26 +5907,35 @@ fn execute_local_type_swap_projection(
         right_vfs,
         right_root,
     } = endpoints;
-    let journal = store
-        .load_run_journal()?
-        .ok_or_else(|| invalid_data("Typwechsel besitzt kein Laufjournal"))?;
-    let projection = journal
-        .projections
-        .get(ordinal)
-        .ok_or_else(|| invalid_data("Typwechselprojektion fehlt"))?;
+    let journal = store.load_run_journal()?.ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel besitzt kein Laufjournal",
+            "Type change has no run journal",
+        ))
+    })?;
+    let projection = journal.projections.get(ordinal).ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechselprojektion fehlt",
+            "Type change projection is missing",
+        ))
+    })?;
     let BidirectionalProjectionKind::TypeSwap {
         path,
         staging_path,
         direction,
     } = &projection.projection
     else {
-        return Err(invalid_data("Aufgeschobene Projektion ist kein Typwechsel"));
+        return Err(invalid_data(tr(
+            "Aufgeschobene Projektion ist kein Typwechsel",
+            "Deferred projection is not a type change",
+        )));
     };
     if projection.state != BidirectionalProjectionState::Running || journal.type_swap_step.is_some()
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechselprojektion besitzt vor dem Austausch falschen Journalzustand",
-        ));
+            "Type change projection is in the wrong journal state before the exchange",
+        )));
     }
     let (_, target_side) = direction_sides(*direction);
     let (vfs, root) = match target_side {
@@ -5359,7 +5947,10 @@ fn execute_local_type_swap_projection(
     if !snapshots_match_projection_prefix(&journal, &current_left, &current_right, ordinal)? {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Typwechsel-Ausgangszustand driftete vor dem atomaren Austausch",
+            tr(
+                "Typwechsel-Ausgangszustand driftete vor dem atomaren Austausch",
+                "Initial state for the type change drifted before the atomic exchange",
+            ),
         ));
     }
     let (expected_left, expected_right) = expected_maps_after_prefix(&journal, ordinal)?;
@@ -5367,20 +5958,29 @@ fn execute_local_type_swap_projection(
         EndpointSide::Left => expected_left.get(path),
         EndpointSide::Right => expected_right.get(path),
     }
-    .ok_or_else(|| invalid_data("Typwechsel-Vorzustand fehlt"))?;
+    .ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Vorzustand fehlt",
+            "The state before the type change is missing",
+        ))
+    })?;
 
     let relative = path.to_path_buf()?;
     let staging_relative = staging_path.to_path_buf()?;
     if relative.parent() != staging_relative.parent() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechsel-Stagingpfad liegt nicht neben dem Original",
-        ));
+            "Staging path for the type change is not beside the original",
+        )));
     }
     let original = root.join(&relative);
     let staging = root.join(&staging_relative);
-    let target_parent = root
-        .parent()
-        .ok_or_else(|| invalid_input("Typwechsel-Root besitzt keinen Elternordner"))?;
+    let target_parent = root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Typwechsel-Root besitzt keinen Elternordner",
+            "Root for the type change has no parent folder",
+        ))
+    })?;
     let quarantine_parent = if crate::real_mode::is_home_root(root)? {
         root
     } else {
@@ -5397,16 +5997,19 @@ fn execute_local_type_swap_projection(
         None => crate::real_mode::reserve_quarantine_run_name(vfs, &base)?,
     };
     store.update_run_journal(|journal| {
-        let projection = journal
-            .projections
-            .get_mut(ordinal)
-            .ok_or_else(|| invalid_data("Typwechselprojektion fehlt"))?;
+        let projection = journal.projections.get_mut(ordinal).ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechselprojektion fehlt",
+                "Type change projection is missing",
+            ))
+        })?;
         if projection.state != BidirectionalProjectionState::Running
             || journal.type_swap_step.is_some()
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Typwechseljournal änderte sich vor dem Intent-Commit",
-            ));
+                "Type change journal changed before the intent was committed",
+            )));
         }
         projection.quarantine = Some(run_root.to_string_lossy().into_owned());
         journal.type_swap_step = Some(BidirectionalTypeSwapStep {
@@ -5425,18 +6028,25 @@ fn execute_local_type_swap_projection(
     // Bis zum ersten Datentausch bleibt die alte Frist maßgeblich. Danach wird
     // derselbe bereits begonnene Typwechsel mit seinen Wiederanlaufbelegen abgeschlossen.
     check_bidirectional_confirmation_deadline(expires_at)?;
+    #[cfg(not(target_os = "windows"))]
     vfs.rename_exchange(&original, &staging)
+        .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+    #[cfg(target_os = "windows")]
+    crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
         .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
     sync_rollback_parents(vfs, &original, &staging)?;
     store.update_run_journal(|journal| {
-        let step = journal
-            .type_swap_step
-            .as_mut()
-            .ok_or_else(|| invalid_data("Typwechsel-Intent verschwand"))?;
+        let step = journal.type_swap_step.as_mut().ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Intent verschwand",
+                "Type change intent disappeared",
+            ))
+        })?;
         if step.ordinal as usize != ordinal {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Typwechsel-Intent gehört zu anderer Projektion",
-            ));
+                "Type change intent belongs to another projection",
+            )));
         }
         step.phase = BidirectionalTypeSwapPhase::QuarantinePrevious;
         Ok(())
@@ -5446,7 +6056,10 @@ fn execute_local_type_swap_projection(
     if vfs.exists(&backup) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Typwechsel-Quarantänepfad existiert bereits",
+            tr(
+                "Typwechsel-Quarantänepfad existiert bereits",
+                "Quarantine path for the type change already exists",
+            ),
         ));
     }
     if let Some(parent) = backup.parent() {
@@ -5467,33 +6080,44 @@ fn execute_local_type_swap_projection(
 
     let (final_left, final_right) =
         guarded_local_snapshots(left_vfs, left_root, right_vfs, right_root, staging_guard)?;
-    let latest = store
-        .load_run_journal()?
-        .ok_or_else(|| invalid_data("Typwechseljournal verschwand"))?;
+    let latest = store.load_run_journal()?.ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechseljournal verschwand",
+            "Type change journal disappeared",
+        ))
+    })?;
     if !snapshots_match_projection_prefix(&latest, &final_left, &final_right, ordinal + 1)? {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Typwechsel-Nachzustand entspricht nicht dem gebundenen Gewinner-Unterbaum",
+            tr(
+                "Typwechsel-Nachzustand entspricht nicht dem gebundenen Gewinner-Unterbaum",
+                "The result of the type change does not match the selected subtree",
+            ),
         ));
     }
     crate::quarantine::complete_quarantine_run(vfs, &run_root)?;
     store.update_run_journal(|journal| {
-        let step = journal
-            .type_swap_step
-            .as_ref()
-            .ok_or_else(|| invalid_data("Typwechsel-Intent fehlt beim Commit"))?;
+        let step = journal.type_swap_step.as_ref().ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Intent fehlt beim Commit",
+                "Type change intent is missing at commit",
+            ))
+        })?;
         if step.ordinal as usize != ordinal
             || step.phase != BidirectionalTypeSwapPhase::QuarantinePrevious
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Typwechsel-Intent besitzt falsche Commitphase",
-            ));
+                "Type change intent is in the wrong commit phase",
+            )));
         }
         journal.type_swap_step = None;
-        let projection = journal
-            .projections
-            .get_mut(ordinal)
-            .ok_or_else(|| invalid_data("Typwechselprojektion fehlt beim Commit"))?;
+        let projection = journal.projections.get_mut(ordinal).ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechselprojektion fehlt beim Commit",
+                "Type change projection is missing at commit",
+            ))
+        })?;
         projection.state = BidirectionalProjectionState::Committed;
         projection.quarantine = Some(run_root.to_string_lossy().into_owned());
         Ok(())
@@ -5505,13 +6129,21 @@ fn ensure_type_swap_quarantine_started(
     run_root: &Path,
     target_root: &Path,
 ) -> io::Result<crate::quarantine::QuarantineLease> {
-    let base = run_root
-        .parent()
-        .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keinen Basisordner"))?;
+    let base = run_root.parent().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Quarantäne besitzt keinen Basisordner",
+            "Quarantine for the type change has no base folder",
+        ))
+    })?;
     let run_id = run_root
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keine Lauf-ID"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Quarantäne besitzt keine Lauf-ID",
+                "Quarantine for the type change has no run ID",
+            ))
+        })?;
     match crate::quarantine::list_quarantine_entries_for_target(
         vfs,
         base,
@@ -5542,7 +6174,10 @@ impl LocalBidirectionalRollback {
         if store.load_run_journal()? != Some(journal.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Journal änderte sich nach der Permit-Ausgabe",
+                tr(
+                    "Rollback-Journal änderte sich nach der Permit-Ausgabe",
+                    "Rollback journal changed after the permit was issued",
+                ),
             ));
         }
         let committed = journal
@@ -5593,7 +6228,10 @@ impl LocalBidirectionalRollback {
             if cancel.is_cancelled() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Bidirektionaler Rollback wurde abgebrochen",
+                    tr(
+                        "Bidirektionaler Rollback wurde abgebrochen",
+                        "Bidirectional rollback was canceled",
+                    ),
                 ));
             }
             let units = projection_rollback_units(&journal, index)?;
@@ -5630,13 +6268,15 @@ impl LocalBidirectionalRollback {
         )?;
         if first_left != second_left
             || first_right != second_right
-            || !snapshots_semantically_equal(&second_left, &journal.left_snapshot)
-            || !snapshots_semantically_equal(&second_right, &journal.right_snapshot)
+            || !snapshots_match_projection_prefix(&journal, &second_left, &second_right, 0)?
             || store.load()?.map(|value| value.body_digest) != journal.baseline_digest
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Abschluss entspricht nicht den stabilen Ausgangsbäumen",
+                tr(
+                    "Rollback-Abschluss entspricht nicht den stabilen Ausgangsbäumen",
+                    "Completed rollback does not match the stable original trees",
+                ),
             ));
         }
         for quarantine in &journal.rollback_quarantines {
@@ -5660,7 +6300,10 @@ impl LocalBidirectionalRollback {
             if *persisted != journal {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Rollback-Journal änderte sich vor dem Abschlusscommit",
+                    tr(
+                        "Rollback-Journal änderte sich vor dem Abschlusscommit",
+                        "Rollback journal changed before the final commit",
+                    ),
                 ));
             }
             persisted.state = BidirectionalRunState::RollbackCommitted;
@@ -5704,7 +6347,12 @@ fn held_rollback_quarantine<'lease>(
         .iter()
         .find(|held| held.side == side && held.run_root == run_root)
         .map(|held| &held.lease)
-        .ok_or_else(|| invalid_data("Rollback besitzt keine vorab gehaltene Quarantäne-Lease"))
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Rollback besitzt keine vorab gehaltene Quarantäne-Lease",
+                "Rollback has no previously acquired quarantine lease",
+            ))
+        })
 }
 
 #[derive(Clone)]
@@ -5719,17 +6367,19 @@ fn projection_deltas(
     journal: &BidirectionalRunJournal,
     ordinal: usize,
 ) -> io::Result<Vec<ProjectionDelta>> {
-    let mut before_left = owned_snapshot_map(&journal.left_snapshot);
-    let mut before_right = owned_snapshot_map(&journal.right_snapshot);
+    let (mut before_left, _) = normalized_journal_snapshot_view(&journal.left_snapshot);
+    let (mut before_right, _) = normalized_journal_snapshot_view(&journal.right_snapshot);
     for projection in journal.projections.iter().take(ordinal) {
         apply_projection_state(&projection.projection, &mut before_left, &mut before_right)?;
     }
     let mut after_left = before_left.clone();
     let mut after_right = before_right.clone();
-    let projection = journal
-        .projections
-        .get(ordinal)
-        .ok_or_else(|| invalid_data("Rollback-Projektion fehlt"))?;
+    let projection = journal.projections.get(ordinal).ok_or_else(|| {
+        invalid_data(tr(
+            "Rollback-Projektion fehlt",
+            "Rollback projection is missing",
+        ))
+    })?;
     apply_projection_state(&projection.projection, &mut after_left, &mut after_right)?;
     let target_side = match projection.projection {
         BidirectionalProjectionKind::ConflictCopy { target_side, .. } => target_side,
@@ -5777,7 +6427,12 @@ fn projection_rollback_units(
         let delta = projection_deltas(journal, ordinal)?
             .into_iter()
             .find(|delta| &delta.path == path)
-            .ok_or_else(|| invalid_data("Typwechsel-Rollback besitzt keine Originalwirkung"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Rollback besitzt keine Originalwirkung",
+                    "Rollback of the type change has no original effect to undo",
+                ))
+            })?;
         return Ok(vec![delta]);
     }
     let mut deltas = projection_deltas(journal, ordinal)?;
@@ -5818,9 +6473,10 @@ fn projection_rollback_units(
             .then_with(|| left.path.cmp(&right.path))
     });
     if units.is_empty() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Rollback-Projektion besitzt keine Wirkungseinheit",
-        ));
+            "Rollback projection has no unit of work",
+        )));
     }
     Ok(units)
 }
@@ -5843,36 +6499,50 @@ fn rollback_projection_units(
     staging_guard.check(false, false)?;
     let side = units
         .first()
-        .ok_or_else(|| invalid_data("Rollback-Projektion besitzt keine Einheiten"))?
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Rollback-Projektion besitzt keine Einheiten",
+                "Rollback projection has no units",
+            ))
+        })?
         .side;
     if units.iter().any(|unit| unit.side != side) {
-        return Err(invalid_data("Rollback-Projektion mischt Zielseiten"));
+        return Err(invalid_data(tr(
+            "Rollback-Projektion mischt Zielseiten",
+            "Rollback projection mixes target sides",
+        )));
     }
     let (vfs, root) = match side {
         EndpointSide::Left => (left_vfs, left_root),
         EndpointSide::Right => (right_vfs, right_root),
     };
-    let parent = root
-        .parent()
-        .ok_or_else(|| invalid_input("Rollback-Ziel besitzt keinen Elternordner"))?;
+    let parent = root.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rollback-Ziel besitzt keinen Elternordner",
+            "Rollback target has no parent folder",
+        ))
+    })?;
     loop {
         if journal.rollback_step.is_none() {
             journal.rollback_step = Some(rollback_step_for_unit(ordinal, 0, &units[0])?);
             journal.refresh_digest()?;
             store.save_run_journal(journal)?;
         }
-        let step = journal
-            .rollback_step
-            .clone()
-            .ok_or_else(|| invalid_data("Rollback-Schritt fehlt"))?;
+        let step = journal.rollback_step.clone().ok_or_else(|| {
+            invalid_data(tr("Rollback-Schritt fehlt", "Rollback step is missing"))
+        })?;
         let unit_index = step.unit_index as usize;
-        let delta = units
-            .get(unit_index)
-            .ok_or_else(|| invalid_data("Rollback-Einheitenindex ist ungültig"))?;
+        let delta = units.get(unit_index).ok_or_else(|| {
+            invalid_data(tr(
+                "Rollback-Einheitenindex ist ungültig",
+                "Rollback unit index is invalid",
+            ))
+        })?;
         if step.ordinal as usize != ordinal || step.side != side || step.path != delta.path {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Offener Rollback-Schritt gehört nicht zur nächsten Unterbaumeinheit",
-            ));
+                "Open rollback step does not belong to the next subtree unit",
+            )));
         }
         let (current_left, current_right) =
             guarded_local_snapshots(left_vfs, left_root, right_vfs, right_root, staging_guard)?;
@@ -5934,7 +6604,10 @@ fn rollback_projection_units(
         if !matches_before && !matches_restore_gap && !matches_type_intermediate {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Unterbaum driftete vor der nächsten Einheit",
+                tr(
+                    "Rollback-Unterbaum driftete vor der nächsten Einheit",
+                    "Rollback subtree changed before the next unit",
+                ),
             ));
         }
 
@@ -5954,10 +6627,12 @@ fn rollback_projection_units(
             restore_portable_mode(vfs, &root.join(delta.path.to_path_buf()?), delta)?;
         } else {
             if step.phase == BidirectionalRollbackPhase::QuarantineCurrent {
-                let after = delta
-                    .after
-                    .as_ref()
-                    .ok_or_else(|| invalid_data("Rollback-Nachzustand fehlt"))?;
+                let after = delta.after.as_ref().ok_or_else(|| {
+                    invalid_data(tr(
+                        "Rollback-Nachzustand fehlt",
+                        "The state after the rollback is missing",
+                    ))
+                })?;
                 let run_root = ensure_rollback_quarantine(
                     store,
                     journal,
@@ -5985,7 +6660,12 @@ fn rollback_projection_units(
                 journal
                     .rollback_step
                     .as_mut()
-                    .ok_or_else(|| invalid_data("Rollback-Schritt verschwand"))?
+                    .ok_or_else(|| {
+                        invalid_data(tr(
+                            "Rollback-Schritt verschwand",
+                            "Rollback step disappeared",
+                        ))
+                    })?
                     .phase = BidirectionalRollbackPhase::RestorePrevious;
                 journal.refresh_digest()?;
                 store.save_run_journal(journal)?;
@@ -6005,7 +6685,10 @@ fn rollback_projection_units(
             } else if vfs.exists(&root.join(delta.path.to_path_buf()?)) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Additives Rollback-Ziel entstand vor dem Abschluss erneut",
+                    tr(
+                        "Additives Rollback-Ziel entstand vor dem Abschluss erneut",
+                        "An added path reappeared during rollback before completion",
+                    ),
                 ));
             }
         }
@@ -6021,7 +6704,10 @@ fn rollback_projection_units(
         )? {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Einheit erreichte nicht den gebundenen Vorzustand",
+                tr(
+                    "Rollback-Einheit erreichte nicht den gebundenen Vorzustand",
+                    "The rollback unit did not restore the expected previous state",
+                ),
             ));
         }
         if unit_index + 1 == units.len() {
@@ -6054,31 +6740,39 @@ fn rollback_type_swap_unit(
     // Typwechsel bilden genau eine Rollbackeinheit. Projektion und Einheit gehören
     // deshalb als gemeinsame Position zusammen und werden unten getrennt geprüft.
     let (ordinal, unit_index) = position;
-    let projection = journal
-        .projections
-        .get(ordinal)
-        .ok_or_else(|| invalid_data("Typwechsel-Rollbackprojektion fehlt"))?;
+    let projection = journal.projections.get(ordinal).ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Rollbackprojektion fehlt",
+            "Rollback projection for the type change is missing",
+        ))
+    })?;
     let BidirectionalProjectionKind::TypeSwap {
         path, staging_path, ..
     } = &projection.projection
     else {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typunterschied stammt nicht aus einer Typwechselprojektion",
-        ));
+            "Type difference does not come from a type change projection",
+        )));
     };
     if path != &delta.path || unit_index != 0 {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechsel-Rollbackeinheit ist nicht eindeutig",
-        ));
+            "Rollback unit for the type change is ambiguous",
+        )));
     }
-    let before = delta
-        .before
-        .as_ref()
-        .ok_or_else(|| invalid_data("Typwechsel-Rollback besitzt keinen Vorzustand"))?;
-    delta
-        .after
-        .as_ref()
-        .ok_or_else(|| invalid_data("Typwechsel-Rollback besitzt keinen Nachzustand"))?;
+    let before = delta.before.as_ref().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Rollback besitzt keinen Vorzustand",
+            "Rollback of the type change has no recorded previous state",
+        ))
+    })?;
+    delta.after.as_ref().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Rollback besitzt keinen Nachzustand",
+            "Rollback of the type change has no recorded resulting state",
+        ))
+    })?;
     let relative = path.to_path_buf()?;
     let staging_relative = staging_path.to_path_buf()?;
     let original = root.join(&relative);
@@ -6087,7 +6781,12 @@ fn rollback_type_swap_unit(
     let phase = journal
         .rollback_step
         .as_ref()
-        .ok_or_else(|| invalid_data("Typwechsel-Rollbackschritt fehlt"))?
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Rollbackschritt fehlt",
+                "Rollback step for the type change is missing",
+            ))
+        })?
         .phase;
     if phase == BidirectionalRollbackPhase::RestoreTypePreviousToStaging {
         let (before_maps, _) = type_swap_before_after_maps(journal, ordinal, delta.side)?;
@@ -6104,7 +6803,12 @@ fn rollback_type_swap_unit(
         journal
             .rollback_step
             .as_mut()
-            .ok_or_else(|| invalid_data("Typwechsel-Rollbackschritt verschwand"))?
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Rollbackschritt verschwand",
+                    "Rollback step for the type change disappeared",
+                ))
+            })?
             .phase = BidirectionalRollbackPhase::ExchangeTypeNames;
         journal.refresh_digest()?;
         store.save_run_journal(journal)?;
@@ -6116,13 +6820,22 @@ fn rollback_type_swap_unit(
         .is_some_and(|step| step.phase == BidirectionalRollbackPhase::ExchangeTypeNames)
     {
         staging_guard.check(false, false)?;
+        #[cfg(not(target_os = "windows"))]
         vfs.rename_exchange(&original, &staging)
+            .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+        #[cfg(target_os = "windows")]
+        crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
             .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
         sync_rollback_parents(vfs, &original, &staging)?;
         journal
             .rollback_step
             .as_mut()
-            .ok_or_else(|| invalid_data("Typwechsel-Rollbackschritt verschwand"))?
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Rollbackschritt verschwand",
+                    "Rollback step for the type change disappeared",
+                ))
+            })?
             .phase = BidirectionalRollbackPhase::RestorePrevious;
         journal.refresh_digest()?;
         store.save_run_journal(journal)?;
@@ -6132,9 +6845,10 @@ fn rollback_type_swap_unit(
         .as_ref()
         .is_none_or(|step| step.phase != BidirectionalRollbackPhase::RestorePrevious)
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechsel-Rollback erreichte keine abgeschlossene Rücktauschphase",
-        ));
+            "Rollback of the type change did not complete the reverse exchange",
+        )));
     }
     Ok(())
 }
@@ -6145,7 +6859,10 @@ fn rollback_step_for_unit(
     delta: &ProjectionDelta,
 ) -> io::Result<BidirectionalRollbackStep> {
     if delta.before.is_none() && delta.after.is_none() {
-        return Err(invalid_data("Rollback-Einheit besitzt keine Wirkung"));
+        return Err(invalid_data(tr(
+            "Rollback-Einheit besitzt keine Wirkung",
+            "Rollback unit has no effect",
+        )));
     }
     Ok(BidirectionalRollbackStep {
         ordinal: ordinal as u64,
@@ -6184,17 +6901,24 @@ fn metadata_only_delta(delta: &ProjectionDelta) -> bool {
 }
 
 fn restore_portable_mode(vfs: &dyn Vfs, path: &Path, delta: &ProjectionDelta) -> io::Result<()> {
-    let before = delta
-        .before
-        .as_ref()
-        .ok_or_else(|| invalid_data("Metadaten-Rollback besitzt keinen Vorzustand"))?;
+    let before = delta.before.as_ref().ok_or_else(|| {
+        invalid_data(tr(
+            "Metadaten-Rollback besitzt keinen Vorzustand",
+            "Metadata rollback has no previous state",
+        ))
+    })?;
     let mode = (0_u32..=0o777)
         .find(|mode| portable_metadata_digest(Some(*mode)) == before.metadata_digest)
-        .ok_or_else(|| invalid_data("Portabler Modus lässt sich nicht aus dem Digest ableiten"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Portabler Modus lässt sich nicht aus dem Digest ableiten",
+                "Portable mode cannot be derived from the digest",
+            ))
+        })?;
     vfs.set_mode(path, mode)
         .map_err(|error| bidirectional_effect_error(error, &[path]))?;
     let result = if before.kind == SnapshotEntryKind::Directory {
-        vfs.sync_dir(path)
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(path))
     } else {
         vfs.sync_file(path)
     };
@@ -6205,7 +6929,10 @@ fn restore_portable_mode(vfs: &dyn Vfs, path: &Path, delta: &ProjectionDelta) ->
         return Err(bidirectional_effect_error(
             io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Portabler Modus entspricht nach Rollback nicht dem Vorzustand",
+                tr(
+                    "Portabler Modus entspricht nach Rollback nicht dem Vorzustand",
+                    "Portable mode does not match the previous state after rollback",
+                ),
             ),
             &[path],
         ));
@@ -6250,13 +6977,19 @@ fn ensure_current_quarantined(
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Rollback-Quarantäne enthält nicht den gebundenen Nachzustand",
+                    tr(
+                        "Rollback-Quarantäne enthält nicht den gebundenen Nachzustand",
+                        "Rollback quarantine does not contain the expected resulting state",
+                    ),
                 ))
             }
         }
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Rollback-Ziel entspricht weder Vor- noch Nachzustand",
+            tr(
+                "Rollback-Ziel entspricht weder Vor- noch Nachzustand",
+                "Rollback target matches neither the previous nor the resulting state",
+            ),
         )),
         Err(error) => Err(error),
     }
@@ -6278,7 +7011,10 @@ fn ensure_previous_restored(
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Rollback-Wiederherstellungsziel enthält eine fremde Datei",
+                tr(
+                    "Rollback-Wiederherstellungsziel enthält eine fremde Datei",
+                    "Rollback restore destination contains an unrelated file",
+                ),
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -6288,17 +7024,33 @@ fn ensure_previous_restored(
         .quarantine
         .as_ref()
         .map(PathBuf::from)
-        .ok_or_else(|| invalid_data("Vorheriger Zustand besitzt keine Quarantänebindung"))?;
-    let base = run_root
-        .parent()
-        .ok_or_else(|| invalid_data("Vorwärtsquarantäne besitzt keinen Basisordner"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Vorheriger Zustand besitzt keine Quarantänebindung",
+                "The previous state has no quarantine binding",
+            ))
+        })?;
+    let base = run_root.parent().ok_or_else(|| {
+        invalid_data(tr(
+            "Vorwärtsquarantäne besitzt keinen Basisordner",
+            "Quarantine for the forward run has no base folder",
+        ))
+    })?;
     let run_id = run_root
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid_data("Vorwärtsquarantäne besitzt keine Lauf-ID"))?;
-    let relative_text = relative_path
-        .to_str()
-        .ok_or_else(|| invalid_data("Rollback-Pfad ist nicht verlustfrei UTF-8"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Vorwärtsquarantäne besitzt keine Lauf-ID",
+                "Quarantine for the forward run has no run ID",
+            ))
+        })?;
+    let relative_text = relative_path.to_str().ok_or_else(|| {
+        invalid_data(tr(
+            "Rollback-Pfad ist nicht verlustfrei UTF-8",
+            "Rollback path cannot be represented losslessly in UTF-8",
+        ))
+    })?;
     let lease = held_rollback_quarantine(quarantine_leases, side, &run_root)?;
     crate::quarantine::restore_quarantine_entry_for_target_with_lease(
         lease,
@@ -6314,7 +7066,10 @@ fn ensure_previous_restored(
         return Err(bidirectional_effect_error(
             io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Wiederhergestellte Datei entspricht nicht dem gebundenen Vorzustand",
+                tr(
+                    "Wiederhergestellte Datei entspricht nicht dem gebundenen Vorzustand",
+                    "Restored file does not match the expected previous state",
+                ),
             ),
             &[&target, &run_root],
         ));
@@ -6335,9 +7090,10 @@ fn restore_type_previous_to_staging(
         path, staging_path, ..
     } = &projection.projection
     else {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechsel-Staging-Restore gehört zu keiner Typwechselprojektion",
-        ));
+            "Staging restore for the type change does not belong to a type change projection",
+        )));
     };
     let original_relative = path.to_path_buf()?;
     let staging_relative = staging_path.to_path_buf()?;
@@ -6349,24 +7105,43 @@ fn restore_type_previous_to_staging(
         }
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Typwechsel-Stagingname enthält vor dem Rollback einen fremden Eintrag",
+            tr(
+                "Typwechsel-Stagingname enthält vor dem Rollback einen fremden Eintrag",
+                "Staging name for the type change contains an unrelated entry before rollback",
+            ),
         ));
     }
     let run_root = projection
         .quarantine
         .as_ref()
         .map(PathBuf::from)
-        .ok_or_else(|| invalid_data("Typwechsel-Vorzustand besitzt keine Quarantänebindung"))?;
-    let base = run_root
-        .parent()
-        .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keinen Basisordner"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Vorzustand besitzt keine Quarantänebindung",
+                "Previous state for the type change has no quarantine binding",
+            ))
+        })?;
+    let base = run_root.parent().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Quarantäne besitzt keinen Basisordner",
+            "Quarantine for the type change has no base folder",
+        ))
+    })?;
     let run_id = run_root
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keine Lauf-ID"))?;
-    let original_text = original_relative
-        .to_str()
-        .ok_or_else(|| invalid_data("Typwechselpfad ist nicht verlustfrei UTF-8"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Quarantäne besitzt keine Lauf-ID",
+                "Quarantine for the type change has no run ID",
+            ))
+        })?;
+    let original_text = original_relative.to_str().ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechselpfad ist nicht verlustfrei UTF-8",
+            "Path for the type change cannot be represented losslessly in UTF-8",
+        ))
+    })?;
     let lease = held_rollback_quarantine(quarantine_leases, side, &run_root)?;
     crate::quarantine::restore_quarantine_entry_to_for_target_with_lease(
         lease,
@@ -6383,7 +7158,10 @@ fn restore_type_previous_to_staging(
         return Err(bidirectional_effect_error(
             io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Typwechsel-Stagingversion entspricht nicht dem gebundenen Vorzustand",
+                tr(
+                    "Typwechsel-Stagingversion entspricht nicht dem gebundenen Vorzustand",
+                    "Staged version for the type change does not match the expected previous state",
+                ),
             ),
             &[&staging, &run_root],
         ));
@@ -6421,15 +7199,22 @@ fn ensure_rollback_quarantine(
         .iter()
         .find(|item| item.side == side)
     {
-        let base = existing
-            .run_root
-            .parent()
-            .ok_or_else(|| invalid_data("Rollback-Quarantäne besitzt keinen Basisordner"))?;
+        let base = existing.run_root.parent().ok_or_else(|| {
+            invalid_data(tr(
+                "Rollback-Quarantäne besitzt keinen Basisordner",
+                "Rollback quarantine has no base folder",
+            ))
+        })?;
         let id = existing
             .run_root
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid_data("Rollback-Quarantäne besitzt keine Lauf-ID"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Rollback-Quarantäne besitzt keine Lauf-ID",
+                    "Rollback quarantine has no run ID",
+                ))
+            })?;
         crate::quarantine::list_quarantine_entries_for_target(
             vfs,
             base,
@@ -6487,14 +7272,20 @@ fn quarantine_rollback_entry(
     if !rollback_entry_matches(&actual, expected) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Rollback-Zieldatei änderte sich vor dem Quarantäne-Claim",
+            tr(
+                "Rollback-Zieldatei änderte sich vor dem Quarantäne-Claim",
+                "Rollback target file changed before claiming it for quarantine",
+            ),
         ));
     }
     let backup = run_root.join(&relative_path);
     if vfs.exists(&backup) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Rollback-Quarantänepfad existiert bereits",
+            tr(
+                "Rollback-Quarantänepfad existiert bereits",
+                "Rollback quarantine path already exists",
+            ),
         ));
     }
     if let Some(parent) = backup.parent() {
@@ -6518,7 +7309,10 @@ fn quarantine_rollback_entry(
             sync_rollback_parents(vfs, &backup, &target)?;
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Rollback-Claim traf nicht mehr den gebundenen Eintrag",
+                tr(
+                    "Rollback-Claim traf nicht mehr den gebundenen Eintrag",
+                    "Rollback claim no longer referred to the expected entry",
+                ),
             ));
         }
         verify_quarantined_subtree(vfs, &backup, relative, expected_subtree)
@@ -6548,7 +7342,10 @@ fn verify_quarantined_subtree(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Rollback-Quarantäne enthält nicht den vollständig gebundenen Unterbaum",
+            tr(
+                "Rollback-Quarantäne enthält nicht den vollständig gebundenen Unterbaum",
+                "Rollback quarantine does not contain the full expected subtree",
+            ),
         ));
     }
     Ok(())
@@ -6563,24 +7360,29 @@ fn collect_local_subtree(
     let entry = snapshot_local_entry(vfs, path)?;
     let is_dir = entry.kind == SnapshotEntryKind::Directory;
     if output.insert(logical.clone(), entry).is_some() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Rollback-Unterbaum enthält einen doppelten Pfad",
-        ));
+            "Rollback subtree contains a duplicate path",
+        )));
     }
     if !is_dir {
         return Ok(());
     }
     let listing = vfs.list_complete(path)?;
     if !listing.complete {
-        return Err(invalid_data("Rollback-Unterbaumlisting ist unvollständig"));
+        return Err(invalid_data(tr(
+            "Rollback-Unterbaumlisting ist unvollständig",
+            "Rollback subtree listing is incomplete",
+        )));
     }
     let mut seen = BTreeSet::new();
     for listed in listing.entries {
         validate_listed_entry(&listed)?;
         if !seen.insert(listed.raw_name.clone()) {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Rollback-Unterbaum enthält keinen eindeutig dekodierbaren Namen",
-            ));
+                "Rollback subtree contains a name that cannot be decoded unambiguously",
+            )));
         }
         let mut components = logical.0.clone();
         components.push(listed.raw_name);
@@ -6604,9 +7406,10 @@ fn rollback_entry_matches(actual: &SnapshotEntry, expected: &SnapshotEntry) -> b
 fn snapshot_local_entry(vfs: &dyn Vfs, path: &Path) -> io::Result<SnapshotEntry> {
     let entry = vfs.stat(path)?;
     if entry.is_symlink || (!entry.is_file && !entry.is_dir) {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Rollback-Pfad ist weder reguläre Datei noch Verzeichnis",
-        ));
+            "Rollback path is neither a regular file nor a folder",
+        )));
     }
     let mut snapshot = SnapshotEntry {
         kind: if entry.is_dir {
@@ -6634,7 +7437,11 @@ fn bidirectional_effect_error(error: io::Error, paths: &[&Path]) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Bidirektionale Teilwirkung ist nicht dauerhaft bestätigt: {error}"),
+            if is_en() {
+                format!("Partial bidirectional effects are not durably confirmed: {error}")
+            } else {
+                format!("Bidirektionale Teilwirkung ist nicht dauerhaft bestätigt: {error}")
+            },
         ),
         &[&error],
         paths,
@@ -6642,16 +7449,22 @@ fn bidirectional_effect_error(error: io::Error, paths: &[&Path]) -> io::Error {
 }
 
 fn sync_rollback_parents(vfs: &dyn Vfs, from: &Path, to: &Path) -> io::Result<()> {
-    let from_parent = from
-        .parent()
-        .ok_or_else(|| invalid_input("Rollback-Quelle besitzt keinen Elternordner"))?;
-    let to_parent = to
-        .parent()
-        .ok_or_else(|| invalid_input("Rollback-Ziel besitzt keinen Elternordner"))?;
+    let from_parent = from.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rollback-Quelle besitzt keinen Elternordner",
+            "Rollback source has no parent folder",
+        ))
+    })?;
+    let to_parent = to.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Rollback-Ziel besitzt keinen Elternordner",
+            "Rollback target has no parent folder",
+        ))
+    })?;
     (|| {
-        vfs.sync_dir(from_parent)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(from_parent))?;
         if to_parent != from_parent {
-            vfs.sync_dir(to_parent)?;
+            crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(to_parent))?;
         }
         Ok(())
     })()
@@ -6671,7 +7484,9 @@ fn sync_recovered_rollback_unit(
     // Journalphase abschließen, wenn alle möglichen Rename-Eltern erneut halten.
     if metadata_only_delta(delta) {
         let result = match delta.before.as_ref().map(|entry| entry.kind) {
-            Some(SnapshotEntryKind::Directory) => vfs.sync_dir(&target),
+            Some(SnapshotEntryKind::Directory) => {
+                crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(&target))
+            }
             _ => vfs.sync_file(&target),
         };
         result.map_err(|error| bidirectional_effect_error(error, &[&target]))?;
@@ -6718,10 +7533,17 @@ fn additive_projection_mode(target: &crate::ProviderEndpoint) -> io::Result<crat
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "Bidirektionale Addition benötigt Doppeldecker-Quarantäne für Recovery: {}",
-                capabilities.blockers.join("; ")
-            ),
+            if is_en() {
+                format!(
+                    "Adding files during bidirectional sync requires Doppeldecker quarantine for recovery: {}",
+                    capabilities.blockers.join("; ")
+                )
+            } else {
+                format!(
+                    "Bidirektionale Addition benötigt Doppeldecker-Quarantäne für Recovery: {}",
+                    capabilities.blockers.join("; ")
+                )
+            },
         ))
     }
 }
@@ -6780,6 +7602,23 @@ fn prepare_projection_runs(
             deferred.push(ordinal);
             continue;
         }
+        // Die Projektion selbst trägt die Zielidentität. Vor ihren Proben
+        // stattdessen den echten gegenüberliegenden Baum schützen.
+        let side = projection_target_side(&entry.projection);
+        let opposite = match side {
+            EndpointSide::Left => EndpointSide::Right,
+            EndpointSide::Right => EndpointSide::Left,
+        };
+        let (source, source_root) = context.endpoint(opposite);
+        let (target, target_root, endpoint) = context.target_endpoint(side);
+        crate::remote_real_mode::check_quarantine_source(
+            &source.root_identity(&source_root)?,
+            &source_root,
+            &target.root_identity(&target_root)?,
+            &target_root,
+            endpoint.kind() == crate::ProviderKind::Local
+                && crate::real_mode::is_home_root(&target_root)?,
+        )?;
         let prepared = match entry.projection {
             BidirectionalProjectionKind::ConflictCopy {
                 source_path,
@@ -6911,9 +7750,10 @@ fn prepare_projection_runs(
                 )?
             }
             BidirectionalProjectionKind::TypeSwap { .. } => {
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "Typwechselprojektion gelangte in den Einweg-Vorbereiter",
-                ));
+                    "A type change projection reached the one-way preparation routine",
+                )));
             }
         };
         runs.push(prepared);
@@ -6933,9 +7773,10 @@ impl LocalProjectionContext {
         staging: crate::real_mode::RunStagingBinding,
     ) -> io::Result<Self> {
         if left_endpoint.root() != left_root || right_endpoint.root() != right_root {
-            return Err(invalid_input(
+            return Err(invalid_input(tr(
                 "Projektionsendpunkt passt nicht zur gebundenen Wurzel",
-            ));
+                "Projection endpoint does not match the bound root",
+            )));
         }
         Ok(Self {
             staging,
@@ -7014,8 +7855,14 @@ pub(crate) fn strict_test_queue(baseline: &Path) -> crate::OperationQueue {
 }
 
 fn strict_queue_context_required() -> io::Error {
-    crate::coded_error(io::ErrorKind::Unsupported, crate::ErrorCode::Unsupported,
-        "Strikter bidirektionaler Sync benötigt den privaten Registrykontext der Fensterqueue; den passenden *_for_queue-Einstieg verwenden")
+    crate::coded_error(
+        io::ErrorKind::Unsupported,
+        crate::ErrorCode::Unsupported,
+        tr(
+            "Strikter bidirektionaler Sync benötigt den privaten Registrykontext der Fensterqueue; den passenden *_for_queue-Einstieg verwenden",
+            "Strict bidirectional sync requires the window queue's private registry context. Use the appropriate *_for_queue entry point.",
+        ),
+    )
 }
 
 fn validate_strict_queue_operation(
@@ -7031,13 +7878,19 @@ fn validate_strict_queue_operation(
         .entries
         .iter()
         .find(|entry| entry.operation_id == operation_id)
-        .ok_or_else(|| invalid_input("Bidirektionaler Stagingowner besitzt keinen Queueeintrag"))?;
+        .ok_or_else(|| {
+            invalid_input(tr(
+                "Bidirektionaler Stagingowner besitzt keinen Queueeintrag",
+                "Bidirectional staging owner has no queue entry",
+            ))
+        })?;
     if !matches!(&entry.operation, crate::QueueOperation::Bidirectional { baseline_path: expected, .. }
         if Path::new(expected) == baseline_path)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Bidirektionaler Stagingowner gehört nicht zur gebundenen Baseline",
-        ));
+            "Bidirectional staging owner does not belong to the bound baseline",
+        )));
     }
     queue.ftps_owner(Some(operation_id))?;
     Ok(())
@@ -7066,9 +7919,10 @@ fn strict_staging_binding(
                 RootIdentity::Local(_) => EndpointBinding::local(&identity)?,
                 _ => {
                     // Den Accountdigest liefert ausschließlich der authentisierte Endpunkt.
-                    return Err(invalid_input(
+                    return Err(invalid_input(tr(
                         "Remote-Stagingbindung benötigt den authentisierten Account",
-                    ));
+                        "Remote staging binding requires the authenticated account",
+                    )));
                 }
             }
         };
@@ -7141,7 +7995,11 @@ fn normalize_pair_portable_metadata(left: &mut TreeSnapshot, right: &mut TreeSna
             record.entry.metadata_digest = portable_metadata_digest(None);
             record.entry.entry_digest = record.entry.canonical_digest();
         }
-        snapshot.snapshot_digest = snapshot_digest(snapshot.metadata_profile, &snapshot.entries);
+        snapshot.snapshot_digest = snapshot_digest(
+            snapshot.metadata_profile,
+            &snapshot.entries,
+            &snapshot.protected_parents,
+        );
     }
 }
 
@@ -7268,7 +8126,10 @@ fn validate_projection_kind(projection: &BidirectionalProjectionKind) -> io::Res
         BidirectionalProjectionKind::Copy { paths, .. }
         | BidirectionalProjectionKind::Delete { paths, .. } => {
             if paths.is_empty() {
-                return Err(invalid_data("Journalprojektion besitzt keine Pfade"));
+                return Err(invalid_data(tr(
+                    "Journalprojektion besitzt keine Pfade",
+                    "Journal projection has no paths",
+                )));
             }
             paths.iter().collect()
         }
@@ -7329,10 +8190,14 @@ fn deleted_binary_paths(
 
 fn local_stage_blocker(plan: &BidirectionalPlan) -> Option<String> {
     if plan.conflicts > 0 {
-        return Some(format!(
-            "{} Konflikt(e) benötigen eine ausdrückliche Entscheidung",
-            plan.conflicts
-        ));
+        return Some(if is_en() {
+            format!("{} conflict(s) need an explicit decision", plan.conflicts)
+        } else {
+            format!(
+                "{} Konflikt(e) benötigen eine ausdrückliche Entscheidung",
+                plan.conflicts
+            )
+        });
     }
     if let Some(reason) = initial_one_sided_skip_blocker(plan) {
         return Some(reason);
@@ -7372,14 +8237,14 @@ fn bidirectional_scope_warnings(
             EndpointSide::Right,
             left,
             right,
-            "Links → Rechts",
+            tr("Links → Rechts", "Left → Right"),
         ),
         (
             SyncDirection::RightToLeft,
             EndpointSide::Left,
             right,
             left,
-            "Rechts → Links",
+            tr("Rechts → Links", "Right → Left"),
         ),
     ] {
         let (mut copies, mut replacements, mut conflict_copies) = (0, 0, 0);
@@ -7429,14 +8294,14 @@ fn bidirectional_scope_warnings(
                 }
             }
         }
-        warnings.push(format!("{label}: {copies} additive Pfade, {replacements} Ersetzungen/Typwechsel, {conflict_copies} Konfliktkopien; {removed} Einträge mit {bytes} Byte in Quarantäne entfernen ({} Löschpfade).", deleted.len()));
+        warnings.push(if is_en() { format!("{label}: {copies} additions, {replacements} replacements or type changes, {conflict_copies} conflict copies. Move {removed} entries ({bytes} bytes) to quarantine ({} deletion paths).", deleted.len()) } else { format!("{label}: {copies} additive Pfade, {replacements} Ersetzungen/Typwechsel, {conflict_copies} Konfliktkopien; {removed} Einträge mit {bytes} Byte in Quarantäne entfernen ({} Löschpfade).", deleted.len()) });
         if removed > 0 {
             if source.entries.is_empty() {
-                warnings.push(format!("{label}: Die Quelle ist leer; die bestätigten Löschungen werden trotzdem übernommen."));
+                warnings.push(if is_en() { format!("{label}: The source is empty. The confirmed deletions will still be applied.") } else { format!("{label}: Die Quelle ist leer; die bestätigten Löschungen werden trotzdem übernommen.") });
             }
             let total = target.entries.len() as u64;
             if removed > 50 || removed.saturating_mul(100) >= total.saturating_mul(5) {
-                warnings.push(format!("{label}: Umfangreiche Entfernung: {removed} von {total} Zieleinträgen ({:.1} %), {bytes} Byte. Wiederherstellung erfolgt über die Quarantäne.", removed as f64 * 100.0 / total.max(1) as f64));
+                warnings.push(if is_en() { format!("{label}: Large removal: {removed} of {total} target entries ({:.1} %), {bytes} bytes. Restore from quarantine.", removed as f64 * 100.0 / total.max(1) as f64) } else { format!("{label}: Umfangreiche Entfernung: {removed} von {total} Zieleinträgen ({:.1} %), {bytes} Byte. Wiederherstellung erfolgt über die Quarantäne.", removed as f64 * 100.0 / total.max(1) as f64) });
             }
         }
     }
@@ -7497,7 +8362,11 @@ fn provider_effect_capabilities(
             value.quarantine
         }
         Err(error) => {
-            reasons.push(format!("Quarantäne: {error}"));
+            reasons.push(if is_en() {
+                format!("Quarantine: {error}")
+            } else {
+                format!("Quarantäne: {error}")
+            });
             false
         }
     };
@@ -7515,7 +8384,11 @@ fn provider_effect_capabilities(
             (value.copy_new, value.rename_noreplace)
         }
         Err(error) => {
-            reasons.push(format!("Dateiwirkung: {error}"));
+            reasons.push(if is_en() {
+                format!("File operation: {error}")
+            } else {
+                format!("Dateiwirkung: {error}")
+            });
             (false, false)
         }
     };
@@ -7531,7 +8404,11 @@ fn provider_effect_capabilities(
         deletions: quarantine && transfer.mirror,
         type_swaps: replacements && transfer.durable_directory_flush,
         blocker: if reasons.is_empty() {
-            "Verbindung besitzt keinen vollständigen Recoveryvertrag".into()
+            tr(
+                "Verbindung besitzt keinen vollständigen Recoveryvertrag",
+                "Connection does not provide complete recovery support",
+            )
+            .into()
         } else {
             reasons.join("; ")
         },
@@ -7616,19 +8493,30 @@ fn provider_stage_blocker(
         | BidirectionalAction::SkippedConflict { .. } => None,
     });
     blocked.map(|capabilities| {
-        format!(
-            "Mindestens eine Zielwirkung ist für diese konkrete Verbindung gesperrt: {}",
-            capabilities.blocker
-        )
+        if is_en() {
+            format!(
+                "This connection does not allow at least one operation on the target: {}",
+                capabilities.blocker
+            )
+        } else {
+            format!(
+                "Mindestens eine Zielwirkung ist für diese konkrete Verbindung gesperrt: {}",
+                capabilities.blocker
+            )
+        }
     })
 }
 
 fn provider_plan_stage_blocker(plan: &BidirectionalPlan) -> Option<String> {
     if plan.conflicts > 0 {
-        return Some(format!(
-            "{} Konflikt(e) benötigen eine vollständige Entscheidung",
-            plan.conflicts
-        ));
+        return Some(if is_en() {
+            format!("{} conflict(s) need a complete decision", plan.conflicts)
+        } else {
+            format!(
+                "{} Konflikt(e) benötigen eine vollständige Entscheidung",
+                plan.conflicts
+            )
+        });
     }
     if let Some(reason) = initial_one_sided_skip_blocker(plan) {
         return Some(reason);
@@ -7650,10 +8538,13 @@ fn initial_one_sided_skipped_path(plan: &BidirectionalPlan) -> Option<&BinaryRel
 
 fn initial_one_sided_skip_blocker(plan: &BidirectionalPlan) -> Option<String> {
     initial_one_sided_skipped_path(plan).map(|path| {
-        format!(
+        if is_en() { format!(
+            "The first baseline cannot store the skipped, one-sided path {} as an unresolved conflict. Choose to keep the left or right side.",
+            path.display_lossy()
+        ) } else { format!(
             "Die Erstbaseline kann den einseitig übersprungenen Pfad {} nicht dauerhaft als offenen Konflikt speichern; links oder rechts behalten ist erforderlich",
             path.display_lossy()
-        )
+        ) }
     })
 }
 
@@ -7662,9 +8553,10 @@ fn validate_remote_pair(
     right: &crate::ProviderEndpoint,
 ) -> io::Result<()> {
     if left.kind() == crate::ProviderKind::Local && right.kind() == crate::ProviderKind::Local {
-        Err(invalid_input(
+        Err(invalid_input(tr(
             "Die Remote-Providerfreigabe benötigt mindestens einen Remote-Endpunkt",
-        ))
+            "Remote provider authorization requires at least one remote endpoint",
+        )))
     } else {
         Ok(())
     }
@@ -7687,9 +8579,10 @@ fn validate_sftp_pair(
     ) {
         Ok(())
     } else {
-        Err(invalid_input(
+        Err(invalid_input(tr(
             "Diese Freigabestufe benötigt mindestens einen SFTP-Endpunkt und sonst nur lokale Endpunkte",
-        ))
+            "This authorization level requires at least one SFTP endpoint. Any other endpoint must be local.",
+        )))
     }
 }
 
@@ -7699,7 +8592,10 @@ fn validate_pair_name(name: &str) -> io::Result<()> {
         || name.len() > 80
         || name.chars().any(char::is_control)
     {
-        return Err(invalid_input("Bidirektionaler Paarname ist ungültig"));
+        return Err(invalid_input(tr(
+            "Bidirektionaler Paarname ist ungültig",
+            "Bidirectional pair name is invalid",
+        )));
     }
     Ok(())
 }
@@ -7708,14 +8604,16 @@ fn bidirectional_phrase(pair_name: &str) -> io::Result<String> {
     let mut nonce = [0_u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
     let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("BEIDE {pair_name} {nonce}"))
+    let verb = tr("BEIDE", "BOTH");
+    Ok(format!("{verb} {pair_name} {nonce}"))
 }
 
 fn rollback_phrase(pair_name: &str) -> io::Result<String> {
     let mut nonce = [0_u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
     let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("ZURÜCK {pair_name} {nonce}"))
+    let verb = tr("ZURÜCK", "ROLLBACK");
+    Ok(format!("{verb} {pair_name} {nonce}"))
 }
 
 fn plan_path(
@@ -7886,7 +8784,7 @@ impl Drop for BaselineStore {
         // deshalb ausdrücklich frei; ein nach fork geerbtes Objekt darf dagegen
         // den noch laufenden Besitz seines Elternprozesses nicht freigeben.
         if self.lock_owner == std::process::id() {
-            let _ = rustix::fs::flock(&self.process_lock, rustix::fs::FlockOperation::Unlock);
+            let _ = crate::os_lock::unlock(&self.process_lock);
         }
     }
 }
@@ -7895,45 +8793,63 @@ impl Drop for BaselineStore {
 // könnte ein Symlink, FIFO oder größeres Objekt eingewechselt werden. Der lokale
 // Öffnungsweg lehnt Sonderdateien ohne Blockieren ab und hält alle Eltern offen.
 fn read_store_payload(path: &Path, maximum: u64) -> io::Result<Option<(File, Vec<u8>)>> {
-    use std::os::unix::fs::MetadataExt;
     let before = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     if !before.is_file() || before.len() > maximum {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Persistierter Paarzustand ist ungültig oder zu groß",
-        ));
+            "Stored pair state is invalid or too large",
+        )));
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid_input("Paarzustand braucht einen Elternordner"))?;
+    let parent = path.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Paarzustand braucht einen Elternordner",
+            "Pair state needs a parent folder",
+        ))
+    })?;
     let root = crate::local_fs::RootHandle::open(parent)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| invalid_input("Paarzustand braucht einen Dateinamen"))?;
+    let name = path.file_name().ok_or_else(|| {
+        invalid_input(tr(
+            "Paarzustand braucht einen Dateinamen",
+            "Pair state needs a file name",
+        ))
+    })?;
     let file = crate::local_fs::open_read_beneath(&root, &root.path().join(name))?;
     let opened = file.metadata()?;
-    if !opened.is_file()
-        || opened.len() > maximum
-        || (before.dev(), before.ino()) != (opened.dev(), opened.ino())
-    {
-        return Err(invalid_data(
+    let opened_id = crate::os_io::file_handle_identity(&file)?;
+    if !opened.is_file() || opened.len() > maximum {
+        return Err(invalid_data(tr(
             "Paarzustand wurde beim Öffnen ausgetauscht oder vergrößert",
-        ));
+            "Pair state was replaced or grew while it was being opened",
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
+            return Err(invalid_data(tr(
+                "Paarzustand wurde beim Öffnen ausgetauscht oder vergrößert",
+                "Pair state was replaced or grew while it was being opened",
+            )));
+        }
     }
     let mut payload = Vec::with_capacity(opened.len() as usize);
     (&file).take(maximum + 1).read_to_end(&mut payload)?;
     let after = file.metadata()?;
-    let visible = std::fs::symlink_metadata(path)?;
+    let visible = crate::local_fs::open_read_beneath(&root, &root.path().join(name))?;
+    let visible_id = crate::os_io::file_handle_identity(&visible)?;
     if payload.len() as u64 > maximum
         || after.len() != payload.len() as u64
-        || !visible.is_file()
-        || (visible.dev(), visible.ino()) != (opened.dev(), opened.ino())
+        || !opened_id.same_object(visible_id)
         || !root.is_current()?
     {
-        return Err(invalid_data("Paarzustand änderte sich während des Lesens"));
+        return Err(invalid_data(tr(
+            "Paarzustand änderte sich während des Lesens",
+            "Pair state changed while it was being read",
+        )));
     }
     Ok(Some((file, payload)))
 }
@@ -7942,20 +8858,26 @@ impl BaselineStore {
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
         let lock_path = baseline_lock_path(&path)?;
-        let parent = lock_path
-            .parent()
-            .ok_or_else(|| invalid_input("Baseline-Lock braucht einen Elternordner"))?;
+        let parent = lock_path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Baseline-Lock braucht einen Elternordner",
+                "Baseline lock needs a parent folder",
+            ))
+        })?;
         std::fs::create_dir_all(parent)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
+        crate::os_io::configure_private_write_nofollow(&mut options);
         let lock = options.open(lock_path)?;
-        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(io::Error::from)?;
+        if !crate::os_lock::try_lock_exclusive(&lock)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Baseline-Store wird bereits von einem anderen Prozess gesperrt",
+                    "Another process already holds the baseline store lock",
+                ),
+            ));
+        }
         Ok(Self {
             path,
             process_lock: lock,
@@ -7967,8 +8889,14 @@ impl BaselineStore {
         let Some((_, payload)) = read_store_payload(&self.path, MAX_BASELINE_BYTES)? else {
             return Ok(None);
         };
-        let baseline: BidirectionalBaseline = serde_json::from_slice(&payload)
-            .map_err(|error| invalid_data(format!("Baseline ist beschädigt: {error}")))?;
+        let baseline: BidirectionalBaseline =
+            serde_json::from_slice(&payload).map_err(|error| {
+                invalid_data(if is_en() {
+                    format!("Baseline is corrupt: {error}")
+                } else {
+                    format!("Baseline ist beschädigt: {error}")
+                })
+            })?;
         baseline.validate()?;
         Ok(Some(baseline))
     }
@@ -8008,25 +8936,49 @@ impl BaselineStore {
     }
 
     fn sync_baseline(&self, expected: &BidirectionalBaseline) -> io::Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid_input("Baseline braucht einen Elternordner"))?;
+        let parent = self.path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Baseline braucht einen Elternordner",
+                "Baseline needs a parent folder",
+            ))
+        })?;
         let root = crate::local_fs::RootHandle::open(parent)?;
-        let (file, payload) = read_store_payload(&self.path, MAX_BASELINE_BYTES)?
-            .ok_or_else(|| invalid_data("Baseline verschwand vor dem erneuten fsync"))?;
-        let actual: BidirectionalBaseline = serde_json::from_slice(&payload)
-            .map_err(|error| invalid_data(format!("Baseline ist beschädigt: {error}")))?;
+        let (file, payload) =
+            read_store_payload(&self.path, MAX_BASELINE_BYTES)?.ok_or_else(|| {
+                invalid_data(tr(
+                    "Baseline verschwand vor dem erneuten fsync",
+                    "Baseline disappeared before the retry of fsync",
+                ))
+            })?;
+        let actual: BidirectionalBaseline = serde_json::from_slice(&payload).map_err(|error| {
+            invalid_data(if is_en() {
+                format!("Baseline is corrupt: {error}")
+            } else {
+                format!("Baseline ist beschädigt: {error}")
+            })
+        })?;
         actual.validate()?;
         if actual != *expected {
-            return Err(invalid_data("Baseline änderte sich vor dem erneuten fsync"));
+            return Err(invalid_data(tr(
+                "Baseline änderte sich vor dem erneuten fsync",
+                "Baseline changed before the retry of fsync",
+            )));
         }
-        file.sync_all()?;
-        crate::local_fs::sync_dir_beneath(&root, root.path())?;
+        #[cfg(unix)]
+        {
+            file.sync_all()?;
+            crate::local_fs::sync_dir_beneath(&root, root.path())?;
+        }
+        #[cfg(windows)]
+        {
+            drop(file);
+            crate::local_fs::sync_file_beneath(&root, &self.path)?;
+        }
         if !root.is_current()? || self.load()? != Some(expected.clone()) {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Baseline änderte sich während des erneuten fsync",
-            ));
+                "Baseline changed during the retry of fsync",
+            )));
         }
         Ok(())
     }
@@ -8035,12 +8987,17 @@ impl BaselineStore {
         baseline.validate()?;
         let payload = serde_json::to_vec_pretty(baseline).map_err(io::Error::other)?;
         if payload.len() as u64 > MAX_BASELINE_BYTES {
-            return Err(invalid_data("Baseline überschreitet die Größenbegrenzung"));
+            return Err(invalid_data(tr(
+                "Baseline überschreitet die Größenbegrenzung",
+                "Baseline exceeds the size limit",
+            )));
         }
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid_input("Baseline braucht einen Elternordner"))?;
+        let parent = self.path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Baseline braucht einen Elternordner",
+                "Baseline needs a parent folder",
+            ))
+        })?;
         let mut nonce = [0_u8; 8];
         getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
         let suffix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -8056,8 +9013,9 @@ impl BaselineStore {
         let result = (|| {
             file.write_all(&payload)?;
             file.sync_all()?;
+            drop(file);
             std::fs::rename(&temp, &self.path)?;
-            File::open(parent)?.sync_all()
+            crate::os_io::sync_dir_if_supported(parent)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);
@@ -8071,7 +9029,13 @@ impl BaselineStore {
 
     pub fn load_run_journal(&self) -> io::Result<Option<BidirectionalRunJournal>> {
         if forward::has_active_forward_journal(self)? {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Offenes Best-Effort-Forwardjournal verlangt eine neue Wirkungsplanung gegen die gemeinsame Baseline"));
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Offenes Best-Effort-Forwardjournal verlangt eine neue Wirkungsplanung gegen die gemeinsame Baseline",
+                    "An open best-effort forward journal requires a new plan against the shared baseline",
+                ),
+            ));
         }
         self.load_strict_run_journal()
     }
@@ -8081,21 +9045,37 @@ impl BaselineStore {
         let Some((_, payload)) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)? else {
             return Ok(None);
         };
-        let value: serde_json::Value = serde_json::from_slice(&payload)
-            .map_err(|error| invalid_data(format!("Laufjournal ist beschädigt: {error}")))?;
+        let value: serde_json::Value = serde_json::from_slice(&payload).map_err(|error| {
+            invalid_data(if is_en() {
+                format!("Run journal is corrupt: {error}")
+            } else {
+                format!("Laufjournal ist beschädigt: {error}")
+            })
+        })?;
         if contains_legacy_webdav_root_identity(&value) {
             // Vor Journalversion 7 fehlte die starke Collection-ETag. Sie darf
             // weder aus dem Pfad noch aus einer anderen Sitzung erfunden werden.
             return Err(invalid_data(
                 if legacy_webdav_journal_may_have_effect(&value) {
-                    "Älteres WebDAV-Laufjournal besitzt keine gebundene Root-ETag und kann bereits Teilwirkungen enthalten; weder fortsetzen noch neu planen, sondern Journal und beide Endpunkte manuell prüfen"
+                    tr(
+                        "Älteres WebDAV-Laufjournal besitzt keine gebundene Root-ETag und kann bereits Teilwirkungen enthalten; weder fortsetzen noch neu planen, sondern Journal und beide Endpunkte manuell prüfen",
+                        "This older WebDAV run journal has no bound root ETag and may contain partial effects. Inspect the journal and both endpoints manually. Do not resume or plan the sync again.",
+                    )
                 } else {
-                    "Älteres WebDAV-Laufjournal besitzt keine gebundene Root-ETag, wurde aber vor der ersten Projektion beendet; Journal nach Sichtprüfung verwerfen und erst danach neu planen"
+                    tr(
+                        "Älteres WebDAV-Laufjournal besitzt keine gebundene Root-ETag, wurde aber vor der ersten Projektion beendet; Journal nach Sichtprüfung verwerfen und erst danach neu planen",
+                        "This older WebDAV run journal has no bound root ETag, but the run ended before the first projection. Inspect and discard the journal before planning again.",
+                    )
                 },
             ));
         }
-        let journal: BidirectionalRunJournal = serde_json::from_value(value)
-            .map_err(|error| invalid_data(format!("Laufjournal ist beschädigt: {error}")))?;
+        let journal: BidirectionalRunJournal = serde_json::from_value(value).map_err(|error| {
+            invalid_data(if is_en() {
+                format!("Run journal is corrupt: {error}")
+            } else {
+                format!("Laufjournal ist beschädigt: {error}")
+            })
+        })?;
         journal.validate()?;
         Ok(Some(journal))
     }
@@ -8104,14 +9084,18 @@ impl BaselineStore {
         journal.validate()?;
         let payload = serde_json::to_vec_pretty(journal).map_err(io::Error::other)?;
         if payload.len() as u64 > MAX_RUN_JOURNAL_BYTES {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Laufjournal überschreitet die Größenbegrenzung",
-            ));
+                "Run journal exceeds the size limit",
+            )));
         }
         let path = self.run_journal_path();
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid_input("Laufjournal braucht einen Elternordner"))?;
+        let parent = path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Laufjournal braucht einen Elternordner",
+                "Run journal needs a parent folder",
+            ))
+        })?;
         let mut nonce = [0_u8; 8];
         getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
         let suffix: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -8127,8 +9111,9 @@ impl BaselineStore {
         let result = (|| {
             file.write_all(&payload)?;
             file.sync_all()?;
+            drop(file);
             std::fs::rename(&temp, &path)?;
-            File::open(parent)?.sync_all()
+            crate::os_io::sync_dir_if_supported(parent)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temp);
@@ -8153,9 +9138,12 @@ impl BaselineStore {
         write: impl FnOnce(&Self, &BidirectionalRunJournal) -> io::Result<()>,
         sync: impl FnOnce(&Self, &BidirectionalRunJournal) -> io::Result<()>,
     ) -> io::Result<()> {
-        let before = self
-            .load_run_journal()?
-            .ok_or_else(|| invalid_data("Erwartetes Laufjournal fehlt"))?;
+        let before = self.load_run_journal()?.ok_or_else(|| {
+            invalid_data(tr(
+                "Erwartetes Laufjournal fehlt",
+                "Expected run journal is missing",
+            ))
+        })?;
         let mut next = before.clone();
         change(&mut next)?;
         next.refresh_digest()?;
@@ -8172,52 +9160,83 @@ impl BaselineStore {
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "Run journal is visible, but durability is uncertain: {write_error}; {sync_error}"
+                    ) } else { format!(
                         "Laufjournal ist sichtbar, aber die Dauerhaftigkeit blieb unklar: {write_error}; {sync_error}"
-                    ),
+                    ) },
                 )
             }),
             Ok(Some(actual)) if actual == before => Err(write_error),
             Ok(actual) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "Run journal write failed and readback was unexpected: {write_error}; present={}",
+                    actual.is_some()
+                ) } else { format!(
                     "Laufjournal-Schreibfehler mit unerwartetem Readback: {write_error}; vorhanden={}",
                     actual.is_some()
-                ),
+                ) },
             )),
             Err(read_error) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "Run journal write and readback both failed: {write_error}; {read_error}"
+                ) } else { format!(
                     "Laufjournal-Schreibfehler und Readback fehlgeschlagen: {write_error}; {read_error}"
-                ),
+                ) },
             )),
         }
     }
 
     fn sync_run_journal(&self, expected: &BidirectionalRunJournal) -> io::Result<()> {
         let path = self.run_journal_path();
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid_input("Laufjournal braucht einen Elternordner"))?;
+        let parent = path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Laufjournal braucht einen Elternordner",
+                "Run journal needs a parent folder",
+            ))
+        })?;
         let parent = crate::local_fs::RootHandle::open(parent)?;
-        let (file, payload) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?
-            .ok_or_else(|| invalid_data("Laufjournal verschwand vor dem erneuten fsync"))?;
-        let actual: BidirectionalRunJournal = serde_json::from_slice(&payload)
-            .map_err(|error| invalid_data(format!("Laufjournal ist beschädigt: {error}")))?;
+        let (file, payload) =
+            read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?.ok_or_else(|| {
+                invalid_data(tr(
+                    "Laufjournal verschwand vor dem erneuten fsync",
+                    "Run journal disappeared before the retry of fsync",
+                ))
+            })?;
+        let actual: BidirectionalRunJournal =
+            serde_json::from_slice(&payload).map_err(|error| {
+                invalid_data(if is_en() {
+                    format!("Run journal is corrupt: {error}")
+                } else {
+                    format!("Laufjournal ist beschädigt: {error}")
+                })
+            })?;
         actual.validate()?;
         if actual != *expected {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Laufjournal änderte sich vor dem erneuten fsync",
-            ));
+                "Run journal changed before the retry of fsync",
+            )));
         }
-        file.sync_all()?;
-        crate::local_fs::sync_dir_beneath(&parent, parent.path())?;
+        #[cfg(unix)]
+        {
+            file.sync_all()?;
+            crate::local_fs::sync_dir_beneath(&parent, parent.path())?;
+        }
+        #[cfg(windows)]
+        {
+            drop(file);
+            crate::local_fs::sync_file_beneath(&parent, &path)?;
+        }
         if !parent.is_current()? || self.load_run_journal()? != Some(expected.clone()) {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Laufjournal änderte sich während des erneuten fsync",
-            ));
+                "Run journal changed during the retry of fsync",
+            )));
         }
         Ok(())
     }
@@ -8227,7 +9246,7 @@ impl BaselineStore {
         remove_file_and_sync_parent_using(
             &path,
             |journal| std::fs::remove_file(journal),
-            |parent| File::open(parent)?.sync_all(),
+            crate::os_io::sync_dir_if_supported,
         )
     }
 
@@ -8235,7 +9254,7 @@ impl BaselineStore {
         self.remove_run_journal_reconciled_using(
             expected,
             |journal| std::fs::remove_file(journal),
-            |parent| File::open(parent)?.sync_all(),
+            crate::os_io::sync_dir_if_supported,
         )
     }
 
@@ -8246,9 +9265,12 @@ impl BaselineStore {
         mut sync_parent: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let path = self.run_journal_path();
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid_input("Laufjournal braucht einen Elternordner"))?;
+        let parent = path.parent().ok_or_else(|| {
+            invalid_input(tr(
+                "Laufjournal braucht einen Elternordner",
+                "Run journal needs a parent folder",
+            ))
+        })?;
         let effect_error = match remove_file(&path) {
             Ok(()) => sync_parent(parent).err(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => sync_parent(parent).err(),
@@ -8263,25 +9285,31 @@ impl BaselineStore {
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() { format!(
+                        "Run journal was removed, but the parent folder's durability is uncertain after retrying fsync: {effect_error}; {sync_error}"
+                    ) } else { format!(
                         "Laufjournal ist entfernt, aber der Elternordner blieb nach erneutem fsync unklar: {effect_error}; {sync_error}"
-                    ),
+                    ) },
                 )
             }),
             Ok(Some(actual)) if actual == *expected => Err(effect_error),
             Ok(Some(_)) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "Run journal changed during final cleanup: {effect_error}"
+                ) } else { format!(
                     "Laufjournal änderte sich während des Abschluss-Cleanups: {effect_error}"
-                ),
+                ) },
             )),
             Err(read_error) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "Final cleanup and journal readback both failed: {effect_error}; {read_error}"
+                ) } else { format!(
                     "Abschluss-Cleanup und Journal-Readback schlugen fehl: {effect_error}; {read_error}"
-                ),
+                ) },
             )),
         }
     }
@@ -8292,14 +9320,25 @@ impl BaselineStore {
 /// auf wie die eigentliche Baseline. `with_extension` verarbeitet auch nicht als
 /// UTF-8 darstellbare Namen ohne verlustbehaftete Umwandlung.
 fn baseline_lock_path(path: &Path) -> io::Result<PathBuf> {
-    path.parent()
-        .ok_or_else(|| invalid_input("Baseline braucht einen Elternordner"))?;
-    path.file_name()
-        .ok_or_else(|| invalid_input("Baseline braucht einen Dateinamen"))?;
+    path.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Baseline braucht einen Elternordner",
+            "Baseline needs a parent folder",
+        ))
+    })?;
+    path.file_name().ok_or_else(|| {
+        invalid_input(tr(
+            "Baseline braucht einen Dateinamen",
+            "Baseline needs a file name",
+        ))
+    })?;
     if path.extension() != Some(std::ffi::OsStr::new("json"))
         || path.file_stem().is_none_or(std::ffi::OsStr::is_empty)
     {
-        return Err(invalid_input("Baseline-Dateiname muss auf .json enden"));
+        return Err(invalid_input(tr(
+            "Baseline-Dateiname muss auf .json enden",
+            "Baseline file name must end in .json",
+        )));
     }
     Ok(path.with_extension("json.lock"))
 }
@@ -8313,9 +9352,12 @@ fn remove_file_and_sync_parent_using(
     remove_file: impl FnOnce(&Path) -> io::Result<()>,
     sync_parent: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid_input("Laufjournal braucht einen Elternordner"))?;
+    let parent = path.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Laufjournal braucht einen Elternordner",
+            "Run journal needs a parent folder",
+        ))
+    })?;
     match remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -8339,6 +9381,9 @@ fn recovery_prefix(
         .get(committed)
         .is_some_and(|projection| projection.state == BidirectionalProjectionState::Running);
     let maximum = committed + usize::from(running);
+    // Fortsetzen darf auch noch ausstehende Projektionen nicht gegen geschützte
+    // Quarantäneordner ausführen; beim Rollback zählt dagegen nur der Präfix.
+    ensure_journal_prefix_avoids_quarantine(journal, journal.projections.len())?;
     observed_projection_prefix(journal, current_left, current_right, committed, maximum)
 }
 
@@ -8361,19 +9406,22 @@ fn normalize_type_swap_step(
         return Ok(false);
     };
     let ordinal = step.ordinal as usize;
-    let projection = journal
-        .projections
-        .get(ordinal)
-        .ok_or_else(|| invalid_data("Offener Typwechsel verweist auf keine Projektion"))?;
+    let projection = journal.projections.get(ordinal).ok_or_else(|| {
+        invalid_data(tr(
+            "Offener Typwechsel verweist auf keine Projektion",
+            "Open type change does not refer to a projection",
+        ))
+    })?;
     let BidirectionalProjectionKind::TypeSwap {
         path,
         staging_path,
         direction,
     } = &projection.projection
     else {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Offener Typwechsel verweist auf falsche Projektion",
-        ));
+            "Open type change refers to the wrong projection",
+        )));
     };
     let (_, target_side) = direction_sides(*direction);
     if projection.state != BidirectionalProjectionState::Running
@@ -8381,9 +9429,10 @@ fn normalize_type_swap_step(
         || step.path != *path
         || step.staging_path != *staging_path
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Offener Typwechsel ist nicht konsistent gebunden",
-        ));
+            "The bindings for the open type change are inconsistent",
+        )));
     }
     let (vfs, root) = match target_side {
         EndpointSide::Left => (left_vfs, left_root),
@@ -8395,18 +9444,28 @@ fn normalize_type_swap_step(
     if snapshots_match_projection_prefix(journal, current_left, current_right, ordinal + 1)? {
         let _quarantine_lease =
             crate::quarantine::lease_quarantine_run(vfs, &step.quarantine_root, root)?;
-        let base = step
-            .quarantine_root
-            .parent()
-            .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keinen Basisordner"))?;
+        let base = step.quarantine_root.parent().ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Quarantäne besitzt keinen Basisordner",
+                "Quarantine for the type change has no base folder",
+            ))
+        })?;
         let run_id = step
             .quarantine_root
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keine Lauf-ID"))?;
-        let relative_text = relative
-            .to_str()
-            .ok_or_else(|| invalid_data("Typwechselpfad ist nicht verlustfrei UTF-8"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Quarantäne besitzt keine Lauf-ID",
+                    "Quarantine for the type change has no run ID",
+                ))
+            })?;
+        let relative_text = relative.to_str().ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechselpfad ist nicht verlustfrei UTF-8",
+                "Path for the type change cannot be represented losslessly in UTF-8",
+            ))
+        })?;
         let entries = crate::quarantine::list_quarantine_entries_for_target(
             vfs,
             base,
@@ -8420,7 +9479,10 @@ fn normalize_type_swap_step(
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Typwechsel-Nachzustand besitzt keinen gebundenen Quarantäne-Eintrag",
+                tr(
+                    "Typwechsel-Nachzustand besitzt keinen gebundenen Quarantäne-Eintrag",
+                    "The resulting state of the type change has no bound quarantine entry",
+                ),
             ));
         }
         sync_rollback_parents(
@@ -8430,10 +9492,12 @@ fn normalize_type_swap_step(
         )?;
         crate::quarantine::complete_quarantine_run(vfs, &step.quarantine_root)?;
         journal.type_swap_step = None;
-        let projection = journal
-            .projections
-            .get_mut(ordinal)
-            .ok_or_else(|| invalid_data("Typwechselprojektion verschwand"))?;
+        let projection = journal.projections.get_mut(ordinal).ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechselprojektion verschwand",
+                "Type change projection disappeared",
+            ))
+        })?;
         projection.state = BidirectionalProjectionState::Committed;
         projection.quarantine = Some(step.quarantine_root.to_string_lossy().into_owned());
         journal.refresh_digest()?;
@@ -8444,15 +9508,22 @@ fn normalize_type_swap_step(
     if snapshots_match_projection_prefix(journal, current_left, current_right, ordinal)? {
         let quarantine_lease =
             ensure_type_swap_quarantine_started(vfs, &step.quarantine_root, root)?;
-        let base = step
-            .quarantine_root
-            .parent()
-            .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keinen Basisordner"))?;
+        let base = step.quarantine_root.parent().ok_or_else(|| {
+            invalid_data(tr(
+                "Typwechsel-Quarantäne besitzt keinen Basisordner",
+                "Quarantine for the type change has no base folder",
+            ))
+        })?;
         let run_id = step
             .quarantine_root
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid_data("Typwechsel-Quarantäne besitzt keine Lauf-ID"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Quarantäne besitzt keine Lauf-ID",
+                    "Quarantine for the type change has no run ID",
+                ))
+            })?;
         // Vor der ersten Datenwirkung besitzt dieser Recoverypfad nur ein leeres
         // Pending-Manifest. Der Purge behält Manifest und Intent absichtlich als
         // sichtbaren Tombstone; ohne eine atomare bedingte Entfernung darf selbst
@@ -8471,6 +9542,7 @@ fn normalize_type_swap_step(
         return Ok(false);
     }
 
+    ensure_journal_prefix_avoids_quarantine(journal, ordinal + 1)?;
     let (mut expected_left, mut expected_right) = expected_maps_after_prefix(journal, ordinal)?;
     let target = match target_side {
         EndpointSide::Left => &mut expected_left,
@@ -8479,12 +9551,16 @@ fn normalize_type_swap_step(
     apply_type_swap_exchange_state(target, path, staging_path)?;
     let current_left_map = owned_snapshot_map(current_left);
     let current_right_map = owned_snapshot_map(current_right);
-    if !semantic_maps_equal(&expected_left, &current_left_map)
+    if !protected_parents_unchanged(journal, current_left, current_right)
+        || !semantic_maps_equal(&expected_left, &current_left_map)
         || !semantic_maps_equal(&expected_right, &current_right_map)
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Offener Typwechsel entspricht keinem sicheren Vor-, Zwischen- oder Nachzustand",
+            tr(
+                "Offener Typwechsel entspricht keinem sicheren Vor-, Zwischen- oder Nachzustand",
+                "Open type change matches no safe previous, intermediate, or resulting state",
+            ),
         ));
     }
     let _quarantine_lease =
@@ -8496,7 +9572,11 @@ fn normalize_type_swap_step(
     let original = root.join(relative);
     let staging = root.join(staging_relative);
     staging_guard.check(false, false)?;
+    #[cfg(not(target_os = "windows"))]
     vfs.rename_exchange(&original, &staging)
+        .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+    #[cfg(target_os = "windows")]
+    crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
         .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
     sync_rollback_parents(vfs, &original, &staging)?;
     let (restored_left, restored_right) =
@@ -8504,7 +9584,10 @@ fn normalize_type_swap_step(
     if !snapshots_match_projection_prefix(journal, &restored_left, &restored_right, ordinal)? {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Typwechsel-Zwischenzustand ließ sich nicht exakt zurücktauschen",
+            tr(
+                "Typwechsel-Zwischenzustand ließ sich nicht exakt zurücktauschen",
+                "Could not exactly reverse the intermediate state of the type change",
+            ),
         ));
     }
     journal.type_swap_step = None;
@@ -8533,9 +9616,10 @@ fn apply_type_swap_exchange_state(
         .map(|(candidate, entry)| (candidate.clone(), entry.clone()))
         .collect();
     if original.is_empty() || staged.is_empty() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Typwechsel-Zwischenzustand besitzt keinen vollständigen Namenstausch",
-        ));
+            "Intermediate state of the type change does not contain a complete name exchange",
+        )));
     }
     target.retain(|candidate, _| {
         candidate != path
@@ -8558,7 +9642,10 @@ fn apply_type_swap_exchange_state(
             rebase_binary_path(&old, staging_path, path)?
         };
         if target.insert(new, entry).is_some() {
-            return Err(invalid_data("Typwechsel-Zwischenzustand kollidiert intern"));
+            return Err(invalid_data(tr(
+                "Typwechsel-Zwischenzustand kollidiert intern",
+                "Intermediate state of the type change contains an internal collision",
+            )));
         }
     }
     Ok(())
@@ -8582,20 +9669,27 @@ fn normalize_rollback_step(
     let step = journal
         .rollback_step
         .clone()
-        .ok_or_else(|| invalid_data("Rollback-Schritt fehlt"))?;
+        .ok_or_else(|| invalid_data(tr("Rollback-Schritt fehlt", "Rollback step is missing")))?;
     let ordinal = step.ordinal as usize;
     if ordinal >= maximum {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Rollback-Schritt liegt außerhalb des committed Präfixes",
-        ));
+            "Rollback step is outside the committed prefix",
+        )));
     }
     let units = projection_rollback_units(journal, ordinal)?;
     let unit_index = step.unit_index as usize;
-    let delta = units
-        .get(unit_index)
-        .ok_or_else(|| invalid_data("Rollback-Schritt verweist auf keine Unterbaumeinheit"))?;
+    let delta = units.get(unit_index).ok_or_else(|| {
+        invalid_data(tr(
+            "Rollback-Schritt verweist auf keine Unterbaumeinheit",
+            "Rollback step does not refer to a subtree unit",
+        ))
+    })?;
     if delta.path != step.path || delta.side != step.side {
-        return Err(invalid_data("Rollback-Schritt passt nicht zur Projektion"));
+        return Err(invalid_data(tr(
+            "Rollback-Schritt passt nicht zur Projektion",
+            "Rollback step does not match the projection",
+        )));
     }
     let (vfs, root) = match delta.side {
         EndpointSide::Left => (left_vfs, left_root),
@@ -8636,7 +9730,12 @@ fn normalize_rollback_step(
             journal
                 .rollback_step
                 .as_mut()
-                .ok_or_else(|| invalid_data("Typwechsel-Rollbackschritt verschwand"))?
+                .ok_or_else(|| {
+                    invalid_data(tr(
+                        "Typwechsel-Rollbackschritt verschwand",
+                        "Rollback step for the type change disappeared",
+                    ))
+                })?
                 .phase = BidirectionalRollbackPhase::ExchangeTypeNames;
             return Ok(ordinal + 1);
         }
@@ -8651,7 +9750,12 @@ fn normalize_rollback_step(
             journal
                 .rollback_step
                 .as_mut()
-                .ok_or_else(|| invalid_data("Typwechsel-Rollbackschritt verschwand"))?
+                .ok_or_else(|| {
+                    invalid_data(tr(
+                        "Typwechsel-Rollbackschritt verschwand",
+                        "Rollback step for the type change disappeared",
+                    ))
+                })?
                 .phase = BidirectionalRollbackPhase::QuarantineCurrent;
             return Ok(ordinal + 1);
         }
@@ -8677,7 +9781,12 @@ fn normalize_rollback_step(
             .iter()
             .find(|quarantine| quarantine.side == delta.side)
             .map(|quarantine| &quarantine.run_root)
-            .ok_or_else(|| invalid_data("Rollback-Zwischenzustand besitzt keine Quarantäne"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Rollback-Zwischenzustand besitzt keine Quarantäne",
+                    "Intermediate rollback state has no quarantine",
+                ))
+            })?;
         let backup = run_root.join(delta.path.to_path_buf()?);
         let (expected_left, expected_right) =
             expected_maps_after_rollback_units(journal, ordinal, unit_index)?;
@@ -8690,14 +9799,176 @@ fn normalize_rollback_step(
         journal
             .rollback_step
             .as_mut()
-            .ok_or_else(|| invalid_data("Rollback-Schritt verschwand"))?
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "Rollback-Schritt verschwand",
+                    "Rollback step disappeared",
+                ))
+            })?
             .phase = BidirectionalRollbackPhase::RestorePrevious;
         return Ok(ordinal + 1);
     }
     Err(io::Error::new(
         io::ErrorKind::Interrupted,
-        "Offener Rollback-Schritt entspricht keinem sicheren Zwischenzustand",
+        tr(
+            "Offener Rollback-Schritt entspricht keinem sicheren Zwischenzustand",
+            "Open rollback step does not match a safe intermediate state",
+        ),
     ))
+}
+
+fn path_has_quarantine_component(path: &BinaryRelativePath) -> bool {
+    path.0.iter().any(|component| {
+        component.eq_ignore_ascii_case(crate::sync::exclude::QUARANTINE_DIR_NAME.as_bytes())
+    })
+}
+
+pub(crate) fn baseline_has_quarantine_paths(baseline: &BidirectionalBaseline) -> bool {
+    baseline
+        .entries
+        .iter()
+        .any(|record| path_has_quarantine_component(&record.path))
+        || baseline
+            .tombstones
+            .iter()
+            .any(|item| path_has_quarantine_component(&item.path))
+}
+
+fn snapshot_has_legacy_quarantine_entries(snapshot: &TreeSnapshot) -> bool {
+    snapshot.protected_parents.is_empty()
+        && snapshot
+            .entries
+            .iter()
+            .any(|record| path_has_quarantine_component(&record.path))
+}
+
+/// Normalisiert gespeicherte Journal-Snapshots aus älteren Versionen, in denen
+/// `.doppeldecker-quarantine` noch regulär gescannt wurde (`protected_parents` leer),
+/// auf dieselbe Lesesicht wie neue Scans — ohne den gespeicherten Digest zu ändern.
+fn normalized_journal_snapshot_view(
+    snapshot: &TreeSnapshot,
+) -> (
+    BTreeMap<BinaryRelativePath, SnapshotEntry>,
+    BTreeSet<BinaryRelativePath>,
+) {
+    if !snapshot_has_legacy_quarantine_entries(snapshot) {
+        return (
+            owned_snapshot_map(snapshot),
+            snapshot.protected_parents.clone(),
+        );
+    }
+    let mut entries = BTreeMap::new();
+    let mut protected_parents = BTreeSet::new();
+    for record in &snapshot.entries {
+        if let Some(pos) = record.path.0.iter().position(|component| {
+            component.eq_ignore_ascii_case(crate::sync::exclude::QUARANTINE_DIR_NAME.as_bytes())
+        }) {
+            if pos > 0 {
+                protected_parents.insert(BinaryRelativePath(record.path.0[..pos].to_vec()));
+            }
+            continue;
+        }
+        entries.insert(record.path.clone(), record.entry.clone());
+    }
+    (entries, protected_parents)
+}
+
+fn ensure_journal_prefix_avoids_quarantine(
+    journal: &BidirectionalRunJournal,
+    count: usize,
+) -> io::Result<()> {
+    let (_, left_protected) = normalized_journal_snapshot_view(&journal.left_snapshot);
+    let (_, right_protected) = normalized_journal_snapshot_view(&journal.right_snapshot);
+    for record in journal.projections.iter().take(count) {
+        let touches_reserved = match &record.projection {
+            BidirectionalProjectionKind::Copy { paths, .. }
+            | BidirectionalProjectionKind::Delete { paths, .. } => {
+                paths.iter().any(path_has_quarantine_component)
+            }
+            BidirectionalProjectionKind::TypeSwap {
+                path, staging_path, ..
+            } => path_has_quarantine_component(path) || path_has_quarantine_component(staging_path),
+            BidirectionalProjectionKind::ConflictCopy {
+                source_path,
+                target_path,
+                subtree,
+                ..
+            } => {
+                path_has_quarantine_component(source_path)
+                    || path_has_quarantine_component(target_path)
+                    || subtree
+                        .iter()
+                        .any(|item| path_has_quarantine_component(&item.target_path))
+            }
+        };
+        if touches_reserved {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                tr(
+                    "Altjournal betrifft reservierte Sicherungspfade; unveränderte Läufe bitte verwerfen",
+                    "An older journal affects reserved backup paths. Discard unchanged runs.",
+                ),
+            ));
+        }
+        match &record.projection {
+            BidirectionalProjectionKind::Delete { paths, direction } => {
+                let target_side = direction_sides(*direction).1;
+                let protected = match target_side {
+                    EndpointSide::Left => &left_protected,
+                    EndpointSide::Right => &right_protected,
+                };
+                if paths.iter().any(|path| {
+                    protected
+                        .iter()
+                        .any(|parent| parent == path || binary_path_contains(path, parent))
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        tr(
+                            "Altjournal würde einen Ordner mit Sicherungen entfernen oder ersetzen; unveränderte Läufe bitte verwerfen",
+                            "An older journal would remove or replace a folder containing backups. Discard unchanged runs.",
+                        ),
+                    ));
+                }
+            }
+            BidirectionalProjectionKind::TypeSwap {
+                path, direction, ..
+            } => {
+                let target_side = direction_sides(*direction).1;
+                let protected = match target_side {
+                    EndpointSide::Left => &left_protected,
+                    EndpointSide::Right => &right_protected,
+                };
+                if protected
+                    .iter()
+                    .any(|parent| parent == path || binary_path_contains(path, parent))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        tr(
+                            "Altjournal würde einen Ordner mit Sicherungen entfernen oder ersetzen; unveränderte Läufe bitte verwerfen",
+                            "An older journal would remove or replace a folder containing backups. Discard unchanged runs.",
+                        ),
+                    ));
+                }
+            }
+            BidirectionalProjectionKind::Copy { .. }
+            | BidirectionalProjectionKind::ConflictCopy { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+// Weder eine Projektion noch ihre Rücknahme darf Sicherungen verlagern.
+// Die semantischen Dateikarten allein sehen diese reservierten Teilbäume nicht.
+fn protected_parents_unchanged(
+    journal: &BidirectionalRunJournal,
+    left: &TreeSnapshot,
+    right: &TreeSnapshot,
+) -> bool {
+    let (_, expected_left) = normalized_journal_snapshot_view(&journal.left_snapshot);
+    let (_, expected_right) = normalized_journal_snapshot_view(&journal.right_snapshot);
+    left.protected_parents == expected_left && right.protected_parents == expected_right
 }
 
 fn snapshots_match_rollback_without_unit(
@@ -8717,7 +9988,8 @@ fn snapshots_match_rollback_without_unit(
     };
     expected.retain(|candidate, _| candidate != path && !binary_path_contains(path, candidate));
     Ok(
-        semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
+        protected_parents_unchanged(journal, current_left, current_right)
+            && semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
             && semantic_maps_equal(&expected_right, &owned_snapshot_map(current_right)),
     )
 }
@@ -8730,7 +10002,8 @@ fn snapshots_match_projection_prefix(
 ) -> io::Result<bool> {
     let (expected_left, expected_right) = expected_maps_after_prefix(journal, prefix)?;
     Ok(
-        semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
+        protected_parents_unchanged(journal, current_left, current_right)
+            && semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
             && semantic_maps_equal(&expected_right, &owned_snapshot_map(current_right)),
     )
 }
@@ -8745,7 +10018,8 @@ fn snapshots_match_rollback_units(
     let (expected_left, expected_right) =
         expected_maps_after_rollback_units(journal, ordinal, completed_units)?;
     Ok(
-        semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
+        protected_parents_unchanged(journal, current_left, current_right)
+            && semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
             && semantic_maps_equal(&expected_right, &owned_snapshot_map(current_right)),
     )
 }
@@ -8757,10 +10031,12 @@ fn snapshots_match_type_rollback_intermediate(
     ordinal: usize,
     exchanged: bool,
 ) -> io::Result<bool> {
-    let projection = journal
-        .projections
-        .get(ordinal)
-        .ok_or_else(|| invalid_data("Typwechsel-Rollbackprojektion fehlt"))?;
+    let projection = journal.projections.get(ordinal).ok_or_else(|| {
+        invalid_data(tr(
+            "Typwechsel-Rollbackprojektion fehlt",
+            "Rollback projection for the type change is missing",
+        ))
+    })?;
     let BidirectionalProjectionKind::TypeSwap {
         path,
         staging_path,
@@ -8783,7 +10059,8 @@ fn snapshots_match_type_rollback_intermediate(
         insert_rebased_map_subtree(target, &before, path, staging_path)?;
     }
     Ok(
-        semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
+        protected_parents_unchanged(journal, current_left, current_right)
+            && semantic_maps_equal(&expected_left, &owned_snapshot_map(current_left))
             && semantic_maps_equal(&expected_right, &owned_snapshot_map(current_right)),
     )
 }
@@ -8804,9 +10081,10 @@ fn insert_rebased_map_subtree(
             rebase_binary_path(path, old_root, new_root)?
         };
         if target.insert(rebased, entry.clone()).is_some() {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Typwechsel-Rollback-Staging kollidiert mit einem vorhandenen Pfad",
-            ));
+                "Staging for rollback of the type change collides with an existing path",
+            )));
         }
     }
     Ok(())
@@ -8822,7 +10100,10 @@ fn expected_maps_after_rollback_units(
 )> {
     let units = projection_rollback_units(journal, ordinal)?;
     if completed_units > units.len() {
-        return Err(invalid_data("Rollback-Einheitenpräfix ist zu groß"));
+        return Err(invalid_data(tr(
+            "Rollback-Einheitenpräfix ist zu groß",
+            "The rollback unit prefix is too large",
+        )));
     }
     if matches!(
         journal
@@ -8844,7 +10125,12 @@ fn expected_maps_after_rollback_units(
     let (mut current_left, mut current_right) = expected_maps_after_prefix(journal, ordinal + 1)?;
     let side = units
         .first()
-        .ok_or_else(|| invalid_data("Rollback-Projektion besitzt keine Einheiten"))?
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "Rollback-Projektion besitzt keine Einheiten",
+                "Rollback projection has no units",
+            ))
+        })?
         .side;
     let (before, current) = match side {
         EndpointSide::Left => (&before_left, &mut current_left),
@@ -8878,10 +10164,13 @@ fn expected_maps_after_prefix(
     BTreeMap<BinaryRelativePath, SnapshotEntry>,
 )> {
     if prefix > journal.projections.len() {
-        return Err(invalid_data("Projektionspräfix ist zu groß"));
+        return Err(invalid_data(tr(
+            "Projektionspräfix ist zu groß",
+            "Projection prefix is too large",
+        )));
     }
-    let mut left = owned_snapshot_map(&journal.left_snapshot);
-    let mut right = owned_snapshot_map(&journal.right_snapshot);
+    let (mut left, _) = normalized_journal_snapshot_view(&journal.left_snapshot);
+    let (mut right, _) = normalized_journal_snapshot_view(&journal.right_snapshot);
     for projection in journal.projections.iter().take(prefix) {
         apply_projection_state(&projection.projection, &mut left, &mut right)?;
     }
@@ -8896,10 +10185,23 @@ fn observed_projection_prefix(
     maximum: usize,
 ) -> io::Result<usize> {
     if minimum > maximum || maximum > journal.projections.len() {
-        return Err(invalid_data("Recovery-Präfixgrenze ist ungültig"));
+        return Err(invalid_data(tr(
+            "Recovery-Präfixgrenze ist ungültig",
+            "Recovery prefix limit is invalid",
+        )));
     }
-    let mut expected_left = owned_snapshot_map(&journal.left_snapshot);
-    let mut expected_right = owned_snapshot_map(&journal.right_snapshot);
+    ensure_journal_prefix_avoids_quarantine(journal, maximum)?;
+    if !protected_parents_unchanged(journal, current_left, current_right) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            tr(
+                "Geschützte Sicherungsordner haben sich seit dem unterbrochenen Lauf verändert",
+                "Protected backup folders changed since the interrupted run",
+            ),
+        ));
+    }
+    let (mut expected_left, _) = normalized_journal_snapshot_view(&journal.left_snapshot);
+    let (mut expected_right, _) = normalized_journal_snapshot_view(&journal.right_snapshot);
     let current_left = owned_snapshot_map(current_left);
     let current_right = owned_snapshot_map(current_right);
     let mut matches = Vec::new();
@@ -8930,7 +10232,7 @@ fn observed_projection_prefix(
     matches.into_iter().max().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Interrupted,
-            "Recovery-Bäume entsprechen weder dem gebundenen Vor- noch Nachzustand",
+            tr("Recovery-Bäume entsprechen weder dem gebundenen Vor- noch Nachzustand", "Recovery trees match neither the expected previous nor the expected resulting state"),
         )
     })
 }
@@ -8961,9 +10263,15 @@ fn first_pair_map_mismatch(
     actual_left: &BTreeMap<BinaryRelativePath, SnapshotEntry>,
     actual_right: &BTreeMap<BinaryRelativePath, SnapshotEntry>,
 ) -> String {
-    first_map_mismatch("links", expected_left, actual_left)
-        .or_else(|| first_map_mismatch("rechts", expected_right, actual_right))
-        .unwrap_or_else(|| "Snapshots drifteten zwischen den Prüfungen".into())
+    first_map_mismatch(tr("links", "left"), expected_left, actual_left)
+        .or_else(|| first_map_mismatch(tr("rechts", "right"), expected_right, actual_right))
+        .unwrap_or_else(|| {
+            tr(
+                "Snapshots drifteten zwischen den Prüfungen",
+                "Snapshots changed between checks",
+            )
+            .into()
+        })
 }
 
 fn first_map_mismatch(
@@ -8974,23 +10282,39 @@ fn first_map_mismatch(
     for path in expected.keys().chain(actual.keys()) {
         match (expected.get(path), actual.get(path)) {
             (Some(expected), Some(actual)) if !expected.semantically_equal(actual) => {
-                return Some(format!(
-                    "{side} Pfad {}, Typ gleich {}, Größe gleich {}, Inhalt gleich {}, Metadaten gleich {}",
-                    path.display_lossy(),
-                    expected.kind == actual.kind,
-                    expected.size == actual.size,
-                    expected.content_digest == actual.content_digest,
-                    expected.metadata_digest == actual.metadata_digest
-                ));
+                return Some(if is_en() {
+                    format!(
+                        "{side} path {}, same type {}, same size {}, same contents {}, same metadata {}",
+                        path.display_lossy(),
+                        expected.kind == actual.kind,
+                        expected.size == actual.size,
+                        expected.content_digest == actual.content_digest,
+                        expected.metadata_digest == actual.metadata_digest
+                    )
+                } else {
+                    format!(
+                        "{side} Pfad {}, Typ gleich {}, Größe gleich {}, Inhalt gleich {}, Metadaten gleich {}",
+                        path.display_lossy(),
+                        expected.kind == actual.kind,
+                        expected.size == actual.size,
+                        expected.content_digest == actual.content_digest,
+                        expected.metadata_digest == actual.metadata_digest
+                    )
+                });
             }
             (Some(_), None) => {
-                return Some(format!("{side} Pfad {} fehlt", path.display_lossy()));
+                return Some(if is_en() {
+                    format!("{side} path {} is missing", path.display_lossy())
+                } else {
+                    format!("{side} Pfad {} fehlt", path.display_lossy())
+                });
             }
             (None, Some(_)) => {
-                return Some(format!(
-                    "{side} Pfad {} ist unerwartet",
-                    path.display_lossy()
-                ));
+                return Some(if is_en() {
+                    format!("{side} path {} is unexpected", path.display_lossy())
+                } else {
+                    format!("{side} Pfad {} ist unerwartet", path.display_lossy())
+                });
             }
             (Some(_), Some(_)) | (None, None) => {}
         }
@@ -9021,7 +10345,12 @@ fn apply_projection_state(
                     EndpointSide::Right => right.get(source_path),
                 }
                 .cloned()
-                .ok_or_else(|| invalid_data("Journal-Konfliktquelle fehlt"))?;
+                .ok_or_else(|| {
+                    invalid_data(tr(
+                        "Journal-Konfliktquelle fehlt",
+                        "Conflict source in the journal is missing",
+                    ))
+                })?;
                 match target_side {
                     EndpointSide::Left => left.insert(target_path.clone(), source),
                     EndpointSide::Right => right.insert(target_path.clone(), source),
@@ -9037,7 +10366,12 @@ fn apply_projection_state(
                     SyncDirection::RightToLeft => right.get(path),
                 }
                 .cloned()
-                .ok_or_else(|| invalid_data("Journal-Kopierquelle fehlt"))?;
+                .ok_or_else(|| {
+                    invalid_data(tr(
+                        "Journal-Kopierquelle fehlt",
+                        "Copy source in the journal is missing",
+                    ))
+                })?;
                 match direction {
                     SyncDirection::LeftToRight => right.insert(path.clone(), source),
                     SyncDirection::RightToLeft => left.insert(path.clone(), source),
@@ -9080,9 +10414,10 @@ fn apply_type_swap_final_state(
         .map(|(candidate, entry)| (candidate.clone(), entry.clone()))
         .collect();
     if staged.is_empty() {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Journal-Typwechsel besitzt keinen Staging-Unterbaum",
-        ));
+            "Journal type change has no staging subtree",
+        )));
     }
     target.retain(|candidate, _| {
         candidate != path
@@ -9097,9 +10432,10 @@ fn apply_type_swap_final_state(
             rebase_binary_path(&staged_path, staging_path, path)?
         };
         if target.insert(final_path, entry).is_some() {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Journal-Typwechsel kollidiert mit einem gebundenen Zielpfad",
-            ));
+                "Journal type change collides with a bound target path",
+            )));
         }
     }
     Ok(())
@@ -9122,21 +10458,48 @@ fn first_semantic_mismatch(left: &TreeSnapshot, right: &TreeSnapshot) -> String 
     for path in left.keys().chain(right.keys()) {
         match (left.get(path), right.get(path)) {
             (Some(left), Some(right)) if !left.semantically_equal(right) => {
-                return format!(
-                    "Pfad {}, Typ gleich {}, Größe gleich {}, Inhalt gleich {}, Metadaten gleich {}",
-                    path.display_lossy(),
-                    left.kind == right.kind,
-                    left.size == right.size,
-                    left.content_digest == right.content_digest,
-                    left.metadata_digest == right.metadata_digest
-                );
+                return if is_en() {
+                    format!(
+                        "Path {}, same type {}, same size {}, same contents {}, same metadata {}",
+                        path.display_lossy(),
+                        left.kind == right.kind,
+                        left.size == right.size,
+                        left.content_digest == right.content_digest,
+                        left.metadata_digest == right.metadata_digest
+                    )
+                } else {
+                    format!(
+                        "Pfad {}, Typ gleich {}, Größe gleich {}, Inhalt gleich {}, Metadaten gleich {}",
+                        path.display_lossy(),
+                        left.kind == right.kind,
+                        left.size == right.size,
+                        left.content_digest == right.content_digest,
+                        left.metadata_digest == right.metadata_digest
+                    )
+                };
             }
-            (Some(_), None) => return format!("Pfad {} fehlt rechts", path.display_lossy()),
-            (None, Some(_)) => return format!("Pfad {} fehlt links", path.display_lossy()),
+            (Some(_), None) => {
+                return if is_en() {
+                    format!("Path {} is missing on the right", path.display_lossy())
+                } else {
+                    format!("Pfad {} fehlt rechts", path.display_lossy())
+                };
+            }
+            (None, Some(_)) => {
+                return if is_en() {
+                    format!("Path {} is missing on the left", path.display_lossy())
+                } else {
+                    format!("Pfad {} fehlt links", path.display_lossy())
+                };
+            }
             (Some(_), Some(_)) | (None, None) => {}
         }
     }
-    "Snapshots drifteten zwischen den beiden finalen Scans".into()
+    tr(
+        "Snapshots drifteten zwischen den beiden finalen Scans",
+        "Snapshots changed between the two final scans",
+    )
+    .into()
 }
 
 fn skipped_paths(plan: &BidirectionalPlan) -> BTreeSet<BinaryRelativePath> {
@@ -9209,7 +10572,10 @@ fn resolved_baseline_entries(
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Nicht übersprungener Pfad ist nach dem Lauf nicht identisch",
+                    tr(
+                        "Nicht übersprungener Pfad ist nach dem Lauf nicht identisch",
+                        "A path that was not skipped differs after the run",
+                    ),
                 ));
             }
         }
@@ -9217,8 +10583,11 @@ fn resolved_baseline_entries(
     if let Some(previous) = previous {
         // Skip bedeutet echte partielle Fortschreibung: Für diesen Unterbaum bleibt
         // exakt die alte gemeinsame Wahrheit bestehen, nicht eine der Konfliktseiten.
+        // Reservierte Quarantänepfade aus Alt-Baselines werden nie übernommen.
         for record in &previous.entries {
-            if path_is_skipped(&record.path, skipped) {
+            if !path_has_quarantine_component(&record.path)
+                && path_is_skipped(&record.path, skipped)
+            {
                 entries.insert(record.path.clone(), record.entry.clone());
             }
         }
@@ -9244,7 +10613,10 @@ fn baseline_from_resolved_snapshots(
     if initial_one_sided_skipped_path(plan).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Einseitig übersprungene Erstkonflikte können keine sichere Baseline bilden",
+            tr(
+                "Einseitig übersprungene Erstkonflikte können keine sichere Baseline bilden",
+                "Skipped one-sided initial conflicts cannot form a safe baseline",
+            ),
         ));
     }
     if left.metadata_profile != right.metadata_profile
@@ -9252,7 +10624,10 @@ fn baseline_from_resolved_snapshots(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "Erstbaseline enthält einen nicht entschiedenen Unterschied",
+            tr(
+                "Erstbaseline enthält einen nicht entschiedenen Unterschied",
+                "The first baseline contains an unresolved difference",
+            ),
         ));
     }
     let skipped = skipped_paths(plan);
@@ -9291,7 +10666,10 @@ fn validate_binding_matches_snapshot(
     if &actual != binding && !legacy_match {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Endpunktbindung passt nicht zur gehaltenen Snapshot-Wurzel",
+            tr(
+                "Endpunktbindung passt nicht zur gehaltenen Snapshot-Wurzel",
+                "Endpoint binding does not match the held snapshot root",
+            ),
         ));
     }
     Ok(())
@@ -9400,7 +10778,10 @@ fn validate_records(records: &[SnapshotRecord]) -> io::Result<()> {
         record.entry.validate()?;
     }
     if records.windows(2).any(|pair| pair[0].path >= pair[1].path) {
-        return Err(invalid_data("Snapshot-Pfade sind nicht eindeutig sortiert"));
+        return Err(invalid_data(tr(
+            "Snapshot-Pfade sind nicht eindeutig sortiert",
+            "Snapshot paths are not sorted or contain duplicates",
+        )));
     }
     Ok(())
 }
@@ -9411,7 +10792,10 @@ fn validate_baseline_records(records: &[BaselineRecord]) -> io::Result<()> {
         record.entry.validate()?;
     }
     if records.windows(2).any(|pair| pair[0].path >= pair[1].path) {
-        return Err(invalid_data("Baseline-Pfade sind nicht eindeutig sortiert"));
+        return Err(invalid_data(tr(
+            "Baseline-Pfade sind nicht eindeutig sortiert",
+            "Baseline paths are not sorted or contain duplicates",
+        )));
     }
     Ok(())
 }
@@ -9420,7 +10804,10 @@ fn validate_tombstones(tombstones: &[Tombstone], entries: &[BaselineRecord]) -> 
     for tombstone in tombstones {
         tombstone.path.validate()?;
         if tombstone.baseline_generation == 0 || tombstone.previous_entry_digest == [0; 32] {
-            return Err(invalid_data("Tombstone ist unvollständig"));
+            return Err(invalid_data(tr(
+                "Tombstone ist unvollständig",
+                "Tombstone is incomplete",
+            )));
         }
     }
     if tombstones
@@ -9432,9 +10819,10 @@ fn validate_tombstones(tombstones: &[Tombstone], entries: &[BaselineRecord]) -> 
                 .is_ok()
         })
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Tombstones sind doppelt oder überlappen Baseline-Einträge",
-        ));
+            "Tombstones are duplicated or overlap baseline entries",
+        )));
     }
     Ok(())
 }
@@ -9474,6 +10862,29 @@ fn invalid_data(message: impl Into<String>) -> io::Error {
 
 fn invalid_input(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+#[cfg(test)]
+#[test]
+fn englische_kopien_und_konfliktpfade_behalten_erweiterung_und_seite() {
+    crate::i18n::with_language(crate::i18n::UiLang::En, || {
+        let path = BinaryRelativePath(vec![b"notes.txt".to_vec()]);
+        for (generated, prefix) in [
+            (generate_file_copy_path(&path), "notes (Copy "),
+            (
+                generate_conflict_path(&path, EndpointSide::Left),
+                "notes (Conflict left ",
+            ),
+            (
+                generate_conflict_path(&path, EndpointSide::Right),
+                "notes (Conflict right ",
+            ),
+        ] {
+            let name = generated.unwrap().display_lossy();
+            assert!(name.starts_with(prefix), "{name}");
+            assert!(name.ends_with(").txt"), "{name}");
+        }
+    });
 }
 
 #[cfg(test)]

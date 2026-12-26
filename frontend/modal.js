@@ -1,6 +1,7 @@
 // Gemeinsame Dialogsteuerung. Sie bleibt unabhängig vom fachlichen Zustand, damit
 // jeder Dialog dieselbe Tastatur-, Fokus- und Exklusivitätsgarantie verwendet.
 
+import { t } from "./i18n.js";
 import { $, $$ } from "./ui-utils.js";
 
 let activeLease = null;
@@ -334,8 +335,8 @@ export function choiceModal(title, bodyHtml, buttons, { parentToken = null } = {
 /** Ja/Nein-Bestätigung, deren erste Aktion immer der sichere Abbruch ist. */
 export function confirmModal(title, bodyHtml, options = {}) {
   return choiceModal(title, bodyHtml, [
-    { label: "Abbrechen", value: false, cls: "ghost" },
-    { label: "Fortfahren", value: true, cls: "danger" },
+    { label: t("ws.common.cancel"), value: false, cls: "ghost" },
+    { label: t("ws.modal.continue"), value: true, cls: "danger" },
   ], options);
 }
 
@@ -348,8 +349,8 @@ export function confirmModal(title, bodyHtml, options = {}) {
  */
 export function confirmIndependentBackup(options = {}) {
   return confirmModal(
-    "Unabhängiges Backup bestätigen",
-    "Ich bestätige ein unabhängiges Backup und eine jüngste erfolgreiche Restore-Probe. Doppeldecker hat dieses externe Backup nicht technisch geprüft.",
+    t("ws.modal.backupConfirmTitle"),
+    t("ws.modal.backupConfirmBody"),
     options,
   );
 }
@@ -362,9 +363,9 @@ export function confirmIndependentBackup(options = {}) {
  */
 export function executionChoiceModal(title, bodyHtml, options = {}) {
   return choiceModal(title, bodyHtml, [
-    { label: "Abbrechen", value: "cancel", cls: "ghost" },
-    { label: "In Queue", value: "queue", cls: "ghost" },
-    { label: "Direkt bestätigen", value: "direct", cls: "danger" },
+    { label: t("ws.common.cancel"), value: "cancel", cls: "ghost" },
+    { label: t("ws.modal.enqueue"), value: "queue", cls: "ghost" },
+    { label: t("ws.modal.confirmDirect"), value: "direct", cls: "danger" },
   ], options);
 }
 
@@ -390,7 +391,7 @@ export function promptModal(title, initialValue, { parentToken = null, descripti
           text.setAttribute("role", "region");
         }
         text.tabIndex = 0;
-        text.setAttribute("aria-label", "Wirkung und Einschränkungen");
+        text.setAttribute("aria-label", t("ws.modal.effectsAndLimitationsAria"));
         input.before(text);
       }
       if (inputLabel) {
@@ -404,11 +405,11 @@ export function promptModal(title, initialValue, { parentToken = null, descripti
       const finish = oneShotFinish(token, resolve);
       const cancel = document.createElement("button");
       cancel.className = "btn ghost";
-      cancel.textContent = "Abbrechen";
+      cancel.textContent = t("ws.common.cancel");
       cancel.addEventListener("click", () => finish(null));
       const ok = document.createElement("button");
       ok.className = "btn primary";
-      ok.textContent = "OK";
+      ok.textContent = t("ws.common.ok");
       ok.addEventListener("click", () => finish(input.value));
       bar.append(cancel, ok);
       input.addEventListener("keydown", (event) => {

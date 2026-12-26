@@ -3,13 +3,21 @@
 import { listen } from "./tauri-api.js";
 import { cancelNameSearch, startNameSearch } from "./name-search-api.js";
 import { cancelOwnedModal, showOwnedModal } from "./modal.js";
+import { formatNumber, t } from "./i18n.js";
 import { $, escapeHtml, errText } from "./ui-utils.js";
 
 const PAGE_SIZE = 100;
-const statusLabels = {
-  running: "Suche läuft", complete: "Suche abgeschlossen", partial: "Unvollständige Suche",
-  limited: "Suchgrenze erreicht · unvollständig", cancelled: "Suche abgebrochen · Teilbilanz",
-};
+
+function searchStatusLabel(status) {
+  switch (status) {
+    case "running": return t("tools.nameSearch.status.running");
+    case "complete": return t("tools.nameSearch.status.complete");
+    case "partial": return t("tools.nameSearch.status.partial");
+    case "limited": return t("tools.nameSearch.status.limited");
+    case "cancelled": return t("tools.nameSearch.status.cancelled");
+    default: return t("tools.nameSearch.status.ready");
+  }
+}
 
 export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
   let current = null;
@@ -46,7 +54,7 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
     renderStatus(context);
     void cancelNameSearch(clientToken).catch(error => {
       if (current !== context || context.clientToken !== clientToken) return;
-      context.error = `Abbruch konnte nicht übermittelt werden: ${errText(error)}`;
+      context.error = t("tools.nameSearch.cancelFailed", { error: errText(error) });
       renderStatus(context);
     });
   }
@@ -61,10 +69,17 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
   function renderStatus(context) {
     if (current !== context || !context.statusElement?.isConnected) return;
     const stats = context.stats;
-    const number = value => Number(value || 0).toLocaleString("de-DE");
-    context.statusElement.textContent = `${context.cancelling && context.running ? "Abbruch angefordert; laufendes Listing endet noch" : statusLabels[context.status] || "Bereit"}`
-      + ` · ${number(stats.hits)} Treffer · ${number(stats.entries)} Einträge · ${number(stats.directories)} Verzeichnisse`
-      + ` · ${number(stats.skipped)} ausgelassen · ${number(stats.issues)} Fehler/Hinweise`;
+    const number = value => formatNumber(Number(value || 0));
+    context.statusElement.textContent = t("tools.nameSearch.statusLine", {
+      status: context.cancelling && context.running
+        ? t("tools.nameSearch.status.cancelling")
+        : searchStatusLabel(context.status),
+      hits: number(stats.hits),
+      entries: number(stats.entries),
+      directories: number(stats.directories),
+      skipped: number(stats.skipped),
+      issues: number(stats.issues),
+    });
     context.noteElement.textContent = [context.error, context.limit].filter(Boolean).join(" · ");
     context.startButton.disabled = context.running || !scopeMatches(context);
     context.stopButton.disabled = !context.running || context.cancelling;
@@ -77,7 +92,10 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
     if (!modal.contains(document.activeElement) || document.activeElement.matches?.(":disabled")) {
       (context.running && !context.cancelling ? context.stopButton : context.closeButton)?.focus({ preventScroll: true });
     }
-    context.issuesSummary.textContent = `Fehler und ausgelassene Namen (${context.issues.length} von ${Number(context.stats.issues || 0).toLocaleString("de-DE")}; höchstens 100 Details)`;
+    context.issuesSummary.textContent = t("tools.nameSearch.issuesSummary", {
+      shown: context.issues.length,
+      total: formatNumber(Number(context.stats.issues || 0)),
+    });
   }
 
   function renderResults(context) {
@@ -93,12 +111,15 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "name-search-hit";
-      button.textContent = `${hit.is_symlink ? "Link" : hit.is_dir ? "Ordner" : "Datei"} · ${hit.relative_path}`;
-      button.title = `Übergeordneten Ordner öffnen und ${hit.name} auswählen`;
+      const kind = hit.is_symlink ? t("tools.nameSearch.kind.link")
+        : hit.is_dir ? t("tools.nameSearch.kind.folder")
+          : t("tools.nameSearch.kind.file");
+      button.textContent = `${kind} · ${hit.relative_path}`;
+      button.title = t("tools.nameSearch.hitTitle", { name: hit.name });
       button.addEventListener("click", () => {
         if (!scopeMatches(context)) {
           cancel(context);
-          context.error = "Die Ausgangspane hat sich geändert. Bitte die Suche vom aktuellen Ort neu öffnen.";
+          context.error = t("tools.nameSearch.sourceChangedClick");
           renderStatus(context);
           return;
         }
@@ -110,8 +131,12 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
     }
     const total = context.hits.length;
     context.pageLabel.textContent = total
-      ? `${start + 1}–${Math.min(start + PAGE_SIZE, total)} von ${total.toLocaleString("de-DE")} Treffern`
-      : "Keine Treffer";
+      ? t("tools.nameSearch.pageRange", {
+        start: start + 1,
+        end: Math.min(start + PAGE_SIZE, total),
+        total: formatNumber(total),
+      })
+      : t("tools.nameSearch.noHits");
     context.previousButton.disabled = context.page === 0;
     context.nextButton.disabled = start + PAGE_SIZE >= total;
     context.issuesElement.textContent = context.issues.map(issue => `${issue.path}: ${issue.message}`).join("\n");
@@ -125,7 +150,7 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
     context.runId = payload.run_id;
     if (!scopeMatches(context)) {
       cancel(context);
-      context.error = "Die Ausgangspane oder ihre Verbindung hat sich geändert. Diese Suche ist unvollständig. Bitte die Suche vom aktuellen Ort neu öffnen.";
+      context.error = t("tools.nameSearch.sourceChangedLive");
       context.running = false;
       context.status = "partial";
       renderStatus(context);
@@ -214,24 +239,27 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
       context.modalToken = token;
       current = context;
       $("#modal .modal").classList.add("name-search-modal");
-      $("#modal-title").textContent = "Namen in Unterordnern suchen";
+      $("#modal-title").textContent = t("tools.nameSearch.modalTitle");
       const body = $("#modal-body");
-      body.innerHTML = `<p class="name-search-root">Ab <code>${escapeHtml(context.root)}</code></p>
+      const cancelNote = context.provider === "sftp"
+        ? t("tools.nameSearch.helpSftpCancel")
+        : t("tools.nameSearch.helpDefaultCancel");
+      body.innerHTML = `<p class="name-search-root">${escapeHtml(t("tools.nameSearch.fromRoot"))} <code>${escapeHtml(context.root)}</code></p>
         <form class="name-search-form">
-          <label class="modal-input-label" for="name-search-query">Name enthält</label>
-          <input id="name-search-query" class="modal-input" type="search" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="Zum Beispiel rechnung oder .pdf">
-          <div class="name-search-options"><label><input type="checkbox" data-search-case> Groß-/Kleinschreibung beachten</label>
-          <label><input type="checkbox" data-search-hidden> Versteckte Namen und Ordner einbeziehen</label></div>
-          <p class="name-search-help">Durchsucht Namen im Ausgangsordner und seinen Unterordnern, keine Dateiinhalte. Symbolische Links werden angezeigt, aber nicht betreten. Änderungen während der Suche sind möglich.${context.provider === "sftp" ? " SFTP: pfadbasiertes Best Effort; keine atomare Momentaufnahme. Ein laufendes Listing kann bis zu 60 Sekunden zum Abbruch brauchen." : " Abbruch wirkt nach dem laufenden Providerlisting."}</p>
-          <p class="name-search-help">Technische Suchgrenzen: 5.000 Treffer, 250.000 Einträge, 25.000 Verzeichnisanfragen. Eine erreichte Speicher- oder Tiefengrenze beendet die Suche ebenfalls mit sichtbarer Teilbilanz.</p>
-          <div class="name-search-actions"><button class="btn primary" type="submit" data-search-start>Suchen</button>
-          <button class="btn ghost" type="button" data-search-stop disabled>Suche abbrechen</button></div>
+          <label class="modal-input-label" for="name-search-query">${escapeHtml(t("tools.nameSearch.queryLabel"))}</label>
+          <input id="name-search-query" class="modal-input" type="search" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(t("tools.nameSearch.queryPlaceholder"))}">
+          <div class="name-search-options"><label><input type="checkbox" data-search-case> ${escapeHtml(t("tools.nameSearch.caseSensitive"))}</label>
+          <label><input type="checkbox" data-search-hidden> ${escapeHtml(t("tools.nameSearch.includeHidden"))}</label></div>
+          <p class="name-search-help">${escapeHtml(`${t("tools.nameSearch.helpBase")} ${cancelNote}`)}</p>
+          <p class="name-search-help">${escapeHtml(t("tools.nameSearch.helpLimits", { hits: formatNumber(5000), entries: formatNumber(250000), dirs: formatNumber(25000) }))}</p>
+          <div class="name-search-actions"><button class="btn primary" type="submit" data-search-start>${escapeHtml(t("tools.nameSearch.startAction"))}</button>
+          <button class="btn ghost" type="button" data-search-stop disabled>${escapeHtml(t("tools.nameSearch.stopAction"))}</button></div>
         </form>
         <p class="name-search-status" role="status" aria-live="polite"></p><p class="name-search-note" role="alert"></p>
-        <p class="name-search-help">Treffer öffnen den übergeordneten Ordner und wählen den Namen aus.</p>
-        <ul class="name-search-results" aria-label="Suchtreffer"></ul>
-        <div class="name-search-pages"><button class="btn ghost" type="button" data-search-previous>Zurück</button>
-          <span data-search-page></span><button class="btn ghost" type="button" data-search-next>Weiter</button></div>
+        <p class="name-search-help">${escapeHtml(t("tools.nameSearch.hitHint"))}</p>
+        <ul class="name-search-results" aria-label="${escapeHtml(t("tools.nameSearch.resultsAria"))}"></ul>
+        <div class="name-search-pages"><button class="btn ghost" type="button" data-search-previous>${escapeHtml(t("tools.common.previous"))}</button>
+          <span data-search-page></span><button class="btn ghost" type="button" data-search-next>${escapeHtml(t("tools.common.next"))}</button></div>
         <details class="name-search-issues" hidden><summary></summary><pre tabindex="0"></pre></details>`;
       context.input = $("#name-search-query", body);
       context.caseInput = $("[data-search-case]", body);
@@ -256,7 +284,7 @@ export function createNameSearchUi({ panes, endpoint, revealHit, activate }) {
       const closeButton = document.createElement("button");
       closeButton.type = "button";
       closeButton.className = "btn ghost";
-      closeButton.textContent = "Schließen";
+      closeButton.textContent = t("tools.common.close");
       context.closeButton = closeButton;
       closeButton.addEventListener("click", () => close(context));
       bar.replaceChildren(closeButton);

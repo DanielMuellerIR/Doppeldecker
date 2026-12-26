@@ -1,0 +1,2 @@
+"NSAppleEventsUsageDescription" = "Doppeldecker uses Finder to sync and save file comments with the Finder Info window.";
+"NSLocalNetworkUsageDescription" = "Doppeldecker searches the local network for SMB, SFTP, and WebDAV shares that you can explicitly connect to.";

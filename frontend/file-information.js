@@ -3,6 +3,8 @@
 // Metadaten stammen aus dem gebundenen Listing oder bestätigten Backendänderungen. Ordnerinhalte kommen aus derselben fenster- und panegebundenen Größenmessung
 // wie die Größenspalte; partielle Resultate werden nie zu einer exakten Summe erklärt.
 
+import { fileGlyph, glyph } from "./glyphs.js";
+import { formatNumber, t, tn } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { invoke } from "./tauri-api.js";
 import { createFinderCommentEditor } from "./file-information-comments.js";
@@ -14,13 +16,16 @@ import {
   isEntryNameSafe, joinPath,
 } from "./ui-utils.js";
 
-const PROVIDER_LABELS = Object.freeze({
-  local: "Lokal",
-  sftp: "SFTP",
-  ftps: "FTPS",
-  webdav: "WebDAV",
-  smb: "SMB",
-});
+function providerBaseLabel(provider) {
+  switch (provider) {
+    case "local": return t("tools.fileInfo.provider.local");
+    case "sftp": return "SFTP";
+    case "ftps": return "FTPS";
+    case "webdav": return "WebDAV";
+    case "smb": return "SMB";
+    default: return String(provider).toUpperCase();
+  }
+}
 
 function cloneEntry(entry) {
   return {
@@ -45,12 +50,8 @@ function exactBytes(bytes) {
   // kompakte Einheit darf dann weiter Orientierung geben, aber keine exakte
   // Bytezahl behaupten.
   if (!Number.isSafeInteger(raw)) return formatted;
-  const exact = `${Math.round(raw).toLocaleString("de-DE")} Byte`;
+  const exact = tn("tools.fileInfo.bytes", Math.round(raw));
   return formatted === exact ? exact : `${formatted} (${exact})`;
-}
-
-function plural(count, singular, pluralForm) {
-  return `${count.toLocaleString("de-DE")} ${count === 1 ? singular : pluralForm}`;
 }
 
 function commonRaw(entries, getter) {
@@ -61,19 +62,19 @@ function commonRaw(entries, getter) {
 
 function commonText(entries, getter) {
   const value = commonRaw(entries, getter);
-  if (value === Symbol.for("different")) return "Verschieden";
+  if (value === Symbol.for("different")) return t("tools.fileInfo.different");
   return value == null || value === "" ? "—" : String(value);
 }
 
 function commonDate(entries, key) {
   const value = commonRaw(entries, entry => entry[key] ?? null);
-  if (value === Symbol.for("different")) return "Verschieden";
+  if (value === Symbol.for("different")) return t("tools.fileInfo.different");
   return value == null ? "—" : fmtEntryDate(value, 4);
 }
 
 function permissionsText(entries) {
   const value = commonRaw(entries, entry => entry.mode ?? null);
-  if (value === Symbol.for("different")) return "Verschieden";
+  if (value === Symbol.for("different")) return t("tools.fileInfo.different");
   if (value == null || value === "") return "—";
   const numericMode = Number(value);
   if (!Number.isInteger(numericMode)) return "—";
@@ -87,9 +88,9 @@ function selectionKind(entries) {
   const folders = entries.filter(entry => entry.is_dir).length;
   const others = entries.length - files - folders;
   return [
-    files ? plural(files, "Datei", "Dateien") : "",
-    folders ? plural(folders, "Ordner", "Ordner") : "",
-    others ? plural(others, "sonstiger Eintrag", "sonstige Einträge") : "",
+    files ? tn("tools.fileInfo.count.files", files) : "",
+    folders ? tn("tools.fileInfo.count.folders", folders) : "",
+    others ? tn("tools.fileInfo.count.other", others) : "",
   ].filter(Boolean).join(" · ");
 }
 
@@ -99,10 +100,14 @@ function sizeSummary(entries) {
   const knownFiles = files.filter(entry => Number.isFinite(entry.size) && entry.size >= 0);
   const unknownFiles = files.length - knownFiles.length;
   const fileBytes = knownFiles.reduce((sum, entry) => sum + entry.size, 0);
-  const unknownNote = unknownFiles ? `${plural(unknownFiles, "Datei", "Dateien")} ohne Größenangabe` : "";
+  const unknownNote = unknownFiles
+    ? t("tools.fileInfo.size.unknownFiles", { files: tn("tools.fileInfo.count.files", unknownFiles) })
+    : "";
   if (!folders.length) {
-    if (!knownFiles.length) return "Größe nicht verfügbar";
-    return unknownFiles ? `${exactBytes(fileBytes)} bekannt · ${unknownNote}` : exactBytes(fileBytes);
+    if (!knownFiles.length) return t("tools.fileInfo.size.unavailable");
+    return unknownFiles
+      ? t("tools.fileInfo.size.knownWithUnknown", { size: exactBytes(fileBytes), unknown: unknownNote })
+      : exactBytes(fileBytes);
   }
 
   const complete = folders.filter(entry => entry.directorySize?.status === "complete");
@@ -120,23 +125,24 @@ function sizeSummary(entries) {
   );
   if (complete.length + observed.length === folders.length) {
     const folderBytes = [...complete, ...observed].reduce((sum, entry) => sum + Number(entry.directorySize.bytes || 0), 0);
-    return `${observed.length ? "≈ " : ""}${exactBytes(fileBytes + folderBytes)}${unknownFiles ? " bekannt" : ""}${observed.length ? " · Best Effort" : ""}${unknownNote ? ` · ${unknownNote}` : ""}`;
+    return `${observed.length ? "≈ " : ""}${exactBytes(fileBytes + folderBytes)}${unknownFiles ? ` ${t("tools.fileInfo.size.knownSuffix")}` : ""}${observed.length ? ` · ${t("tools.fileInfo.size.bestEffortSuffix")}` : ""}${unknownNote ? ` · ${unknownNote}` : ""}`;
   }
   if (loading.length) {
-    return fileBytes > 0 || complete.length
-      ? `${exactBytes(completeBytes)} vollständig erfasst · weitere Ordner werden berechnet …${unknownNote ? ` · ${unknownNote}` : ""}`
-      : `Wird berechnet …${unknownNote ? ` · ${unknownNote}` : ""}`;
+    return (fileBytes > 0 || complete.length
+      ? t("tools.fileInfo.size.capturedCalculating", { size: exactBytes(completeBytes) })
+      : t("tools.fileInfo.size.calculating"))
+      + (unknownNote ? ` · ${unknownNote}` : "");
   }
   const notes = unknownNote ? [unknownNote] : [];
-  if (fileBytes > 0 || complete.length) notes.push(`${exactBytes(completeBytes)} vollständig erfasst`);
-  if (incomplete.length) notes.push(`${plural(incomplete.length, "Ordner", "Ordner")} unvollständig`);
-  if (observed.length) notes.push(`${plural(observed.length, "Ordner", "Ordner")} als Best Effort beobachtet`);
-  if (failed.length) notes.push(`${plural(failed.length, "Ordner", "Ordner")} fehlgeschlagen`);
+  if (fileBytes > 0 || complete.length) notes.push(t("tools.fileInfo.size.fullyMeasured", { size: exactBytes(completeBytes) }));
+  if (incomplete.length) notes.push(t("tools.fileInfo.size.foldersIncomplete", { folders: tn("tools.fileInfo.count.folders", incomplete.length) }));
+  if (observed.length) notes.push(t("tools.fileInfo.size.foldersObserved", { folders: tn("tools.fileInfo.count.folders", observed.length) }));
+  if (failed.length) notes.push(t("tools.fileInfo.size.foldersFailed", { folders: tn("tools.fileInfo.count.folders", failed.length) }));
   if (unresolved.length || cancelled.length) {
     const missing = unresolved.length + cancelled.length;
-    notes.push(`${plural(missing, "Ordner", "Ordner")} nicht berechnet`);
+    notes.push(t("tools.fileInfo.size.foldersNotCalculated", { folders: tn("tools.fileInfo.count.folders", missing) }));
   }
-  return notes.length ? notes.join(" · ") : "Nicht berechnet";
+  return notes.length ? notes.join(" · ") : t("tools.fileInfo.size.notCalculated");
 }
 
 function containedSummary(entries) {
@@ -144,9 +150,9 @@ function containedSummary(entries) {
   if (!folders.length) return null;
   if (!folders.every(entry => ["complete", "observed"].includes(entry.directorySize?.status))) {
     if (folders.some(entry => entry.directorySize?.status === "partial" && entry.directorySize.limitations?.length)) {
-      return "Teilbilanz · ausgelassene Einträge in den Details";
+      return t("tools.fileInfo.contained.partialDetails");
     }
-    return "Vollständige Größenberechnung nötig";
+    return t("tools.fileInfo.contained.needsCalculation");
   }
   const directFiles = entries.filter(entry => entry.is_file).length;
   const files = folders.reduce((sum, entry) => sum + Number(entry.directorySize.files || 0), directFiles);
@@ -155,26 +161,31 @@ function containedSummary(entries) {
     0,
   );
   const skipped = folders.reduce((sum, entry) => sum + Number(entry.directorySize.skipped || 0), 0);
-  const parts = [plural(files, "Datei", "Dateien"), plural(directories, "Unterordner", "Unterordner")];
-  if (skipped) parts.push(`${plural(skipped, "Eintrag", "Einträge")} ausgelassen`);
-  return `${folders.some(entry => entry.directorySize?.status === "observed") ? "Beobachtet: " : ""}${parts.join(" · ")}`;
+  const parts = [tn("tools.fileInfo.count.files", files), tn("tools.fileInfo.count.subfolders", directories)];
+  if (skipped) parts.push(t("tools.fileInfo.contained.omitted", { entries: tn("tools.fileInfo.count.entries", skipped) }));
+  const summary = parts.join(" · ");
+  return folders.some(entry => entry.directorySize?.status === "observed")
+    ? t("tools.fileInfo.contained.observedPrefix", { summary })
+    : summary;
 }
 
 function folderResultText(entry) {
   const result = entry.directorySize;
-  if (!result || result.status === "cancelled") return "Nicht berechnet";
-  if (result.status === "loading") return "Wird berechnet …";
+  if (!result || result.status === "cancelled") return t("tools.fileInfo.size.notCalculated");
+  if (result.status === "loading") return t("tools.fileInfo.size.calculating");
   if (result.status === "failed") {
-    return errorMessage(result.error)
-      ? `Berechnung fehlgeschlagen · ${errorMessage(result.error)}`
-      : "Berechnung fehlgeschlagen";
+    const reason = errorMessage(result.error);
+    return reason
+      ? t("tools.fileInfo.folder.calcFailedWithReason", { reason })
+      : t("tools.fileInfo.folder.calcFailed");
   }
-  const counts = `${plural(Number(result.files || 0), "Datei", "Dateien")} · `
-    + plural(Number(result.directories || 0), "Unterordner", "Unterordner");
+  const counts = `${tn("tools.fileInfo.count.files", Number(result.files || 0))} · `
+    + tn("tools.fileInfo.count.subfolders", Number(result.directories || 0));
   const prefix = result.status === "complete" ? exactBytes(result.bytes)
-    : result.status === "observed" ? `≈ ${exactBytes(result.bytes)} · Best Effort`
-      : `${result.limitations?.length ? "≈ " : ""}${exactBytes(result.bytes)} erfasst`;
-  return `${prefix} · ${counts}${result.status === "partial" ? " · unvollständig" : ""}`;
+    : result.status === "observed" ? t("tools.fileInfo.folder.observedBestEffort", { size: exactBytes(result.bytes) })
+      : result.limitations?.length ? t("tools.fileInfo.folder.capturedApprox", { size: exactBytes(result.bytes) })
+        : t("tools.fileInfo.folder.capturedExact", { size: exactBytes(result.bytes) });
+  return `${prefix} · ${counts}${result.status === "partial" ? ` · ${t("tools.fileInfo.folder.incompleteTag")}` : ""}`;
 }
 
 function errorMessage(error) {
@@ -197,7 +208,7 @@ function issueHtml(entries) {
     const result = entry.directorySize;
     const listed = (result?.issues || []).map(issue => ({
       name: entry.name,
-      message: issue.message || "Der Teilbaum konnte nicht vollständig gelesen werden.",
+      message: issue.message || t("tools.fileInfo.issues.defaultMessage"),
     }));
     if (result?.status === "failed" && errorMessage(result.error) && !listed.length) {
       listed.push({ name: entry.name, message: errorMessage(result.error) });
@@ -205,8 +216,9 @@ function issueHtml(entries) {
     return listed;
   });
   if (!issues.length) return "";
-  return `<section class="file-info-issues" aria-label="Unvollständige Ergebnisse">
-    <h3>Unvollständige Ergebnisse</h3>
+  const title = t("tools.fileInfo.issues.title");
+  return `<section class="file-info-issues" aria-label="${escapeHtml(title)}">
+    <h3>${escapeHtml(title)}</h3>
     <ul>${issues.map(issue => `<li><strong>${escapeHtml(issue.name)}:</strong> ${escapeHtml(String(issue.message))}</li>`).join("")}</ul>
   </section>`;
 }
@@ -265,8 +277,26 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     isBusy: () => propertyBusy, refresh, applyEdit: applyPropertyEdit });
 
   const flagEditors = [
-    { id: "locked", kind: "locked", title: "Dateisperre", actionLabel: "Dateisperre anwenden", label: "Gesperrt (macOS)", explanation: "Gesperrte Objekte lassen sich erst nach dem Entsperren ändern oder entfernen." },
-    { id: "extension", kind: "hiddenExtension", title: "Dateierweiterung", actionLabel: "Erweiterungsanzeige anwenden", label: "Erweiterung im Finder ausblenden", explanation: "Der tatsächliche Dateiname bleibt unverändert. Nur reguläre Dateien sind bearbeitbar." },
+    {
+      id: "locked",
+      kind: "locked",
+      title: () => t("tools.fileInfo.locked.title"),
+      actionLabel: () => t("tools.fileInfo.locked.action"),
+      label: () => document.documentElement.dataset.platform === "windows"
+        ? t("tools.fileInfo.locked.labelWindows")
+        : t("tools.fileInfo.locked.labelMac"),
+      explanation: () => t("tools.fileInfo.locked.explanation"),
+    },
+    {
+      id: "extension",
+      kind: "hiddenExtension",
+      title: () => t("tools.fileInfo.extension.title"),
+      actionLabel: () => t("tools.fileInfo.extension.action"),
+      label: () => document.documentElement.dataset.platform === "windows"
+        ? t("tools.fileInfo.extension.labelWindows")
+        : t("tools.fileInfo.extension.labelMac"),
+      explanation: () => t("tools.fileInfo.extension.explanation"),
+    },
   ].map(options => createFileFlagEditor({ ...options, getCurrent: () => current, scopeMatches: currentScopeMatches,
     isBusy: () => propertyBusy, refresh, applyEdit: applyPropertyEdit }));
 
@@ -276,18 +306,18 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
 
   function administratorCheckbox(kind) {
     return current.propertyCapabilities?.administration
-      ? `<label class="file-info-recursive"><input id="file-info-admin-${kind}" type="checkbox">Mit Administratorfreigabe ändern</label>` : "";
+      ? `<label class="file-info-recursive"><input id="file-info-admin-${kind}" type="checkbox">${escapeHtml(t("tools.fileInfo.admin.checkbox"))}</label>` : "";
   }
   function administratorHtml() {
     if (!current.propertyCapabilities?.administration || !hasEditableObject()) return "";
     const status = current.adminStatus;
-    return `<details class="file-info-editor" data-file-info-editor="administrator"><summary>Administratorfreigabe</summary>
-      <p class="file-info-note">Optional für lokale Rechte und Eigentümer/Gruppe. Das Betriebssystem prüft die Administratorfreigabe für jede Änderung.</p>
-      <p role="status" data-file-info-admin-status>${escapeHtml(current.adminMessage || status?.message || "Systemfreigabe wird geprüft …")}</p>
-      ${["notRegistered", "notFound"].includes(status?.state) ? '<button type="button" class="btn ghost" data-file-info-admin-service="enable">Administratorzugriff einrichten</button>' : ""}
-      ${status?.state === "requiresApproval" ? '<button type="button" class="btn ghost" data-file-info-admin-settings>Systemeinstellungen öffnen</button><button type="button" class="btn ghost" data-file-info-admin-refresh>Freigabe erneut prüfen</button>' : ""}
-      ${status?.state === "enabled" ? '<button type="button" class="btn ghost" data-file-info-admin-service="enable">Administratorzugriff aktualisieren</button>' : ""}
-      ${["enabled", "requiresApproval"].includes(status?.state) ? '<button type="button" class="btn ghost" data-file-info-admin-service="disable">Administratorzugriff entfernen</button>' : ""}
+    return `<details class="file-info-editor" data-file-info-editor="administrator"><summary>${escapeHtml(t("tools.fileInfo.admin.summary"))}</summary>
+      <p class="file-info-note">${escapeHtml(t("tools.fileInfo.admin.note"))}</p>
+      <p role="status" data-file-info-admin-status>${escapeHtml(current.adminMessage || status?.message || t("tools.fileInfo.admin.checking"))}</p>
+      ${["notRegistered", "notFound"].includes(status?.state) ? `<button type="button" class="btn ghost" data-file-info-admin-service="enable">${escapeHtml(t("tools.fileInfo.admin.enable"))}</button>` : ""}
+      ${status?.state === "requiresApproval" ? `<button type="button" class="btn ghost" data-file-info-admin-settings>${escapeHtml(t("tools.fileInfo.admin.openSettings"))}</button><button type="button" class="btn ghost" data-file-info-admin-refresh>${escapeHtml(t("tools.fileInfo.admin.refresh"))}</button>` : ""}
+      ${status?.state === "enabled" ? `<button type="button" class="btn ghost" data-file-info-admin-service="enable">${escapeHtml(t("tools.fileInfo.admin.update"))}</button>` : ""}
+      ${["enabled", "requiresApproval"].includes(status?.state) ? `<button type="button" class="btn ghost" data-file-info-admin-service="disable">${escapeHtml(t("tools.fileInfo.admin.disable"))}</button>` : ""}
     </details>`;
   }
   async function loadAdministratorStatus(snapshot = current, { clearMessage = false } = {}) {
@@ -308,7 +338,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const snapshot = current; propertyBusy = true;
     snapshot.propertyKind = "administrator";
     snapshot.propertyRequestId = null;
-    snapshot.adminMessage = enabled ? "Administratorzugriff wird eingerichtet …" : "Administratorzugriff wird entfernt …";
+    snapshot.adminMessage = enabled ? t("tools.fileInfo.admin.enabling") : t("tools.fileInfo.admin.disabling");
     refresh();
     try { snapshot.adminStatus = await invoke("set_metadata_admin_service", { enabled }); snapshot.adminMessage = ""; }
     catch (error) { snapshot.adminMessage = error.message || String(error); }
@@ -319,42 +349,46 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     if (!current.propertyCapabilities?.permissions || !hasEditableObject()) return "";
     const value = commonRaw(current.entries, entry => entry.mode ?? null);
     const mode = Number.isInteger(value) ? (value & 0o777).toString(8).padStart(3, "0") : "";
-    return `<details class="file-info-permissions file-info-editor" data-file-info-editor="permission"><summary>Berechtigungen ändern</summary>
-      <p>Die Rechte gelten für ${current.entries.length === 1 ? "das ausgewählte Objekt" : `die ${current.entries.length} ausgewählten Objekte`}. Weitere Hardlinknamen sind ebenfalls betroffen. Sonderbits bleiben erhalten. Links und Spezialdateien werden ausgelassen.</p>
+    const scopeNote = current.entries.length === 1
+      ? t("tools.fileInfo.permissions.scopeSingle")
+      : t("tools.fileInfo.permissions.scopeMulti", { count: current.entries.length });
+    return `<details class="file-info-permissions file-info-editor" data-file-info-editor="permission"><summary>${escapeHtml(t("tools.fileInfo.permissions.summary"))}</summary>
+      <p>${escapeHtml(scopeNote)}</p>
       ${(current.propertyCapabilities.limitations || []).map(text => `<p class="file-info-note">${escapeHtml(text)}</p>`).join("")}
-      <label for="file-info-mode">Unix-Rechte (oktal)</label>
-      <div class="file-info-permission-controls"><input id="file-info-mode" class="modal-input" type="text" inputmode="numeric" maxlength="3" pattern="[0-7]{3}" autocomplete="off" spellcheck="false" placeholder="z. B. 640" value="${mode}">
-      <button type="button" class="btn primary" data-file-info-permissions data-file-info-edit-action="permission">Rechte anwenden</button></div>
-      ${current.propertyCapabilities.recursivePermissions && current.entries.some(entry => entry.is_dir) ? '<label class="file-info-recursive"><input id="file-info-recursive" type="checkbox">Auch auf alle enthaltenen Dateien und Ordner anwenden</label><p class="file-info-note">Dieselben Rechte gelten für Dateien und Ordner. Ordner brauchen Ausführen zum Betreten. Links werden nicht verfolgt; Abbruch behält bereits bestätigte Änderungen.</p>' : ""}
+      <label for="file-info-mode">${escapeHtml(t("tools.fileInfo.permissions.modeLabel"))}</label>
+      <div class="file-info-permission-controls"><input id="file-info-mode" class="modal-input" type="text" inputmode="numeric" maxlength="3" pattern="[0-7]{3}" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(t("tools.fileInfo.permissions.modePlaceholder"))}" value="${mode}">
+      <button type="button" class="btn primary" data-file-info-permissions data-file-info-edit-action="permission">${escapeHtml(t("tools.fileInfo.permissions.apply"))}</button></div>
+      ${current.propertyCapabilities.recursivePermissions && current.entries.some(entry => entry.is_dir) ? `<label class="file-info-recursive"><input id="file-info-recursive" type="checkbox">${escapeHtml(t("tools.fileInfo.permissions.recursive"))}</label><p class="file-info-note">${escapeHtml(t("tools.fileInfo.permissions.recursiveNote"))}</p>` : ""}
       ${administratorCheckbox("permission")}
-      <button type="button" class="btn ghost" data-file-info-property-cancel="permission"${propertyBusy && current.propertyKind === "permission" ? "" : " hidden"}>Änderung abbrechen</button>
-      <p class="file-info-note">Drei Ziffern für Eigentümer, Gruppe und andere: 4 = Lesen, 2 = Schreiben, 1 = Ausführen/Ordner betreten. Beispiel: 640.</p>
+      <button type="button" class="btn ghost" data-file-info-property-cancel="permission"${propertyBusy && current.propertyKind === "permission" ? "" : " hidden"}>${escapeHtml(t("tools.fileInfo.common.cancelEdit"))}</button>
+      <p class="file-info-note">${escapeHtml(t("tools.fileInfo.permissions.help"))}</p>
       <p role="status" data-file-info-permission-status>${escapeHtml(current.permissionStatus || "")}</p>
     </details>`;
   }
 
   function ownershipEditorHtml() {
     if (!current.propertyCapabilities?.ownership || !hasEditableObject()) return "";
-    return `<details class="file-info-owner file-info-editor" data-file-info-editor="ownership"><summary>Eigentümer/Gruppe ändern</summary>
-      <p>Lokaler Name oder numerische ID; leere Felder bleiben unverändert. Die Änderung gilt für die ausgewählten Dateien und Ordner sowie weitere Hardlinknamen. Links und Spezialdateien werden ausgelassen.</p>
-      <div class="file-info-owner-fields"><div><label for="file-info-owner-name">Eigentümer (Name oder UID)</label><input id="file-info-owner-name" class="modal-input" type="text" autocomplete="off" spellcheck="false" placeholder="Unverändert"></div>
-      <div><label for="file-info-group-name">Gruppe (Name oder GID)</label><input id="file-info-group-name" class="modal-input" type="text" autocomplete="off" spellcheck="false" placeholder="Unverändert"></div></div>
-      <p class="file-info-note">Ein Eigentümerwechsel benötigt häufig Administratorrechte. Das System kann dabei setuid/setgid-Sonderbits entfernen.</p>
+    const unchangedPlaceholder = escapeHtml(t("tools.fileInfo.ownership.unchangedPlaceholder"));
+    return `<details class="file-info-owner file-info-editor" data-file-info-editor="ownership"><summary>${escapeHtml(t("tools.fileInfo.ownership.summary"))}</summary>
+      <p>${escapeHtml(t("tools.fileInfo.ownership.intro"))}</p>
+      <div class="file-info-owner-fields"><div><label for="file-info-owner-name">${escapeHtml(t("tools.fileInfo.ownership.ownerLabel"))}</label><input id="file-info-owner-name" class="modal-input" type="text" autocomplete="off" spellcheck="false" placeholder="${unchangedPlaceholder}"></div>
+      <div><label for="file-info-group-name">${escapeHtml(t("tools.fileInfo.ownership.groupLabel"))}</label><input id="file-info-group-name" class="modal-input" type="text" autocomplete="off" spellcheck="false" placeholder="${unchangedPlaceholder}"></div></div>
+      <p class="file-info-note">${escapeHtml(t("tools.fileInfo.ownership.note"))}</p>
       ${administratorCheckbox("ownership")}
-      <button type="button" class="btn primary" data-file-info-ownership data-file-info-edit-action="ownership">Eigentümer/Gruppe anwenden</button>
-      <button type="button" class="btn ghost" data-file-info-property-cancel="ownership"${propertyBusy && current.propertyKind === "ownership" ? "" : " hidden"}>Änderung abbrechen</button>
+      <button type="button" class="btn primary" data-file-info-ownership data-file-info-edit-action="ownership">${escapeHtml(t("tools.fileInfo.ownership.apply"))}</button>
+      <button type="button" class="btn ghost" data-file-info-property-cancel="ownership"${propertyBusy && current.propertyKind === "ownership" ? "" : " hidden"}>${escapeHtml(t("tools.fileInfo.common.cancelEdit"))}</button>
       <p role="status" data-file-info-ownership-status>${escapeHtml(current.ownershipStatus || "")}</p>
     </details>`;
   }
 
   function providerText(snapshot) {
-    let provider = PROVIDER_LABELS[snapshot.provider] || String(snapshot.provider).toUpperCase();
+    let provider = providerBaseLabel(snapshot.provider);
     if (snapshot.provider === "ftps" && snapshot.securityStatus === "plaintext") {
-      provider = "FTP · unverschlüsselt";
+      provider = t("tools.fileInfo.provider.ftpPlain");
     } else if (snapshot.provider === "ftps" && snapshot.securityStatus === "tls_identity_unverified") {
-      provider = "FTPS · Identität ungeprüft";
+      provider = t("tools.fileInfo.provider.ftpsUnverified");
     } else if (snapshot.provider === "sftp" && snapshot.securityStatus === "sftp_path_best_effort") {
-      provider = "SFTP · pfadbasiertes Best Effort";
+      provider = t("tools.fileInfo.provider.sftpBestEffort");
     }
     return snapshot.profileName ? `${provider} · ${snapshot.profileName}` : provider;
   }
@@ -370,8 +404,11 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const measured = folders.some(entry => (
       entry.directorySize && !["loading", "cancelled"].includes(entry.directorySize.status)
     ));
+    const label = loading
+      ? t("tools.fileInfo.calc.calculating")
+      : measured ? t("tools.fileInfo.calc.recalculate") : t("tools.fileInfo.calc.calculate");
     return ` <button class="btn ${measured ? "ghost" : "primary"} small file-info-calculate" type="button"
-      data-file-info-calculate${loading ? " disabled" : ""}>${loading ? "Berechnet …" : measured ? "Neu berechnen" : "Berechnen"}</button>`;
+      data-file-info-calculate${loading ? " disabled" : ""}>${escapeHtml(label)}</button>`;
   }
 
   function bodyHtml() {
@@ -379,42 +416,42 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const single = entries.length === 1;
     const unsafe = entries.some(entry => !isEntryNameSafe(entry));
     const name = single
-      ? `${entries[0].name}${unsafe ? " · nicht eindeutig dekodierbar" : ""}`
-      : `${entries.length.toLocaleString("de-DE")} Objekte`;
-    const icon = single && entries[0].is_dir ? "folder" : "file";
+      ? (unsafe ? t("tools.fileInfo.undecodableTag", { name: entries[0].name }) : entries[0].name)
+      : tn("tools.fileInfo.count.objects", entries.length);
+    const icon = single ? fileGlyph(entries[0], { provider: current.provider, path: current.parent }) : glyph("table");
     // Ein verlustbehafteter Anzeigename darf niemals als eindeutiger Dateipfad
     // ausgegeben werden: Zwei verschiedene Byte-Namen können gleich aussehen.
     const path = single && !unsafe
-      ? joinPath(current.parent, entries[0].name)
+      ? joinPath(current.parent, entries[0].name, current.provider)
       : single
-        ? `Nicht eindeutig identifizierbarer Eintrag in ${current.parent}`
+        ? t("tools.fileInfo.unidentifiablePath", { parent: current.parent })
         : current.parent;
     const contained = containedSummary(entries);
     const hardLinks = single && entries[0].hard_links != null
-      ? row("Hardlinks", Number(entries[0].hard_links).toLocaleString("de-DE"))
+      ? row(t("tools.fileInfo.row.hardLinks"), formatNumber(Number(entries[0].hard_links)))
       : "";
     const folderDetails = entries.filter(entry => entry.is_dir && !entry.is_symlink);
     const detailEntries = entries.length > 1
       ? entries
       : folderDetails.filter(entry => entry.directorySize?.status === "partial");
     return `<div class="file-info-heading">
-      <span class="file-info-icon" aria-hidden="true"><span class="file-icon ${icon}"></span></span>
+      <span class="file-info-icon" aria-hidden="true">${icon.outerHTML}</span>
       <div><strong>${escapeHtml(name)}</strong><span>${escapeHtml(selectionKind(entries))}</span></div>
     </div>
     <dl class="file-info-grid">
-      ${row("Pfad", path)}
-      ${row("Ort", providerText(current))}
-      ${current.provider === "local" ? "" : row("Sitzung", current.sessionGeneration == null ? "—" : String(current.sessionGeneration))}
-      ${row("Größe", sizeSummary(entries), calculateActionHtml())}
-      ${contained == null ? "" : row("Enthalten", contained)}
-      ${row("Geändert", commonDate(entries, "mtime"))}
-      ${row("Erstellt", commonDate(entries, "created"))}
-      ${row("Eigentümer", commonText(entries, entry => entry.owner))}
-      ${row("Gruppe", commonText(entries, entry => entry.group))}
-      ${row("Berechtigungen", permissionsText(entries))}
+      ${row(t("tools.fileInfo.row.path"), path)}
+      ${row(t("tools.fileInfo.row.location"), providerText(current))}
+      ${current.provider === "local" ? "" : row(t("tools.fileInfo.row.session"), current.sessionGeneration == null ? "—" : String(current.sessionGeneration))}
+      ${row(t("tools.fileInfo.row.size"), sizeSummary(entries), calculateActionHtml())}
+      ${contained == null ? "" : row(t("tools.fileInfo.row.contained"), contained)}
+      ${row(t("tools.fileInfo.row.modified"), commonDate(entries, "mtime"))}
+      ${row(t("tools.fileInfo.row.created"), commonDate(entries, "created"))}
+      ${row(t("tools.fileInfo.row.owner"), commonText(entries, entry => entry.owner))}
+      ${row(t("tools.fileInfo.row.group"), commonText(entries, entry => entry.group))}
+      ${row(t("tools.fileInfo.row.permissions"), permissionsText(entries))}
       ${hardLinks}
     </dl>
-    ${!current.propertyCapabilities ? `<p class="file-info-note" role="status">${escapeHtml(current.propertyCapabilitiesError || "Bearbeitbare Eigenschaften werden ermittelt …")}</p>` : !current.propertyCapabilities.permissions ? `<p class="file-info-note">${(current.propertyCapabilities.limitations || []).map(escapeHtml).join(" ")}</p>` : ""}
+    ${!current.propertyCapabilities ? `<p class="file-info-note" role="status">${escapeHtml(current.propertyCapabilitiesError || t("tools.fileInfo.loadingCapabilities"))}</p>` : !current.propertyCapabilities.permissions ? `<p class="file-info-note">${(current.propertyCapabilities.limitations || []).map(escapeHtml).join(" ")}</p>` : ""}
     ${permissionEditorHtml()}
     ${ownershipEditorHtml()}
     ${administratorHtml()}
@@ -422,20 +459,20 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     ${visibilityEditor.html()}
     ${flagEditors.map(editor => editor.html()).join("")}
     ${commentEditor.html()}
-    ${propertyReportHtml("permission", "Rechteänderung")}
-    ${propertyReportHtml("ownership", "Eigentümeränderung")}
-    ${propertyReportHtml("tags", "Finder-Tagänderung")}
-    ${propertyReportHtml("visibility", "Sichtbarkeitsänderung")}
-    ${propertyReportHtml("locked", "Änderung der Dateisperre")}
-    ${propertyReportHtml("extension", "Änderung der Erweiterungsanzeige")}
-    ${propertyReportHtml("comments", "Kommentaränderung")}
+    ${propertyReportHtml("permission", t("tools.fileInfo.report.permission"))}
+    ${propertyReportHtml("ownership", t("tools.fileInfo.report.ownership"))}
+    ${propertyReportHtml("tags", t("tools.fileInfo.report.tags"))}
+    ${propertyReportHtml("visibility", t("tools.fileInfo.report.visibility"))}
+    ${propertyReportHtml("locked", t("tools.fileInfo.report.locked"))}
+    ${propertyReportHtml("extension", t("tools.fileInfo.report.extension"))}
+    ${propertyReportHtml("comments", t("tools.fileInfo.report.comments"))}
     ${detailEntries.length
-      ? `<section class="file-info-folders" aria-label="Ausgewählte Einträge"><h3>${entries.length > 1 ? "Auswahl" : "Ordner"}</h3><ul>${detailEntries.map(entry => (
+      ? `<section class="file-info-folders" aria-label="${escapeHtml(t("tools.fileInfo.selectedEntriesAria"))}"><h3>${escapeHtml(entries.length > 1 ? t("tools.fileInfo.section.selection") : t("tools.fileInfo.section.folder"))}</h3><ul>${detailEntries.map(entry => (
         `<li><span>${escapeHtml(entry.name)}</span><span>${escapeHtml(entryDetailText(entry))}</span></li>`
       )).join("")}</ul></section>`
       : ""}
-    ${unsafe ? '<p class="file-info-note">Mindestens ein Name ist nicht eindeutig dekodierbar. Diese Einträge werden bei Änderungen und Größenberechnungen ausgelassen; ihr vollständiger Pfad bleibt verborgen.</p>' : ""}
-    ${current.provider === "local" ? "" : '<p class="file-info-note">Remote-Provider zeigen nur Metadaten, die das jeweilige Protokoll verlässlich liefert. Fehlende Werte sind mit „—“ gekennzeichnet.</p>'}
+    ${unsafe ? `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.unsafeNamesNote"))}</p>` : ""}
+    ${current.provider === "local" ? "" : `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.remoteMetadataNote"))}</p>`}
     ${[...new Set(entries.flatMap(entry => entry.directorySize?.limitations || []))].map(note => `<p class="file-info-note">${escapeHtml(note)}</p>`).join("")}
     ${issueHtml(entries)}`;
   }
@@ -445,10 +482,10 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     if (!report) return "";
     const page = current[`${kind}Page`] || 0;
     const pages = Math.max(1, Math.ceil(report.length / 40));
-    return `<section class="file-info-permission-report" aria-label="Ergebnis der ${title}" aria-live="polite"><h3>${title}</h3>
-      <p>${report.filter(row => !row.code).length} von ${report.length} bestätigt · Seite ${page + 1} von ${pages}</p>
+    return `<section class="file-info-permission-report" aria-label="${escapeHtml(t("tools.fileInfo.report.aria", { title }))}" aria-live="polite"><h3>${escapeHtml(title)}</h3>
+      <p>${escapeHtml(t("tools.fileInfo.report.summary", { ok: report.filter(row => !row.code).length, total: report.length, page: page + 1, pages }))}</p>
       <ul>${report.slice(page * 40, (page + 1) * 40).map(row => `<li><strong>${escapeHtml(row.name)}</strong>: ${escapeHtml(row.message)}${row.code ? ` (${escapeHtml(row.code)})` : ""}</li>`).join("")}</ul>
-      ${pages > 1 ? `<button type="button" class="btn ghost" data-file-info-report="${kind}" data-file-info-permission-page="-1"${page === 0 ? " disabled" : ""}>Zurück</button><button type="button" class="btn ghost" data-file-info-report="${kind}" data-file-info-permission-page="1"${page + 1 === pages ? " disabled" : ""}>Weiter</button>` : ""}</section>`;
+      ${pages > 1 ? `<button type="button" class="btn ghost" data-file-info-report="${kind}" data-file-info-permission-page="-1"${page === 0 ? " disabled" : ""}>${escapeHtml(t("tools.common.previous"))}</button><button type="button" class="btn ghost" data-file-info-report="${kind}" data-file-info-permission-page="1"${page + 1 === pages ? " disabled" : ""}>${escapeHtml(t("tools.common.next"))}</button>` : ""}</section>`;
   }
 
   function refresh() {
@@ -572,7 +609,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const input = $("#file-info-mode");
     if (!(input instanceof HTMLInputElement)) return;
     if (!/^[0-7]{3}$/.test(input.value)) {
-      current.permissionStatus = "Bitte genau drei Ziffern von 0 bis 7 eingeben.";
+      current.permissionStatus = t("tools.fileInfo.permissions.invalidMode");
       $("[data-file-info-permission-status]").textContent = current.permissionStatus;
       input.focus(); return;
     }
@@ -585,7 +622,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
         ...($("#file-info-admin-permission")?.checked ? { administrator: true } : {}),
         profileId: current.profileId ?? null, profileRevision: current.profileRevision ?? null,
       }),
-      recursive ? "Inhalte werden erfasst, danach Rechte geändert … Abbruch bleibt möglich." : "Berechtigungen werden geändert …",
+      recursive ? t("tools.fileInfo.permissions.progressRecursive") : t("tools.fileInfo.permissions.progress"),
       (entry, row) => {
         if (row.changed) entry.mode = row.mode;
         else if (["outcome_unclear", "plan_drift", "not_found"].includes(row.code)) entry.mode = null;
@@ -600,7 +637,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const owner = ownerInput.value;
     const group = groupInput.value;
     if (!owner.trim() && !group.trim()) {
-      current.ownershipStatus = "Mindestens Eigentümer oder Gruppe angeben.";
+      current.ownershipStatus = t("tools.fileInfo.ownership.missingInput");
       $("[data-file-info-ownership-status]").textContent = current.ownershipStatus;
       $("#file-info-owner-name").focus(); return;
     }
@@ -610,7 +647,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       /** @satisfies {import("./file-property-wire.js").OwnerEditFields} */ ({
         owner, group, ...($("#file-info-admin-ownership")?.checked ? { administrator: true } : {}),
       }),
-      "Lokale Konten und Eigentümer/Gruppe werden geprüft … Abbruch bleibt möglich.",
+      t("tools.fileInfo.ownership.progress"),
       (entry, row) => {
         if (row.changed) { entry.owner = row.owner; entry.group = row.group; }
         else if (["outcome_unclear", "plan_drift", "not_found"].includes(row.code)) { entry.owner = null; entry.group = null; }
@@ -649,8 +686,21 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
         if (entry) updateEntry(entry, row);
       }
       snapshot[`${kind}Report`] = report; snapshot[`${kind}Page`] = 0; snapshot[`${kind}Status`] = "";
-      const label = kind === "permission" ? "Rechteänderungen" : kind === "tags" ? "Tagzuweisungen" : kind === "visibility" ? "Sichtbarkeitsänderungen" : kind === "comments" ? "Kommentaränderungen" : ["locked", "extension"].includes(kind) ? "Dateieigenschaftsänderungen" : "Eigentümer-/Gruppenänderungen";
-      showDock?.(`${report.filter(row => !row.code).length} von ${report.length} ${label} bestätigt.${report.some(row => row.code === "outcome_unclear") ? " Ein Ausgang ist unklar; vor erneutem Versuch prüfen." : ""}`, { closable: true });
+      const label = kind === "permission" ? t("tools.fileInfo.dock.permission")
+        : kind === "tags" ? t("tools.fileInfo.dock.tags")
+          : kind === "visibility" ? t("tools.fileInfo.dock.visibility")
+            : kind === "comments" ? t("tools.fileInfo.dock.comments")
+              : ["locked", "extension"].includes(kind) ? t("tools.fileInfo.dock.flags")
+                : t("tools.fileInfo.dock.ownership");
+      const dockSummary = t("tools.fileInfo.dock.confirmed", {
+        ok: report.filter(row => !row.code).length,
+        total: report.length,
+        label,
+      });
+      showDock?.(
+        `${escapeHtml(dockSummary)}${report.some(row => row.code === "outcome_unclear") ? ` ${escapeHtml(t("tools.fileInfo.dock.unclearHint"))}` : ""}`,
+        { closable: true },
+      );
       if (current === snapshot && currentScopeMatches()) refresh();
       if (panes[snapshot.side].provider === snapshot.provider && panes[snapshot.side].path === snapshot.parent) await refreshPane?.(snapshot.side);
       return report;
@@ -714,8 +764,8 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       modal.classList.remove("quarantine-modal", "real-mode-modal");
       modal.classList.add("file-information-modal");
       $("#modal-title").textContent = entries.length === 1
-        ? `Informationen · ${entries[0].name}`
-        : `Informationen · ${entries.length.toLocaleString("de-DE")} Objekte`;
+        ? t("tools.fileInfo.modalTitleSingle", { name: entries[0].name })
+        : t("tools.fileInfo.modalTitleMulti", { objects: tn("tools.fileInfo.count.objects", entries.length) });
       const body = $("#modal-body");
       body.innerHTML = bodyHtml();
       body.onclick = handleBodyClick;
@@ -725,7 +775,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       const closeButton = document.createElement("button");
       closeButton.type = "button";
       closeButton.className = "btn primary";
-      closeButton.textContent = "Schließen";
+      closeButton.textContent = t("tools.common.close");
       closeButton.addEventListener("click", close);
       buttons.appendChild(closeButton);
       return {

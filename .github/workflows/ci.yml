@@ -26,8 +26,14 @@ jobs:
           - name: Ubuntu 24.04
             runner: ubuntu-24.04
             rust: "1.96.1"
+          - name: Windows 11
+            runner: windows-latest
+            rust: "1.95.0"
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.suite == 'Rust' && matrix.platform.rust || '' }}
       NODE_VERSION: '20'
@@ -94,8 +100,8 @@ jobs:
         if: matrix.suite == 'Browser' && runner.os == 'Linux'
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Chromium auf macOS installieren
-        if: matrix.suite == 'Browser' && runner.os == 'macOS'
+      - name: Chromium auf macOS/Windows installieren
+        if: matrix.suite == 'Browser' && (runner.os == 'macOS' || runner.os == 'Windows')
         run: pnpm exec playwright install chromium
 
       - name: Rust-Gates ausführen

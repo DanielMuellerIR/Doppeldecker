@@ -32,14 +32,23 @@ TARGET_OS = re.compile(r'target_os\s*=\s*"([^"]+)"')
 
 
 def versionierte_rust_dateien() -> list[Path]:
-    ausgabe = subprocess.run(
-        ["git", "ls-files", "*.rs"],
-        cwd=ROOT,
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout
-    return [ROOT / zeile for zeile in ausgabe.splitlines() if zeile]
+    if (ROOT / ".git").exists():
+        ausgabe = subprocess.run(
+            ["git", "ls-files", "*.rs"],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        ).stdout
+        return [ROOT / zeile for zeile in ausgabe.splitlines() if zeile]
+    dateien: list[Path] = []
+    for ordner in ("core", "cli", "src-tauri", "fuzz", "native"):
+        basis = ROOT / ordner
+        if basis.is_dir():
+            dateien.extend(
+                p for p in sorted(basis.rglob("*.rs")) if "target" not in p.parts
+            )
+    return dateien
 
 
 def plattformbedingung(attribute: str) -> str | None:

@@ -1,5 +1,6 @@
 //! Vollständige lesende Bereiche und gehaltener Seek-Reader; keine SMB-Schreibfähigkeit.
 use super::*;
+use crate::i18n::tr;
 use crate::metadata::{DataExtent, SparseReadIssue};
 use crate::vfs::SparseRead;
 use smb2::msg::header::ErrorResponse;
@@ -43,7 +44,10 @@ struct RangeScan {
 impl RangeScan {
     fn new(size: u64) -> io::Result<Self> {
         if size > i64::MAX as u64 {
-            return Err(invalid("SMB-Sparse-Dateigröße liegt außerhalb signed64"));
+            return Err(invalid(tr(
+                "SMB-Sparse-Dateigröße liegt außerhalb signed64",
+                "SMB sparse file size is outside the signed 64-bit range",
+            )));
         }
         Ok(Self {
             size,
@@ -132,11 +136,17 @@ fn parse_ranges(
         || read_u32(body, 28)? != 0
         || read_u32(body, 40)? != 0
     {
-        return Err(invalid("Ungültiger SMB-Sparse-IOCTL-Header"));
+        return Err(invalid(tr(
+            "Ungültiger SMB-Sparse-IOCTL-Header",
+            "Invalid SMB sparse IOCTL header",
+        )));
     }
     let count = read_u32(body, 36)?;
     if count > limit || !count.is_multiple_of(16) {
-        return Err(invalid("Ungültige SMB-Sparse-Antwortlänge"));
+        return Err(invalid(tr(
+            "Ungültige SMB-Sparse-Antwortlänge",
+            "Invalid SMB sparse response length",
+        )));
     }
     if count == 0 {
         return Ok(vec![]);
@@ -146,15 +156,27 @@ fn parse_ranges(
     let offset = read_u32(body, 32)?
         .checked_sub(64)
         .filter(|offset| *offset >= 48)
-        .ok_or_else(|| invalid("SMB-Sparse-Ausgabe liegt im Header"))? as usize;
+        .ok_or_else(|| {
+            invalid(tr(
+                "SMB-Sparse-Ausgabe liegt im Header",
+                "SMB sparse output overlaps the header",
+            ))
+        })? as usize;
     let bytes = body
         .get(
-            offset
-                ..offset
-                    .checked_add(count as usize)
-                    .ok_or_else(|| invalid("SMB-Sparse-Puffer läuft über"))?,
+            offset..offset.checked_add(count as usize).ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Sparse-Puffer läuft über",
+                    "SMB sparse buffer length overflowed",
+                ))
+            })?,
         )
-        .ok_or_else(|| invalid("Abgeschnittene SMB-Sparse-Ausgabe"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "Abgeschnittene SMB-Sparse-Ausgabe",
+                "Truncated SMB sparse output",
+            ))
+        })?;
     let mut ranges = Vec::new();
     let mut previous = query_start;
     for chunk in bytes.chunks_exact(16) {
@@ -163,16 +185,27 @@ fn parse_ranges(
         let end = start
             .checked_add(length)
             .filter(|end| *end <= i64::MAX as u64)
-            .ok_or_else(|| invalid("SMB-Sparse-Bereich läuft über signed64"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Sparse-Bereich läuft über signed64",
+                    "SMB sparse range exceeds the signed 64-bit range",
+                ))
+            })?;
         if start > i64::MAX as u64 || length == 0 || end <= query_start || start >= size {
-            return Err(invalid("SMB-Sparse-Bereich schneidet die Anfrage nicht"));
+            return Err(invalid(tr(
+                "SMB-Sparse-Bereich schneidet die Anfrage nicht",
+                "SMB sparse range does not intersect the requested range",
+            )));
         }
         // MS-FSCC verlangt eine Schnittmenge, nicht auf allen Servern bereits
         // exakt beschnittene Clustergrenzen. Nur der logische Teil wird kopiert.
         let start = start.max(query_start);
         let end = end.min(size);
         if start < previous {
-            return Err(invalid("Überlappende oder ungeordnete SMB-Sparse-Bereiche"));
+            return Err(invalid(tr(
+                "Überlappende oder ungeordnete SMB-Sparse-Bereiche",
+                "Overlapping or unordered SMB sparse ranges",
+            )));
         }
         ranges.push(DataExtent {
             offset: start,
@@ -321,7 +354,10 @@ impl SparseReader {
         if self.state != ReaderState::Active {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "SMB-Sparse-Reader ist abgeschlossen",
+                tr(
+                    "SMB-Sparse-Reader ist abgeschlossen",
+                    "SMB sparse reader is closed",
+                ),
             ));
         }
         check_cancel(Some(&self.cancel))
@@ -371,7 +407,10 @@ pub(in crate::smb) fn seek_position(
     if !(0..=i128::from(i64::MAX)).contains(&value) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "SMB-Sparse-Seek liegt außerhalb signed64",
+            tr(
+                "SMB-Sparse-Seek liegt außerhalb signed64",
+                "SMB sparse seek is outside the signed 64-bit range",
+            ),
         ));
     }
     Ok(value as u64)
@@ -391,7 +430,10 @@ impl SparseRead for SparseReader {
         if self.state != ReaderState::Active {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "SMB-Sparse-Reader ist fehlgeschlagen",
+                tr(
+                    "SMB-Sparse-Reader ist fehlgeschlagen",
+                    "SMB sparse reader failed",
+                ),
             ));
         }
         self.state = ReaderState::Failed;
@@ -405,9 +447,10 @@ impl SparseRead for SparseReader {
             if same_manifest_base(&self.before, &after) {
                 Ok(())
             } else {
-                Err(crate::real_mode::plan_drift(
+                Err(crate::real_mode::plan_drift(tr(
                     "SMB-Sparse-Quelle änderte sich am gehaltenen Handle",
-                ))
+                    "SMB sparse source changed on the held handle",
+                )))
             }
         });
         let close = self.close();

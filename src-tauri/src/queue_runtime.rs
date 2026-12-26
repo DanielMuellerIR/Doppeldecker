@@ -239,7 +239,11 @@ pub(crate) fn remote_quarantine_base(label: &str, target: &Path) -> Result<PathB
     let parent = target.parent().ok_or_else(|| {
         AppError::new(
             "sandbox_violation",
-            format!("{label}-Ziel besitzt keinen Quarantäne-Namespace"),
+            if doppeldecker_core::i18n::is_en() {
+                format!("{label} target has no quarantine namespace")
+            } else {
+                format!("{label}-Ziel besitzt keinen Quarantäne-Namespace")
+            },
         )
     })?;
     Ok(parent.join(".doppeldecker-quarantine"))
@@ -348,7 +352,10 @@ where
         if current.revision != expected.revision {
             return Err(AppError::new(
                 "plan_drift",
-                "Das Verbindungsprofil änderte sich während des Verbindungsaufbaus",
+                doppeldecker_core::i18n::tr(
+                    "Das Verbindungsprofil änderte sich während des Verbindungsaufbaus",
+                    "The connection profile changed while establishing the connection",
+                ),
             ));
         }
         let mut connections = pool.lock_recover();
@@ -397,7 +404,10 @@ pub(crate) fn ensure_requested_profile_revision(
     }
     Err(AppError::new(
         "plan_drift",
-        "Die angeforderte Profilrevision fehlt oder ist nicht mehr aktuell",
+        doppeldecker_core::i18n::tr(
+            "Die angeforderte Profilrevision fehlt oder ist nicht mehr aktuell",
+            "The requested profile revision is missing or outdated",
+        ),
     ))
 }
 
@@ -410,7 +420,15 @@ fn ensure_pending_profile_binding(
     let binding = bindings
         .iter()
         .find(|binding| binding_matches_profile(binding, protocol, profile_id))
-        .ok_or_else(|| AppError::new("plan_drift", "Remote-Profilbindung fehlt"))?;
+        .ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr(
+                    "Remote-Profilbindung fehlt",
+                    "Remote profile binding is missing",
+                ),
+            )
+        })?;
     ensure_requested_profile_revision(requested_revision, binding)
 }
 
@@ -478,10 +496,17 @@ fn reset_consumed_remote_preparation_using(
         Ok(()) => original_error,
         Err(error) => {
             let mut reset_error = AppError::from(error);
-            reset_error.message = format!(
-                "{}; Queue-Vorbereitung konnte nicht zurückgesetzt werden: {}. Die Vorbereitung ist nicht mehr verfügbar. Schreibfehler beheben, App neu starten und den Queue-Eintrag mit „Neu prüfen“ erneut vorbereiten.",
-                original_error.message, reset_error.message,
-            );
+            reset_error.message = if doppeldecker_core::i18n::is_en() {
+                format!(
+                    "{}; queue preparation could not be reset: {}. The preparation is no longer available. Fix the write error, restart the app, and re-prepare the queue entry with \"Re-check\".",
+                    original_error.message, reset_error.message,
+                )
+            } else {
+                format!(
+                    "{}; Queue-Vorbereitung konnte nicht zurückgesetzt werden: {}. Die Vorbereitung ist nicht mehr verfügbar. Schreibfehler beheben, App neu starten und den Queue-Eintrag mit „Neu prüfen“ erneut vorbereiten.",
+                    original_error.message, reset_error.message,
+                )
+            };
             // Ein unklarer Probeausgang verbietet Wiederholungen auch dann,
             // wenn zusätzlich der mutationslose Journalreset scheitert.
             if original_error.code == doppeldecker_core::ErrorCode::OutcomeUnclear.as_str() {
@@ -507,13 +532,22 @@ fn reset_stale_queue_preparation<T>(
     after_discard: impl FnOnce(),
 ) -> Result<(), AppError> {
     let mut pending = slot.lock_recover();
-    let value = pending
-        .as_ref()
-        .ok_or_else(|| AppError::new("app", "Queue-Vorbereitung fehlt im RAM"))?;
+    let value = pending.as_ref().ok_or_else(|| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Queue-Vorbereitung fehlt im RAM",
+                "Queue preparation is missing in RAM",
+            ),
+        )
+    })?;
     if operation_id(value) != requested_operation_id {
         return Err(AppError::new(
             "plan_drift",
-            "Queue-Vorbereitung gehört zu einem anderen Eintrag",
+            doppeldecker_core::i18n::tr(
+                "Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                "Queue preparation belongs to another entry",
+            ),
         ));
     }
     let stale = match ensure_current(bindings(value)) {
@@ -669,7 +703,10 @@ pub(crate) fn invalidate_remote_profile(
                         let queue = queue.as_ref().ok_or_else(|| {
                             AppError::new(
                                 "outcome_unclear",
-                                "Remote-Vorbereitung war vorhanden, aber ihre Fensterqueue fehlt",
+                                doppeldecker_core::i18n::tr(
+                                    "Remote-Vorbereitung war vorhanden, aber ihre Fensterqueue fehlt",
+                                    "Remote preparation existed, but its window queue is missing",
+                                ),
                             )
                         })?;
                         queue
@@ -779,13 +816,19 @@ fn store_profile_bound_pending_using<T>(
     if generation.is_some_and(|(current, expected)| current.load(Ordering::Acquire) != expected) {
         return Err(AppError::new(
             "plan_drift",
-            "Die Sync-Vorbereitung wurde inzwischen verworfen",
+            doppeldecker_core::i18n::tr(
+                "Die Sync-Vorbereitung wurde inzwischen verworfen",
+                "The sync preparation has since been discarded",
+            ),
         ));
     }
     if slot.is_some() {
         return Err(AppError::new(
             "busy",
-            "Während der Vorbereitung entstand bereits ein anderer Pending-Lauf",
+            doppeldecker_core::i18n::tr(
+                "Während der Vorbereitung entstand bereits ein anderer Pending-Lauf",
+                "Another pending run was created during preparation",
+            ),
         ));
     }
     *slot = Some(pending);
@@ -799,12 +842,14 @@ fn ensure_profile_bindings_current_using(
     for binding in bindings {
         let current = current_revision(binding)?;
         if current != Some(binding.revision) {
+            let proto = binding.protocol.as_str().to_uppercase();
             return Err(AppError::new(
                 "plan_drift",
-                format!(
-                    "Das {}-Profil änderte sich seit der Vorbereitung",
-                    binding.protocol.as_str().to_uppercase()
-                ),
+                if doppeldecker_core::i18n::is_en() {
+                    format!("The {proto} profile changed since preparation")
+                } else {
+                    format!("Das {proto}-Profil änderte sich seit der Vorbereitung")
+                },
             ));
         }
     }
@@ -1096,7 +1141,10 @@ fn reject_while_closing(state: &WindowState) -> Result<(), AppError> {
     if state.operations_are_closing() {
         return Err(AppError::new(
             "busy",
-            "Fenster oder App werden gerade geschlossen; es kann keine neue Operation starten",
+            doppeldecker_core::i18n::tr(
+                "Fenster oder App werden gerade geschlossen; es kann keine neue Operation starten",
+                "Window or app is closing; no new operation can start",
+            ),
         ));
     }
     Ok(())
@@ -1114,7 +1162,10 @@ pub(crate) fn reserve_operation(state: &WindowState) -> Result<Cancel, AppError>
     if active.is_some() {
         return Err(AppError::new(
             "busy",
-            "Es läuft bereits eine Datei- oder Sync-Operation",
+            doppeldecker_core::i18n::tr(
+                "Es läuft bereits eine Datei- oder Sync-Operation",
+                "A file or sync operation is already running",
+            ),
         ));
     }
     let cancel = Cancel::new();
@@ -1131,7 +1182,10 @@ fn ensure_extension_allowed(
     {
         return Err(AppError::new(
             "busy",
-            "Fenster oder App werden gerade geschlossen; die Queue wurde nicht erweitert",
+            doppeldecker_core::i18n::tr(
+                "Fenster oder App werden gerade geschlossen; die Queue wurde nicht erweitert",
+                "Window or app is closing; the queue was not extended",
+            ),
         ));
     }
     Ok(())
@@ -1334,7 +1388,11 @@ fn enqueue_protocol_sync_using<C: Into<RemoteSyncConnection>>(
         let prepared = pending.as_ref().ok_or_else(|| {
             AppError::new(
                 "app",
-                format!("Keine {name}-Vorbereitung zum Einreihen vorhanden"),
+                if doppeldecker_core::i18n::is_en() {
+                    format!("No {name} preparation available to queue")
+                } else {
+                    format!("Keine {name}-Vorbereitung zum Einreihen vorhanden")
+                },
             )
         })?;
         ensure_pending_profile_binding(
@@ -1346,7 +1404,13 @@ fn enqueue_protocol_sync_using<C: Into<RemoteSyncConnection>>(
         if requested_operation != prepared.operation {
             return Err(AppError::new(
                 "plan_drift",
-                format!("{name}-Queueanfrage stimmt nicht exakt mit der vorbereiteten Operation überein"),
+                if doppeldecker_core::i18n::is_en() {
+                    format!("{name} queue request does not exactly match the prepared operation")
+                } else {
+                    format!(
+                        "{name}-Queueanfrage stimmt nicht exakt mit der vorbereiteten Operation überein"
+                    )
+                },
             ));
         }
         let (queue, _) = extension.enqueue_with_profile_bindings_using(
@@ -1422,7 +1486,10 @@ pub(crate) fn begin_profile_transaction<'a>(
     let busy = || {
         AppError::new(
             "busy",
-            "Die App prüft gerade das Beenden; das Verbindungsprofil wurde nicht gespeichert",
+            doppeldecker_core::i18n::tr(
+                "Die App prüft gerade das Beenden; das Verbindungsprofil wurde nicht gespeichert",
+                "The app is currently checking exit state; the connection profile was not saved",
+            ),
         )
     };
     // Dieselbe Barriere setzt CloseRequested vor `closing` und ExitRequested vor
@@ -1434,8 +1501,13 @@ pub(crate) fn begin_profile_transaction<'a>(
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(AppError::new("busy",
-                "Ein anderes Fenster bearbeitet gerade ein Verbindungsprofil; bitte anschließend erneut versuchen"));
+            return Err(AppError::new(
+                "busy",
+                doppeldecker_core::i18n::tr(
+                    "Ein anderes Fenster bearbeitet gerade ein Verbindungsprofil; bitte anschließend erneut versuchen",
+                    "Another window is currently editing a connection profile; please try again afterwards",
+                ),
+            ));
         }
     };
     ensure_extension_allowed(Some(window), state).map_err(|_| busy())?;
@@ -1491,7 +1563,15 @@ fn run_reserved_cancellable<T>(
     // dauerhaft belegen. Der Panictext kann Providerdaten enthalten und wird
     // deshalb nicht in den fachlichen Fehler übernommen.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(&cancel)))
-        .unwrap_or_else(|_| Err(AppError::new("app", "Hintergrundarbeit wurde unterbrochen")));
+        .unwrap_or_else(|_| {
+            Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Hintergrundarbeit wurde unterbrochen",
+                    "Background task was interrupted",
+                ),
+            ))
+        });
     state.active_cancel.lock_recover().take();
     terminal(&result);
     Ok(result)
@@ -1544,10 +1624,13 @@ pub(crate) fn finish_operation(
 /// dasteht. Der neue Ordner entstünde dann an einer Stelle, die der Nutzer nie gesehen
 /// hat. Die Absage gehört deshalb ins Backend und nicht nur ins Frontend.
 pub(crate) fn require_absolute_remote_parent(parent: &str) -> Result<(), AppError> {
-    if !Path::new(parent).is_absolute() {
+    if !doppeldecker_core::path::is_remote_absolute(Path::new(parent)) {
         return Err(AppError::new(
             "invalid_input",
-            "Ordner anlegen braucht einen absoluten Elternpfad auf dem Server",
+            doppeldecker_core::i18n::tr(
+                "Ordner anlegen braucht einen absoluten Elternpfad auf dem Server",
+                "Creating a folder requires an absolute parent path on the server",
+            ),
         ));
     }
     Ok(())
@@ -1601,9 +1684,8 @@ pub(crate) fn operation_queue(
     }
     let path = app_config_dir(app)?.join(queue_journal_name(label)?);
     let process_lock = acquire_shared_process_lock(&app.state::<AppState>(), &path)?;
-    let queue = Arc::new(
-        OperationQueue::open_with_process_lock(path, process_lock).map_err(AppError::from)?,
-    );
+    let queue =
+        Arc::new(OperationQueue::open_for_window(path, process_lock).map_err(AppError::from)?);
     *slot = Some(queue.clone());
     Ok(queue)
 }
@@ -1643,7 +1725,10 @@ fn acquire_shared_process_lock(
         return state.queue_process_lock.get().cloned().ok_or_else(|| {
             AppError::new(
                 "queue",
-                "Prozesslock konnte nicht eindeutig gebunden werden",
+                doppeldecker_core::i18n::tr(
+                    "Prozesslock konnte nicht eindeutig gebunden werden",
+                    "Process lock could not be uniquely bound",
+                ),
             )
         });
     }
@@ -1665,7 +1750,10 @@ pub(crate) fn queue_journal_name(label: &str) -> Result<String, AppError> {
     {
         return Err(AppError::new(
             "invalid_input",
-            "Fensterlabel ist für ein Queue-Journal ungeeignet",
+            doppeldecker_core::i18n::tr(
+                "Fensterlabel ist für ein Queue-Journal ungeeignet",
+                "Window label is invalid for a queue journal",
+            ),
         ));
     }
     Ok(format!("operations-queue-{label}.json"))
@@ -1681,7 +1769,10 @@ pub(crate) fn window_data_file_name(base: &str, label: &str) -> Result<String, A
     let (stem, extension) = base.rsplit_once('.').ok_or_else(|| {
         AppError::new(
             "invalid_input",
-            "Fensterbezogene Datendatei braucht eine Erweiterung",
+            doppeldecker_core::i18n::tr(
+                "Fensterbezogene Datendatei braucht eine Erweiterung",
+                "Window-scoped data file requires a filename extension",
+            ),
         )
     })?;
     Ok(format!("{stem}-{label}.{extension}"))
@@ -1752,7 +1843,8 @@ pub(crate) fn emit_queue_snapshot<R: tauri::Runtime>(
     label: &str,
     queue: &OperationQueue,
 ) {
-    let _ = emit_to_window_label(app, label, "queue-updated", queue.snapshot());
+    let payload = crate::frontend_payload::FrontendQueueSnapshot::from(queue.snapshot());
+    let _ = app.emit_to(webview_event_target(label), "queue-updated", payload);
 }
 
 /// Ein verhindertes Schließen öffnet das Gate und weckt bereits bestätigte Arbeit
@@ -1884,11 +1976,19 @@ fn initialize_queue_worker(
         let _journals = app_state.trash_journal_guard.lock_recover();
         match recover_trash_journals(&trash_journal_dir) {
             Ok(recovery) if recovery.is_clean() => Ok(()),
-            Ok(recovery) => Err(format!(
-                "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
-                recovery.recovery_paths.join(", "),
-                recovery.errors.join("; ")
-            )),
+            Ok(recovery) => Err(if doppeldecker_core::i18n::is_en() {
+                format!(
+                    "Trash recovery is unresolved before queue start: {}{}",
+                    recovery.recovery_paths.join(", "),
+                    recovery.errors.join("; ")
+                )
+            } else {
+                format!(
+                    "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
+                    recovery.recovery_paths.join(", "),
+                    recovery.errors.join("; ")
+                )
+            }),
             Err(error) => Err(error.to_string()),
         }
     });
@@ -2127,12 +2227,38 @@ fn execute_queue_entry(
             match opened {
                 Ok(store) => Some(store),
                 Err(error) => {
-                    let error = doppeldecker_core::coded_error(error.kind(), doppeldecker_core::error_code(&error),
-                            format!("Archivmomentaufnahme ist nicht verfügbar; Archiv erneut öffnen: {error}"));
-                    let error = match queue.fail_file_coded(&operation_id, Progress::default(), &error, &[]) {
-                            Ok(()) => error,
-                            Err(persistence_error) => doppeldecker_core::coded_error(persistence_error.kind(), doppeldecker_core::error_code(&persistence_error), format!("Cacheprüfung scheiterte ({error}); Queueabschluss ebenfalls fehlgeschlagen: {persistence_error}")),
-                        };
+                    let error = doppeldecker_core::coded_error(
+                        error.kind(),
+                        doppeldecker_core::error_code(&error),
+                        if doppeldecker_core::i18n::is_en() {
+                            format!("Archive snapshot is unavailable; reopen the archive: {error}")
+                        } else {
+                            format!(
+                                "Archivmomentaufnahme ist nicht verfügbar; Archiv erneut öffnen: {error}"
+                            )
+                        },
+                    );
+                    let error = match queue.fail_file_coded(
+                        &operation_id,
+                        Progress::default(),
+                        &error,
+                        &[],
+                    ) {
+                        Ok(()) => error,
+                        Err(persistence_error) => doppeldecker_core::coded_error(
+                            persistence_error.kind(),
+                            doppeldecker_core::error_code(&persistence_error),
+                            if doppeldecker_core::i18n::is_en() {
+                                format!(
+                                    "Cache check failed ({error}); recording queue failure also failed: {persistence_error}"
+                                )
+                            } else {
+                                format!(
+                                    "Cacheprüfung scheiterte ({error}); Queueabschluss ebenfalls fehlgeschlagen: {persistence_error}"
+                                )
+                            },
+                        ),
+                    };
                     return QueueTerminalEvent::with_progress(
                         None,
                         QueueTerminalOutcome::AppError(error.into()),
@@ -2198,7 +2324,11 @@ fn execute_queue_entry(
                 class,
                 AppError::new(
                     "queue_confirmation_required",
-                    format!("{reason}. Der Auftrag wartet in der Queue auf deine Bestätigung."),
+                    if doppeldecker_core::i18n::is_en() {
+                        format!("{reason}. The job is waiting in the queue for your confirmation.")
+                    } else {
+                        format!("{reason}. Der Auftrag wartet in der Queue auf deine Bestätigung.")
+                    },
                 ),
             )
         }
@@ -2263,9 +2393,13 @@ fn persist_queue_execution_error(
     }) {
         if let Err(journal_error) = queue.fail_coded(operation_id, entry.progress, error) {
             report.code = doppeldecker_core::ErrorCode::OutcomeUnclear.as_str().into();
-            report.message = format!(
-                "{error}; Queue-Fehlerabschluss konnte nicht gesichert werden: {journal_error}"
-            );
+            report.message = if doppeldecker_core::i18n::is_en() {
+                format!("{error}; queue failure status could not be saved: {journal_error}")
+            } else {
+                format!(
+                    "{error}; Queue-Fehlerabschluss konnte nicht gesichert werden: {journal_error}"
+                )
+            };
             for path in entry
                 .temp_recovery_paths
                 .into_iter()

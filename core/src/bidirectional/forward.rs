@@ -1,6 +1,7 @@
 //! Best-Effort-Vorwärtslauf mit Neuplanung nach Teilfehlern gegen die letzte
 //! gemeinsame Baseline. Diese Klasse besitzt ausdrücklich keinen Universalrollback.
 use super::*;
+use crate::i18n::{active_language, with_language, UiLang};
 use crate::{
     Cancel, ContentSyncPreview, PreparedContentSync, Progress, ProviderEndpoint, SyncStats,
 };
@@ -33,9 +34,10 @@ impl ForwardJournal {
             || self.execution_class != FORWARD_CLASS
             || self.digest != expected.digest
         {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Forwardjournal hat eine unbekannte Klasse oder einen ungültigen Digest",
-            ));
+                "Forward journal has an unknown class or an invalid digest",
+            )));
         }
         for run in self.active.iter().chain(&self.history) {
             run.validate()?;
@@ -53,9 +55,10 @@ impl ForwardJournal {
                     )
                 })
             {
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "Rollback- oder Typwechselzustand gehört nicht zur Forwardklasse",
-                ));
+                    "Rollback or type change state does not belong to the forward class",
+                )));
             }
         }
         Ok(())
@@ -69,8 +72,13 @@ fn load(store: &BaselineStore) -> io::Result<Option<ForwardJournal>> {
     else {
         return Ok(None);
     };
-    let journal: ForwardJournal = serde_json::from_slice(&payload)
-        .map_err(|error| invalid_data(format!("Forwardjournal ist beschädigt: {error}")))?;
+    let journal: ForwardJournal = serde_json::from_slice(&payload).map_err(|error| {
+        invalid_data(if is_en() {
+            format!("Forward journal is corrupt: {error}")
+        } else {
+            format!("Forwardjournal ist beschädigt: {error}")
+        })
+    })?;
     journal.validate()?;
     Ok(Some(journal))
 }
@@ -83,11 +91,18 @@ fn confirm_saved_journal(store: &BaselineStore, journal: &ForwardJournal) -> io:
         return Ok(false);
     }
     let path = journal_path(store);
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid_input("Forwardjournal braucht einen Elternordner"))?;
-    let (file, _) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?
-        .ok_or_else(|| invalid_data("Forwardjournal verschwand"))?;
+    let parent = path.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Forwardjournal braucht einen Elternordner",
+            "Forward journal needs a parent folder",
+        ))
+    })?;
+    let (file, _) = read_store_payload(&path, MAX_RUN_JOURNAL_BYTES)?.ok_or_else(|| {
+        invalid_data(tr(
+            "Forwardjournal verschwand",
+            "Forward journal disappeared",
+        ))
+    })?;
     file.sync_all()?;
     File::open(parent)?.sync_all()?;
     Ok(load(store)?.as_ref() == Some(journal))
@@ -98,14 +113,18 @@ fn save(store: &BaselineStore, journal: &mut ForwardJournal) -> io::Result<()> {
     journal.validate()?;
     let payload = serde_json::to_vec(journal).map_err(io::Error::other)?;
     if payload.len() as u64 > MAX_RUN_JOURNAL_BYTES {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Forwardjournal überschreitet die Größenbegrenzung",
-        ));
+            "Forward journal exceeds the size limit",
+        )));
     }
     let path = journal_path(store);
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid_input("Forwardjournal braucht einen Elternordner"))?;
+    let parent = path.parent().ok_or_else(|| {
+        invalid_input(tr(
+            "Forwardjournal braucht einen Elternordner",
+            "Forward journal needs a parent folder",
+        ))
+    })?;
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
     let suffix: String = nonce.iter().map(|value| format!("{value:02x}")).collect();
@@ -122,7 +141,7 @@ fn save(store: &BaselineStore, journal: &mut ForwardJournal) -> io::Result<()> {
         file.write_all(&payload)?;
         file.sync_all()?;
         std::fs::rename(&temp, &path)?;
-        File::open(parent)?.sync_all()
+        crate::os_io::sync_dir_if_supported(parent)
     })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
@@ -132,7 +151,13 @@ fn save(store: &BaselineStore, journal: &mut ForwardJournal) -> io::Result<()> {
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("Forwardjournal bleibt undauerhaft: {error}; {barrier}"),
+                if is_en() {
+                    format!(
+                        "Durability of the forward journal is still unconfirmed: {error}; {barrier}"
+                    )
+                } else {
+                    format!("Forwardjournal bleibt undauerhaft: {error}; {barrier}")
+                },
             )
         })? {
             return Ok(());
@@ -151,10 +176,10 @@ fn forward_conflict_views(
     for view in &mut conflict_details {
         for choice in &mut view.choices {
             choice.explanation=match &choice.decision {
-                ConflictDecision::KeepLeft=>"Linken Zustand am Originalpfad übernehmen. Wiederherstellbarkeit und dauerhafte Wirkungen stehen in der anschließenden Bilanz.",
-                ConflictDecision::KeepRight=>"Rechten Zustand am Originalpfad übernehmen. Wiederherstellbarkeit und dauerhafte Wirkungen stehen in der anschließenden Bilanz.",
-                ConflictDecision::KeepBoth {..}=>"Beide Fassungen unter den gebundenen Namen behalten; die anschließende Bilanz nennt die Originalpfadwirkung.",
-                ConflictDecision::Skip=>"Beide Fassungen unverändert lassen; die gemeinsame Baseline dieses Unterbaums bleibt erhalten.",
+                ConflictDecision::KeepLeft=>tr("Linken Zustand am Originalpfad übernehmen. Wiederherstellbarkeit und dauerhafte Wirkungen stehen in der anschließenden Bilanz.", "Keep the left state at the original path. The next summary shows what can be recovered and what is permanent."),
+                ConflictDecision::KeepRight=>tr("Rechten Zustand am Originalpfad übernehmen. Wiederherstellbarkeit und dauerhafte Wirkungen stehen in der anschließenden Bilanz.", "Keep the right state at the original path. The next summary shows what can be recovered and what is permanent."),
+                ConflictDecision::KeepBoth {..}=>tr("Beide Fassungen unter den gebundenen Namen behalten; die anschließende Bilanz nennt die Originalpfadwirkung.", "Keep both versions under the assigned names. The next summary shows what happens to the original path."),
+                ConflictDecision::Skip=>tr("Beide Fassungen unverändert lassen; die gemeinsame Baseline dieses Unterbaums bleibt erhalten.", "Leave both versions unchanged. Keep the shared baseline for this subtree."),
             }.into();
         }
     }
@@ -279,6 +304,7 @@ pub struct PreparedForwardBidirectional {
     queue_execution_bound: bool,
     unresolved: BidirectionalPlan,
     preview: ForwardBidirectionalPreview,
+    language: UiLang,
     created: std::time::Instant,
 }
 pub struct ForwardBidirectionalRun {
@@ -309,8 +335,22 @@ fn changed_paths(before: &TreeSnapshot, after: &TreeSnapshot) -> Vec<BinaryRelat
         .collect()
 }
 fn staging_blocked(message: &str, paths: &[String]) -> io::Error {
-    crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::WouldBlock, crate::ErrorCode::OutcomeUnclear,
-        format!("{message} Reste am angegebenen Provider/Konto prüfen und über normale Dateiaktionen bewusst außerhalb beider Paarwurzeln sichern; danach frisch planen. Keine automatische Löschung oder Wiederholung.")), paths)
+    crate::error::with_recovery_paths(
+        crate::coded_error(
+            io::ErrorKind::WouldBlock,
+            crate::ErrorCode::OutcomeUnclear,
+            if is_en() {
+                format!(
+                    "{message} Inspect the remaining files on the indicated provider and account. Use ordinary file actions to save them outside both pair roots, then plan the sync again. There is no automatic deletion or retry."
+                )
+            } else {
+                format!(
+                    "{message} Reste am angegebenen Provider/Konto prüfen und über normale Dateiaktionen bewusst außerhalb beider Paarwurzeln sichern; danach frisch planen. Keine automatische Löschung oder Wiederholung."
+                )
+            },
+        ),
+        paths,
+    )
 }
 
 fn projection_target(kind: &BidirectionalProjectionKind) -> EndpointSide {
@@ -373,9 +413,10 @@ fn reject_unresolved_staging(
         return Ok(());
     };
     if run.left_binding != *left_binding || run.right_binding != *right_binding {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forward-Endpunktidentitäten änderten sich vor der Zwischenstandsprüfung",
-        ));
+            "Forward endpoint identities changed before checking the intermediate state",
+        )));
     }
     let Some(owner) = &journal.recovery_owner else {
         if journal.active.is_some()
@@ -384,13 +425,23 @@ fn reject_unresolved_staging(
                 .iter()
                 .any(|projection| projection.state == BidirectionalProjectionState::Running)
         {
-            return Err(staging_blocked("Der unterbrochene direkte oder ältere Forwardlauf besitzt keinen nachweisbaren Temp-Intentowner; sicherer Neuabgleich ist gesperrt.", &[]));
+            return Err(staging_blocked(
+                tr(
+                    "Der unterbrochene direkte oder ältere Forwardlauf besitzt keinen nachweisbaren Temp-Intentowner; sicherer Neuabgleich ist gesperrt.",
+                    "The interrupted direct or older forward run has no verifiable temporary file intent owner. Safe replanning is blocked.",
+                ),
+                &[],
+            ));
         }
         return Ok(());
     };
     let candidates = crate::local_staging::forward_staging_candidates(owner).map_err(|error| {
         staging_blocked(
-            &format!("Temp-Intents sind nicht eindeutig lesbar: {error}."),
+            &if is_en() {
+                format!("Temporary file intents could not be read unambiguously: {error}.")
+            } else {
+                format!("Temp-Intents sind nicht eindeutig lesbar: {error}.")
+            },
             &[],
         )
     })?;
@@ -444,7 +495,10 @@ fn reject_unresolved_staging(
             .or_else(|| (running.len() == 1).then(|| projection_target(&running[0].projection)))
             .ok_or_else(|| {
                 staging_blocked(
-                    "Temp-Intent besitzt keinen eindeutig gebundenen Projektionsendpunkt.",
+                    tr(
+                        "Temp-Intent besitzt keinen eindeutig gebundenen Projektionsendpunkt.",
+                        "Temporary file intent has no uniquely bound projection endpoint.",
+                    ),
                     &[candidate.object.recovery_hint()],
                 )
             })?;
@@ -483,7 +537,10 @@ fn reject_unresolved_staging(
         if let Some(binding) = candidate.ftps {
             if binding.stou_name_unknown {
                 return Err(staging_blocked(
-                    "Ein FTP-/FTPS-Tempname blieb unbekannt; sein Fehlen ist nicht belegt.",
+                    tr(
+                        "Ein FTP-/FTPS-Tempname blieb unbekannt; sein Fehlen ist nicht belegt.",
+                        "An FTP or FTPS temporary name is unknown, so its absence cannot be verified.",
+                    ),
                     &[path.to_string_lossy().into_owned()],
                 ));
             }
@@ -504,7 +561,10 @@ fn reject_unresolved_staging(
                 })
                 .ok_or_else(|| {
                     staging_blocked(
-                        "FTP-/FTPS-Intent passt nicht zum gebundenen Konto und Root.",
+                        tr(
+                            "FTP-/FTPS-Intent passt nicht zum gebundenen Konto und Root.",
+                            "FTP or FTPS intent does not match the bound account and root.",
+                        ),
                         &[path.to_string_lossy().into_owned()],
                     )
                 })?;
@@ -523,7 +583,10 @@ fn reject_unresolved_staging(
         let paths = vec![object.recovery_hint()];
         if candidate.active {
             return Err(staging_blocked(
-                "Ein eigener Transfer hält noch eine aktive Registry-Lease.",
+                tr(
+                    "Ein eigener Transfer hält noch eine aktive Registry-Lease.",
+                    "One of this run's transfers still holds an active registry lease.",
+                ),
                 &paths,
             ));
         }
@@ -534,21 +597,35 @@ fn reject_unresolved_staging(
             Ok(true) => {}
             Ok(false) => {
                 return Err(staging_blocked(
-                    &format!(
-                        "Eigener Zwischenstand auf {:?} ({side:?}) ist noch vorhanden.",
-                        endpoint.kind()
-                    ),
+                    &if is_en() {
+                        format!(
+                            "This run's intermediate file on {:?} ({side:?}) is still present.",
+                            endpoint.kind()
+                        )
+                    } else {
+                        format!(
+                            "Eigener Zwischenstand auf {:?} ({side:?}) ist noch vorhanden.",
+                            endpoint.kind()
+                        )
+                    },
                     &paths,
-                ))
+                ));
             }
             Err(error) => {
                 return Err(staging_blocked(
-                    &format!(
-                    "Eigener Zwischenstand auf {:?} ({side:?}) ist nicht sicher prüfbar: {error}.",
-                    endpoint.kind()
-                ),
+                    &if is_en() {
+                        format!(
+                            "This run's intermediate file on {:?} ({side:?}) could not be safely checked: {error}.",
+                            endpoint.kind()
+                        )
+                    } else {
+                        format!(
+                            "Eigener Zwischenstand auf {:?} ({side:?}) ist nicht sicher prüfbar: {error}.",
+                            endpoint.kind()
+                        )
+                    },
                     &paths,
-                ))
+                ));
             }
         }
     }
@@ -656,14 +733,16 @@ fn snapshots(
         &right_binding,
     )? != namespace_epoch
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Relevante Temp-Intents änderten sich während des Forwardscans; frisch vorbereiten",
-        ));
+            "Relevant temporary file intents changed during the forward scan. Prepare again.",
+        )));
     }
     if staging_epoch(journal)? != before_intents {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Temp-Intents änderten sich während des Forwardscans; frisch vorbereiten",
-        ));
+            "Temporary file intents changed during the forward scan. Prepare again.",
+        )));
     }
     crate::remote_real_mode::reject_overlapping_roots(
         &left_snapshot.root_identity,
@@ -781,7 +860,10 @@ pub(crate) fn prepare_forward_bidirectional_owned(
     if store.load_strict_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Ein bestehendes Strictjournal behält seinen Resume-/Rollbackvertrag",
+            tr(
+                "Ein bestehendes Strictjournal behält seinen Resume-/Rollbackvertrag",
+                "The existing strict journal still requires its own resume or rollback procedure",
+            ),
         ));
     }
     let mut previous = load(&store)?;
@@ -795,7 +877,10 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         return Err(crate::coded_error(
             io::ErrorKind::WouldBlock,
             crate::ErrorCode::ReplanRequired,
-            "Teilwirkung verlangt ausdrücklich eine frische Forward-Recoveryplanung",
+            tr(
+                "Teilwirkung verlangt ausdrücklich eine frische Forward-Recoveryplanung",
+                "Partial effects require an explicit new forward recovery plan",
+            ),
         ));
     }
     let baseline = store.load()?;
@@ -803,7 +888,13 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         run.pair_id != pair_id
             || run.baseline_digest != baseline.as_ref().map(|baseline| baseline.body_digest)
     }) {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "Forwardjournal und gemeinsame Baseline stimmen nicht überein; gegebenenfalls Abschluss-Recovery ausführen"));
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            tr(
+                "Forwardjournal und gemeinsame Baseline stimmen nicht überein; gegebenenfalls Abschluss-Recovery ausführen",
+                "Forward journal and shared baseline do not match. Run completion recovery if applicable.",
+            ),
+        ));
     }
     let ForwardSnapshots {
         left_vfs,
@@ -817,9 +908,10 @@ pub(crate) fn prepare_forward_bidirectional_owned(
     if active
         .is_some_and(|run| run.left_binding != left_binding || run.right_binding != right_binding)
     {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "Forward-Recovery hat andere Endpunktidentitäten",
-        ));
+            "Forward recovery has different endpoint identities",
+        )));
     }
     let unresolved = plan_bidirectional(
         pair_id,
@@ -830,14 +922,16 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         &right_snapshot,
     )?;
     if expected_unresolved_digest.is_some_and(|digest| digest != unresolved.plan_digest) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forward-Konfliktbestand änderte sich seit der Entscheidung",
-        ));
+            "Forward conflict state changed since the decision",
+        )));
     }
     if recovery && !resolutions.is_empty() && expected_unresolved_digest.is_none() {
-        return Err(crate::real_mode::confirmation_mismatch(
+        return Err(crate::real_mode::confirmation_mismatch(tr(
             "Recovery übernimmt Konfliktentscheidungen nur mit dem Digest der frischen Planung",
-        ));
+            "Recovery only accepts conflict decisions with the digest of the new plan",
+        )));
     }
     let mut skipped_types = Vec::new();
     for action in &unresolved.actions {
@@ -873,7 +967,7 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         previous_run_id:run.run_id,
         changed_left:changed_paths(&run.left_snapshot,&left_snapshot), changed_right:changed_paths(&run.right_snapshot,&right_snapshot),
         running_projections:run.projections.iter().filter(|projection| projection.state == BidirectionalProjectionState::Running).map(|projection|projection.ordinal).collect(),
-        warning:"Vollständig frisch beobachtete Änderungen; ein laufender Schritt kann einen unklaren Ausgang haben. Kein automatischer Retry und keine Übernahme alter Konfliktentscheidungen. Der neue Drei-Wege-Plan verwendet weiterhin die letzte gemeinsame Baseline.".into(),
+        warning:tr("Vollständig frisch beobachtete Änderungen; ein laufender Schritt kann einen unklaren Ausgang haben. Kein automatischer Retry und keine Übernahme alter Konfliktentscheidungen. Der neue Drei-Wege-Plan verwendet weiterhin die letzte gemeinsame Baseline.", "All changes have been scanned again. A step that was in progress may have an uncertain outcome. The new three-way plan still uses the last shared baseline. It does not retry automatically or reuse old conflict decisions.").into(),
     });
     let previous_digest = previous.as_ref().map(|journal| journal.digest);
     let journal = previous.unwrap_or(ForwardJournal {
@@ -914,13 +1008,14 @@ pub(crate) fn prepare_forward_bidirectional_owned(
             plan,
             digest: [0;32],
             recovery: observation,
-            limitations: vec!["Best Effort: Kein universeller Rollback. Lokale Quarantäne bleibt verfügbar; entfernte Ersetzungen und Löschungen können dauerhaft sein. Teilfehler sperren das Paar bis zu einer frischen Wirkungsbestätigung.".into()],
+            limitations: vec![tr("Best Effort: Kein universeller Rollback. Lokale Quarantäne bleibt verfügbar; entfernte Ersetzungen und Löschungen können dauerhaft sein. Teilfehler sperren das Paar bis zu einer frischen Wirkungsbestätigung.", "Best effort: Rollback is not always possible. Local quarantine remains available. Remote replacements and deletions can be permanent. Partial failure blocks the pair until you confirm the effects of a new plan.").into()],
             effects: Vec::new(),
         },
+        language: active_language(),
         created: std::time::Instant::now(),
     };
     for path in skipped_types {
-        prepared.preview.limitations.push(format!("{}: Datei-/Ordner-Typwechsel wird in dieser Forwardklasse ausgelassen; die alte gemeinsame Baseline dieses Unterbaums bleibt erhalten.",path.display_lossy()));
+        prepared.preview.limitations.push(if is_en() { format!("{}: This forward mode skips changes between files and folders. The previous shared baseline for this subtree is retained.",path.display_lossy()) } else { format!("{}: Datei-/Ordner-Typwechsel wird in dieser Forwardklasse ausgelassen; die alte gemeinsame Baseline dieses Unterbaums bleibt erhalten.",path.display_lossy()) });
     }
     if prepared.journal.active.is_none()
         && prepared.preview.stage_blocker.is_none()
@@ -965,6 +1060,7 @@ impl PreparedForwardBidirectional {
                 baseline.version != BASELINE_VERSION
                     || baseline.left_binding != self.left_binding
                     || baseline.right_binding != self.right_binding
+                    || baseline_has_quarantine_paths(baseline)
             })
             || self
                 .preview
@@ -989,9 +1085,10 @@ impl PreparedForwardBidirectional {
         expected_digest: [u8; 32],
     ) -> io::Result<Vec<BidirectionalConflictView>> {
         if expected_digest != self.preview.unresolved_digest {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Konfliktentscheidungen gehören zu einer anderen Forwardvorbereitung",
-            ));
+                "Conflict decisions belong to a different forward preparation",
+            )));
         }
         let resolved = resolve_conflicts(
             &self.unresolved,
@@ -1014,9 +1111,10 @@ impl PreparedForwardBidirectional {
             .as_ref()
             .is_some_and(|owner| owner.staging.queue != preparation_owner.queue)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Die Vorbereitung gehört zu einer anderen Fensterqueue; bitte dort neu vorbereiten",
-            ));
+                "The preparation belongs to another window's queue. Prepare again in that window.",
+            )));
         }
         let left =
             self.left
@@ -1031,9 +1129,10 @@ impl PreparedForwardBidirectional {
             || left_vfs.root_identity(left.root())? != self.left_snapshot.root_identity
             || right_vfs.root_identity(right.root())? != self.right_snapshot.root_identity
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forwardendpunkte änderten sich beim Binden an die Fensterqueue",
-            ));
+                "Forward endpoints changed while binding them to the window queue",
+            )));
         }
         let (staging, _, _) = queue.ftps_owner(Some(operation))?;
         self.owner = Some(crate::remote_real_mode::InteractiveFileOwner {
@@ -1072,10 +1171,12 @@ impl PreparedForwardBidirectional {
             return Ok(());
         }
         let mut discarded = self.journal.clone();
-        let active = discarded
-            .active
-            .take()
-            .ok_or_else(|| invalid_data("Vorbereitungsjournal fehlt"))?;
+        let active = discarded.active.take().ok_or_else(|| {
+            invalid_data(tr(
+                "Vorbereitungsjournal fehlt",
+                "Preparation journal is missing",
+            ))
+        })?;
         if active.state != BidirectionalRunState::Prepared
             || active
                 .projections
@@ -1084,7 +1185,10 @@ impl PreparedForwardBidirectional {
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Bereits ausgeführte Forwardwirkung darf nicht verworfen werden",
+                tr(
+                    "Bereits ausgeführte Forwardwirkung darf nicht verworfen werden",
+                    "Forward effects that have already occurred cannot be discarded",
+                ),
             ));
         }
         discarded.history.push(active);
@@ -1097,9 +1201,10 @@ impl PreparedForwardBidirectional {
         if confirm_saved_journal(&self.store, &discarded)? {
             return Ok(());
         }
-        Err(crate::real_mode::plan_drift(
+        Err(crate::real_mode::plan_drift(tr(
             "Forwardjournal änderte sich vor dem Verwerfen",
-        ))
+            "Forward journal changed before it could be discarded",
+        )))
     }
     fn projection(
         &self,
@@ -1170,7 +1275,10 @@ impl PreparedForwardBidirectional {
                 )
             }
             BidirectionalProjectionKind::TypeSwap { .. } => {
-                return Err(invalid_input("Typwechsel ist kein Forwardtransfer"))
+                return Err(invalid_input(tr(
+                    "Typwechsel ist kein Forwardtransfer",
+                    "A type change is not a forward transfer",
+                )));
             }
         };
         let endpoint = |side| {
@@ -1233,8 +1341,14 @@ impl PreparedForwardBidirectional {
             && (!self.preview.effects.is_empty() || self.commits_baseline())
         {
             self.discard()?;
-            return Err(crate::coded_error(io::ErrorKind::Unsupported, crate::ErrorCode::Unsupported,
-                "Mutierender Forwardlauf benötigt den dauerhaft gebundenen Queueowner; über die Forwardqueue vorbereiten und bestätigen."));
+            return Err(crate::coded_error(
+                io::ErrorKind::Unsupported,
+                crate::ErrorCode::Unsupported,
+                tr(
+                    "Mutierender Forwardlauf benötigt den dauerhaft gebundenen Queueowner; über die Forwardqueue vorbereiten und bestätigen.",
+                    "A forward run that changes files needs a durably bound queue owner. Prepare and confirm it through the forward queue.",
+                ),
+            ));
         }
         for phrase in self
             .preview
@@ -1243,30 +1357,34 @@ impl PreparedForwardBidirectional {
             .filter_map(|effect| effect.removal_confirmation.as_ref())
         {
             if !removal_phrases.contains(phrase) {
-                return Err(crate::real_mode::confirmation_mismatch(
+                return Err(crate::real_mode::confirmation_mismatch(tr(
                     "Große dauerhafte Forwardentfernung verlangt die genaue angezeigte Phrase",
-                ));
+                    "Large permanent forward removal requires the exact phrase shown",
+                )));
             }
         }
         if let Some(reason) = &self.preview.stage_blocker {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, reason.clone()));
         }
         if self.preview.digest != digest || !effects_confirmed {
-            return Err(crate::real_mode::confirmation_mismatch(
+            return Err(crate::real_mode::confirmation_mismatch(tr(
                 "Die frischen Forwardwirkungen wurden nicht bestätigt",
-            ));
+                "The effects of the new forward plan were not confirmed",
+            )));
         }
         if self.created.elapsed() > crate::REAL_PERMIT_LIFETIME {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forwardvorbereitung ist abgelaufen",
-            ));
+                "Forward preparation has expired",
+            )));
         }
         if self.store.load()? != self.baseline
             || load(&self.store)?.as_ref().map(|journal| journal.digest) != self.previous_digest
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Baseline oder Forwardjournal änderten sich",
-            ));
+                "Baseline or forward journal changed",
+            )));
         }
         let ForwardSnapshots {
             left_binding,
@@ -1286,9 +1404,10 @@ impl PreparedForwardBidirectional {
             || left != self.left_snapshot
             || right != self.right_snapshot
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forwardbestand änderte sich seit der Vorschau",
-            ));
+                "Forward state changed since the preview",
+            )));
         }
         if !self.owns_preparation {
             if let Some(previous) = self.journal.active.take() {
@@ -1353,9 +1472,10 @@ impl ForwardBidirectionalRun {
     ) -> io::Result<(u64, bool)> {
         let prepared = &mut self.prepared;
         if prepared.created.elapsed() > crate::REAL_PERMIT_LIFETIME {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forwardpermit ist abgelaufen; frisch planen und bestätigen",
-            ));
+                "Forward permit expired. Plan and confirm again.",
+            )));
         }
         for (index, projection) in planned_projections(&prepared.preview.plan)?
             .into_iter()
@@ -1364,13 +1484,17 @@ impl ForwardBidirectionalRun {
             if cancel.is_cancelled() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Forwardlauf abgebrochen; gemeinsame Baseline bleibt erhalten",
+                    tr(
+                        "Forwardlauf abgebrochen; gemeinsame Baseline bleibt erhalten",
+                        "Forward run canceled. The shared baseline was retained.",
+                    ),
                 ));
             }
             if prepared.created.elapsed() > crate::REAL_PERMIT_LIFETIME {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Forwardpermit lief vor der nächsten Projektion ab",
-                ));
+                    "Forward permit expired before the next projection",
+                )));
             }
             let ForwardSnapshots {
                 left_binding,
@@ -1386,21 +1510,25 @@ impl ForwardBidirectionalRun {
                 prepared.owner.as_ref(),
             )?;
             if left_binding != prepared.left_binding || right_binding != prepared.right_binding {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Forward-Endpunktidentität änderte sich",
-                ));
+                    "Forward endpoint identity changed",
+                )));
             }
-            let active = prepared
-                .journal
-                .active
-                .as_ref()
-                .ok_or_else(|| invalid_data("Forwardintent fehlt"))?;
+            let active = prepared.journal.active.as_ref().ok_or_else(|| {
+                invalid_data(tr("Forwardintent fehlt", "Forward intent is missing"))
+            })?;
             if !snapshots_match_projection_prefix(active, &left, &right, index)? {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Forwardbestand driftete außerhalb der bestätigten Vorwirkungen",
-                ));
+                    "Forward state changed beyond the previously confirmed effects",
+                )));
             }
-            let transfer = prepared.projection(&projection.projection, cancel)?;
+            // Die neu aufbereitete Projektion muss ihre Löschphrase mit derselben
+            // Sprache bilden wie die vom Benutzer bestätigte Forward-Vorschau.
+            let transfer = with_language(prepared.language, || {
+                prepared.projection(&projection.projection, cancel)
+            })?;
             let expected = &prepared.preview.effects[index];
             let actual = transfer.preview();
             if actual.plan.actions != expected.plan.actions
@@ -1408,9 +1536,10 @@ impl ForwardBidirectionalRun {
                 || actual.irreversible_removals > expected.irreversible_removals
                 || actual.removal_confirmation != expected.removal_confirmation
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Forwardwirkung oder Wiederherstellbarkeit änderte sich; neu bestätigen",
-                ));
+                    "Forward effects or recoverability changed. Confirm again.",
+                )));
             }
             let digest = transfer.preview().digest;
             let phrase = transfer.preview().removal_confirmation.clone();
@@ -1436,7 +1565,10 @@ impl ForwardBidirectionalRun {
             )?;
             if result.cancelled {
                 return Err(cancelled_projection_error(
-                    "Forwardteilwirkung bleibt bis zur frischen Recoveryplanung gesperrt",
+                    tr(
+                        "Forwardteilwirkung bleibt bis zur frischen Recoveryplanung gesperrt",
+                        "Partial forward effects remain blocked until a new recovery plan is prepared",
+                    ),
                     &result,
                 ));
             }
@@ -1474,22 +1606,25 @@ impl ForwardBidirectionalRun {
             prepared.owner.as_ref(),
         )?;
         if left_binding != prepared.left_binding || right_binding != prepared.right_binding {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forward-Endpunktidentität änderte sich vor dem Abschluss",
-            ));
+                "Forward endpoint identity changed before completion",
+            )));
         }
         if left != second_left
             || right != second_right
             || !snapshots_equal_except_skipped(&left, &right, &prepared.preview.plan)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Forwardabschluss besitzt keine stabilen gemeinsamen Bäume",
-            ));
+                "Forward run cannot complete without stable shared trees",
+            )));
         }
         if prepared.store.load()? != prepared.baseline {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Gemeinsame Baseline änderte sich während des Forwardlaufs",
-            ));
+                "Shared baseline changed during the forward run",
+            )));
         }
         let commit = prepared.commits_baseline();
         let generation = if commit {
@@ -1538,20 +1673,22 @@ impl ForwardBidirectionalRun {
                 &prepared.right_binding,
             )? != completion_epoch
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Relevante Tempwirkungen änderten sich vor dem Baselinecommit",
-                ));
+                    "Relevant temporary file effects changed before the baseline commit",
+                )));
             }
             prepared.store.save(&next)?;
             next.generation
         } else {
             prepared.baseline.as_ref().unwrap().generation
         };
-        let active = prepared
-            .journal
-            .active
-            .as_mut()
-            .ok_or_else(|| invalid_data("Forwardabschlussintent fehlt"))?;
+        let active = prepared.journal.active.as_mut().ok_or_else(|| {
+            invalid_data(tr(
+                "Forwardabschlussintent fehlt",
+                "Forward completion intent is missing",
+            ))
+        })?;
         active.state = BidirectionalRunState::BaselineCommitted;
         if active.committed_baseline_digest.is_none() {
             active.committed_baseline_digest = prepared
@@ -1573,18 +1710,27 @@ impl ForwardBidirectionalRun {
 /// Es werden keine Providerdaten verändert und keine offene Mutation wiederholt.
 pub fn finish_forward_bidirectional_completion(baseline_path: &Path) -> io::Result<()> {
     let store = BaselineStore::open(baseline_path)?;
-    let mut journal = load(&store)?.ok_or_else(|| invalid_data("Forwardjournal fehlt"))?;
-    let active = journal
-        .active
-        .as_ref()
-        .ok_or_else(|| invalid_input("Kein offener Forwardabschluss"))?;
-    let baseline = store
-        .load()?
-        .ok_or_else(|| invalid_data("Gemeinsame Baseline fehlt"))?;
+    let mut journal = load(&store)?
+        .ok_or_else(|| invalid_data(tr("Forwardjournal fehlt", "Forward journal is missing")))?;
+    let active = journal.active.as_ref().ok_or_else(|| {
+        invalid_input(tr(
+            "Kein offener Forwardabschluss",
+            "No pending forward completion",
+        ))
+    })?;
+    let baseline = store.load()?.ok_or_else(|| {
+        invalid_data(tr(
+            "Gemeinsame Baseline fehlt",
+            "Shared baseline is missing",
+        ))
+    })?;
     if active.committed_baseline_digest != Some(baseline.body_digest) {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Forwarddaten sind noch nicht vollständig committed",
+            tr(
+                "Forwarddaten sind noch nicht vollständig committed",
+                "Forward data changes have not been fully committed",
+            ),
         ));
     }
     store.sync_baseline(&baseline)?;
@@ -1870,13 +2016,9 @@ mod tests {
         std::fs::write(fixture.left.join("type/child"), "changed").unwrap();
         std::fs::write(fixture.right.join("independent"), "copy").unwrap();
         let prepared = fixture.prepare(false).unwrap();
-        assert!(prepared
-            .preview()
-            .limitations
-            .iter()
-            .any(
-                |limitation| limitation.starts_with("type:") && limitation.contains("ausgelassen")
-            ));
+        assert!(prepared.preview().limitations.iter().any(|limitation| {
+            limitation.starts_with("type:") && limitation.contains("ausgelassen")
+        }));
         assert!(prepared.preview().plan.actions.iter().any(|action|matches!(action,BidirectionalAction::SkippedConflict {path,..} if path.display_lossy()=="type")));
         let digest = prepared.preview().digest;
         prepared

@@ -6,7 +6,8 @@
 // speichert denselben geprüften Satz als Vorgabe für Ordner ohne eigene Einstellung.
 
 import { byteUnitsMode } from "./byte-units.js";
-import { $, readStoredValue, writeStoredValue } from "./ui-utils.js";
+import { t } from "./i18n.js";
+import { $, escapeHtml, readStoredValue, writeStoredValue } from "./ui-utils.js";
 import { COLUMN_KEYS, BUILTIN_DEFAULTS, copyOptions, sanitizeViewOptions } from "./view-options-state.js";
 export { sanitizeViewOptions } from "./view-options-state.js";
 
@@ -131,55 +132,56 @@ function panelHtml(side) {
   const radio = name => `view-${side}-${name}`;
   return `
     <div class="view-options-title-row">
-      <strong id="view-${side}-title">Darstellung</strong>
-      <span class="view-options-scope">Dieser Ordner</span>
+      <strong id="view-${side}-title">${escapeHtml(t("ws.viewOptions.title"))}</strong>
+      <span class="view-options-scope">${escapeHtml(t("ws.viewOptions.scope"))}</span>
     </div>
     <fieldset>
-      <legend>Spalten</legend>
-      <label><input type="checkbox" data-view-option="columns.size">Größe</label>
-      <label><input type="checkbox" data-view-option="columns.kind">Art</label>
-      <label><input type="checkbox" data-view-option="columns.modified">Änderungsdatum</label>
-      <label><input type="checkbox" data-view-option="columns.created">Erstellungsdatum</label>
-      <label><input type="checkbox" data-view-option="columns.owner">Eigentümer</label>
-      <label><input type="checkbox" data-view-option="columns.group">Gruppe</label>
-      <label><input type="checkbox" data-view-option="columns.permissions">Berechtigungen</label>
+      <legend>${escapeHtml(t("ws.viewOptions.columns"))}</legend>
+      <label><input type="checkbox" data-view-option="columns.size">${escapeHtml(t("ws.viewOptions.col.size"))}</label>
+      <label><input type="checkbox" data-view-option="columns.kind">${escapeHtml(t("ws.viewOptions.col.kind"))}</label>
+      <label><input type="checkbox" data-view-option="columns.modified">${escapeHtml(t("ws.viewOptions.col.modified"))}</label>
+      <label><input type="checkbox" data-view-option="columns.created">${escapeHtml(t("ws.viewOptions.col.created"))}</label>
+      <label><input type="checkbox" data-view-option="columns.owner">${escapeHtml(t("ws.viewOptions.col.owner"))}</label>
+      <label><input type="checkbox" data-view-option="columns.group">${escapeHtml(t("ws.viewOptions.col.group"))}</label>
+      <label><input type="checkbox" data-view-option="columns.permissions">${escapeHtml(t("ws.viewOptions.col.permissions"))}</label>
     </fieldset>
     <fieldset>
-      <legend>Reihenfolge und Zeilen</legend>
-      <label><input type="checkbox" data-view-option="foldersFirst">Ordner oben anzeigen</label>
-      <label><input type="checkbox" data-view-option="foldersAlphabetical">Ordner immer alphabetisch</label>
-      <label><input type="checkbox" data-view-option="boldFolders">Ordner fett darstellen</label>
-      <label><input type="checkbox" data-view-option="zebraRows">Abwechselnde Zeilenfarben</label>
-      <label><input type="checkbox" data-view-option="relativeDates">Relatives Datum</label>
-      <label><input type="checkbox" data-view-option="showHidden">Versteckte Dateien</label>
+      <legend>${escapeHtml(t("ws.viewOptions.orderAndRows"))}</legend>
+      <label><input type="checkbox" data-view-option="foldersFirst">${escapeHtml(t("ws.viewOptions.foldersFirst"))}</label>
+      <label><input type="checkbox" data-view-option="foldersAlphabetical">${escapeHtml(t("ws.viewOptions.foldersAlphabetical"))}</label>
+      <label><input type="checkbox" data-view-option="boldFolders">${escapeHtml(t("ws.viewOptions.boldFolders"))}</label>
+      <label data-local-icons><input type="checkbox" data-view-option="iconPreviews">${escapeHtml(t("ws.viewOptions.iconPreviews"))}</label>
+      <label><input type="checkbox" data-view-option="zebraRows">${escapeHtml(t("ws.viewOptions.zebraRows"))}</label>
+      <label><input type="checkbox" data-view-option="relativeDates">${escapeHtml(t("ws.viewOptions.relativeDates"))}</label>
+      <label><input type="checkbox" data-view-option="showHidden">${escapeHtml(t("ws.viewOptions.showHidden"))}</label>
     </fieldset>
     <div class="view-options-pairs">
       <fieldset>
-        <legend>Dichte</legend>
-        <label><input type="radio" name="${radio("density")}" value="compact" data-view-option="density">Kompakt</label>
-        <label><input type="radio" name="${radio("density")}" value="normal" data-view-option="density">Normal</label>
+        <legend>${escapeHtml(t("ws.viewOptions.density"))}</legend>
+        <label><input type="radio" name="${radio("density")}" value="compact" data-view-option="density">${escapeHtml(t("ws.viewOptions.density.compact"))}</label>
+        <label><input type="radio" name="${radio("density")}" value="normal" data-view-option="density">${escapeHtml(t("ws.viewOptions.density.normal"))}</label>
       </fieldset>
       <fieldset>
-        <legend>Textgröße</legend>
+        <legend>${escapeHtml(t("ws.viewOptions.textSize"))}</legend>
         <label><input type="radio" name="${radio("text")}" value="s" data-view-option="textSize">S</label>
         <label><input type="radio" name="${radio("text")}" value="m" data-view-option="textSize">M</label>
         <label><input type="radio" name="${radio("text")}" value="l" data-view-option="textSize">L</label>
       </fieldset>
     </div>
     <fieldset>
-      <legend>Größeneinheit</legend>
-      <label><input type="radio" name="${radio("units")}" value="decimal" data-byte-units>Dezimal (KB, MB, GB)</label>
-      <label><input type="radio" name="${radio("units")}" value="binary" data-byte-units>Binär (KiB, MiB, GiB)</label>
+      <legend>${escapeHtml(t("ws.viewOptions.byteUnits"))}</legend>
+      <label><input type="radio" name="${radio("units")}" value="decimal" data-byte-units>${escapeHtml(t("ws.viewOptions.byteUnits.decimal"))}</label>
+      <label><input type="radio" name="${radio("units")}" value="binary" data-byte-units>${escapeHtml(t("ws.viewOptions.byteUnits.binary"))}</label>
     </fieldset>
     <fieldset data-folder-size-options>
-      <legend>Ordnergrößen</legend>
-      <label data-local-folder-sizes><input type="checkbox" data-local-folder-sizes-toggle>Lokale Ordner automatisch berechnen (global)</label>
-      <p class="view-options-note" data-remote-folder-sizes hidden>Auf Servern wird eine Ordnergröße nur nach Klick in der Größenspalte berechnet.</p>
+      <legend>${escapeHtml(t("ws.viewOptions.folderSizes"))}</legend>
+      <label data-local-folder-sizes><input type="checkbox" data-local-folder-sizes-toggle>${escapeHtml(t("ws.viewOptions.folderSizes.localAuto"))}</label>
+      <p class="view-options-note" data-remote-folder-sizes hidden>${escapeHtml(t("ws.viewOptions.folderSizes.remoteNote"))}</p>
     </fieldset>
     <div class="view-options-status" aria-live="polite"></div>
     <div class="view-options-actions">
-      <button class="btn ghost small" type="button" data-reset-folder>Zurücksetzen</button>
-      <button class="btn primary small" type="button" data-save-default>Als Standard verwenden</button>
+      <button class="btn ghost small" type="button" data-reset-folder>${escapeHtml(t("ws.viewOptions.reset"))}</button>
+      <button class="btn primary small" type="button" data-save-default>${escapeHtml(t("ws.viewOptions.saveDefault"))}</button>
     </div>`;
 }
 
@@ -204,9 +206,15 @@ export function initViewOptionsPopover({
   panel.hidden = true;
   panel.innerHTML = panelHtml(side);
   paneEl.appendChild(panel);
+  // Bei schmalen Panes wandern die Werkzeuge unter den Pfad. Der Schalter
+  // bleibt auch bei geöffnetem Dialog und beim Verschieben des Trenners frei.
+  const head = $(".pane-head", paneEl);
+  new ResizeObserver(() => {
+    panel.style.setProperty("--pane-head-height", head.offsetHeight + "px");
+  }).observe(head);
   toggle.setAttribute("aria-controls", panel.id);
 
-  const status = $(".view-options-status", panel);
+  const statusEl = () => $(".view-options-status", panel);
 
   function sync() {
     const options = getOptions();
@@ -225,10 +233,16 @@ export function initViewOptionsPopover({
       input.checked = input.value === byteUnitsMode();
     }
     const local = getLocation()?.provider === "local";
+    $("[data-local-icons]", panel).hidden = !local;
     $("[data-local-folder-sizes]", panel).hidden = !local;
     $("[data-remote-folder-sizes]", panel).hidden = local;
     $("[data-local-folder-sizes-toggle]", panel).checked = localFolderSizesEnabled();
-    status.textContent = "";
+    statusEl().textContent = "";
+  }
+
+  function refreshLabels() {
+    panel.innerHTML = panelHtml(side);
+    sync();
   }
 
   function close({ restoreFocus = false } = {}) {
@@ -273,18 +287,19 @@ export function initViewOptionsPopover({
     } else {
       next[key] = input.type === "checkbox" ? input.checked : input.value;
     }
-    status.textContent = "";
+    statusEl().textContent = "";
     onOptionsChange(sanitizeViewOptions(next), key);
   });
-  $("[data-save-default]", panel).addEventListener("click", () => {
-    const saved = saveDefaultViewOptions(getOptions());
-    status.textContent = saved ? "Als Standard gespeichert." : "Standard konnte nicht gespeichert werden.";
-  });
-  $("[data-reset-folder]", panel).addEventListener("click", () => {
-    const next = resetFolderViewOptions(getLocation());
-    onReset(next);
-    sync();
-    status.textContent = "Ordner-Einstellungen zurückgesetzt.";
+  panel.addEventListener("click", (event) => {
+    if (event.target.closest("[data-save-default]")) {
+      const saved = saveDefaultViewOptions(getOptions());
+      statusEl().textContent = saved ? t("ws.viewOptions.savedDefault") : t("ws.viewOptions.saveDefaultFailed");
+    } else if (event.target.closest("[data-reset-folder]")) {
+      const next = resetFolderViewOptions(getLocation());
+      onReset(next);
+      sync();
+      statusEl().textContent = t("ws.viewOptions.resetDone");
+    }
   });
   document.addEventListener("click", event => {
     if (!panel.hidden && !panel.contains(event.target) && !toggle.contains(event.target)) close();
@@ -296,5 +311,5 @@ export function initViewOptionsPopover({
     }
   });
 
-  return { close, open, sync };
+  return { close, open, refreshLabels, sync };
 }

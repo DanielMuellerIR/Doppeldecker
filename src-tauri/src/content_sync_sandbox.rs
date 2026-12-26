@@ -1,5 +1,6 @@
 //! Enge Testbindung virtueller Remoteziele an künstliche Nonces der lokalen Sandbox.
 use crate::AppError;
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{Cancel, LocalVfs, ProviderEndpoint, ProviderKind, RootIdentity, Vfs};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -45,9 +46,10 @@ impl Binding {
     }
     pub(crate) fn validate(&self, cancel: &Cancel) -> Result<(), AppError> {
         if proof(&self.sandbox, &self.endpoint, cancel)? != self.expected {
-            return Err(denied(
+            return Err(denied(tr(
                 "Die gebundene Remote-Testsandbox oder ihre Nonce änderte sich",
-            ));
+                "The bound remote test sandbox or its nonce changed",
+            )));
         }
         Ok(())
     }
@@ -55,28 +57,38 @@ impl Binding {
 fn regular_bytes(vfs: &dyn Vfs, path: &Path, limit: u64) -> Result<(Vec<u8>, Vec<u8>), AppError> {
     let before = vfs.stat(path).map_err(AppError::from)?;
     if !before.is_file || before.is_symlink || before.size > limit {
-        return Err(denied(
+        return Err(denied(tr(
             "Testbindung verlangt eine reguläre, begrenzte Datei ohne Symlink",
-        ));
+            "Test binding requires a regular, bounded file without symlinks",
+        )));
     }
-    let stat =
-        serde_json::to_vec(&before).map_err(|_| denied("Testdateiidentität ist nicht lesbar"))?;
+    let stat = serde_json::to_vec(&before).map_err(|_| {
+        denied(tr(
+            "Testdateiidentität ist nicht lesbar",
+            "Test file identity cannot be read",
+        ))
+    })?;
     let mut bytes = Vec::new();
     vfs.open_read(path)
         .map_err(AppError::from)?
         .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(AppError::from)?;
-    let after = serde_json::to_vec(&vfs.stat(path).map_err(AppError::from)?)
-        .map_err(|_| denied("Testdateiidentität ist nicht lesbar"))?;
+    let after = serde_json::to_vec(&vfs.stat(path).map_err(AppError::from)?).map_err(|_| {
+        denied(tr(
+            "Testdateiidentität ist nicht lesbar",
+            "Test file identity cannot be read",
+        ))
+    })?;
     if bytes.len() as u64 > limit
         || before.size != bytes.len() as u64
         || stat != after
         || !vfs.anchor_is_current().map_err(AppError::from)?
     {
-        return Err(denied(
+        return Err(denied(tr(
             "Testdatei oder Provideridentität änderte sich beim Lesen",
-        ));
+            "Test file or provider identity changed while reading",
+        )));
     }
     Ok((bytes, stat))
 }
@@ -84,7 +96,10 @@ fn proof(sandbox: &Path, endpoint: &ProviderEndpoint, cancel: &Cancel) -> Result
     if cancel.is_cancelled() {
         return Err(AppError::new(
             "interrupted",
-            "Testbindung wurde abgebrochen",
+            tr(
+                "Testbindung wurde abgebrochen",
+                "Test binding was cancelled",
+            ),
         ));
     }
     let sandbox = doppeldecker_core::validate_test_sandbox_root(sandbox).map_err(AppError::from)?;
@@ -94,14 +109,21 @@ fn proof(sandbox: &Path, endpoint: &ProviderEndpoint, cancel: &Cancel) -> Result
         &sandbox.join(".doppeldecker-remote-test-roots.json"),
         32768,
     )?;
-    let declarations: Vec<Declaration> = serde_json::from_slice(&json)
-        .map_err(|_| denied("Ungültige Remote-Testroot-Deklaration"))?;
+    let declarations: Vec<Declaration> = serde_json::from_slice(&json).map_err(|_| {
+        denied(tr(
+            "Ungültige Remote-Testroot-Deklaration",
+            "Invalid remote test root declaration",
+        ))
+    })?;
     let provider = format!("{:?}", endpoint.kind()).to_ascii_lowercase();
     let declaration = declarations
         .iter()
         .find(|d| d.provider == provider && Path::new(&d.remote_root) == endpoint.root())
         .ok_or_else(|| {
-            denied("Das konkrete Remote-Testziel ist nicht in der markierten Sandbox deklariert")
+            denied(tr(
+                "Das konkrete Remote-Testziel ist nicht in der markierten Sandbox deklariert",
+                "The remote test target is not declared in the marked sandbox",
+            ))
         })?;
     let relative = Path::new(&declaration.local_root);
     if relative.components().next().is_none()
@@ -109,17 +131,19 @@ fn proof(sandbox: &Path, endpoint: &ProviderEndpoint, cancel: &Cancel) -> Result
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
     {
-        return Err(denied(
+        return Err(denied(tr(
             "Der lokale Nonceordner muss ein echter Unterordner der Testsandbox sein",
-        ));
+            "The local nonce folder must be a real subfolder of the test sandbox",
+        )));
     }
     let local_root = sandbox.join(relative);
     let local_identity = local.root_identity(&local_root).map_err(AppError::from)?;
     let (nonce, local_stat) = regular_bytes(&local, &local_root.join(NONCE), 32)?;
     if nonce.len() != 32 {
-        return Err(denied(
+        return Err(denied(tr(
             "Die lokale Testnonce muss exakt 32 Zufallsbytes enthalten",
-        ));
+            "The local test nonce must contain exactly 32 random bytes",
+        )));
     }
     let remote_path = endpoint.root().join(NONCE);
     let (remote, _root) = endpoint
@@ -128,9 +152,10 @@ fn proof(sandbox: &Path, endpoint: &ProviderEndpoint, cancel: &Cancel) -> Result
     let remote_identity = endpoint_identity(endpoint, cancel)?;
     let (remote_nonce, _) = regular_bytes(remote.as_ref(), &remote_path, 32)?;
     if remote_nonce != nonce || endpoint_identity(endpoint, cancel)? != remote_identity {
-        return Err(denied(
+        return Err(denied(tr(
             "Die Remote-Testnonce stimmt nicht mit dem konkreten lokalen Wegwerfziel überein",
-        ));
+            "The remote test nonce does not match the local disposable target",
+        )));
     }
     // Die 256 Zufallsbits werden direkt verglichen und nur im RAM gehalten; keine verkürzte Prüfsumme.
     Ok(Proof {

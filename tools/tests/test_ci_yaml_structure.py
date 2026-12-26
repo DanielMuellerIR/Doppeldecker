@@ -31,6 +31,7 @@ console.log(JSON.stringify(document.toJS()));
             cwd=ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         workflow = json.loads(result.stdout)
@@ -50,7 +51,7 @@ console.log(JSON.stringify(document.toJS()));
         self.assertEqual(matrix["suite"], ["Rust", "Browser"])
         self.assertEqual(
             {platform["runner"]: platform["rust"] for platform in matrix["platform"]},
-            {"macos-15": "1.95.0", "ubuntu-24.04": "1.96.1"},
+            {"macos-15": "1.95.0", "ubuntu-24.04": "1.96.1", "windows-latest": "1.95.0"},
         )
         self.assertEqual(set(matrix), {"suite", "platform"})
 
@@ -65,7 +66,7 @@ console.log(JSON.stringify(document.toJS()));
         )
         self.assertEqual(
             steps_by_command["pnpm exec playwright install chromium"]["if"],
-            f"{browser} && runner.os == 'macOS'",
+            f"{browser} && (runner.os == 'macOS' || runner.os == 'Windows')",
         )
         linux_packages = next(step for step in steps if step["name"] == "Tauri-Systemabhängigkeiten installieren")
         self.assertEqual(linux_packages["if"], f"{rust} && {linux}")

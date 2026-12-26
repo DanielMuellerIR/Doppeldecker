@@ -1,4 +1,5 @@
 //! Bewusster Queueabschluss einer bestehenden Neuordner-DACL nach frischem Readback.
+use crate::i18n::tr;
 use crate::{OperationQueue, ProviderEndpoint, QueueOperation, QueueState};
 use std::io;
 
@@ -14,7 +15,10 @@ pub fn acknowledge_created_directory_dacl_outcome(
         return Err(crate::coded_error(
             io::ErrorKind::PermissionDenied,
             crate::ErrorCode::ConfirmationMismatch,
-            "Der mögliche Ausgang der Neuordner-DACL wurde nicht ausdrücklich geprüft und bestätigt",
+            tr(
+                "Der mögliche Ausgang der Neuordner-DACL wurde nicht ausdrücklich geprüft und bestätigt",
+                "The possible DACL outcome for the new directory has not been explicitly reviewed and confirmed",
+            ),
         ));
     }
     let snapshot = queue.snapshot();
@@ -22,14 +26,22 @@ pub fn acknowledge_created_directory_dacl_outcome(
         .entries
         .iter()
         .find(|entry| entry.operation_id == operation_id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Queueeintrag fehlt", "Queue entry is missing"),
+            )
+        })?;
     if !matches!(entry.state, QueueState::Failed | QueueState::Interrupted)
         || !entry.created_directory_dacl_recovery
     {
         return Err(crate::coded_error(
             io::ErrorKind::InvalidInput,
             crate::ErrorCode::ReplanRequired,
-            "Der Queueeintrag besitzt keine beendete offene Neuordner-DACL-Recovery",
+            tr(
+                "Der Queueeintrag besitzt keine beendete offene Neuordner-DACL-Recovery",
+                "The queue entry has no pending DACL recovery for a finished new directory operation",
+            ),
         ));
     }
     let QueueOperation::ContentSync {
@@ -39,7 +51,10 @@ pub fn acknowledge_created_directory_dacl_outcome(
         return Err(crate::coded_error(
             io::ErrorKind::InvalidInput,
             crate::ErrorCode::ReplanRequired,
-            "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+            tr(
+                "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                "New directory DACL recovery requires the original content sync",
+            ),
         ));
     };
     if !matches!(
@@ -47,9 +62,10 @@ pub fn acknowledge_created_directory_dacl_outcome(
         crate::BidirectionalQueueEndpoint::Smb { .. }
     ) || !target.matches_queue_endpoint(expected)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Zielprofil oder Zielroot änderte sich seit dem gespeicherten Inhaltssync",
-        ));
+            "Target profile or root changed since the content sync was saved",
+        )));
     }
     // Owner und Prozesssperre bleiben bis zum Queuecheckpoint gehalten. Auch ein
     // Prepared-Absturz benötigt diesen Weg, obwohl sein Wirkungsbericht leer ist.
@@ -58,9 +74,10 @@ pub fn acknowledge_created_directory_dacl_outcome(
     let identity = vfs.root_identity(&root)?;
     let binding = target.content_sync_endpoint_binding(&identity)?;
     let crate::EndpointBinding::Smb(endpoint) = binding else {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Neuordner-DACL-Recovery benötigt den frisch gebundenen SMB-Namespace",
-        ));
+            "New directory DACL recovery requires a freshly bound SMB namespace",
+        )));
     };
     let acknowledgement = crate::created_directory_dacl_registry::acknowledge(
         &owner,

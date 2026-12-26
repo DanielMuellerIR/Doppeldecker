@@ -110,6 +110,7 @@ export interface GeneratedIpcResults {
   discover_sftp_host_key: HostKeyPinWire;
   discover_smb_server: SmbServerDiscoveryWire;
   discover_webdav_certificate: CertificatePinWire;
+  dismiss_queue_failures: QueueSnapshotWire;
   eject_system_mount: Array<SystemMountWire>;
   enqueue_bidirectional_sync: QueueSnapshotWire;
   enqueue_content_sync: string;
@@ -125,6 +126,7 @@ export interface GeneratedIpcResults {
   enqueue_smb_sync: QueueSnapshotWire;
   enqueue_webdav_sync: QueueSnapshotWire;
   execute_batch_rename: BatchRenameReportWire;
+  file_type_icons: Array<string>;
   finish_bidirectional_completion_recovery: QueueSnapshotWire;
   finish_forward_bidirectional_pair_completion: null;
   finish_forward_bidirectional_queue_completion: QueueSnapshotWire;
@@ -159,6 +161,7 @@ export interface GeneratedIpcResults {
   list_smb_quarantine_runs: Array<QuarantineRunWire>;
   list_system_mounts: Array<SystemMountWire>;
   list_webdav_profiles: Array<VersionedProfileWire<WebDavProfileWire>>;
+  local_file_icons: Array<string>;
   local_sync_queue_preview: LocalSyncPreviewWire;
   move_paths: string;
   move_queue_entry: QueueSnapshotWire;
@@ -198,6 +201,7 @@ export interface GeneratedIpcResults {
   purge_quarantine_run: null;
   purge_sftp_quarantine_run: null;
   purge_smb_quarantine_run: null;
+  quarantine_purge_phrase: string;
   record_app_error: null;
   register_bidirectional_pair: RegisteredBidirectionalPairWire;
   register_forward_bidirectional_pair: RegisteredBidirectionalPairWire;

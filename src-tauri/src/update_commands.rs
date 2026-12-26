@@ -80,7 +80,10 @@ fn begin(state: &UpdateState, label: &str) -> Result<u64, AppError> {
     if inner.installing_owner.is_some() || !inner.busy.is_empty() {
         return Err(AppError::new(
             "busy",
-            "In einem anderen Fenster läuft bereits eine Update-Aktion",
+            doppeldecker_core::i18n::tr(
+                "In einem anderen Fenster läuft bereits eine Update-Aktion",
+                "An update action is already running in another window",
+            ),
         ));
     }
     inner.busy.insert(label.to_owned());
@@ -92,13 +95,19 @@ fn begin_install(state: &UpdateState, label: &str) -> Result<u64, AppError> {
     if !inner.busy.is_empty() {
         return Err(AppError::new(
             "busy",
-            "In einem Fenster läuft noch eine Updateprüfung",
+            doppeldecker_core::i18n::tr(
+                "In einem Fenster läuft noch eine Updateprüfung",
+                "An update check is still running in a window",
+            ),
         ));
     }
     if inner.installing_owner.is_some() {
         return Err(AppError::new(
             "busy",
-            "In einem anderen Fenster wird Doppeldecker bereits aktualisiert",
+            doppeldecker_core::i18n::tr(
+                "In einem anderen Fenster wird Doppeldecker bereits aktualisiert",
+                "Doppeldecker is already being updated in another window",
+            ),
         ));
     }
     inner.busy.insert(label.to_owned());
@@ -120,7 +129,10 @@ fn require_current_generation(generation: u64, expected: u64) -> Result<(), AppE
     } else {
         Err(AppError::new(
             "plan_drift",
-            "Eine erfolgreich installierte Version hat diese verspätete Updateprüfung entwertet",
+            doppeldecker_core::i18n::tr(
+                "Eine erfolgreich installierte Version hat diese verspätete Updateprüfung entwertet",
+                "A newly installed version has invalidated this delayed update check",
+            ),
         ))
     }
 }
@@ -142,19 +154,26 @@ fn invalidate_installed_update(state: &UpdateState) {
 
 #[cfg(target_os = "linux")]
 fn update_key(window: &WebviewWindow) -> Result<&str, AppError> {
+    use doppeldecker_core::i18n::tr;
     window
         .config()
         .plugins
         .0
         .get("updater")
         .and_then(|config| config["pubkey"].as_str())
-        .ok_or_else(|| updater_error("Updatekonfiguration", "Öffentlicher Schlüssel fehlt"))
+        .ok_or_else(|| {
+            updater_error(
+                tr("Updatekonfiguration", "Update configuration"),
+                tr("Öffentlicher Schlüssel fehlt", "Public key is missing"),
+            )
+        })
 }
 
 async fn prepare_update(
     window: &WebviewWindow,
     generation: u64,
 ) -> Result<Option<PreparedUpdate>, AppError> {
+    use doppeldecker_core::i18n::tr;
     let builder = window.updater_builder().timeout(UPDATE_TIMEOUT);
     #[cfg(target_os = "linux")]
     let (builder, offer) = {
@@ -168,7 +187,13 @@ async fn prepare_update(
         let Some(offer) = crate::linux_feed::check(update_key(window)?, &current, package)
             .await
             .map_err(|error| {
-                updater_error("Signierter Linux-Feed konnte nicht geprüft werden", error)
+                updater_error(
+                    tr(
+                        "Signierter Linux-Feed konnte nicht geprüft werden",
+                        "Signed Linux feed could not be verified",
+                    ),
+                    error,
+                )
             })?
         else {
             return Ok(None);
@@ -180,22 +205,48 @@ async fn prepare_update(
                 deb_update: None,
             }));
         }
-        let endpoint = offer
-            .tauri_feed_url()
-            .parse()
-            .map_err(|error| updater_error("Ungültige Adresse des Release-Manifests", error))?;
+        let endpoint = offer.tauri_feed_url().parse().map_err(|error| {
+            updater_error(
+                tr(
+                    "Ungültige Adresse des Release-Manifests",
+                    "Invalid release manifest URL",
+                ),
+                error,
+            )
+        })?;
         let builder = builder
             .target(offer.target)
             .endpoints(vec![endpoint])
-            .map_err(|error| updater_error("Ungültige Updatekonfiguration", error))?;
+            .map_err(|error| {
+                updater_error(
+                    tr(
+                        "Ungültige Updatekonfiguration",
+                        "Invalid update configuration",
+                    ),
+                    error,
+                )
+            })?;
         (builder, offer)
     };
     let update = builder
         .build()
-        .map_err(|error| updater_error("Updatekonfiguration ist unvollständig", error))?
+        .map_err(|error| {
+            updater_error(
+                tr(
+                    "Updatekonfiguration ist unvollständig",
+                    "Update configuration is incomplete",
+                ),
+                error,
+            )
+        })?
         .check()
         .await
-        .map_err(|error| updater_error("Updateprüfung fehlgeschlagen", error))?;
+        .map_err(|error| {
+            updater_error(
+                tr("Updateprüfung fehlgeschlagen", "Update check failed"),
+                error,
+            )
+        })?;
     #[cfg(target_os = "linux")]
     if !update.as_ref().is_some_and(|update| {
         update.version == offer.version
@@ -203,8 +254,11 @@ async fn prepare_update(
             && update.signature == offer.signature
     }) {
         return Err(updater_error(
-            "Updateprüfung fehlgeschlagen",
-            "Release stimmt nicht mit dem signierten Linux-Feed überein",
+            tr("Updateprüfung fehlgeschlagen", "Update check failed"),
+            tr(
+                "Release stimmt nicht mit dem signierten Linux-Feed überein",
+                "Release does not match the signed Linux feed",
+            ),
         ));
     }
     Ok(update.map(|update| PreparedUpdate {
@@ -293,7 +347,10 @@ fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> s
     };
 
     if !bytes.starts_with(b"\x7fELF") || bytes.get(8..11) != Some(&b"AI\x02"[..]) {
-        return Err(io::Error::other("Die signierte Nutzlast ist kein AppImage"));
+        return Err(io::Error::other(doppeldecker_core::i18n::tr(
+            "Die signierte Nutzlast ist kein AppImage",
+            "The signed payload is not an AppImage",
+        )));
     }
     let filename = current
         .file_name()
@@ -307,13 +364,17 @@ fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> s
         || !active.is_file()
         || active.uid() != uid
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(doppeldecker_core::i18n::tr(
             "Die aktive AppImage-Datei gehört keinem aktualisierbaren Benutzerpaket",
-        ));
+            "The active AppImage file does not belong to an updatable user package",
+        )));
     }
-    let directory = current
-        .parent()
-        .ok_or_else(|| io::Error::other("AppImage-Ordner fehlt"))?;
+    let directory = current.parent().ok_or_else(|| {
+        io::Error::other(doppeldecker_core::i18n::tr(
+            "AppImage-Ordner fehlt",
+            "AppImage folder is missing",
+        ))
+    })?;
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(bytes)?;
     staged
@@ -335,6 +396,48 @@ fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> s
     // in einem atomaren Schritt auf das fertig geschriebene Paket umgelegt.
     staged.persist(current).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Der Windows-Installer beendet den ganzen Prozess ohne das normale
+/// ExitRequested-Ereignis. Erst nach der Signaturprüfung alle Fenster sperren
+/// und dieselben laufenden Arbeiten wie beim regulären Beenden berücksichtigen.
+#[cfg(any(windows, test))]
+fn with_windows_install_gate(
+    state: &AppState,
+    label: &str,
+    session_busy: impl FnOnce() -> bool,
+    install: impl FnOnce() -> Result<(), AppError>,
+    reopen: impl FnOnce(),
+) -> Result<(), AppError> {
+    use std::sync::atomic::Ordering;
+    let busy = || {
+        AppError::new("busy", doppeldecker_core::i18n::tr(
+        "Bitte warte, bis alle Fenster ihre Arbeit beendet haben, und prüfe erneut auf Updates.",
+        "Wait for all windows to finish their work, then check for updates again.",
+    ))
+    };
+    let _barrier = state.exit_barrier.lock_recover();
+    if state.exit_in_progress.swap(true, Ordering::AcqRel) {
+        return Err(busy());
+    }
+    // Nur die eigene Downloadreservierung aus der Zählung nehmen. Solange
+    // das Gate geschlossen ist, kann niemand den freien Platz belegen.
+    let owner = state.window(label);
+    let reservation = owner.active_cancel.lock_recover().take();
+    let blocked = crate::app_commands::assess_app_exit(state).must_prevent_exit() || session_busy();
+    *owner.active_cancel.lock_recover() = reservation;
+    let result = (|| {
+        if blocked {
+            return Err(busy());
+        }
+        for label in state.window_labels() {
+            state.window(&label).discard_journal_preparations()?;
+        }
+        install()
+    })();
+    // Bei erfolgreicher Übergabe kehrt der Windows-Updater nicht zurück.
+    reopen();
+    result
 }
 
 /// Lädt und installiert ausschließlich den zuvor in demselben Fenster geprüften
@@ -361,7 +464,10 @@ pub(crate) async fn install_update(
                 finish_install(&state, &label);
                 return Err(AppError::new(
                     "plan_drift",
-                    "Die bestätigte Updateversion stimmt nicht mehr mit der geprüften Version überein",
+                    doppeldecker_core::i18n::tr(
+                        "Die bestätigte Updateversion stimmt nicht mehr mit der geprüften Version überein",
+                        "The confirmed update version no longer matches the verified version",
+                    ),
                 ));
             }
             None => {
@@ -369,7 +475,10 @@ pub(crate) async fn install_update(
                 finish_install(&state, &label);
                 return Err(AppError::new(
                     "plan_drift",
-                    "Vor der Installation muss die Updateprüfung erneut ausgeführt werden",
+                    doppeldecker_core::i18n::tr(
+                        "Vor der Installation muss die Updateprüfung erneut ausgeführt werden",
+                        "Please check for updates again before installing",
+                    ),
                 ));
             }
         }
@@ -399,33 +508,27 @@ pub(crate) async fn install_update(
             Some(prepared) => {
                 inner.pending.insert(label.clone(), prepared);
                 drop(inner);
+                let message = doppeldecker_core::i18n::tr(
+                    "Die vorbereitete Updateversion hat sich unerwartet geändert",
+                    "The prepared update version changed unexpectedly",
+                );
                 finish_operation(window.app_handle(), &label, || {
-                    let _ = crate::emit_to_window(
-                        &window,
-                        "update-error",
-                        "Die vorbereitete Updateversion hat sich unerwartet geändert",
-                    );
+                    let _ = crate::emit_to_window(&window, "update-error", message);
                 });
                 finish_install(&state, &label);
-                return Err(AppError::new(
-                    "plan_drift",
-                    "Die vorbereitete Updateversion hat sich unerwartet geändert",
-                ));
+                return Err(AppError::new("plan_drift", message));
             }
             None => {
                 drop(inner);
+                let message = doppeldecker_core::i18n::tr(
+                    "Der vorbereitete Updatefund ist nicht mehr vorhanden",
+                    "The prepared update is no longer available",
+                );
                 finish_operation(window.app_handle(), &label, || {
-                    let _ = crate::emit_to_window(
-                        &window,
-                        "update-error",
-                        "Der vorbereitete Updatefund ist nicht mehr vorhanden",
-                    );
+                    let _ = crate::emit_to_window(&window, "update-error", message);
                 });
                 finish_install(&state, &label);
-                return Err(AppError::new(
-                    "plan_drift",
-                    "Der vorbereitete Updatefund ist nicht mehr vorhanden",
-                ));
+                return Err(AppError::new("plan_drift", message));
             }
         }
     };
@@ -433,6 +536,7 @@ pub(crate) async fn install_update(
     let prepared = update;
     #[cfg(target_os = "linux")]
     let result = async {
+        use doppeldecker_core::i18n::tr;
         let bytes = prepared
             .offer
             .download(update_key(&window)?, |downloaded, total| {
@@ -446,12 +550,23 @@ pub(crate) async fn install_update(
                 );
             })
             .await
-            .map_err(|error| updater_error("Linux-Paketprüfung fehlgeschlagen", error))?;
+            .map_err(|error| {
+                updater_error(
+                    tr(
+                        "Linux-Paketprüfung fehlgeschlagen",
+                        "Linux package verification failed",
+                    ),
+                    error,
+                )
+            })?;
         if prepared.offer.target == "linux-x86_64-appimage" {
             let active = std::env::var_os("APPIMAGE").ok_or_else(|| {
                 updater_error(
-                    "AppImage konnte nicht installiert werden",
-                    "AppImage-Pfad fehlt",
+                    tr(
+                        "AppImage konnte nicht installiert werden",
+                        "AppImage could not be installed",
+                    ),
+                    tr("AppImage-Pfad fehlt", "AppImage path is missing"),
                 )
             })?;
             let current = window.package_info().version.to_string();
@@ -459,30 +574,63 @@ pub(crate) async fn install_update(
                 replace_appimage(std::path::Path::new(&active), &current, &bytes)
             })
             .await
-            .map_err(|error| updater_error("AppImage-Installation unterbrochen", error))?
-            .map_err(|error| updater_error("AppImage konnte nicht atomar ersetzt werden", error));
+            .map_err(|error| {
+                updater_error(
+                    tr(
+                        "AppImage-Installation unterbrochen",
+                        "AppImage installation interrupted",
+                    ),
+                    error,
+                )
+            })?
+            .map_err(|error| {
+                updater_error(
+                    tr(
+                        "AppImage konnte nicht atomar ersetzt werden",
+                        "AppImage could not be replaced atomically",
+                    ),
+                    error,
+                )
+            });
         }
         let update = prepared.deb_update.ok_or_else(|| {
             updater_error(
-                "DEB konnte nicht installiert werden",
-                "Geprüftes Release fehlt",
+                tr(
+                    "DEB konnte nicht installiert werden",
+                    "DEB could not be installed",
+                ),
+                tr("Geprüftes Release fehlt", "Verified release is missing"),
             )
         })?;
         tauri::async_runtime::spawn_blocking(move || update.install(bytes))
             .await
-            .map_err(|error| updater_error("DEB-Installation unterbrochen", error))?
             .map_err(|error| {
-                updater_error("Signierter Release konnte nicht installiert werden", error)
+                updater_error(
+                    tr(
+                        "DEB-Installation unterbrochen",
+                        "DEB installation interrupted",
+                    ),
+                    error,
+                )
+            })?
+            .map_err(|error| {
+                updater_error(
+                    tr(
+                        "Signierter Release konnte nicht installiert werden",
+                        "Signed release could not be installed",
+                    ),
+                    error,
+                )
             })
     }
     .await;
     #[cfg(not(target_os = "linux"))]
-    let result = {
+    let result = async {
         let progress_window = window.clone();
         let mut downloaded = 0_u64;
-        prepared
+        let bytes = prepared
             .update
-            .download_and_install(
+            .download(
                 move |chunk, total| {
                     downloaded = downloaded.saturating_add(chunk as u64);
                     let _ = crate::emit_to_window(
@@ -495,9 +643,37 @@ pub(crate) async fn install_update(
             )
             .await
             .map_err(|error| {
-                updater_error("Signierter Release konnte nicht installiert werden", error)
+                updater_error(
+                    doppeldecker_core::i18n::tr(
+                        "Signiertes Update konnte nicht geladen werden",
+                        "Signed update could not be downloaded",
+                    ),
+                    error,
+                )
+            })?;
+        let install = || {
+            prepared.update.install(bytes).map_err(|error| {
+                updater_error(
+                    doppeldecker_core::i18n::tr(
+                        "Signiertes Update konnte nicht installiert werden",
+                        "Signed update could not be installed",
+                    ),
+                    error,
+                )
             })
-    };
+        };
+        #[cfg(windows)]
+        return with_windows_install_gate(
+            &app_state,
+            &label,
+            || crate::desktop_settings::session_writes_pending(window.app_handle()),
+            install,
+            || crate::queue_runtime::reopen_app_operation_gate(window.app_handle(), &app_state),
+        );
+        #[cfg(not(windows))]
+        install()
+    }
+    .await;
 
     finish_operation(window.app_handle(), &label, || match &result {
         Ok(()) => {
@@ -520,6 +696,36 @@ pub(crate) async fn install_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_install_waits_for_other_windows_and_reopens_on_failure() {
+        use std::sync::atomic::Ordering;
+        let state = AppState::default();
+        let owner = state.window("main");
+        let other = state.window("second");
+        reserve_operation(&owner).unwrap();
+        reserve_operation(&other).unwrap();
+        let reopen = || state.exit_in_progress.store(false, Ordering::Release);
+        let never = || panic!("unexpected installation");
+        assert!(with_windows_install_gate(&state, "main", || false, never, reopen).is_err());
+        assert!(owner.has_active_operation());
+        assert!(!state.exit_in_progress.load(Ordering::Acquire));
+        other.active_cancel.lock_recover().take();
+        assert!(with_windows_install_gate(&state, "main", || true, never, reopen).is_err());
+        let error = with_windows_install_gate(
+            &state,
+            "main",
+            || false,
+            || {
+                assert!(reserve_operation(&other).is_err());
+                Err(AppError::new("test", "installer failed"))
+            },
+            reopen,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "test");
+        assert!(reserve_operation(&other).is_ok());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

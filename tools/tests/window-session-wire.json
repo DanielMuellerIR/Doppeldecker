@@ -24,7 +24,7 @@
     "viewOptions": {
       "columns": { "size": true, "kind": false, "modified": true, "created": false, "owner": false, "group": false, "permissions": false },
       "foldersFirst": true, "foldersAlphabetical": true, "boldFolders": true,
-      "zebraRows": false, "relativeDates": false, "showHidden": false,
+      "zebraRows": false, "iconPreviews": true, "relativeDates": false, "showHidden": false,
       "density": "compact", "textSize": "m"
     }
   }

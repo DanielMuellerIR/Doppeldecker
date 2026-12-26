@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::i18n::{is_en, tr};
 use crate::{Cancel, Entry, LocalVfs, Vfs};
 
 pub(crate) const PLAN_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -44,16 +45,20 @@ pub enum BatchRenameNumberPosition {
 impl BatchRenameNumbering {
     fn counter(&self, index: usize) -> io::Result<u64> {
         if self.step == 0 || !(1..=20).contains(&self.min_digits) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Nummerierung benötigt einen positiven Schritt und 1 bis 20 Mindestziffern",
-            ));
+                "Numbering requires a positive step and 1 to 20 minimum digits",
+            )));
         }
         u64::try_from(index)
             .ok()
             .and_then(|index| index.checked_mul(u64::from(self.step)))
             .and_then(|offset| u64::from(self.start).checked_add(offset))
             .ok_or_else(|| {
-                invalid("Der Nummerierungszähler überschreitet den darstellbaren Wertebereich")
+                invalid(tr(
+                    "Der Nummerierungszähler überschreitet den darstellbaren Wertebereich",
+                    "The numbering counter exceeds the representable range",
+                ))
             })
     }
 }
@@ -189,9 +194,10 @@ fn candidate(
             length.checked_add(extension.map_or(0, |extension| extension.len() + 1))
         });
     if length.is_none_or(|length| length > 255) {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Der neue Name überschreitet 255 UTF-8-Bytes; er wurde nicht vollständig aufgebaut",
-        ));
+            "The new name exceeds 255 UTF-8 bytes and was not fully constructed",
+        )));
     }
     let replaced = if options.find.is_empty() {
         stem.to_owned()
@@ -219,6 +225,7 @@ fn candidate(
 pub(crate) fn same_source(left: &Entry, right: &Entry) -> bool {
     left.device == right.device
         && left.inode == right.inode
+        && left.inode_high == right.inode_high
         && left.is_dir == right.is_dir
         && left.is_file == right.is_file
         && left.is_symlink == right.is_symlink
@@ -249,7 +256,10 @@ pub fn validate_batch_rename_request(
     options: &BatchRenameOptions,
 ) -> io::Result<()> {
     if names.is_empty() {
-        return Err(invalid("Stapelumbenennen benötigt eine Auswahl"));
+        return Err(invalid(tr(
+            "Stapelumbenennen benötigt eine Auswahl",
+            "Batch rename requires a selection",
+        )));
     }
     for value in [
         &options.find,
@@ -258,9 +268,10 @@ pub fn validate_batch_rename_request(
         &options.suffix,
     ] {
         if value.len() > 4096 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Ein Umbenennungsfeld überschreitet 4096 UTF-8-Bytes",
-            ));
+                "A rename field exceeds 4096 UTF-8 bytes",
+            )));
         }
     }
     if let Some(numbering) = &options.numbering {
@@ -297,7 +308,7 @@ pub(crate) fn plan_rows_with_chains(
             new_name: name.clone(),
             current_name: None,
             status: BatchRenameStatus::Ready,
-            message: "Bereit".into(),
+            message: tr("Bereit", "Ready").into(),
             code: None,
         };
         let safe = !name.is_empty()
@@ -330,27 +341,51 @@ pub(crate) fn plan_rows_with_chains(
                 set_status(
                     &mut row,
                     BatchRenameStatus::Blocked,
-                    "Symlinks und Spezialdateien werden in diesem Stapel nicht umbenannt",
+                    tr(
+                        "Symlinks und Spezialdateien werden in diesem Stapel nicht umbenannt",
+                        "Symlinks and special files are not renamed in this batch",
+                    ),
                 );
             } else if row.new_name == row.old_name {
                 set_status(
                     &mut row,
                     BatchRenameStatus::Unchanged,
-                    "Name bleibt unverändert",
+                    tr("Name bleibt unverändert", "Name stays unchanged"),
                 );
             } else if !crate::validate_file_name(&row.new_name)
                 .is_ok_and(|validated| validated == row.new_name)
                 || row.new_name.len() > 255
                 || row.new_name.chars().any(char::is_control)
             {
-                set_status(&mut row, BatchRenameStatus::Blocked, "Das Ergebnis ist kein gültiger Dateiname (höchstens 255 UTF-8-Bytes, ohne Steuerzeichen oder Pfadtrenner)");
+                set_status(
+                    &mut row,
+                    BatchRenameStatus::Blocked,
+                    tr(
+                        "Das Ergebnis ist kein gültiger Dateiname (höchstens 255 UTF-8-Bytes, ohne Steuerzeichen oder Pfadtrenner)",
+                        "The result is not a valid file name (at most 255 UTF-8 bytes, no control characters or path separators)",
+                    ),
+                );
             } else if !allow_chains
                 && occupied.contains(&crate::remote_rename::folded_name(&row.new_name))
             {
-                set_status(&mut row, BatchRenameStatus::Blocked, "Der Zielname ist bereits belegt oder unterscheidet sich nur in Groß-/Kleinschreibung beziehungsweise Unicode-Schreibweise. Namenstausch und Ketten werden nicht ausgeführt");
+                set_status(
+                    &mut row,
+                    BatchRenameStatus::Blocked,
+                    tr(
+                        "Der Zielname ist bereits belegt oder unterscheidet sich nur in Groß-/Kleinschreibung beziehungsweise Unicode-Schreibweise. Namenstausch und Ketten werden nicht ausgeführt",
+                        "The target name is already taken or differs only in case or Unicode spelling. Name swaps and chains are not executed",
+                    ),
+                );
             }
         } else {
-            set_status(&mut row, BatchRenameStatus::Blocked, "Auswahl fehlt im frischen Ordnerbestand, ist doppelt oder besitzt keinen eindeutig bedienbaren Namen");
+            set_status(
+                &mut row,
+                BatchRenameStatus::Blocked,
+                tr(
+                    "Auswahl fehlt im frischen Ordnerbestand, ist doppelt oder besitzt keinen eindeutig bedienbaren Namen",
+                    "Selection is missing from the current directory listing, is duplicated, or has no uniquely addressable name",
+                ),
+            );
         }
         rows.push(row);
         proofs.push(proof);
@@ -371,7 +406,10 @@ pub(crate) fn plan_rows_with_chains(
             set_status(
                 row,
                 BatchRenameStatus::Blocked,
-                "Mehrere ausgewählte Einträge erhalten denselben oder einen äquivalenten Zielnamen",
+                tr(
+                    "Mehrere ausgewählte Einträge erhalten denselben oder einen äquivalenten Zielnamen",
+                    "Multiple selected entries resolve to the same or an equivalent target name",
+                ),
             );
         }
     }
@@ -415,7 +453,14 @@ pub(crate) fn chain_execution_plan(
             }
         }
         if blocked {
-            set_status(row, BatchRenameStatus::Blocked, "Der Zielname ist belegt und kann nicht durch eine gültige ausgewählte Umbenennung freigemacht werden");
+            set_status(
+                row,
+                BatchRenameStatus::Blocked,
+                tr(
+                    "Der Zielname ist belegt und kann nicht durch eine gültige ausgewählte Umbenennung freigemacht werden",
+                    "The target name is already taken and cannot be freed by a valid selected rename",
+                ),
+            );
             continue;
         }
         remaining[index] = dependencies[index].len();
@@ -441,16 +486,34 @@ pub(crate) fn chain_execution_plan(
     // Ziele bleiben belegt; ohne Tempnamen oder Rücktausch gibt es dafür keinen Lauf.
     for (index, row) in rows.iter_mut().enumerate() {
         if row.status == BatchRenameStatus::Ready && remaining[index] > 0 {
-            set_status(row, BatchRenameStatus::Blocked, "Der Zielname hängt von einer blockierten Umbenennung oder einem Namenstausch/Zyklus ab; diese Kette wird nicht ausgeführt");
-        } else if row.status == BatchRenameStatus::Ready && !dependencies[index].is_empty() {
-            row.message = format!(
-                "Bereit; Ziel wird zuvor durch {} freigemacht",
-                dependencies[index]
-                    .iter()
-                    .map(|&source| format!("„{}“", source_names[source]))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            set_status(
+                row,
+                BatchRenameStatus::Blocked,
+                tr(
+                    "Der Zielname hängt von einer blockierten Umbenennung oder einem Namenstausch/Zyklus ab; diese Kette wird nicht ausgeführt",
+                    "The target name depends on a blocked rename or a name swap/cycle; this chain will not be executed",
+                ),
             );
+        } else if row.status == BatchRenameStatus::Ready && !dependencies[index].is_empty() {
+            row.message = if is_en() {
+                format!(
+                    "Ready; target will be freed first by {}",
+                    dependencies[index]
+                        .iter()
+                        .map(|&source| format!("\"{}\"", source_names[source]))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                format!(
+                    "Bereit; Ziel wird zuvor durch {} freigemacht",
+                    dependencies[index]
+                        .iter()
+                        .map(|&source| format!("„{}“", source_names[source]))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
         }
     }
     (order, dependencies)
@@ -510,17 +573,30 @@ fn local_execution_plan(
     let (mut order, mut dependencies) = chain_execution_plan(listing, rows);
     let mut partners = vec![None; rows.len()];
     for index in spelling_changes {
-        set_status(&mut rows[index], BatchRenameStatus::Ready,
-            "Bereit; Schreibweise atomar ändern, sofern das Dateisystem sie zulässt. Ein No-Replace-Versuch, kein Ausweichname");
+        set_status(
+            &mut rows[index],
+            BatchRenameStatus::Ready,
+            tr(
+                "Bereit; Schreibweise atomar ändern, sofern das Dateisystem sie zulässt. Ein No-Replace-Versuch, kein Ausweichname",
+                "Ready; change spelling atomically if allowed by the file system. One no-replace attempt, no fallback name",
+            ),
+        );
         dependencies[index].clear();
         order.push(index);
     }
     for (left, right) in pairs {
         for (index, partner) in [(left, right), (right, left)] {
-            let message = format!(
-                "Bereit; atomarer Namenstausch mit „{}“ in einem Schritt; kein Ausweichname",
-                rows[partner].old_name
-            );
+            let message = if is_en() {
+                format!(
+                    "Ready; atomic name swap with \"{}\" in one step; no fallback name",
+                    rows[partner].old_name
+                )
+            } else {
+                format!(
+                    "Bereit; atomarer Namenstausch mit „{}“ in einem Schritt; kein Ausweichname",
+                    rows[partner].old_name
+                )
+            };
             set_status(&mut rows[index], BatchRenameStatus::Ready, message);
             dependencies[index].clear();
             partners[index] = Some(partner);
@@ -654,6 +730,131 @@ pub(crate) fn finish_report(
         limitations,
     }
 }
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_journaled_exchange(
+    vfs: &dyn Vfs,
+    left: &Path,
+    right: &Path,
+) -> io::Result<()> {
+    let parent = left
+        .parent()
+        .filter(|p| right.parent() == Some(*p))
+        .ok_or_else(|| {
+            invalid(tr(
+                "Namenstausch erfordert denselben Elternordner",
+                "Name swap requires the same parent folder",
+            ))
+        })?;
+    let left_before = vfs.stat(left)?;
+    let right_before = vfs.stat(right)?;
+
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|err| io::Error::other(err.to_string()))?;
+    let id: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let temp = parent.join(format!(".doppeldecker-swap-{id}.tmp"));
+    let journal = parent.join(format!(".doppeldecker-swap-{id}.journal.json"));
+
+    let payload = serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "kind": "windows_journaled_rename_exchange",
+        "left": left.file_name().and_then(|n| n.to_str()),
+        "right": right.file_name().and_then(|n| n.to_str()),
+        "temp": temp.file_name().and_then(|n| n.to_str()),
+        "left_identity": [left_before.device, left_before.inode, left_before.inode_high],
+        "right_identity": [right_before.device, right_before.inode, right_before.inode_high],
+    }))
+    .map_err(io::Error::other)?;
+    crate::atomic_write::atomic_write_vfs(
+        vfs,
+        &journal,
+        &payload,
+        ".doppeldecker-swap-j-",
+        crate::atomic_write::AtomicWriteMode::Create,
+    )?;
+
+    let same = |a: &crate::vfs::Entry, b: &crate::vfs::Entry| {
+        a.device == b.device && a.inode == b.inode && a.inode_high == b.inode_high
+    };
+    let unclear_swap = |msg: String| {
+        crate::error::with_recovery_paths(
+            crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear, msg),
+            &[
+                temp.to_string_lossy().into_owned(),
+                journal.to_string_lossy().into_owned(),
+            ],
+        )
+    };
+    if let Err(err) = vfs.rename_noreplace(left, &temp) {
+        let _ = vfs.remove_file(&journal);
+        return Err(err);
+    }
+    if let Err(err) = vfs.rename_noreplace(right, left) {
+        // Vor dem Rücktausch die Identität des Zwischennamens erneut prüfen.
+        let temp_ok = vfs.stat(&temp).is_ok_and(|cur| same(&cur, &left_before));
+        if temp_ok && vfs.rename_noreplace(&temp, left).is_ok() {
+            let _ = vfs.remove_file(&journal);
+            return Err(err);
+        }
+        return Err(unclear_swap(if is_en() {
+            format!(
+                "Journaled NTFS name swap failed at intermediate step ({err}); intermediate state and journal preserved"
+            )
+        } else {
+            format!(
+                "Journalgestützter NTFS-Namenstausch im Zwischenschritt fehlgeschlagen ({err}); Zwischenstand und Journal erhalten"
+            )
+        }));
+    }
+    if let Err(err) = vfs.rename_noreplace(&temp, right) {
+        return Err(unclear_swap(if is_en() {
+            format!(
+                "Journaled NTFS name swap failed on completion ({err}); intermediate state and journal preserved"
+            )
+        } else {
+            format!(
+                "Journalgestützter NTFS-Namenstausch beim Abschluss fehlgeschlagen ({err}); Zwischenstand und Journal erhalten"
+            )
+        }));
+    }
+    let left_after = vfs.stat(left).map_err(|err| {
+        unclear_swap(if is_en() {
+            format!(
+                "Post-check of {} after journaled NTFS name swap failed ({err}); journal preserved",
+                left.display()
+            )
+        } else {
+            format!(
+                "Nachprüfung von {} nach journalgestütztem NTFS-Namenstausch fehlgeschlagen ({err}); Journal erhalten",
+                left.display()
+            )
+        })
+    })?;
+    let right_after = vfs.stat(right).map_err(|err| {
+        unclear_swap(if is_en() {
+            format!(
+                "Post-check of {} after journaled NTFS name swap failed ({err}); journal preserved",
+                right.display()
+            )
+        } else {
+            format!(
+                "Nachprüfung von {} nach journalgestütztem NTFS-Namenstausch fehlgeschlagen ({err}); Journal erhalten",
+                right.display()
+            )
+        })
+    })?;
+    if !same(&left_after, &right_before) || !same(&right_after, &left_before) {
+        return Err(unclear_swap(
+            tr(
+                "Identitätsprüfung nach journalgestütztem NTFS-Namenstausch wich ab",
+                "Identity check after journaled NTFS name swap did not match",
+            )
+            .into(),
+        ));
+    }
+    let _ = vfs.remove_file(&journal);
+    Ok(())
+}
+
 impl PreparedBatchRename {
     pub fn prepare(
         root: &Path,
@@ -665,20 +866,27 @@ impl PreparedBatchRename {
         if crate::validate_file_operation_root(root)?.as_os_str() != root.as_os_str()
             || names.is_empty()
         {
-            return Err(invalid("Die Stapelumbenennung benötigt einen normalisierten lokalen Pane-Root und eine Auswahl"));
+            return Err(invalid(tr(
+                "Die Stapelumbenennung benötigt einen normalisierten lokalen Pane-Root und eine Auswahl",
+                "Batch rename requires a normalized local pane root and a selection",
+            )));
         }
         if let Some(sandbox) = &sandbox {
             if !root.starts_with(sandbox) {
-                return Err(invalid("Die Stapelumbenennung verlässt die Testsandbox"));
+                return Err(invalid(tr(
+                    "Die Stapelumbenennung verlässt die Testsandbox",
+                    "Batch rename leaves the test sandbox",
+                )));
             }
         }
         let vfs = LocalVfs::rooted(root)?;
         let root_identity = vfs.local_root_identity(root)?;
         let listing = vfs.list_complete(root)?;
         if !listing.complete {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Der lokale Ordner konnte nicht vollständig gelesen werden",
-            ));
+                "The local folder could not be read completely",
+            )));
         }
         let (mut rows, proofs) = plan_rows_with_chains(&listing, names, options, true);
         let exchange_cycles = local_closed_cycles(&listing, &rows);
@@ -687,8 +895,31 @@ impl PreparedBatchRename {
         let mut cycle_by_row = vec![None; rows.len()];
         for (cycle_index, cycle) in exchange_cycles.iter().enumerate() {
             for &index in cycle {
-                set_status(&mut rows[index], BatchRenameStatus::Ready, format!(
-                    "Bereit; lokaler Zyklus mit {} atomaren Austauschen. Abbruch kann Teiländerungen hinterlassen; kein automatischer Rücktausch; keine automatische Wiederaufnahme nach Prozessende", cycle.len() - 1));
+                #[cfg(not(target_os = "windows"))]
+                let cycle_note = if is_en() {
+                    format!(
+                        "Ready; local cycle with {} atomic exchanges. Cancelling may leave partial changes; no automatic swap-back; no automatic resume after process exit",
+                        cycle.len() - 1
+                    )
+                } else {
+                    format!(
+                        "Bereit; lokaler Zyklus mit {} atomaren Austauschen. Abbruch kann Teiländerungen hinterlassen; kein automatischer Rücktausch; keine automatische Wiederaufnahme nach Prozessende",
+                        cycle.len() - 1
+                    )
+                };
+                #[cfg(target_os = "windows")]
+                let cycle_note = if is_en() {
+                    format!(
+                        "Ready; local cycle with {} journaled temp-name exchanges (NTFS has no atomic kernel swap). Cancelling leaves a swap journal; no automatic swap-back",
+                        cycle.len() - 1
+                    )
+                } else {
+                    format!(
+                        "Bereit; lokaler Zyklus mit {} journalgestützten Zwischennamen-Austauschen (NTFS kennt keinen atomaren Kernel-Tausch). Abbruch hinterlässt ein Swap-Journal; kein automatischer Rücktausch",
+                        cycle.len() - 1
+                    )
+                };
+                set_status(&mut rows[index], BatchRenameStatus::Ready, cycle_note);
                 dependencies[index].clear();
                 cycle_by_row[index] = Some(cycle_index);
                 execution_order.push(index);
@@ -715,7 +946,10 @@ impl PreparedBatchRename {
             return Err(crate::coded_error(
                 io::ErrorKind::InvalidInput,
                 crate::ErrorCode::PlanDrift,
-                "Der angezeigte Pane-Root wurde seit der Vorschau ausgetauscht",
+                tr(
+                    "Der angezeigte Pane-Root wurde seit der Vorschau ausgetauscht",
+                    "The displayed pane root was replaced since the preview",
+                ),
             ));
         }
         let path = self.root.join(&self.rows[index].old_name);
@@ -728,7 +962,10 @@ impl PreparedBatchRename {
             return Err(crate::coded_error(
                 io::ErrorKind::InvalidInput,
                 crate::ErrorCode::PlanDrift,
-                "Die Quelle wurde seit der Vorschau verändert oder ausgetauscht",
+                tr(
+                    "Die Quelle wurde seit der Vorschau verändert oder ausgetauscht",
+                    "The source was modified or replaced since the preview",
+                ),
             ));
         }
         Ok(())
@@ -739,7 +976,10 @@ impl PreparedBatchRename {
             return Err(crate::coded_error(
                 io::ErrorKind::InvalidInput,
                 crate::ErrorCode::PlanDrift,
-                "Der Pane-Root des Namenszyklus wurde ausgetauscht",
+                tr(
+                    "Der Pane-Root des Namenszyklus wurde ausgetauscht",
+                    "The pane root of the name cycle was replaced",
+                ),
             ));
         }
         let path = self.root.join(name);
@@ -749,8 +989,15 @@ impl PreparedBatchRename {
             .as_ref()
             .is_some_and(|proof| same_source(proof, &actual))
         {
-            return Err(crate::coded_error(io::ErrorKind::InvalidInput, crate::ErrorCode::PlanDrift,
-                format!("Die erwartete Zyklusidentität unter „{name}“ wurde verändert oder ausgetauscht")));
+            return Err(crate::coded_error(
+                io::ErrorKind::InvalidInput,
+                crate::ErrorCode::PlanDrift,
+                if is_en() {
+                    format!("The expected cycle identity at \"{name}\" was modified or replaced")
+                } else {
+                    format!("Die erwartete Zyklusidentität unter „{name}“ wurde verändert oder ausgetauscht")
+                },
+            ));
         }
         Ok(())
     }
@@ -781,14 +1028,18 @@ impl PreparedBatchRename {
             result.stop = Some(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "Vor dem Namenszyklus abgebrochen; keine Wirkung begonnen",
+                tr(
+                    "Vor dem Namenszyklus abgebrochen; keine Wirkung begonnen",
+                    "Cancelled before the name cycle; no changes started",
+                ),
             ));
             return result;
         }
         if !members.iter().all(|&index| initial_matches[index]) {
-            result.stop = Some(invalid(
+            result.stop = Some(invalid(tr(
                 "Der Anfangsbestand des Zyklus ist nicht mehr exakt und eindeutig gebunden",
-            ));
+                "The initial directory state of the cycle is no longer exact and uniquely bound",
+            )));
             return result;
         }
         let pivot = self.root.join(&self.rows[members[0]].old_name);
@@ -800,11 +1051,17 @@ impl PreparedBatchRename {
                     return Err(crate::coded_error(
                         io::ErrorKind::Interrupted,
                         crate::ErrorCode::Interrupted,
-                        "Vor dem nächsten Zyklusschritt abgebrochen; kein Rücktausch",
+                        tr(
+                            "Vor dem nächsten Zyklusschritt abgebrochen; kein Rücktausch",
+                            "Cancelled before the next cycle step; no swap-back",
+                        ),
                     ));
                 }
                 if self.is_expired() {
-                    return Err(invalid("Die Zyklusvorschau ist älter als zehn Minuten"));
+                    return Err(invalid(tr(
+                        "Die Zyklusvorschau ist älter als zehn Minuten",
+                        "The cycle preview is older than ten minutes",
+                    )));
                 }
                 // Am ursprünglichen Pivotnamen steht nach jedem Exchange eine
                 // andere Originalidentität. Beide aktuellen Belegungen prüfen.
@@ -814,7 +1071,10 @@ impl PreparedBatchRename {
                     return Err(crate::coded_error(
                         io::ErrorKind::Interrupted,
                         crate::ErrorCode::Interrupted,
-                        "Vor dem Zyklusaustausch abgebrochen; kein Rücktausch",
+                        tr(
+                            "Vor dem Zyklusaustausch abgebrochen; kein Rücktausch",
+                            "Cancelled before the cycle exchange; no swap-back",
+                        ),
                     ));
                 }
                 Ok(())
@@ -894,20 +1154,30 @@ impl PreparedBatchRename {
             crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "Vor der Schreibweisenänderung abgebrochen; unverändert",
+                tr(
+                    "Vor der Schreibweisenänderung abgebrochen; unverändert",
+                    "Cancelled before changing spelling; unchanged",
+                ),
             )
         };
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
         if self.is_expired() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Die Vorschau ist älter als zehn Minuten; erneut vorbereiten",
-            ));
+                "The preview is older than ten minutes; prepare again",
+            )));
         }
         if !initial_source_matches {
-            return Err(crate::coded_error(io::ErrorKind::InvalidInput, crate::ErrorCode::PlanDrift,
-                "Die eindeutige alte Rohschreibweise und ihre Identität fehlen im frischen Anfangsbestand"));
+            return Err(crate::coded_error(
+                io::ErrorKind::InvalidInput,
+                crate::ErrorCode::PlanDrift,
+                tr(
+                    "Die eindeutige alte Rohschreibweise und ihre Identität fehlen im frischen Anfangsbestand",
+                    "The unique original raw spelling and its identity are missing from the current initial listing",
+                ),
+            ));
         }
         crate::fileops::guard_vfs(&self.vfs, &self.sandbox, &old)?;
         crate::fileops::guard_vfs(&self.vfs, &self.sandbox, &new)?;
@@ -927,13 +1197,18 @@ impl PreparedBatchRename {
                         .as_ref()
                         .is_some_and(|proof| same_source(proof, actual))
                 }) {
-                    return Ok(SpellingAttempt::Unclear(io::Error::other("Die unmittelbare Zielidentität nach Rename ist verändert oder nicht lesbar")));
+                    return Ok(SpellingAttempt::Unclear(io::Error::other(tr(
+                        "Die unmittelbare Zielidentität nach Rename ist verändert oder nicht lesbar",
+                        "The immediate target identity after rename changed or could not be read",
+                    ))));
                 }
                 match flushed {
                     Ok(()) => Ok(SpellingAttempt::Succeeded),
-                    Err(error) => Ok(SpellingAttempt::Unclear(io::Error::other(format!(
-                        "Verzeichnis-Sync nach Rename scheiterte ({error})"
-                    )))),
+                    Err(error) => Ok(SpellingAttempt::Unclear(io::Error::other(if is_en() {
+                        format!("Directory sync after rename failed ({error})")
+                    } else {
+                        format!("Verzeichnis-Sync nach Rename scheiterte ({error})")
+                    }))),
                 }
             }
             Err(crate::vfs::MutationFailure::OutcomeUnclear(error)) => {
@@ -990,8 +1265,17 @@ impl PreparedBatchRename {
             cancel,
             on_progress,
             rename,
-            &mut |vfs, left, right| vfs.rename_exchange(left, right),
-            &mut |vfs, root| vfs.sync_dir(root),
+            &mut |vfs, left, right| {
+                #[cfg(not(target_os = "windows"))]
+                {
+                    vfs.rename_exchange(left, right)
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    windows_journaled_exchange(vfs, left, right)
+                }
+            },
+            &mut |vfs, root| crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(root)),
         )
     }
 
@@ -1062,7 +1346,10 @@ impl PreparedBatchRename {
         // gemeinsames vollständiges Abschlusslisting; pro Zeile bleibt nur Stat.
         let mut current_names = listing.and_then(|listing| {
             if !listing.complete {
-                return Err(invalid("Der aktuelle Ordnerbestand ist unvollständig"));
+                return Err(invalid(tr(
+                    "Der aktuelle Ordnerbestand ist unvollständig",
+                    "The current directory listing is incomplete",
+                )));
             }
             let unique_sources = unique_raw_sources(&listing);
             for &index in &self.execution_order {
@@ -1125,13 +1412,17 @@ impl PreparedBatchRename {
                         return Err(crate::coded_error(
                             io::ErrorKind::Interrupted,
                             crate::ErrorCode::Interrupted,
-                            "Vor dem Namenstausch abgebrochen; beide Namen unverändert",
+                            tr(
+                                "Vor dem Namenstausch abgebrochen; beide Namen unverändert",
+                                "Cancelled before name swap; both names unchanged",
+                            ),
                         ));
                     }
                     if expired {
-                        return Err(invalid(
+                        return Err(invalid(tr(
                             "Die Vorschau ist älter als zehn Minuten; erneut vorbereiten",
-                        ));
+                            "The preview is older than ten minutes; prepare again",
+                        )));
                     }
                     let occupied = current_names.as_ref().map_err(|error| {
                         crate::coded_error(
@@ -1145,9 +1436,10 @@ impl PreparedBatchRename {
                         if occupied.get(&crate::remote_rename::folded_name(&row.old_name))
                             != Some(&1)
                         {
-                            return Err(invalid(
+                            return Err(invalid(tr(
                                 "Die Namen des Austauschpaars sind nicht mehr eindeutig belegt",
-                            ));
+                                "The names of the exchange pair are no longer uniquely present",
+                            )));
                         }
                         self.check_source(source)?;
                     }
@@ -1155,7 +1447,10 @@ impl PreparedBatchRename {
                         return Err(crate::coded_error(
                             io::ErrorKind::Interrupted,
                             crate::ErrorCode::Interrupted,
-                            "Vor dem Namenstausch abgebrochen; beide Namen unverändert",
+                            tr(
+                                "Vor dem Namenstausch abgebrochen; beide Namen unverändert",
+                                "Cancelled before name swap; both names unchanged",
+                            ),
                         ));
                     }
                     // Ausschließlich der atomare lokale Kernel-Austausch: weder
@@ -1163,6 +1458,15 @@ impl PreparedBatchRename {
                     if let Err(error) = exchange(&self.vfs, &left, &right) {
                         // Vfs liefert io::Error statt MutationFailure. Ein Fehler
                         // allein beweist deshalb keine ausgebliebene Wirkung.
+                        let exchange_label = if cfg!(target_os = "windows") {
+                            tr(
+                                "Journalgestützter NTFS-Namenstausch",
+                                "Journaled NTFS name swap",
+                            )
+                        } else {
+                            tr("Atomarer Namenstausch", "Atomic name swap")
+                        };
+                        let existing_recovery = crate::error::recovery_paths(&error);
                         let original_left = self.check_source(index);
                         let original_right = self.check_source(partner);
                         if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear
@@ -1170,18 +1474,39 @@ impl PreparedBatchRename {
                             || original_right.is_err()
                         {
                             let _ = sync(&self.vfs, &self.root);
-                            return Err(crate::coded_error(io::ErrorKind::Other,
+                            let err = crate::coded_error(
+                                io::ErrorKind::Other,
                                 crate::ErrorCode::OutcomeUnclear,
-                                format!("Atomarer Namenstausch meldete einen Fehler ({error}); unveränderte ursprüngliche Namen sind nicht sicher bestätigt")));
+                                if is_en() {
+                                    format!("{exchange_label} reported an error ({error}); unchanged original names could not be confirmed")
+                                } else {
+                                    format!("{exchange_label} meldete einen Fehler ({error}); unveränderte ursprüngliche Namen sind nicht sicher bestätigt")
+                                },
+                            );
+                            return Err(if existing_recovery.is_empty() {
+                                err
+                            } else {
+                                crate::error::with_recovery_paths(err, &existing_recovery)
+                            });
                         }
-                        return Err(crate::coded_error(error.kind(), crate::error_code(&error),
-                            format!("Atomarer Namenstausch meldete einen Fehler ({error}); beide ursprünglichen Identitäten unter ihren bisherigen Namen zurückgelesen, unverändert")));
+                        return Err(crate::coded_error(
+                            error.kind(),
+                            crate::error_code(&error),
+                            if is_en() {
+                                format!("{exchange_label} reported an error ({error}); both original identities were read back under their previous names, unchanged")
+                            } else {
+                                format!("{exchange_label} meldete einen Fehler ({error}); beide ursprünglichen Identitäten unter ihren bisherigen Namen zurückgelesen, unverändert")
+                            },
+                        ));
                     }
                     let readback = (|| -> io::Result<()> {
                         let actual_left = self.vfs.stat(&left);
                         let actual_right = self.vfs.stat(&right);
                         if LocalVfs::new().local_root_identity(&self.root)? != self.root_identity {
-                            return Err(invalid("Pane-Root nach dem Namenstausch ausgetauscht"));
+                            return Err(invalid(tr(
+                                "Pane-Root nach dem Namenstausch ausgetauscht",
+                                "Pane root was replaced after name swap",
+                            )));
                         }
                         for (source, actual) in [(index, actual_right), (partner, actual_left)] {
                             let actual = actual?;
@@ -1189,20 +1514,37 @@ impl PreparedBatchRename {
                                 .as_ref()
                                 .is_some_and(|proof| same_source(proof, &actual))
                             {
-                                return Err(invalid(
+                                return Err(invalid(tr(
                                     "Identitätsbeleg nach dem Namenstausch verändert",
-                                ));
+                                    "Identity proof changed after name swap",
+                                )));
                             }
                         }
                         Ok(())
                     })();
                     let flushed = sync(&self.vfs, &self.root);
-                    readback.and(flushed).map_err(|error| crate::coded_error(
-                        io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear,
-                        format!("Namenstausch wurde ausgeführt, aber Abschlussprüfung oder Verzeichnis-Sync scheiterte ({error})")))
+                    readback.and(flushed).map_err(|error| {
+                        crate::coded_error(
+                            io::ErrorKind::Other,
+                            crate::ErrorCode::OutcomeUnclear,
+                            if is_en() {
+                                format!("Name swap was executed, but verification or directory sync failed ({error})")
+                            } else {
+                                format!("Namenstausch wurde ausgeführt, aber Abschlussprüfung oder Verzeichnis-Sync scheiterte ({error})")
+                            },
+                        )
+                    })
                 })();
                 let (status, code, message) = match result {
-                    Ok(()) => (BatchRenameStatus::Renamed, None, "Atomar ausgetauscht; beide Identitäten zurückgelesen und Elternordner synchronisiert".to_string()),
+                    Ok(()) => (
+                        BatchRenameStatus::Renamed,
+                        None,
+                        tr(
+                            "Atomar ausgetauscht; beide Identitäten zurückgelesen und Elternordner synchronisiert",
+                            "Atomically swapped; both identities verified and parent folder synced",
+                        )
+                        .to_string(),
+                    ),
                     Err(error) => {
                         let code = crate::error_code(&error);
                         let status = match code {
@@ -1211,7 +1553,13 @@ impl PreparedBatchRename {
                             _ => BatchRenameStatus::FailedUnchanged,
                         };
                         let message = if status == BatchRenameStatus::OutcomeUnclear {
-                            format!("{error}. Beide Pfade vor erneutem Versuch prüfen: {}; {}. Kein automatischer Rücktausch", left.display(), right.display())
+                            if is_en() {
+                                format!("{error}. Check both paths before trying again: {}; {}. No automatic swap-back", left.display(), right.display())
+                            } else {
+                                format!("{error}. Beide Pfade vor erneutem Versuch prüfen: {}; {}. Kein automatischer Rücktausch", left.display(), right.display())
+                            }
+                        } else if is_en() {
+                            format!("{error}; pair did not complete successfully, no further attempt")
                         } else {
                             format!("{error}; Paar nicht erfolgreich abgeschlossen, kein weiterer Versuch")
                         };
@@ -1250,8 +1598,11 @@ impl PreparedBatchRename {
                         spelling_attempts[index] = Some(attempt);
                         // Kein Renamed vor dem Endscan: selbst ein vorläufiger
                         // Erfolg gibt abhängige Wirkungen ausdrücklich nicht frei.
-                        row.message =
-                            "Versuch bearbeitet; endgültiger Namensbeleg steht aus".into();
+                        row.message = tr(
+                            "Versuch bearbeitet; endgültiger Namensbeleg steht aus",
+                            "Attempt processed; final name proof pending",
+                        )
+                        .into();
                     }
                     Err(error) => {
                         let code = crate::error_code(&error);
@@ -1276,7 +1627,10 @@ impl PreparedBatchRename {
                 set_status(
                     row,
                     BatchRenameStatus::Cancelled,
-                    "Vor dieser Namensänderung abgebrochen; unverändert",
+                    tr(
+                        "Vor dieser Namensänderung abgebrochen; unverändert",
+                        "Cancelled before this rename; unchanged",
+                    ),
                 );
                 continue;
             }
@@ -1284,12 +1638,22 @@ impl PreparedBatchRename {
                 set_status(
                     row,
                     BatchRenameStatus::FailedUnchanged,
-                    "Die Vorschau ist älter als zehn Minuten; erneut vorbereiten",
+                    tr(
+                        "Die Vorschau ist älter als zehn Minuten; erneut vorbereiten",
+                        "The preview is older than ten minutes; prepare again",
+                    ),
                 );
                 continue;
             }
             if dependency_failed {
-                set_status(row, BatchRenameStatus::FailedUnchanged, "Nicht ausgeführt: Eine vorausgehende Umbenennung hat den Zielnamen nicht nachweislich freigemacht");
+                set_status(
+                    row,
+                    BatchRenameStatus::FailedUnchanged,
+                    tr(
+                        "Nicht ausgeführt: Eine vorausgehende Umbenennung hat den Zielnamen nicht nachweislich freigemacht",
+                        "Not executed: a preceding rename did not demonstrably free the target name",
+                    ),
+                );
                 on_progress(completed + 1, total);
                 continue;
             }
@@ -1301,7 +1665,10 @@ impl PreparedBatchRename {
                     return Err(crate::coded_error(
                         io::ErrorKind::InvalidInput,
                         crate::ErrorCode::PlanDrift,
-                        "Der angezeigte Pane-Root wurde seit der Vorschau ausgetauscht",
+                        tr(
+                            "Der angezeigte Pane-Root wurde seit der Vorschau ausgetauscht",
+                            "The displayed pane root was replaced since the preview",
+                        ),
                     ));
                 }
                 let current = self.vfs.stat(&old)?;
@@ -1312,7 +1679,10 @@ impl PreparedBatchRename {
                     return Err(crate::coded_error(
                         io::ErrorKind::InvalidInput,
                         crate::ErrorCode::PlanDrift,
-                        "Die Quelle wurde seit der Vorschau verändert oder ausgetauscht",
+                        tr(
+                            "Die Quelle wurde seit der Vorschau verändert oder ausgetauscht",
+                            "The source was modified or replaced since the preview",
+                        ),
                     ));
                 }
                 let occupied = current_names.as_ref().map_err(|error| {
@@ -1321,7 +1691,10 @@ impl PreparedBatchRename {
                 if occupied.contains_key(&crate::remote_rename::folded_name(&row.new_name)) {
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
-                        "Das Ziel ist inzwischen belegt oder besitzt einen äquivalenten Namen",
+                        tr(
+                            "Das Ziel ist inzwischen belegt oder besitzt einen äquivalenten Namen",
+                            "The target is now occupied or has an equivalent name",
+                        ),
                     ));
                 }
                 Ok(())
@@ -1336,14 +1709,37 @@ impl PreparedBatchRename {
                 set_status(
                     row,
                     BatchRenameStatus::Cancelled,
-                    "Vor der Namensänderung abgebrochen; unverändert",
+                    tr(
+                        "Vor der Namensänderung abgebrochen; unverändert",
+                        "Cancelled before rename; unchanged",
+                    ),
                 );
                 continue;
             }
             match rename(&self.vfs, &old, &row.new_name, &self.sandbox) {
                 Ok(()) => match self.vfs.stat(&new) {
-                    Ok(actual) if proof.as_ref().is_some_and(|proof| same_source(proof, &actual)) => set_status(row, BatchRenameStatus::Renamed, "Umbenannt; Identität zurückgelesen"),
-                    _ => set_status(row, BatchRenameStatus::OutcomeUnclear, "Rename wurde ausgeführt, aber der Zielbeleg ist verändert oder nicht lesbar. Beide Namen vor erneutem Versuch prüfen"),
+                    Ok(actual)
+                        if proof
+                            .as_ref()
+                            .is_some_and(|proof| same_source(proof, &actual)) =>
+                    {
+                        set_status(
+                            row,
+                            BatchRenameStatus::Renamed,
+                            tr(
+                                "Umbenannt; Identität zurückgelesen",
+                                "Renamed; identity verified",
+                            ),
+                        )
+                    }
+                    _ => set_status(
+                        row,
+                        BatchRenameStatus::OutcomeUnclear,
+                        tr(
+                            "Rename wurde ausgeführt, aber der Zielbeleg ist verändert oder nicht lesbar. Beide Namen vor erneutem Versuch prüfen",
+                            "Rename was executed, but the target proof changed or could not be read. Check both names before trying again",
+                        ),
+                    ),
                 },
                 Err(error) if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear => set_status(row, BatchRenameStatus::OutcomeUnclear, error.to_string()),
                 Err(error) => { set_status(row, BatchRenameStatus::FailedUnchanged, error.to_string()); row.code = Some(crate::error_code(&error)); },
@@ -1375,7 +1771,10 @@ impl PreparedBatchRename {
             let final_listing = if needs_final_listing {
                 finish_listing(&self.vfs, &self.root)
             } else {
-                Err(invalid("Kein Zyklusschritt wurde begonnen"))
+                Err(invalid(tr(
+                    "Kein Zyklusschritt wurde begonnen",
+                    "No cycle step was started",
+                )))
             };
             let root_matches = LocalVfs::new()
                 .local_root_identity(&self.root)
@@ -1405,22 +1804,50 @@ impl PreparedBatchRename {
                 let result = match attempt {
                     SpellingAttempt::Succeeded if matches(&row.new_name) => Ok(()),
                     SpellingAttempt::Unchanged(error) if matches(&row.old_name) => {
-                        set_status(row, BatchRenameStatus::FailedUnchanged,
-                            format!("Dateisystem verweigerte die Änderung ({error}); alter Rohname und Identität im Abschlussbestand bestätigt, eigene Wirkung unverändert"));
+                        set_status(
+                            row,
+                            BatchRenameStatus::FailedUnchanged,
+                            if is_en() {
+                                format!("File system rejected the change ({error}); original raw name and identity confirmed in final listing, unchanged")
+                            } else {
+                                format!("Dateisystem verweigerte die Änderung ({error}); alter Rohname und Identität im Abschlussbestand bestätigt, eigene Wirkung unverändert")
+                            },
+                        );
                         row.code = Some(crate::error_code(&error));
                         continue;
                     }
                     // Frühere Unsicherheit darf ein später passender Name nicht
                     // heilen; Kernel-Ok mit altem Namen ist ebenfalls unklar.
                     SpellingAttempt::Unclear(error) => Err(error.to_string()),
-                    SpellingAttempt::Unchanged(error) => Err(format!("Rename meldete ausgebliebene Wirkung ({error}), aber der alte Rohname und seine Identität sind nicht bestätigt")),
-                    SpellingAttempt::Succeeded => Err("Der exakte neue Rohname und seine Identität sind im Abschlussbestand nicht eindeutig bestätigt".into()),
+                    SpellingAttempt::Unchanged(error) => Err(if is_en() {
+                        format!("Rename reported no change ({error}), but the original raw name and its identity are not confirmed")
+                    } else {
+                        format!("Rename meldete ausgebliebene Wirkung ({error}), aber der alte Rohname und seine Identität sind nicht bestätigt")
+                    }),
+                    SpellingAttempt::Succeeded => Err(tr(
+                        "Der exakte neue Rohname und seine Identität sind im Abschlussbestand nicht eindeutig bestätigt",
+                        "The exact new raw name and its identity are not uniquely confirmed in the final listing",
+                    )
+                    .into()),
                 };
                 match result {
-                    Ok(()) => set_status(row, BatchRenameStatus::Renamed,
-                        "Zielschreibweise und Identität bestätigt; Elternordner synchronisiert"),
-                    Err(reason) => set_status(row, BatchRenameStatus::OutcomeUnclear,
-                        format!("{reason}. Beide Namen vor erneutem Versuch prüfen: {}; {}. Kein automatischer Wiederholversuch oder Rücktausch", self.root.join(&row.old_name).display(), self.root.join(&row.new_name).display())),
+                    Ok(()) => set_status(
+                        row,
+                        BatchRenameStatus::Renamed,
+                        tr(
+                            "Zielschreibweise und Identität bestätigt; Elternordner synchronisiert",
+                            "Target spelling and identity confirmed; parent folder synced",
+                        ),
+                    ),
+                    Err(reason) => set_status(
+                        row,
+                        BatchRenameStatus::OutcomeUnclear,
+                        if is_en() {
+                            format!("{reason}. Check both names before trying again: {}; {}. No automatic retry or swap-back", self.root.join(&row.old_name).display(), self.root.join(&row.new_name).display())
+                        } else {
+                            format!("{reason}. Beide Namen vor erneutem Versuch prüfen: {}; {}. Kein automatischer Wiederholversuch oder Rücktausch", self.root.join(&row.old_name).display(), self.root.join(&row.new_name).display())
+                        },
+                    ),
                 }
             }
             for (cycle_index, result) in cycle_results.into_iter().enumerate() {
@@ -1429,7 +1856,13 @@ impl PreparedBatchRename {
                 };
                 let possible_names = self.exchange_cycles[cycle_index]
                     .iter()
-                    .map(|&index| format!("„{}“", self.rows[index].old_name))
+                    .map(|&index| {
+                        if is_en() {
+                            format!("\"{}\"", self.rows[index].old_name)
+                        } else {
+                            format!("„{}“", self.rows[index].old_name)
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 for (position, &index) in self.exchange_cycles[cycle_index].iter().enumerate() {
@@ -1445,23 +1878,40 @@ impl PreparedBatchRename {
                         .stop
                         .as_ref()
                         .map(ToString::to_string)
-                        .unwrap_or_else(|| "Zyklus ausgeführt".into());
+                        .unwrap_or_else(|| tr("Zyklus ausgeführt", "Cycle executed").into());
                     let cancelled = result.stop.as_ref().is_some_and(|error| {
                         crate::error_code(error) == crate::ErrorCode::Interrupted
                     });
                     if result.unknown[position] || (!confirmed && result.attempted[position]) {
-                        set_status(row, BatchRenameStatus::OutcomeUnclear,
-                            format!("Zyklusausgang für dieses Objekt unklar ({reason}). Mögliche betroffene Namen: {possible_names}. Diese Namen vor erneutem Versuch prüfen; kein automatischer Rücktausch"));
+                        set_status(
+                            row,
+                            BatchRenameStatus::OutcomeUnclear,
+                            if is_en() {
+                                format!("Cycle outcome unclear for this item ({reason}). Possibly affected names: {possible_names}. Check these names before trying again; no automatic swap-back")
+                            } else {
+                                format!("Zyklusausgang für dieses Objekt unklar ({reason}). Mögliche betroffene Namen: {possible_names}. Diese Namen vor erneutem Versuch prüfen; kein automatischer Rücktausch")
+                            },
+                        );
                     } else if confirmed && current == &row.new_name {
                         set_status(
                             row,
                             BatchRenameStatus::Renamed,
-                            "Zielname und Identität bestätigt; Zyklusschritt synchronisiert",
+                            tr(
+                                "Zielname und Identität bestätigt; Zyklusschritt synchronisiert",
+                                "Target name and identity confirmed; cycle step synced",
+                            ),
                         );
                         row.current_name = Some(current.clone());
                     } else if confirmed && current != &row.old_name {
-                        set_status(row, BatchRenameStatus::PartiallyRenamed,
-                            format!("Bereits bewegt, endgültiger Zielname noch nicht erreicht ({reason}). Kein automatischer Rücktausch"));
+                        set_status(
+                            row,
+                            BatchRenameStatus::PartiallyRenamed,
+                            if is_en() {
+                                format!("Already moved, final target name not yet reached ({reason}). No automatic swap-back")
+                            } else {
+                                format!("Bereits bewegt, endgültiger Zielname noch nicht erreicht ({reason}). Kein automatischer Rücktausch")
+                            },
+                        );
                         row.current_name = Some(current.clone());
                         row.code = result.stop.as_ref().map(crate::error_code);
                     } else {
@@ -1473,7 +1923,13 @@ impl PreparedBatchRename {
                         set_status(
                             row,
                             status,
-                            format!("Für dieses Objekt keine bestätigte Namensänderung ({reason})"),
+                            if is_en() {
+                                format!("No confirmed rename for this item ({reason})")
+                            } else {
+                                format!(
+                                    "Für dieses Objekt keine bestätigte Namensänderung ({reason})"
+                                )
+                            },
                         );
                         row.code = result.stop.as_ref().map(crate::error_code);
                         if confirmed {

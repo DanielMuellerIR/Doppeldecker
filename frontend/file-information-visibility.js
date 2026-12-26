@@ -1,6 +1,7 @@
 // @ts-check
 
 import { editVisibility, readVisibility } from "./file-property-api.js";
+import { t } from "./i18n.js";
 import { $, errText, escapeHtml, isEntryNameSafe } from "./ui-utils.js";
 
 /** @typedef {import("./file-information.js").FilePropertySnapshot} FilePropertySnapshot */
@@ -29,17 +30,20 @@ export function createVisibilityEditor({ getCurrent, scopeMatches, isBusy, refre
     const single = selected.length === 1 && rows[0]?.state;
     const page = snapshot.visibilityReadPage || 0;
     const pages = Math.ceil(selected.length / PAGE_SIZE);
-    return `<details class="file-info-editor" data-file-info-editor="visibility"><summary>Sichtbarkeit</summary>
-      <p>Hardlinks teilen die Markierung. Punktnamen bleiben verborgen. Links werden nicht verfolgt.</p>
-      ${selected.length < snapshot.entries.length ? '<p class="file-info-note">Nicht eindeutig dekodierbare Namen werden ausgelassen.</p>' : ""}
+    const hiddenLabel = document.documentElement.dataset.platform === "windows"
+      ? t("tools.fileInfo.visibility.labelWindows")
+      : t("tools.fileInfo.visibility.labelMac");
+    return `<details class="file-info-editor" data-file-info-editor="visibility"><summary>${escapeHtml(t("tools.fileInfo.visibility.summary"))}</summary>
+      <p>${escapeHtml(t("tools.fileInfo.visibility.intro"))}</p>
+      ${selected.length < snapshot.entries.length ? `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.common.undecodableOmitted"))}</p>` : ""}
       <p role="status">${escapeHtml(snapshot.visibilityReadStatus || "")}</p>
-      ${single ? `<label class="file-info-recursive"><input id="file-info-hidden" type="checkbox"${single.marked ? " checked" : ""}>Verstecktmarkierung (macOS)</label>
-        ${single.byName ? '<p class="file-info-note">Dieses Objekt besitzt einen Punktnamen und bleibt auch ohne Markierung ausgeblendet.</p>' : ""}
-        <button type="button" class="btn primary" data-visibility-apply data-file-info-edit-action="visibility">Sichtbarkeit anwenden</button>`
-        : `<ul class="file-info-tag-objects">${rows.map(row => `<li><strong>${escapeHtml(row.name)}</strong>: ${escapeHtml(row.state ? row.state.marked ? "Markiert als versteckt" : row.state.byName ? "Punktname; ohne Markierung" : "Sichtbar" : `${row.message} (${row.code || "io"})`)}</li>`).join("")}</ul>
-        ${selected.length > 1 ? `<div class="file-info-tag-actions"><button type="button" class="btn primary" data-visibility-set="true">Alle ${selected.length} als versteckt markieren</button><button type="button" class="btn ghost" data-visibility-set="false">Verstecktmarkierung bei allen ${selected.length} entfernen</button></div>` : ""}`}
-      ${pages > 1 ? `<nav class="file-info-tag-pages" aria-label="Sichtbarkeitsansicht"><button type="button" class="btn ghost" data-visibility-page="-1"${!page || snapshot.visibilityReading ? " disabled" : ""}>Vorige Objekte</button><span>Seite ${page + 1} von ${pages}</span><button type="button" class="btn ghost" data-visibility-page="1"${page + 1 === pages || snapshot.visibilityReading ? " disabled" : ""}>Weitere Objekte</button></nav>` : ""}
-      <button type="button" class="btn ghost" data-file-info-property-cancel="visibility"${isBusy() && snapshot.propertyKind === "visibility" ? "" : " hidden"}>Änderung abbrechen</button>
+      ${single ? `<label class="file-info-recursive"><input id="file-info-hidden" type="checkbox"${single.marked ? " checked" : ""}>${escapeHtml(hiddenLabel)}</label>
+        ${single.byName ? `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.visibility.dotfileNote"))}</p>` : ""}
+        <button type="button" class="btn primary" data-visibility-apply data-file-info-edit-action="visibility">${escapeHtml(t("tools.fileInfo.visibility.apply"))}</button>`
+        : `<ul class="file-info-tag-objects">${rows.map(row => `<li><strong>${escapeHtml(row.name)}</strong>: ${escapeHtml(row.state ? (row.state.marked ? t("tools.fileInfo.visibility.stateMarked") : row.state.byName ? t("tools.fileInfo.visibility.stateByName") : t("tools.fileInfo.visibility.stateVisible")) : `${row.message} (${row.code || "io"})`)}</li>`).join("")}</ul>
+        ${selected.length > 1 ? `<div class="file-info-tag-actions"><button type="button" class="btn primary" data-visibility-set="true">${escapeHtml(t("tools.fileInfo.visibility.markAll", { count: selected.length }))}</button><button type="button" class="btn ghost" data-visibility-set="false">${escapeHtml(t("tools.fileInfo.visibility.unmarkAll", { count: selected.length }))}</button></div>` : ""}`}
+      ${pages > 1 ? `<nav class="file-info-tag-pages" aria-label="${escapeHtml(t("tools.fileInfo.visibility.pagesAria"))}"><button type="button" class="btn ghost" data-visibility-page="-1"${!page || snapshot.visibilityReading ? " disabled" : ""}>${escapeHtml(t("tools.fileInfo.common.prevObjects"))}</button><span>${escapeHtml(t("tools.fileInfo.common.pageOf", { page: page + 1, pages }))}</span><button type="button" class="btn ghost" data-visibility-page="1"${page + 1 === pages || snapshot.visibilityReading ? " disabled" : ""}>${escapeHtml(t("tools.fileInfo.common.nextObjects"))}</button></nav>` : ""}
+      <button type="button" class="btn ghost" data-file-info-property-cancel="visibility"${isBusy() && snapshot.propertyKind === "visibility" ? "" : " hidden"}>${escapeHtml(t("tools.fileInfo.common.cancelEdit"))}</button>
       <p role="status" data-file-info-visibility-status>${escapeHtml(snapshot.visibilityStatus || "")}</p>
     </details>`;
   }
@@ -53,7 +57,7 @@ export function createVisibilityEditor({ getCurrent, scopeMatches, isBusy, refre
     snapshot.visibilityReadPage = Math.max(0, Math.min(Math.ceil(selected.length / PAGE_SIZE) - 1, page));
     snapshot.visibilityRows = [];
     snapshot.visibilityReading = true;
-    snapshot.visibilityReadStatus = "Sichtbarkeit wird gelesen …";
+    snapshot.visibilityReadStatus = t("tools.fileInfo.visibility.reading");
     refresh();
     try {
       const rows = await readVisibility({ provider: snapshot.provider,
@@ -77,7 +81,7 @@ export function createVisibilityEditor({ getCurrent, scopeMatches, isBusy, refre
       "visibility",
       editVisibility,
       { hidden },
-      "Sichtbarkeit wird geändert … Abbruch bleibt möglich.",
+      t("tools.fileInfo.visibility.changing"),
     );
     if (report && getCurrent() === snapshot && scopeMatches()) await load(snapshot.visibilityReadPage || 0);
   }

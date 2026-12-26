@@ -2,6 +2,7 @@
 //! nicht-terminal, bis eine frische Drei-Wege-Entscheidung ihn bewusst ersetzt.
 use super::*;
 use crate::bidirectional::forward as engine;
+use crate::i18n::{is_en, tr};
 
 pub struct PreparedBidirectionalForwardQueueRun {
     entry: QueueEntry,
@@ -60,16 +61,17 @@ impl OperationQueue {
         prepared: &PreparedBidirectionalForwardQueueRun,
     ) -> io::Result<()> {
         if prepared.operation_id() != id || prepared.preview().stage_blocker.is_some() {
-            return Err(crate::real_mode::confirmation_mismatch(
+            return Err(crate::real_mode::confirmation_mismatch(tr(
                 "Keine ausführbare passende Forwardvorbereitung",
-            ));
+                "No matching prepared forward run is available to execute",
+            )));
         }
         let operation = confirmed_operation(prepared);
         self.update(id,|entry| {
             require_state(entry,QueueState::AwaitingConfirmation)?;
             if entry.profile_bindings!=prepared.entry.profile_bindings || (entry.operation!=prepared.entry.operation && entry.operation!=operation)
                 || !matches!(&entry.attention,Some(QueueAttention::RemoteRun {confirmation,..}) if confirmation==&digest_text(&prepared.preview().digest)) {
-                return Err(crate::real_mode::plan_drift("Forwardqueue änderte sich vor der Workerfreigabe"));
+                return Err(crate::real_mode::plan_drift(tr("Forwardqueue änderte sich vor der Workerfreigabe", "The forward queue changed before the worker was cleared to run")));
             }
             entry.operation=operation;entry.state=QueueState::Pending;entry.attention=None;entry.error=None;entry.error_code=None;
             Ok(())
@@ -116,13 +118,24 @@ fn current_entry(queue: &OperationQueue, id: &str) -> io::Result<QueueEntry> {
         .entries
         .into_iter()
         .find(|entry| entry.operation_id == id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Forward-Queueeintrag fehlt"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr(
+                    "Forward-Queueeintrag fehlt",
+                    "Forward queue entry is missing",
+                ),
+            )
+        })
 }
 fn forward_baseline(operation: &QueueOperation) -> io::Result<&Path> {
     let QueueOperation::BidirectionalForward { baseline_path, .. } = operation else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Keine bidirektionale Forwardqueue",
+            tr(
+                "Keine bidirektionale Forwardqueue",
+                "This is not a two-way forward queue entry",
+            ),
         ));
     };
     Ok(Path::new(baseline_path))
@@ -142,9 +155,10 @@ fn prepare_entry(
         || current.profile_bindings != entry.profile_bindings
         || current.state != QueueState::Validating
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forwardqueue änderte sich vor der Vorbereitung",
-        ));
+            "The forward queue changed before preparation",
+        )));
     }
     let QueueOperation::BidirectionalForward {
         pair_id,
@@ -182,9 +196,9 @@ fn prepare_entry(
         Some(owner),
     )?;
     let reason = if recovery {
-        "Teilauftrag wurde gegen die unveränderte letzte gemeinsame Baseline frisch gelesen. Alte Konfliktentscheidungen werden nicht übernommen; neue Wirkungen ausdrücklich bestätigen."
+        tr("Teilauftrag wurde gegen die unveränderte letzte gemeinsame Baseline frisch gelesen. Alte Konfliktentscheidungen werden nicht übernommen; neue Wirkungen ausdrücklich bestätigen.", "The partial operation was checked against the unchanged last shared baseline. Previous conflict decisions are discarded. Explicitly confirm the new effects.")
     } else {
-        "Forward-Bidirsync ist frisch gelesen. Beide Richtungen, irreversible Wirkungen und verfügbare Quarantäne ausdrücklich bestätigen."
+        tr("Forward-Bidirsync ist frisch gelesen. Beide Richtungen, irreversible Wirkungen und verfügbare Quarantäne ausdrücklich bestätigen.", "The two-way forward sync was checked again. Explicitly confirm both directions, irreversible effects, and available quarantine.")
     };
     if let Err(error) = queue.require_confirmation(
         &entry.operation_id,
@@ -229,7 +243,10 @@ fn prepare_bidirectional_forward_queue_entry_inner(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Kein Forwardqueueauftrag",
+            tr(
+                "Kein Forwardqueueauftrag",
+                "This is not a forward queue operation",
+            ),
         ));
     };
     let resolutions = resolutions.clone();
@@ -276,9 +293,10 @@ fn bind_prepared_bidirectional_forward_queue_entry_inner(
         || current.profile_bindings != entry.profile_bindings
         || current.state != QueueState::Validating
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forwardqueue änderte sich vor der RAM-Übernahme",
-        ));
+            "The forward queue changed before the in-memory preparation was adopted",
+        )));
     }
     let QueueOperation::BidirectionalForward {
         pair_id,
@@ -302,13 +320,14 @@ fn bind_prepared_bidirectional_forward_queue_entry_inner(
         || preview.digest != *expected_preview_digest
         || !prepared.matches_queue_endpoints(left, right)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forward-RAM-Vorbereitung passt nicht zur exakt angezeigten Queueabsicht",
-        ));
+            "The in-memory forward preparation does not match the queue operation shown",
+        )));
     }
     let prepared =
         prepared.with_queue_owner(queue, &entry.operation_id, &entry.profile_bindings, cancel)?;
-    queue.require_confirmation(&entry.operation_id,QueueAttention::RemoteRun {reason:"Die angezeigte Forwardwirkung ist an diese Fensterqueue gebunden; dieselbe Wirkungsbestätigung gilt weiter.".into(),confirmation:digest_text(&prepared.preview().digest)})?;
+    queue.require_confirmation(&entry.operation_id,QueueAttention::RemoteRun {reason:tr("Die angezeigte Forwardwirkung ist an diese Fensterqueue gebunden; dieselbe Wirkungsbestätigung gilt weiter.", "The forward effects shown are bound to this window's queue. The same confirmation still applies.").into(),confirmation:digest_text(&prepared.preview().digest)})?;
     Ok(PreparedBidirectionalForwardQueueRun {
         entry: entry.clone(),
         prepared,
@@ -331,13 +350,19 @@ pub fn prepare_bidirectional_forward_queue_recovery(
     let status = engine::forward_bidirectional_journal_status(baseline)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "Kein aktiver Forwardauftrag für Recovery",
+            tr(
+                "Kein aktiver Forwardauftrag für Recovery",
+                "There is no active forward operation to recover",
+            ),
         )
     })?;
     if status.baseline_completion_available {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Datenwirkung ist abgeschlossen; ausschließlich Forwardabschluss ausführen",
+            tr(
+                "Datenwirkung ist abgeschlossen; ausschließlich Forwardabschluss ausführen",
+                "The changes to the data are complete. Run only the forward completion step",
+            ),
         ));
     }
     queue.transact(|journal| {
@@ -347,7 +372,10 @@ pub fn prepare_bidirectional_forward_queue_recovery(
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Eine andere Fensteroperation läuft",
+                tr(
+                    "Eine andere Fensteroperation läuft",
+                    "Another operation is running in this window",
+                ),
             ));
         }
         let entry = find_mut(journal, id)?;
@@ -401,7 +429,10 @@ pub fn reprepare_bidirectional_forward_queue_entry_decisions(
     {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Nur der mutationslose Forwardabschluss ist noch offen",
+            tr(
+                "Nur der mutationslose Forwardabschluss ist noch offen",
+                "Only the forward completion step remains. It makes no further changes to the data",
+            ),
         ));
     }
     let recovery = status.is_some();
@@ -412,7 +443,10 @@ pub fn reprepare_bidirectional_forward_queue_entry_decisions(
         }) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Eine andere Fensteroperation läuft",
+                tr(
+                    "Eine andere Fensteroperation läuft",
+                    "Another operation is running in this window",
+                ),
             ));
         }
         let entry = find_mut(journal, id)?;
@@ -479,7 +513,7 @@ fn cleanup_prepared_forward(
             entry.attention = None;
             entry.recovery_available = active;
             entry.error = active.then(|| {
-                "Forwardteilauftrag bleibt bis zu einer frischen Recoveryentscheidung gesperrt"
+                tr("Forwardteilauftrag bleibt bis zu einer frischen Recoveryentscheidung gesperrt", "The partial forward operation remains blocked until a new recovery decision is made")
                     .into()
             });
             entry.error_code = active.then_some(crate::ErrorCode::OutcomeUnclear);
@@ -593,7 +627,11 @@ fn preserve_forward_error(error: io::Error, followup: io::Result<()>, context: &
 }
 fn settle_forward_error(queue: &OperationQueue, id: &str, error: io::Error) -> io::Error {
     let followup = settle_forward_failure(queue, id, &error);
-    preserve_forward_error(error, followup, "Forward-Recoverycommit")
+    preserve_forward_error(
+        error,
+        followup,
+        tr("Forward-Recoverycommit", "forward recovery commit"),
+    )
 }
 fn interrupt_forward_error(
     queue: &OperationQueue,
@@ -602,7 +640,14 @@ fn interrupt_forward_error(
     error: io::Error,
 ) -> io::Error {
     let followup = queue.interrupt_bidirectional_forward(id, progress, &error);
-    preserve_forward_error(error, followup, "Forward-Interrupted-Commit")
+    preserve_forward_error(
+        error,
+        followup,
+        tr(
+            "Forward-Interrupted-Commit",
+            "commit of the forward interruption",
+        ),
+    )
 }
 fn forward_stats_paths(stats: &engine::ForwardBidirectionalStats) -> Vec<String> {
     stats
@@ -616,7 +661,11 @@ fn forward_completion_error(error: io::Error, paths: &[String], context: &str) -
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Forwarddatenwirkung ist abgeschlossen; {context}: {error}"),
+            if is_en() {
+                format!("The forward changes to the data are complete; {context}: {error}")
+            } else {
+                format!("Forwarddatenwirkung ist abgeschlossen; {context}: {error}")
+            },
         ),
         &[paths, &crate::error::recovery_paths(&error)].concat(),
     )
@@ -667,17 +716,19 @@ fn execute_prepared_bidirectional_forward_queue_entry_inner(
         )
         || (current.state == QueueState::Validating && current.operation != confirmed_operation)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forwardqueue oder Profilbindung änderte sich seit der Vorschau",
-        ));
+            "The forward queue or profile binding changed since the preview",
+        )));
     }
     let QueueOperation::BidirectionalForward { left, right, .. } = &current.operation else {
         return Err(invalid_transition(current.state));
     };
     if !prepared.prepared.matches_queue_endpoints(left, right) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Forwardendpunkte passen nicht zum Queueauftrag",
-        ));
+            "The forward endpoints do not match the queue operation",
+        )));
     }
     let preview = prepared.preview().clone();
     let run = prepared.prepared.confirm_effects_with_removal_phrases(
@@ -687,10 +738,10 @@ fn execute_prepared_bidirectional_forward_queue_entry_inner(
     )?;
     let resolutions = prepared.resolutions;
     if let Err(error)=queue.transact(|journal| {
-        if journal.paused {return Err(io::Error::new(io::ErrorKind::Interrupted,"Queue ist pausiert; Forwardwirkungen wurden nicht gestartet"));}
+        if journal.paused {return Err(io::Error::new(io::ErrorKind::Interrupted,tr("Queue ist pausiert; Forwardwirkungen wurden nicht gestartet", "The queue is paused. No forward changes were started")));}
         let entry=find_mut(journal,&id)?;
         if !matches!(entry.state,QueueState::AwaitingConfirmation|QueueState::Validating) {return Err(invalid_transition(entry.state));}
-        if entry.state==QueueState::AwaitingConfirmation && !matches!(&entry.attention,Some(QueueAttention::RemoteRun {confirmation,..}) if confirmation==&digest_text(&digest)) {return Err(crate::real_mode::confirmation_mismatch("Forwardqueuerückfrage gehört zu einer anderen Vorschau"));}
+        if entry.state==QueueState::AwaitingConfirmation && !matches!(&entry.attention,Some(QueueAttention::RemoteRun {confirmation,..}) if confirmation==&digest_text(&digest)) {return Err(crate::real_mode::confirmation_mismatch(tr("Forwardqueuerückfrage gehört zu einer anderen Vorschau", "The forward queue confirmation belongs to a different preview")));}
         let QueueOperation::BidirectionalForward {expected_baseline_digest,expected_plan_digest,expected_unresolved_digest,expected_preview_digest,resolutions:stored,..}=&mut entry.operation else{return Err(invalid_transition(entry.state));};
         *expected_baseline_digest=preview.plan.baseline_digest;*expected_plan_digest=preview.plan.plan_digest;*expected_unresolved_digest=preview.unresolved_digest;*expected_preview_digest=preview.digest;*stored=resolutions;
         entry.state=QueueState::Running;entry.attention=None;entry.error=None;entry.error_code=None;entry.recovery_available=false;entry.bidirectional_completion_recovery=None;
@@ -720,7 +771,14 @@ fn execute_prepared_bidirectional_forward_queue_entry_inner(
     match result {
         Err(error) => {
             let audit = append_forward_audit(queue, &id, "interrupted", &preview, &latest);
-            let error = preserve_forward_error(error, audit, "Forward-Unterbrechungsaudit");
+            let error = preserve_forward_error(
+                error,
+                audit,
+                tr(
+                    "Forward-Unterbrechungsaudit",
+                    "audit of the forward interruption",
+                ),
+            );
             Err(interrupt_forward_error(
                 queue,
                 &id,
@@ -760,16 +818,35 @@ fn complete_forward_queue_success(
         }
         Ok(())
     }) {
-        let error = forward_completion_error(error, &paths, "Terminaler Queuecommit scheiterte");
+        let error = forward_completion_error(
+            error,
+            &paths,
+            tr(
+                "Terminaler Queuecommit scheiterte",
+                "Final queue commit failed",
+            ),
+        );
         return Err(interrupt_forward_error(queue, id, latest, error));
     }
     // Der dauerhafte Queueabschluss liegt vor dem Audit: Ein Auditfehler darf B1
     // nicht als wiederholbaren Dateilauf erscheinen lassen. Das Corejournal bleibt
     // bis zum anschließenden mutationslosen Cleanup gebunden.
-    completed_audit(&latest)
-        .map_err(|error| forward_completion_error(error, &paths, "Abschlussaudit scheiterte"))?;
+    completed_audit(&latest).map_err(|error| {
+        forward_completion_error(
+            error,
+            &paths,
+            tr("Abschlussaudit scheiterte", "Completion audit failed"),
+        )
+    })?;
     finish_bidirectional_forward_queue_completion(queue, id).map_err(|error| {
-        forward_completion_error(error, &paths, "Abschluss-Recovery scheiterte")
+        forward_completion_error(
+            error,
+            &paths,
+            tr(
+                "Abschluss-Recovery scheiterte",
+                "Completion recovery failed",
+            ),
+        )
     })?;
     Ok(QueueExecutionResult::Bidirectional(
         LocalBidirectionalStats {
@@ -802,7 +879,10 @@ pub fn finish_bidirectional_forward_queue_completion(
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Forwarddatenwirkung ist noch nicht vollständig committed",
+                tr(
+                    "Forwarddatenwirkung ist noch nicht vollständig committed",
+                    "The forward changes to the data have not been fully committed yet",
+                ),
             ))
         }
     };

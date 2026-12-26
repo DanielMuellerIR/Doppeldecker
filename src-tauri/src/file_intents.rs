@@ -3,6 +3,7 @@
 
 use crate::bidirectional_commands::{validate_endpoint_request_root, BidirectionalEndpointRequest};
 use crate::{AppError, AppState};
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{
     BidirectionalQueueEndpoint, FileQueueKind, QueueOperation, RemoteProfileBinding,
     RemoteProfileProtocol,
@@ -30,7 +31,12 @@ fn endpoint(
                 .map_err(AppError::from)?
                 .into_iter()
                 .find(|stored| stored.profile.id == *$id)
-                .ok_or_else(|| AppError::new("not_found", "Remote-Profil fehlt"))?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        "not_found",
+                        tr("Remote-Profil fehlt", "Remote profile is missing"),
+                    )
+                })?;
             let binding =
                 RemoteProfileBinding::new(RemoteProfileProtocol::$protocol, $id, stored.revision)
                     .map_err(AppError::from)?;
@@ -114,7 +120,12 @@ fn prepare(
     let kind = match request.kind.as_str() {
         "copy" => FileQueueKind::Copy,
         "move" => FileQueueKind::Move,
-        _ => return Err(AppError::new("invalid_input", "Unbekannte Dateiaktion")),
+        _ => {
+            return Err(AppError::new(
+                "invalid_input",
+                tr("Unbekannte Dateiaktion", "Unknown file action"),
+            ))
+        }
     };
     validate_endpoint_request_root(&request.source)?;
     validate_endpoint_request_root(&request.target)?;
@@ -130,7 +141,10 @@ fn prepare(
     if destination != Path::new(request.target.root()) {
         return Err(AppError::new(
             "invalid_input",
-            "Zielordner und Ziel-Pane stimmen nicht überein",
+            tr(
+                "Zielordner und Ziel-Pane stimmen nicht überein",
+                "Target folder and target pane do not match",
+            ),
         ));
     }
     doppeldecker_core::validate_file_operation_paths(&items, destination)

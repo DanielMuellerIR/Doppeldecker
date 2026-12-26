@@ -9,6 +9,7 @@ use crate::{
     emit_queue_snapshot, operation_queue, start_queue_worker, with_queue_extension,
     with_queue_extension_access, with_reserved_operation, AppError, AppState, MutexExt,
 };
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{
     Cancel, ContentSyncPreview, OperationQueue, PreparedContentSync, Progress, QueueEntry,
     QueueExecutionResult, QueueOperation, QueueOperationClass, RemoteProfileBinding, SyncOptions,
@@ -60,6 +61,12 @@ pub(crate) async fn prepare_content_sync(
         let label = window.label();
         let ws = state.window(label);
         doppeldecker_core::validate_content_sync_options(&request.options).map_err(AppError::from)?;
+        doppeldecker_core::validate_backup_choice(
+            request.skip_local_backup,
+            request.target.provider_kind() == doppeldecker_core::ProviderKind::Local,
+            request.options.mode,
+        )
+        .map_err(AppError::from)?;
         let sandbox = validate_sandbox_endpoints(
             request.source.provider_kind(),
             request.source.root(),
@@ -69,7 +76,14 @@ pub(crate) async fn prepare_content_sync(
         crate::bidirectional_commands::validate_endpoint_request_root(&request.source)?;
         crate::bidirectional_commands::validate_endpoint_request_root(&request.target)?;
         with_reserved_operation(&app, label, &ws, || {
-            let _ = crate::emit_to_window(&window, "sync-preparation-started", "Dateisync: Inhalte, Bestand und Zielwirkungen prüfen. Abbrechen stoppt die Vorbereitung vor der Einreihung.");
+            let _ = crate::emit_to_window(
+                &window,
+                "sync-preparation-started",
+                tr(
+                    "Dateisync: Inhalte, Bestand und Zielwirkungen prüfen. Abbrechen stoppt die Vorbereitung vor der Einreihung.",
+                    "File sync: checking contents, state, and target effects. Cancel stops preparation before queueing.",
+                ),
+            );
             let result = (|| {
             let generation = {
                 let mut slot = ws.pending_content_sync.lock_recover();
@@ -88,12 +102,6 @@ pub(crate) async fn prepare_content_sync(
             let bindings =
                 crate::queue_runtime::merge_profile_bindings([source_profiles, target_profiles]);
             let queue = operation_queue(&app, &ws, label)?;
-            let source = queue
-                .bind_provider_preparation(&source)
-                .map_err(AppError::from)?;
-            let target = queue
-                .bind_provider_preparation(&target)
-                .map_err(AppError::from)?;
             let cancel = ws
                 .active_cancel
                 .lock_recover()
@@ -101,6 +109,7 @@ pub(crate) async fn prepare_content_sync(
                 .expect("reserviert")
                 .clone();
             let test_binding = crate::content_sync_sandbox::Binding::prepare(sandbox.as_deref(), &target, &cancel)?;
+            // `prepare_content_sync_with_backup_choice` bindet beide Endpunkte mit `cancel`.
             let prepared = doppeldecker_core::prepare_content_sync_with_backup_choice(
                 &queue,
                 source,
@@ -129,7 +138,10 @@ pub(crate) async fn prepare_content_sync(
             {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Die Sync-Vorbereitung wurde inzwischen verworfen",
+                    tr(
+                        "Die Sync-Vorbereitung wurde inzwischen verworfen",
+                        "The sync preparation has since been discarded",
+                    ),
                 ));
             }
             *slot = Some(PendingContentSync {
@@ -146,7 +158,15 @@ pub(crate) async fn prepare_content_sync(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Sync-Vorbereitung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Sync-Vorbereitung wurde unterbrochen",
+                "Sync preparation was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn discard_content_sync(window: WebviewWindow, state: tauri::State<AppState>) {
@@ -170,9 +190,12 @@ pub(crate) async fn enqueue_content_sync(
         let ws = state.window(label);
         let (queue, id) = with_queue_extension_access(&state, &ws, |extension| {
             let mut slot = ws.pending_content_sync.lock_recover();
-            let pending = slot
-                .as_ref()
-                .ok_or_else(|| AppError::new("plan_drift", "Sync-Vorbereitung fehlt"))?;
+            let pending = slot.as_ref().ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr("Sync-Vorbereitung fehlt", "Sync preparation is missing"),
+                )
+            })?;
             crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
             check_pending_sandbox(&pending.operation, pending.sandbox.as_ref())?;
             if let Some(binding) = &pending.test_binding {
@@ -211,7 +234,15 @@ pub(crate) async fn enqueue_content_sync(
         Ok(id)
     })
     .await
-    .map_err(|_| AppError::new("app", "Sync-Einreihen wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Sync-Einreihen wurde unterbrochen",
+                "Queueing sync was interrupted",
+            ),
+        )
+    })?
 }
 fn check_confirmation(
     prepared: &PreparedContentSync,
@@ -222,20 +253,29 @@ fn check_confirmation(
     if prepared.preview().digest != digest {
         return Err(AppError::new(
             "plan_drift",
-            "Eine neuere Sync-Vorschau muss bestätigt werden",
+            tr(
+                "Eine neuere Sync-Vorschau muss bestätigt werden",
+                "A newer sync preview must be confirmed",
+            ),
         ));
     }
     if !confirmed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+            tr(
+                "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+                "The displayed sync effects were not confirmed",
+            ),
         ));
     }
     if let Some(expected) = prepared.preview().removal_confirmation.as_deref() {
         if removal_phrase != Some(expected) {
             return Err(AppError::new(
                 "confirmation_mismatch",
-                "Der angezeigte Entfernungstext stimmt nicht überein",
+                tr(
+                    "Der angezeigte Entfernungstext stimmt nicht überein",
+                    "The displayed removal confirmation text does not match",
+                ),
             ));
         }
     }
@@ -256,7 +296,10 @@ pub(crate) fn content_sync_queue_preview(
     let pending = runs.get(&operation_id).ok_or_else(|| {
         AppError::new(
             "plan_drift",
-            "Sync-Queue-Vorbereitung fehlt; Auftrag neu prüfen",
+            tr(
+                "Sync-Queue-Vorbereitung fehlt; Auftrag neu prüfen",
+                "Sync queue preparation is missing; review the job again",
+            ),
         )
     })?;
     crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
@@ -277,16 +320,27 @@ pub(crate) fn approve_content_sync_queue_entry(
     let queue = operation_queue(&app, &ws, label)?;
     with_queue_extension(&state, &ws, || {
         let mut runs = ws.content_sync_runs.lock_recover();
-        let pending = runs
-            .get_mut(&operation_id)
-            .ok_or_else(|| AppError::new("plan_drift", "Sync-Queue-Vorbereitung fehlt"))?;
+        let pending = runs.get_mut(&operation_id).ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                tr(
+                    "Sync-Queue-Vorbereitung fehlt",
+                    "Sync queue preparation is missing",
+                ),
+            )
+        })?;
         crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
         let entry = queue
             .snapshot()
             .entries
             .into_iter()
             .find(|entry| entry.operation_id == operation_id)
-            .ok_or_else(|| AppError::new("plan_drift", "Queueeintrag fehlt"))?;
+            .ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr("Queueeintrag fehlt", "Queue entry is missing"),
+                )
+            })?;
         check_pending_sandbox(&entry.operation, pending.sandbox.as_ref())?;
         if let Some(binding) = &pending.test_binding {
             binding.validate(&Cancel::new())?;
@@ -356,9 +410,11 @@ pub(crate) fn execute_queue_entry(
         );
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::Sync,
-            reason:
-                "Dateisync ist frisch vorbereitet; die vollständige Wirkung in der Queue bestätigen"
-                    .into(),
+            reason: tr(
+                "Dateisync ist frisch vorbereitet; die vollständige Wirkung in der Queue bestätigen",
+                "File sync is freshly prepared; confirm the full effects in the queue",
+            )
+            .into(),
         });
     };
     crate::queue_runtime::ensure_profile_bindings_current(app, &pending.profile_bindings)
@@ -399,7 +455,10 @@ pub(crate) fn validate_sandbox_endpoints(
                 if path == *root || !path.starts_with(root) {
                     return Err(AppError::new(
                         "sandbox_violation",
-                        "Lokale Sync-Wurzeln müssen unter der markierten Testsandbox liegen",
+                        tr(
+                            "Lokale Sync-Wurzeln müssen unter der markierten Testsandbox liegen",
+                            "Local sync roots must lie inside the marked test sandbox",
+                        ),
                     ));
                 }
             }
@@ -423,7 +482,10 @@ fn check_pending_sandbox(
     if current.as_ref() != expected {
         return Err(AppError::new(
             "sandbox_violation",
-            "Der markierte Testbereich änderte sich seit der Sync-Vorschau",
+            tr(
+                "Der markierte Testbereich änderte sich seit der Sync-Vorschau",
+                "The marked test sandbox changed since the sync preview",
+            ),
         ));
     }
     Ok(current)
@@ -612,7 +674,10 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
     if !possible_effect_reviewed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+            tr(
+                "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+                "The possible permission state was not explicitly reviewed and confirmed",
+            ),
         ));
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -626,7 +691,12 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
                 .entries
                 .into_iter()
                 .find(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| AppError::new("not_found", "Queueeintrag fehlt"))?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        "not_found",
+                        tr("Queueeintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             if !matches!(
                 entry.state,
                 doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -634,13 +704,19 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
             {
                 return Err(AppError::new(
                     "replan_required",
-                    "Der Queueeintrag besitzt keine offene Verzeichnis-DACL-Recovery",
+                    tr(
+                        "Der Queueeintrag besitzt keine offene Verzeichnis-DACL-Recovery",
+                        "The queue entry has no pending directory DACL recovery",
+                    ),
                 ));
             }
             let QueueOperation::ContentSync { target, .. } = &entry.operation else {
                 return Err(AppError::new(
                     "replan_required",
-                    "Verzeichnis-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                    tr(
+                        "Verzeichnis-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                        "Directory DACL recovery requires the original content sync",
+                    ),
                 ));
             };
             let doppeldecker_core::BidirectionalQueueEndpoint::Smb { connection, root } =
@@ -648,7 +724,10 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
             else {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                    tr(
+                        "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                        "The stored permission target is not an SMB endpoint",
+                    ),
                 ));
             };
             let profiles = doppeldecker_core::load_smb_profiles_versioned(
@@ -667,7 +746,10 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
                 .ok_or_else(|| {
                     AppError::new(
                         "plan_drift",
-                        "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                        tr(
+                            "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                            "The stored SMB target has no unchanged bound profile",
+                        ),
                     )
                 })?;
             let cached = crate::smb_commands::cached_connection_bound(
@@ -685,7 +767,10 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
             if current.profile.connection != **connection || cached.binding != *binding {
                 return Err(AppError::new(
                     "plan_drift",
-                    "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                    tr(
+                        "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                        "SMB profile or pin changed since the stored content sync",
+                    ),
                 ));
             }
             let endpoint = doppeldecker_core::ProviderEndpoint::smb(
@@ -705,7 +790,15 @@ pub(crate) async fn acknowledge_directory_dacl_outcome(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Rechteprüfung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Rechteprüfung wurde unterbrochen",
+                "Permission check was interrupted",
+            ),
+        )
+    })?
 }
 
 /// Der Aufrufer bestätigt nur den Queueeintrag; Profil und Pfad stammen immer
@@ -720,7 +813,10 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
     if !possible_effect_reviewed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+            tr(
+                "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+                "The possible permission state was not explicitly reviewed and confirmed",
+            ),
         ));
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -734,7 +830,12 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
                 .entries
                 .into_iter()
                 .find(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| AppError::new("not_found", "Queueeintrag fehlt"))?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        "not_found",
+                        tr("Queueeintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             if !matches!(
                 entry.state,
                 doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -742,13 +843,19 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
             {
                 return Err(AppError::new(
                     "replan_required",
-                    "Der Queueeintrag besitzt keine offene Datei-DACL-Recovery",
+                    tr(
+                        "Der Queueeintrag besitzt keine offene Datei-DACL-Recovery",
+                        "The queue entry has no pending file DACL recovery",
+                    ),
                 ));
             }
             let QueueOperation::ContentSync { target, .. } = &entry.operation else {
                 return Err(AppError::new(
                     "replan_required",
-                    "Datei-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                    tr(
+                        "Datei-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                        "File DACL recovery requires the original content sync",
+                    ),
                 ));
             };
             let doppeldecker_core::BidirectionalQueueEndpoint::Smb { connection, root } =
@@ -756,7 +863,10 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
             else {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                    tr(
+                        "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                        "The stored permission target is not an SMB endpoint",
+                    ),
                 ));
             };
             let profiles = doppeldecker_core::load_smb_profiles_versioned(
@@ -775,7 +885,10 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
                 .ok_or_else(|| {
                     AppError::new(
                         "plan_drift",
-                        "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                        tr(
+                            "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                            "The stored SMB target has no unchanged bound profile",
+                        ),
                     )
                 })?;
             let cached = crate::smb_commands::cached_connection_bound(
@@ -793,7 +906,10 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
             if current.profile.connection != **connection || cached.binding != *binding {
                 return Err(AppError::new(
                     "plan_drift",
-                    "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                    tr(
+                        "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                        "SMB profile or pin changed since the stored content sync",
+                    ),
                 ));
             }
             let endpoint = doppeldecker_core::ProviderEndpoint::smb(
@@ -813,7 +929,15 @@ pub(crate) async fn acknowledge_file_dacl_outcome(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Rechteprüfung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Rechteprüfung wurde unterbrochen",
+                "Permission check was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -826,7 +950,10 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
     if !possible_effect_reviewed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+            tr(
+                "Der mögliche Rechtezustand wurde nicht ausdrücklich geprüft und bestätigt",
+                "The possible permission state was not explicitly reviewed and confirmed",
+            ),
         ));
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -840,7 +967,12 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
                 .entries
                 .into_iter()
                 .find(|entry| entry.operation_id == operation_id)
-                .ok_or_else(|| AppError::new("not_found", "Queueeintrag fehlt"))?;
+                .ok_or_else(|| {
+                    AppError::new(
+                        "not_found",
+                        tr("Queueeintrag fehlt", "Queue entry is missing"),
+                    )
+                })?;
             if !matches!(
                 entry.state,
                 doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -848,13 +980,19 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
             {
                 return Err(AppError::new(
                     "replan_required",
-                    "Der Queueeintrag besitzt keine offene Neuordner-DACL-Recovery",
+                    tr(
+                        "Der Queueeintrag besitzt keine offene Neuordner-DACL-Recovery",
+                        "The queue entry has no pending new-folder DACL recovery",
+                    ),
                 ));
             }
             let QueueOperation::ContentSync { target, .. } = &entry.operation else {
                 return Err(AppError::new(
                     "replan_required",
-                    "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                    tr(
+                        "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                        "New-folder DACL recovery requires the original content sync",
+                    ),
                 ));
             };
             let doppeldecker_core::BidirectionalQueueEndpoint::Smb { connection, root } =
@@ -862,7 +1000,10 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
             else {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                    tr(
+                        "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                        "The stored permission target is not an SMB endpoint",
+                    ),
                 ));
             };
             let profiles = doppeldecker_core::load_smb_profiles_versioned(
@@ -881,7 +1022,10 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
                 .ok_or_else(|| {
                     AppError::new(
                         "plan_drift",
-                        "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                        tr(
+                            "Das gespeicherte SMB-Ziel besitzt kein unverändertes gebundenes Profil",
+                            "The stored SMB target has no unchanged bound profile",
+                        ),
                     )
                 })?;
             let cached = crate::smb_commands::cached_connection_bound(
@@ -899,7 +1043,10 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
             if current.profile.connection != **connection || cached.binding != *binding {
                 return Err(AppError::new(
                     "plan_drift",
-                    "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                    tr(
+                        "SMB-Profil oder Pin änderte sich seit dem gespeicherten Inhaltssync",
+                        "SMB profile or pin changed since the stored content sync",
+                    ),
                 ));
             }
             let endpoint = doppeldecker_core::ProviderEndpoint::smb(
@@ -919,5 +1066,13 @@ pub(crate) async fn acknowledge_created_directory_dacl_outcome(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Rechteprüfung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Rechteprüfung wurde unterbrochen",
+                "Permission check was interrupted",
+            ),
+        )
+    })?
 }

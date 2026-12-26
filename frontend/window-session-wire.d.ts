@@ -28,6 +28,7 @@ export interface TabViewOptionsWire {
   foldersAlphabetical: boolean;
   boldFolders: boolean;
   zebraRows: boolean;
+  iconPreviews: boolean;
   relativeDates: boolean;
   showHidden: boolean;
   density: string;

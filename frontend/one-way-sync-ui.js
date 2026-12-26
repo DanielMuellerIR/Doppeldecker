@@ -1,5 +1,7 @@
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { isStrictWebDavSource } from "./real-mode-ui.js";
+import { escapeHtml } from "./ui-utils.js";
 
 /** @typedef {{
  * protocol: string,
@@ -68,7 +70,7 @@ export function createOneWaySyncUi({
     const { source, target } = currentSourceTarget();
     if (!source || !target) return;
     if (compare() === "ContentHash") {
-      showDock("<span class=\"pill update\">BLAKE3</span>Inhalte werden vollständig gelesen …", {});
+      showDock(`<span class="pill update">BLAKE3</span>${escapeHtml(t("syncui.oneWay.readingContent"))}`, {});
     }
     try {
       if (remote?.error) throw new Error(remote.error);
@@ -79,7 +81,7 @@ export function createOneWaySyncUi({
         if (current()) showPlan(plan);
       }
     } catch (error) {
-      if (current()) showError("Fehler", error);
+      if (current()) showError(t("syncui.common.errorTitle"), error);
     }
   }
 
@@ -110,7 +112,7 @@ export function createOneWaySyncUi({
     const options = syncOptions();
     if (!source || !target) return;
     const remote = remoteSyncContext();
-    if (remote?.error) return showError("Remote gesperrt", new Error(remote.error));
+    if (remote?.error) return showError(t("syncui.common.remoteBlocked"), new Error(remote.error));
     // Ein fehlgeschlagenes Remote-Enqueue oder ein noch nicht gestarteter Lauf
     // besitzt weiterhin genau diese Backendvorbereitung. `runRemote` vergleicht sie
     // mit dem aktuellen Endpunkt und verwirft sie nur bei einer echten Abweichung.
@@ -122,18 +124,18 @@ export function createOneWaySyncUi({
     await discardPreparation();
     if (!current()) return;
     if (source === target) {
-      showDock("<span class=\"pill delete\">Quelle und Ziel sind identisch</span>", { closable: true });
+      showDock(`<span class="pill delete">${escapeHtml(t("syncui.oneWay.sameSourceTarget"))}</span>`, { closable: true });
       return;
     }
 
     let plan;
     if (compare() === "ContentHash") {
-      showDock("<span class=\"pill update\">BLAKE3</span>Inhalte werden vollständig gelesen …", {});
+      showDock(`<span class="pill update">BLAKE3</span>${escapeHtml(t("syncui.oneWay.readingContent"))}`, {});
     }
     try {
       plan = await invoke("plan_sync", { source, target, options });
     } catch (error) {
-      if (current()) showError("Fehler", error);
+      if (current()) showError(t("syncui.common.errorTitle"), error);
       return;
     }
     if (!current()) return;
@@ -141,15 +143,15 @@ export function createOneWaySyncUi({
     if (plan.actions.length === 0) return;
 
     try {
-      showDock("<span class=\"pill copy\">Einreihen</span>Simulierter Testlauf wird eingereiht. Es werden keine Dateien verändert.", { closable: true });
+      showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueuing"))}</span>${escapeHtml(t("syncui.oneWay.simEnqueuing"))}`, { closable: true });
       const presentation = dockRevision();
       await invoke("run_sync", { source, target, options, expectedPlan: plan, simulation: true });
       if (current() && dockRevision() === presentation) {
-        showDock("<span class=\"pill copy\">Eingereiht</span>Simulierter Testlauf wartet in der persistenten Queue. Es werden keine Dateien verändert.", { closable: true });
+        showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueued"))}</span>${escapeHtml(t("syncui.oneWay.simEnqueued"))}`, { closable: true });
       }
       return true;
     } catch (error) {
-      showError("Fehler", error);
+      showError(t("syncui.common.errorTitle"), error);
     }
   }
 

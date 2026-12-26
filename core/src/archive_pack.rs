@@ -14,8 +14,9 @@ use crate::atomic_file::{
 };
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
 use crate::fileops::{self, CreatedFileopTemp, TargetCommitEffect, TempCommitFailure};
+use crate::i18n::{is_en, tr};
 use crate::remote_rename::{folded_name, names_may_collide};
-use crate::vfs::{Entry, FileCommitClass, LocalRootIdentity, SourceReadOmission};
+use crate::vfs::{Entry, FileCommitClass, LocalRootIdentity};
 use crate::{Cancel, LocalVfs, Vfs};
 
 // Zusätzlicher ZIP-Index und pfadgenaue Hinweise; die vorhandene Quellbindung
@@ -149,9 +150,10 @@ impl ArchivePackRequest {
                     || item.to_str().is_none()
             })
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "ZIP-Queueabsicht besitzt keine unveränderten direkten Quell-/Zielpfade",
-            ));
+                "ZIP queue request does not have unmodified direct source/target paths",
+            )));
         }
         Ok(())
     }
@@ -205,21 +207,27 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::Interrupted,
-            "ZIP-Erzeugung abgebrochen",
+            tr("ZIP-Erzeugung abgebrochen", "ZIP creation cancelled"),
         ))
     } else {
         Ok(())
     }
 }
 fn charge(used: &mut usize, amount: usize, budget: usize) -> io::Result<()> {
-    *used = used
-        .checked_add(amount)
-        .ok_or_else(|| invalid("ZIP-Metadatenbudget übergelaufen"))?;
+    *used = used.checked_add(amount).ok_or_else(|| {
+        invalid(tr(
+            "ZIP-Metadatenbudget übergelaufen",
+            "ZIP metadata budget overflowed",
+        ))
+    })?;
     if *used > budget {
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "ZIP-Metadatenbudget erreicht; Auswahl verkleinern",
+            tr(
+                "ZIP-Metadatenbudget erreicht; Auswahl verkleinern",
+                "ZIP metadata budget reached; reduce the selection",
+            ),
         ));
     }
     Ok(())
@@ -271,16 +279,21 @@ fn usable_entry_name(name: &str) -> bool {
     usable_name(name) && crate::archive_read::path_is_safe(name)
 }
 fn target_free(vfs: &dyn Vfs, parent: &Path, target: &Path) -> io::Result<()> {
-    let name = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| invalid("ZIP-Zielname ist ungültig"))?;
+    let name = target.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+        invalid(tr(
+            "ZIP-Zielname ist ungültig",
+            "ZIP target name is invalid",
+        ))
+    })?;
     let listing = vfs.list_complete(parent)?;
     if !listing.complete {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "ZIP-Zielbestand ist unvollständig",
+            tr(
+                "ZIP-Zielbestand ist unvollständig",
+                "ZIP target directory listing is incomplete",
+            ),
         ));
     }
     if listing
@@ -291,14 +304,17 @@ fn target_free(vfs: &dyn Vfs, parent: &Path, target: &Path) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::AlreadyExists,
-            "ZIP-Zielname ist bereits belegt; bestehende Archive werden nicht ersetzt",
+            tr(
+                "ZIP-Zielname ist bereits belegt; bestehende Archive werden nicht ersetzt",
+                "ZIP target name is already taken; existing archives are not replaced",
+            ),
         ));
     }
     match vfs.stat(target) {
         Ok(_) => Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::AlreadyExists,
-            "ZIP-Ziel existiert bereits",
+            tr("ZIP-Ziel existiert bereits", "ZIP target already exists"),
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -324,16 +340,23 @@ pub fn prepare_archive_pack(
         || !usable_name(target_name)
         || fileops::validate_file_name(target_name)? != target_name
     {
-        return Err(invalid("ZIP-Erzeugung braucht eine direkte Auswahl und einen unveränderten einzelnen Zielnamen"));
+        return Err(invalid(tr(
+            "ZIP-Erzeugung braucht eine direkte Auswahl und einen unveränderten einzelnen Zielnamen",
+            "ZIP creation requires a direct selection and an unmodified single target name",
+        )));
     }
     if fileops::validate_file_operation_root(target_dir)? != target_dir {
-        return Err(invalid("ZIP-Zielroot muss unverändert absolut sein"));
+        return Err(invalid(tr(
+            "ZIP-Zielroot muss unverändert absolut sein",
+            "ZIP target root must be an unmodified absolute path",
+        )));
     }
     for item in items {
         if !item.is_absolute() || item.parent() != Some(source_root) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "ZIP-Auswahl akzeptiert ausschließlich direkte Kinder des Quellroots",
-            ));
+                "ZIP selection only accepts direct children of the source root",
+            )));
         }
     }
     check_cancel(cancel)?;
@@ -369,13 +392,24 @@ pub fn prepare_archive_pack(
     for item in items {
         let name = item
             .file_name()
-            .ok_or_else(|| invalid("ZIP-Auswahl ohne Namen"))?;
+            .ok_or_else(|| invalid(tr("ZIP-Auswahl ohne Namen", "ZIP selection without a name")))?;
         let path = source_root.join(name);
         let decoded = name.to_str();
         let reason = match decoded {
-            Some(name) if usable_source_name(&source_root, name) && counts.get(&folded_name(name)) == Some(&1) => None,
-            Some(name) if usable_source_name(&source_root, name) => Some("Case-/Unicode-Namensgruppe ist mehrdeutig; gesamte Gruppe ausgelassen"),
-            _ => Some("Name ist für den portablen ZIP-Namensraum nicht eindeutig darstellbar; ausgelassen"),
+            Some(name)
+                if usable_source_name(&source_root, name)
+                    && counts.get(&folded_name(name)) == Some(&1) =>
+            {
+                None
+            }
+            Some(name) if usable_source_name(&source_root, name) => Some(tr(
+                "Case-/Unicode-Namensgruppe ist mehrdeutig; gesamte Gruppe ausgelassen",
+                "Case/Unicode name group is ambiguous; entire group omitted",
+            )),
+            _ => Some(tr(
+                "Name ist für den portablen ZIP-Namensraum nicht eindeutig darstellbar; ausgelassen",
+                "Name cannot be uniquely represented in the portable ZIP namespace; omitted",
+            )),
         };
         if let Some(reason) = reason {
             #[cfg(unix)]
@@ -386,11 +420,29 @@ pub fn prepare_archive_pack(
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>()
             };
+            #[cfg(windows)]
+            let raw = {
+                use std::os::windows::ffi::OsStrExt;
+                name.encode_wide()
+                    .map(|unit| format!("{unit:04x}"))
+                    .collect::<String>()
+            };
+            #[cfg(not(any(unix, windows)))]
+            let raw = name
+                .to_string_lossy()
+                .as_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
             add_issue(
                 &mut issues,
                 &mut used,
                 METADATA_BUDGET_BYTES,
-                format!("{} (Rohname hex: {raw})", path.display()),
+                if is_en() {
+                    format!("{} (raw name hex: {raw})", path.display())
+                } else {
+                    format!("{} (Rohname hex: {raw})", path.display())
+                },
                 reason.into(),
             )?;
         } else {
@@ -408,7 +460,9 @@ pub fn prepare_archive_pack(
     let mut source_bytes = 0u64;
     if let Some(source) = &source {
         if let Some(tree) = source.interactive_source_tree()? {
-            for SourceReadOmission { path, reason } in tree.omitted {
+            for item in tree.omitted {
+                let reason = item.display_reason().to_owned();
+                let path = item.path;
                 add_issue(&mut issues, &mut used, METADATA_BUDGET_BYTES, path, reason)?;
             }
         }
@@ -420,22 +474,39 @@ pub fn prepare_archive_pack(
                 continue;
             }
             if entry.is_dir && target_dir.starts_with(&path) {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "ZIP-Ziel darf nicht innerhalb eines ausgewählten Quellordners liegen",
-                ));
+                    "ZIP target must not lie inside a selected source folder",
+                )));
             }
-            let relative = path
-                .strip_prefix(&source_root)
-                .map_err(|_| drift("ZIP-Quelle verließ den gehaltenen Root"))?;
-            let name = relative
-                .to_str()
-                .ok_or_else(|| invalid("ZIP-Quellname nicht UTF-8"))?;
+            let relative = path.strip_prefix(&source_root).map_err(|_| {
+                drift(tr(
+                    "ZIP-Quelle verließ den gehaltenen Root",
+                    "ZIP source left the held root",
+                ))
+            })?;
+            let name = relative.to_str().ok_or_else(|| {
+                invalid(tr(
+                    "ZIP-Quellname nicht UTF-8",
+                    "ZIP source name is not UTF-8",
+                ))
+            })?;
             if name.len().saturating_add(usize::from(entry.is_dir)) > u16::MAX as usize
                 || relative
                     .components()
                     .any(|part| !part.as_os_str().to_str().is_some_and(usable_entry_name))
             {
-                add_issue(&mut issues, &mut used, METADATA_BUDGET_BYTES, path.to_string_lossy().into_owned(), "ZIP-Pfad enthält einen nicht portabel darstellbaren Namen; Teilbaum ausgelassen".into())?;
+                add_issue(
+                    &mut issues,
+                    &mut used,
+                    METADATA_BUDGET_BYTES,
+                    path.to_string_lossy().into_owned(),
+                    tr(
+                        "ZIP-Pfad enthält einen nicht portabel darstellbaren Namen; Teilbaum ausgelassen",
+                        "ZIP path contains a name that cannot be represented portably; subtree omitted",
+                    )
+                    .into(),
+                )?;
                 continue;
             }
             charge(
@@ -443,25 +514,46 @@ pub fn prepare_archive_pack(
                 name.len().saturating_mul(4).saturating_add(2048),
                 METADATA_BUDGET_BYTES,
             )?;
-            add_metadata_issue(&mut issues, &mut used, METADATA_BUDGET_BYTES, path.to_string_lossy().into_owned(),
-                "ZIP Portable: enthält Inhalt, einfache Rechte und DOS-Dateizeit in UTC (Zweisekundenauflösung, 1980–2107; sonst Standardzeit); Erstellungszeit, Sonderbits, Owner, ACL, xattrs/Resource Forks sowie Sparse-/Hardlinkbeziehungen werden nicht gespeichert".into())?;
+            add_metadata_issue(
+                &mut issues,
+                &mut used,
+                METADATA_BUDGET_BYTES,
+                path.to_string_lossy().into_owned(),
+                tr(
+                    "ZIP Portable: enthält Inhalt, einfache Rechte und DOS-Dateizeit in UTC (Zweisekundenauflösung, 1980–2107; sonst Standardzeit); Erstellungszeit, Sonderbits, Owner, ACL, xattrs/Resource Forks sowie Sparse-/Hardlinkbeziehungen werden nicht gespeichert",
+                    "ZIP Portable: stores content, basic permissions, and DOS timestamp in UTC (two-second resolution, 1980–2107; otherwise default time); creation time, special bits, owner, ACL, xattrs/resource forks, and sparse/hardlink relations are not stored",
+                )
+                .into(),
+            )?;
             if entry.is_dir {
-                directories = directories
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("ZIP-Ordnerzahl übergelaufen"))?;
-                let children = source
-                    .interactive_copy_children(&path)?
-                    .ok_or_else(|| drift("ZIP-Quellordner fehlt in der Bindung"))?;
+                directories = directories.checked_add(1).ok_or_else(|| {
+                    invalid(tr(
+                        "ZIP-Ordnerzahl übergelaufen",
+                        "ZIP folder count overflowed",
+                    ))
+                })?;
+                let children = source.interactive_copy_children(&path)?.ok_or_else(|| {
+                    drift(tr(
+                        "ZIP-Quellordner fehlt in der Bindung",
+                        "ZIP source folder is missing from the binding",
+                    ))
+                })?;
                 for child in children.into_iter().rev() {
                     pending.push(path.join(child.entry.name));
                 }
             } else {
-                files = files
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("ZIP-Dateizahl übergelaufen"))?;
-                source_bytes = source_bytes
-                    .checked_add(entry.size)
-                    .ok_or_else(|| invalid("ZIP-Quellgrößen übergelaufen"))?;
+                files = files.checked_add(1).ok_or_else(|| {
+                    invalid(tr(
+                        "ZIP-Dateizahl übergelaufen",
+                        "ZIP file count overflowed",
+                    ))
+                })?;
+                source_bytes = source_bytes.checked_add(entry.size).ok_or_else(|| {
+                    invalid(tr(
+                        "ZIP-Quellgrößen übergelaufen",
+                        "ZIP source sizes overflowed",
+                    ))
+                })?;
             }
             entries.push(PackEntry {
                 path: path.clone(),
@@ -507,14 +599,18 @@ impl Write for ArchiveWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         check_cancel(&self.cancel)?;
         let count = self.inner.write(bytes)?;
-        let mut state = self
-            .written
-            .lock()
-            .map_err(|_| io::Error::other("ZIP-Ausgabebilanz gesperrt"))?;
-        state.bytes = state
-            .bytes
-            .checked_add(count as u64)
-            .ok_or_else(|| invalid("ZIP-Ausgabegröße übergelaufen"))?;
+        let mut state = self.written.lock().map_err(|_| {
+            io::Error::other(tr(
+                "ZIP-Ausgabebilanz gesperrt",
+                "ZIP output accounting locked",
+            ))
+        })?;
+        state.bytes = state.bytes.checked_add(count as u64).ok_or_else(|| {
+            invalid(tr(
+                "ZIP-Ausgabegröße übergelaufen",
+                "ZIP output size overflowed",
+            ))
+        })?;
         state.hash.update(&bytes[..count]);
         Ok(count)
     }
@@ -529,7 +625,11 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
         other => coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!("ZIP-Erzeugung: {other}"),
+            if is_en() {
+                format!("ZIP creation: {other}")
+            } else {
+                format!("ZIP-Erzeugung: {other}")
+            },
         ),
     }
 }
@@ -598,19 +698,24 @@ impl PreparedArchivePack {
         if !dst.anchor_is_current()?
             || dst.local_root_identity(&self.target_dir)? != self.target_identity
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "ZIP-Zielroot oder Volume änderte sich seit der Vorbereitung",
-            ));
+                "ZIP target root or volume changed since preparation",
+            )));
         }
         if dst.file_commit_class_at(&self.target_dir)? != self.preview.commit_class {
-            return Err(drift("ZIP-Commitklasse änderte sich seit der Vorbereitung"));
+            return Err(drift(tr(
+                "ZIP-Commitklasse änderte sich seit der Vorbereitung",
+                "ZIP commit class changed since preparation",
+            )));
         }
         if dst.file_flush_guarantees_at(&self.target_dir)?
             != (self.preview.file_flush, self.preview.directory_flush)
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "ZIP-Flushfähigkeiten änderten sich seit der Vorbereitung",
-            ));
+                "ZIP flush capabilities changed since preparation",
+            )));
         }
         target_free(dst, &self.target_dir, &self.preview.target)
     }
@@ -756,10 +861,9 @@ impl PreparedArchivePack {
                         zip_options(&item.entry, self.options.compression),
                     )
                     .map_err(zip_error)?;
-                    let source = self
-                        .source
-                        .as_ref()
-                        .ok_or_else(|| drift("ZIP-Quellbindung fehlt"))?;
+                    let source = self.source.as_ref().ok_or_else(|| {
+                        drift(tr("ZIP-Quellbindung fehlt", "ZIP source binding missing"))
+                    })?;
                     let mut reader = source.open_read(&item.path)?;
                     let copied =
                         copy_stream(reader.as_mut(), &mut zip, &self.cancel, &mut |step| {
@@ -772,9 +876,10 @@ impl PreparedArchivePack {
                         check_cancel(&self.cancel)?;
                     }
                     if copied.bytes != item.entry.size {
-                        return Err(drift(
+                        return Err(drift(tr(
                             "ZIP-Quelldatei lieferte einen unerwartet kurzen oder langen Inhalt",
-                        ));
+                            "ZIP source file produced an unexpectedly short or long payload",
+                        )));
                     }
                     source.verify_transferred_source(&item.path, &copied.hash)?;
                     report.files += 1;
@@ -784,9 +889,12 @@ impl PreparedArchivePack {
             on_progress(&progress(report, ArchivePackPhase::Finalizing));
             check_cancel(&self.cancel)?;
             drop(zip.finish().map_err(zip_error)?);
-            let state = written
-                .lock()
-                .map_err(|_| io::Error::other("ZIP-Ausgabebilanz gesperrt"))?;
+            let state = written.lock().map_err(|_| {
+                io::Error::other(tr(
+                    "ZIP-Ausgabebilanz gesperrt",
+                    "ZIP output accounting locked",
+                ))
+            })?;
             Ok((state.bytes, state.hash.clone().finalize()))
         })();
         let prepared = write_result.and_then(|(bytes, hash)| {
@@ -811,7 +919,10 @@ impl PreparedArchivePack {
                 return Err(coded_error(
                     io::ErrorKind::InvalidData,
                     ErrorCode::InvalidData,
-                    "ZIP-Tempdatei besteht den BLAKE3-Readback nicht",
+                    tr(
+                        "ZIP-Tempdatei besteht den BLAKE3-Readback nicht",
+                        "ZIP temporary file failed BLAKE3 readback",
+                    ),
                 ));
             }
             drop(reader);
@@ -831,7 +942,7 @@ impl PreparedArchivePack {
                         dst,
                         &path,
                         removal_proof.as_ref(),
-                        "ZIP-Erzeugung abgebrochen",
+                        tr("ZIP-Erzeugung abgebrochen", "ZIP creation cancelled"),
                     )
                     .map_err(|failure| failure.error)?
                     {
@@ -845,7 +956,10 @@ impl PreparedArchivePack {
                     &path,
                     removal_proof.as_ref(),
                     error,
-                    "ZIP-Erzeugung scheiterte vor dem Commit",
+                    tr(
+                        "ZIP-Erzeugung scheiterte vor dem Commit",
+                        "ZIP creation failed before commit",
+                    ),
                 )
                 .error);
             }
@@ -878,7 +992,7 @@ impl PreparedArchivePack {
                     &path,
                     removal_proof.as_ref(),
                     error,
-                    "ZIP-Zielcommit scheiterte",
+                    tr("ZIP-Zielcommit scheiterte", "ZIP target commit failed"),
                 )
                 .error)
             }

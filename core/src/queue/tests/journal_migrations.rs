@@ -24,6 +24,7 @@
             ..QueueSnapshot::default()
         };
         old.entries.push(QueueEntry {
+                effect_free: None,
             file_incomplete: false,
             generated_source: None,
             directory_stream_report: Default::default(),
@@ -70,6 +71,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -140,6 +142,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -194,6 +197,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -252,6 +256,7 @@
             };
             identity.root_etag = LEGACY_UNBOUND_WEBDAV_ETAG.into();
             QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -343,6 +348,7 @@
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("queue.json");
         let entry = |operation_id: &str, state: QueueState, attempts| QueueEntry {
+                effect_free: None,
             file_incomplete: false,
             generated_source: None,
             directory_stream_report: Default::default(),
@@ -618,6 +624,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -668,6 +675,7 @@
             stop_on_error: false,
             entries: vec![
                 QueueEntry {
+                effect_free: None,
                     file_incomplete: false,
                     generated_source: None,
                     directory_stream_report: Default::default(),
@@ -698,6 +706,7 @@
                     bidirectional_completion_recovery: None,
                 },
                 QueueEntry {
+                effect_free: None,
                     file_incomplete: false,
                     generated_source: None,
                     directory_stream_report: Default::default(),
@@ -791,6 +800,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -848,6 +858,7 @@
             stop_on_error: false,
             entries: vec![
                 QueueEntry {
+                effect_free: None,
                     file_incomplete: false,
                     generated_source: None,
                     directory_stream_report: Default::default(),
@@ -874,6 +885,7 @@
                     bidirectional_completion_recovery: None,
                 },
                 QueueEntry {
+                effect_free: None,
                     file_incomplete: false,
                     generated_source: None,
                     directory_stream_report: Default::default(),
@@ -945,6 +957,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -1021,6 +1034,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),
@@ -1097,6 +1111,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),

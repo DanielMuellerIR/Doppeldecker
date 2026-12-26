@@ -3,6 +3,7 @@ use super::windows_dacl as wire;
 use super::*;
 use crate::created_directory_dacl::*;
 use crate::created_directory_dacl_registry::{Intent, Phase};
+use crate::i18n::{is_en, tr};
 use crate::windows_dacl::{WindowsDaclTargetIssue as Issue, WindowsDaclWriteSupport as Support};
 #[cfg(test)]
 thread_local! { static TEST_FAULT:std::cell::Cell<Option<&'static str>>=const {std::cell::Cell::new(None)}; static TEST_BEFORE_SECURITY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const {std::cell::RefCell::new(None)}; }
@@ -42,9 +43,10 @@ impl SmbVfs {
         expected: &crate::RootIdentity,
     ) -> io::Result<Option<CreatedDirectoryRootScope>> {
         if self.root_identity(path)? != *expected {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "V7-Scope besitzt eine andere Root-ID",
-            ));
+                "V7 scope has a different root ID",
+            )));
         }
         let remote = self.remote_path(path)?;
         let probe = if remote.is_empty() {
@@ -66,9 +68,10 @@ impl SmbVfs {
             .block_on(wire::close_all(&mut connection, &tree, &mut held));
         let observed = result.and_then(|value| closed.map(|()| value))?;
         if self.root_identity(path)? != *expected {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "V7-Scope-Root änderte sich während der Beobachtung",
-            ));
+                "V7 scope root changed during observation",
+            )));
         }
         Ok(Some(observed))
     }
@@ -80,15 +83,19 @@ async fn root_scope_from_handles(
     root: &crate::RootIdentity,
 ) -> io::Result<CreatedDirectoryRootScope> {
     let crate::RootIdentity::Smb(expected) = root else {
-        return Err(invalid("V7-Scope benötigt SMB"));
+        return Err(invalid(tr(
+            "V7-Scope benötigt SMB",
+            "V7 scope requires SMB",
+        )));
     };
     let mut ancestors = Vec::new();
     for handle in held {
         let observed = query_handle_entry(connection, tree, *handle, String::new()).await?;
         if observed.file_id == 0 || !observed.is_dir || observed.is_symlink {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "V7-Vorfahre ist kein gebundener echter Ordner",
-            ));
+                "V7 ancestor is not a bound real directory",
+            )));
         }
         if observed.file_id == expected.root_file_id {
             let scope = CreatedDirectoryRootScope {
@@ -101,9 +108,10 @@ async fn root_scope_from_handles(
         }
         ancestors.push(observed.file_id);
     }
-    Err(crate::real_mode::plan_drift(
+    Err(crate::real_mode::plan_drift(tr(
         "Gehaltene Vorfahren enthalten nicht die bestätigte Auswahlroot-ID",
-    ))
+        "Held ancestors do not include the confirmed selection root ID",
+    )))
 }
 struct Receipt {
     scope: OrdinarySmb,
@@ -134,7 +142,7 @@ impl Receipt {
             held,
         ));
         let original = self.release();
-        closed.and(original).map_err(|error|crate::error::with_recovery_context(crate::coded_error(error.kind(),crate::ErrorCode::OutcomeUnclear,format!("Zusätzliche Ordnerhandles konnten nicht bestätigt freigegeben werden: {error}")),&[&error],&[&self.path]))
+        closed.and(original).map_err(|error|crate::error::with_recovery_context(crate::coded_error(error.kind(),crate::ErrorCode::OutcomeUnclear,if is_en() { format!("Closing the additional directory handles could not be confirmed: {error}") } else { format!("Zusätzliche Ordnerhandles konnten nicht bestätigt freigegeben werden: {error}") }),&[&error],&[&self.path]))
     }
     fn original_id(&mut self) -> io::Result<()> {
         let Some(id) = self.original else {
@@ -161,9 +169,10 @@ impl Receipt {
             return Err(crate::windows_dacl::write_omission(Issue::MissingOwner));
         }
         if observed.file_id != self.inode || !observed.is_dir || observed.is_symlink {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Original erzeugter Ordner wurde ausgetauscht",
-            ));
+                "The originally created directory was replaced",
+            )));
         }
         Ok(())
     }
@@ -212,7 +221,7 @@ impl OrdinarySmb {
             let frame = connection
                 .execute(Command::Create, &request, Some(tree.tree_id))
                 .await
-                .map_err(|error|{let status=error.status();let error=smb_error(error);if status.is_none(){crate::error::with_recovery_context(crate::coded_error(error.kind(),crate::ErrorCode::OutcomeUnclear,format!("SMB-Ordneranlage besitzt einen unklaren Ausgang: {error}")),&[&error],&[path])}else{error}})?;
+                .map_err(|error|{let status=error.status();let error=smb_error(error);if status.is_none(){crate::error::with_recovery_context(crate::coded_error(error.kind(),crate::ErrorCode::OutcomeUnclear,if is_en() { format!("SMB directory creation had an unclear outcome: {error}") } else { format!("SMB-Ordneranlage besitzt einen unklaren Ausgang: {error}") }),&[&error],&[path])}else{error}})?;
             require_status(&frame, Command::Create)?;
             #[cfg(test)]
             if TEST_FAULT.with(|fault| fault.get() == Some("after_create")) {
@@ -221,7 +230,7 @@ impl OrdinarySmb {
             }
             Ok::<_, io::Error>(
                 CreateResponse::unpack(&mut ReadCursor::new(&frame.body))
-                    .map_err(|error|crate::coded_error(io::ErrorKind::InvalidData,crate::ErrorCode::OutcomeUnclear,format!("Bestätigter CREATE besitzt keinen lesbaren Originalhandle: {error}")))?
+                    .map_err(|error|crate::coded_error(io::ErrorKind::InvalidData,crate::ErrorCode::OutcomeUnclear,if is_en() { format!("Confirmed CREATE did not return a readable original handle: {error}") } else { format!("Bestätigter CREATE besitzt keinen lesbaren Originalhandle: {error}") }))?
                     .file_id,
             )
         });
@@ -259,17 +268,19 @@ impl OrdinarySmb {
                 receipt.inode = entry.file_id
             }
             Ok(_) => {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "CREATE meldet keinen echten neuen Ordner",
-                ))
+                    "CREATE did not report a real new directory",
+                )));
             }
             Err(_) => {
                 receipt.release()?;
                 let entry = self.provider.stat(path)?;
                 if !entry.is_dir || entry.is_symlink {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Neuer Ordner ist beim normalen Readback fremd",
-                    ));
+                        "Normal readback found a different object for the new directory",
+                    )));
                 }
             }
         }
@@ -302,7 +313,10 @@ impl CreatedDirectoryDaclReceipt for Receipt {
     }
     fn set_mtime(&mut self, mtime: Option<i64>) -> io::Result<bool> {
         if self.origin == CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren {
-            return Err(invalid("V8 erlaubt keine frühe Parentzeit"));
+            return Err(invalid(tr(
+                "V8 erlaubt keine frühe Parentzeit",
+                "V8 does not allow early writes to the parent timestamp",
+            )));
         }
         let Some(mtime) = mtime else {
             return Ok(self.original.is_some());
@@ -357,7 +371,11 @@ impl CreatedDirectoryDaclReceipt for Receipt {
                     crate::coded_error(
                         error.kind(),
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}"),
+                        if is_en() {
+                            format!("Setting the SMB timestamp had an unclear outcome: {error}")
+                        } else {
+                            format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}")
+                        },
                     ),
                     &[&error],
                     &[&self.path],
@@ -370,7 +388,10 @@ impl CreatedDirectoryDaclReceipt for Receipt {
         selection: &CreatedDirectoryDaclSelection,
     ) -> io::Result<Box<dyn CreatedDirectoryDaclTransaction>> {
         if self.origin != CreatedDirectoryOrigin::ExclusiveMinimalCreate {
-            return Err(invalid("V7-Receipt besitzt eine fremde Herkunft"));
+            return Err(invalid(tr(
+                "V7-Receipt besitzt eine fremde Herkunft",
+                "V7 receipt came from a different source",
+            )));
         }
         self.begin_selected(selection)
     }
@@ -380,7 +401,10 @@ impl CreatedDirectoryDaclReceipt for Receipt {
     ) -> io::Result<Box<dyn CreatedDirectoryDaclTransaction>> {
         selection.validate()?;
         if self.origin != CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren {
-            return Err(invalid("V8-Receipt besitzt eine fremde Herkunft"));
+            return Err(invalid(tr(
+                "V8-Receipt besitzt eine fremde Herkunft",
+                "V8 receipt came from a different source",
+            )));
         }
         self.begin_selected(&CreatedDirectoryDaclSelection {
             after: selection.after.clone(),
@@ -430,7 +454,7 @@ impl Receipt {
                 query_handle_entry(&mut self.connection, &self.tree, id, String::new()).await?;
             if entry.file_id != self.inode || !entry.is_dir || entry.is_symlink {
                 return Err(crate::real_mode::plan_drift(
-                    "Optionaler Rechtehandle bezeichnet nicht den original erzeugten Ordner",
+                    tr("Optionaler Rechtehandle bezeichnet nicht den original erzeugten Ordner", "Optional permissions handle does not refer to the originally created directory"),
                 ));
             }
             let observed = wire::query(
@@ -548,9 +572,10 @@ impl Transaction {
             let entry =
                 query_handle_entry(&mut r.connection, &r.tree, self.base, String::new()).await?;
             if entry.file_id != self.plan.file_id || !entry.is_dir || entry.is_symlink {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "V7-Rechteobjekt wurde ausgetauscht",
-                ));
+                    "V7 permissions object was replaced",
+                )));
             }
             wire::exact(
                 &wire::query(
@@ -570,7 +595,26 @@ impl Transaction {
         })
     }
     fn unclear(&self, error: io::Error) -> io::Error {
-        crate::error::with_created_directory_dacl_report(crate::error::with_recovery_context(crate::coded_error(error.kind(),crate::ErrorCode::OutcomeUnclear,format!("Rechte des neu erzeugten Ordners besitzen einen unklaren Abschluss: {error}")),&[&error],&[&self.receipt.path,self.intent.path()]),&self.report())
+        crate::error::with_created_directory_dacl_report(
+            crate::error::with_recovery_context(
+                crate::coded_error(
+                    error.kind(),
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                            "Setting permissions on the new directory had an unclear outcome: {error}"
+                        )
+                    } else {
+                        format!(
+                            "Rechte des neu erzeugten Ordners besitzen einen unklaren Abschluss: {error}"
+                        )
+                    },
+                ),
+                &[&error],
+                &[&self.receipt.path, self.intent.path()],
+            ),
+            &self.report(),
+        )
     }
     fn close(&mut self) -> io::Result<()> {
         let r = &mut self.receipt;
@@ -587,7 +631,7 @@ impl CreatedDirectoryDaclTransaction for Transaction {
     fn abandon_prepared(mut self: Box<Self>) -> io::Result<()> {
         if self.attempted {
             return Err(self.unclear(invalid(
-                "Eine mögliche Rechtewirkung darf nicht als unbegonnen aufgegeben werden",
+                tr("Eine mögliche Rechtewirkung darf nicht als unbegonnen aufgegeben werden", "A permission change may already have occurred, so the operation cannot be abandoned as unstarted"),
             )));
         }
         self.close().map_err(|error| self.unclear(error))?;
@@ -598,14 +642,18 @@ impl CreatedDirectoryDaclTransaction for Transaction {
     }
     fn apply(&mut self) -> io::Result<CreatedDirectoryDaclReport> {
         if self.attempted {
-            return Err(self.unclear(invalid("V7-SET bereits versucht")));
+            return Err(self.unclear(invalid(tr(
+                "V7-SET bereits versucht",
+                "V7 SET has already been attempted",
+            ))));
         }
         self.receipt.scope.check(&self.receipt.path, true)?;
         self.verify(false).map_err(|error| {
             if crate::windows_dacl::known_write_omission(&error) == Some(Issue::Normalized) {
-                crate::real_mode::plan_drift(
+                crate::real_mode::plan_drift(tr(
                     "Anfangsrechte des neuen Ordners änderten sich vor der Rechtewirkung",
-                )
+                    "Initial permissions of the new directory changed before the permission update",
+                ))
             } else {
                 error
             }
@@ -679,7 +727,10 @@ impl CreatedDirectoryDaclTransaction for Transaction {
     }
     fn finish(mut self: Box<Self>) -> io::Result<CreatedDirectoryDaclReport> {
         if !self.applied {
-            return Err(self.unclear(invalid("V7 nicht bestätigt")));
+            return Err(self.unclear(invalid(tr(
+                "V7 nicht bestätigt",
+                "V7 could not be confirmed",
+            ))));
         }
         if let Err(error) = self.close().and_then(|()| self.intent.finish(true)) {
             return Err(self.unclear(error));

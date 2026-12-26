@@ -16,6 +16,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::atomic_write::{atomic_write_local, AtomicWriteMode};
+use crate::i18n::{is_en, tr};
 
 const MAX_FAVORITES_BYTES: u64 = 1024 * 1024;
 const FAVORITES_VERSION: u32 = 2;
@@ -80,7 +81,10 @@ fn load_state(store: &Path) -> io::Result<(Vec<Favorite>, bool)> {
     if !metadata.is_file() || metadata.len() > MAX_FAVORITES_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Favoriten-Ablage ist keine reguläre Datei oder zu groß",
+            tr(
+                "Favoriten-Ablage ist keine reguläre Datei oder zu groß",
+                "Favorites store is not a regular file or is too large",
+            ),
         ));
     }
     let payload = read_store_payload(&mut file, metadata.len() as usize)?;
@@ -89,10 +93,14 @@ fn load_state(store: &Path) -> io::Result<(Vec<Favorite>, bool)> {
             if document.version != FAVORITES_VERSION {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "Favoriten-Version {} wird nicht unterstützt",
-                        document.version
-                    ),
+                    if is_en() {
+                        format!("Favorites version {} is not supported", document.version)
+                    } else {
+                        format!(
+                            "Favoriten-Version {} wird nicht unterstützt",
+                            document.version
+                        )
+                    },
                 ));
             }
             validate_favorites(&document.favorites)?;
@@ -108,7 +116,11 @@ fn load_state(store: &Path) -> io::Result<(Vec<Favorite>, bool)> {
                 .map_err(|legacy_error| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        format!("{document_error}; Altformat: {legacy_error}"),
+                        if is_en() {
+                            format!("{document_error}; legacy format: {legacy_error}")
+                        } else {
+                            format!("{document_error}; Altformat: {legacy_error}")
+                        },
                     )
                 })
         });
@@ -117,12 +129,28 @@ fn load_state(store: &Path) -> io::Result<(Vec<Favorite>, bool)> {
         Err(error) => {
             let recovery = preserve_corrupt_store(store, &payload);
             let suffix = match recovery {
-                Ok(path) => format!("; Recovery-Kopie: {}", path.display()),
-                Err(copy_error) => format!("; Recovery-Kopie fehlgeschlagen: {copy_error}"),
+                Ok(path) => {
+                    if is_en() {
+                        format!("; recovery copy: {}", path.display())
+                    } else {
+                        format!("; Recovery-Kopie: {}", path.display())
+                    }
+                }
+                Err(copy_error) => {
+                    if is_en() {
+                        format!("; recovery copy failed: {copy_error}")
+                    } else {
+                        format!("; Recovery-Kopie fehlgeschlagen: {copy_error}")
+                    }
+                }
             };
             Err(io::Error::new(
                 error.kind(),
-                format!("Favoriten-Ablage ist beschädigt: {error}{suffix}"),
+                if is_en() {
+                    format!("Favorites store is corrupted: {error}{suffix}")
+                } else {
+                    format!("Favoriten-Ablage ist beschädigt: {error}{suffix}")
+                },
             ))
         }
     }
@@ -138,7 +166,10 @@ fn read_store_payload(reader: &mut impl Read, capacity: usize) -> io::Result<Vec
     if payload.len() as u64 > MAX_FAVORITES_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Favoriten-Ablage ist beim Lesen zu groß",
+            tr(
+                "Favoriten-Ablage ist beim Lesen zu groß",
+                "Favorites store is too large while reading",
+            ),
         ));
     }
     Ok(payload)
@@ -165,15 +196,7 @@ pub fn load_or_initialize(store: &Path, initial: &[Favorite]) -> io::Result<Vec<
 }
 
 fn open_store_read(store: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Ein FIFO darf nicht schon vor der anschließenden Dateitypprüfung warten.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    options.open(store)
+    crate::os_io::open_regular_read_nofollow(store)
 }
 
 /// Führt Read-modify-write als eine flock-geschützte Transaktion aus. Die Mutation
@@ -205,7 +228,10 @@ fn save_locked(store: &Path, favorites: &[Favorite]) -> io::Result<()> {
     if payload.len() as u64 > MAX_FAVORITES_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Favoritenbestand überschreitet die Ablagegrenze; Änderung wurde nicht gespeichert",
+            tr(
+                "Favoritenbestand überschreitet die Ablagegrenze; Änderung wurde nicht gespeichert",
+                "Favorites list exceeds storage limit; change was not saved",
+            ),
         ));
     }
     atomic_write_local(store, &payload, ".favorites-", AtomicWriteMode::Replace)
@@ -219,12 +245,23 @@ fn store_parent_and_name(store: &Path) -> io::Result<(&Path, std::borrow::Cow<'_
     let parent = store.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Favoriten-Ablage braucht einen Elternordner",
+            tr(
+                "Favoriten-Ablage braucht einen Elternordner",
+                "Favorites store requires a parent folder",
+            ),
         )
     })?;
     let name = store
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Favoriten-Dateiname fehlt"))?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr(
+                    "Favoriten-Dateiname fehlt",
+                    "Favorites file name is missing",
+                ),
+            )
+        })?
         .to_string_lossy();
     Ok((parent, name))
 }
@@ -235,13 +272,9 @@ fn acquire_process_lock(store: &Path) -> io::Result<File> {
     let lock_path = parent.join(format!(".{name}.lock"));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
+    crate::os_io::configure_private_write_nofollow(&mut options);
     let lock = options.open(lock_path)?;
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).map_err(io::Error::from)?;
+    crate::os_lock::lock_exclusive(&lock)?;
     Ok(lock)
 }
 
@@ -345,8 +378,13 @@ pub fn move_endpoint(
 
 fn validate_favorites(favorites: &[Favorite]) -> io::Result<()> {
     for favorite in favorites {
+        let valid_path = if favorite.provider == FavoriteProvider::Local {
+            Path::new(&favorite.path).is_absolute()
+        } else {
+            crate::path::is_remote_absolute(Path::new(&favorite.path))
+        };
         if favorite.name.trim().is_empty()
-            || !Path::new(&favorite.path).is_absolute()
+            || !valid_path
             || favorite.path.contains('\0')
             || (favorite.provider == FavoriteProvider::Local && favorite.profile_id.is_some())
             || (favorite.provider != FavoriteProvider::Local
@@ -354,7 +392,10 @@ fn validate_favorites(favorites: &[Favorite]) -> io::Result<()> {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Favorit besitzt ungültige Provider-, Profil- oder Pfaddaten",
+                tr(
+                    "Favorit besitzt ungültige Provider-, Profil- oder Pfaddaten",
+                    "Favorite contains invalid provider, profile, or path data",
+                ),
             ));
         }
     }

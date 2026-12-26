@@ -4,6 +4,7 @@
 //! einen Digest und übertragen Owner, Sonderbits, Linux-xattrs sowie macOS-Ressourcen-
 //! Forks, ACLs, Sparse-Extents und laufbezogene Hardlink-Gruppen mit exaktem Readback.
 
+use crate::i18n::{is_en, tr};
 use std::io;
 use std::path::Path;
 
@@ -141,7 +142,10 @@ impl Acl {
                 if acl.entries.len() > 128 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "NFSv4-ACL enthält mehr als 128 Einträge",
+                        tr(
+                            "NFSv4-ACL enthält mehr als 128 Einträge",
+                            "NFSv4 ACL contains more than 128 entries",
+                        ),
                     ));
                 }
                 const ACL_FLAGS: u32 = 1 << 17;
@@ -154,7 +158,10 @@ impl Acl {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "NFSv4-ACL enthält unbekannte Vererbungsflags",
+                        tr(
+                            "NFSv4-ACL enthält unbekannte Vererbungsflags",
+                            "NFSv4 ACL contains unknown inheritance flags",
+                        ),
                     ));
                 }
                 Ok(())
@@ -170,7 +177,10 @@ fn validate_posix_entries(entries: &[PosixAclEntry], default: bool) -> io::Resul
     if !default && entries.len() < 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "POSIX-Access-ACL ist unvollständig",
+            tr(
+                "POSIX-Access-ACL ist unvollständig",
+                "POSIX access ACL is incomplete",
+            ),
         ));
     }
     let mut previous = None;
@@ -178,21 +188,30 @@ fn validate_posix_entries(entries: &[PosixAclEntry], default: bool) -> io::Resul
         if entry.permissions & !0o7 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "POSIX-ACL enthält unbekannte Rechtebits",
+                tr(
+                    "POSIX-ACL enthält unbekannte Rechtebits",
+                    "POSIX ACL contains unknown permission bits",
+                ),
             ));
         }
         let needs_id = matches!(entry.tag, PosixAclTag::User | PosixAclTag::Group);
         if needs_id != entry.id.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "POSIX-ACL-Qualifier passt nicht zum Tag",
+                tr(
+                    "POSIX-ACL-Qualifier passt nicht zum Tag",
+                    "POSIX ACL qualifier does not match the tag",
+                ),
             ));
         }
         let key = (posix_tag_byte(entry.tag), entry.id.unwrap_or(0));
         if previous.is_some_and(|value| value >= key) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "POSIX-ACL-Einträge sind nicht eindeutig kanonisch sortiert",
+                tr(
+                    "POSIX-ACL-Einträge sind nicht eindeutig kanonisch sortiert",
+                    "POSIX ACL entries are not uniquely sorted in canonical order",
+                ),
             ));
         }
         previous = Some(key);
@@ -205,7 +224,10 @@ fn validate_posix_entries(entries: &[PosixAclEntry], default: bool) -> io::Resul
         if !entries.iter().any(|entry| entry.tag == required) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "POSIX-ACL enthält nicht alle Basiseinträge",
+                tr(
+                    "POSIX-ACL enthält nicht alle Basiseinträge",
+                    "POSIX ACL does not contain all required base entries",
+                ),
             ));
         }
     }
@@ -215,7 +237,10 @@ fn validate_posix_entries(entries: &[PosixAclEntry], default: bool) -> io::Resul
     if named && !entries.iter().any(|entry| entry.tag == PosixAclTag::Mask) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Erweiterte POSIX-ACL benötigt eine Maske",
+            tr(
+                "Erweiterte POSIX-ACL benötigt eine Maske",
+                "Extended POSIX ACL requires a mask entry",
+            ),
         ));
     }
     Ok(())
@@ -330,15 +355,18 @@ pub enum WindowsSecurityReadIssue {
 impl WindowsSecurityReadIssue {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::ReadControlDenied => {
-                "READ_CONTROL für den Windows-Sicherheitsdeskriptor wurde verweigert"
-            }
-            Self::QueryUnsupported => {
-                "Der Server unterstützt die abgefragten Windows-Sicherheitsinformationen nicht"
-            }
-            Self::InvalidDescriptor => {
-                "Der gelieferte Windows-Sicherheitsdeskriptor ist strukturell ungültig"
-            }
+            Self::ReadControlDenied => tr(
+                "READ_CONTROL für den Windows-Sicherheitsdeskriptor wurde verweigert",
+                "READ_CONTROL for the Windows security descriptor was denied",
+            ),
+            Self::QueryUnsupported => tr(
+                "Der Server unterstützt die abgefragten Windows-Sicherheitsinformationen nicht",
+                "The server does not support the requested Windows security information",
+            ),
+            Self::InvalidDescriptor => tr(
+                "Der gelieferte Windows-Sicherheitsdeskriptor ist strukturell ungültig",
+                "The returned Windows security descriptor is structurally invalid",
+            ),
         }
     }
 }
@@ -351,7 +379,10 @@ impl WindowsSecurityObservation {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültige Windows-Sicherheitsbeobachtung",
+                tr(
+                    "Ungültige Windows-Sicherheitsbeobachtung",
+                    "Invalid Windows security observation",
+                ),
             ));
         }
         for sid in self.owner.iter().chain(&self.group) {
@@ -377,7 +408,10 @@ impl SparseReadIssue {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültiger optionaler Sparse-Abfragestatus",
+                tr(
+                    "Ungültiger optionaler Sparse-Abfragestatus",
+                    "Invalid optional sparse query status",
+                ),
             ));
         }
         Ok(())
@@ -429,7 +463,10 @@ impl MetadataManifest {
         if mode & !0o7777 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Metadatenmodus enthält Dateityp- oder unbekannte Bits",
+                tr(
+                    "Metadatenmodus enthält Dateityp- oder unbekannte Bits",
+                    "Metadata mode contains file-type or unknown bits",
+                ),
             ));
         }
         xattrs.sort_by(|left, right| left.name.cmp(&right.name));
@@ -530,7 +567,10 @@ impl MetadataManifest {
         if !self.has_valid_digest() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Metadatenmanifest-Digest stimmt nicht mit den Feldern überein",
+                tr(
+                    "Metadatenmanifest-Digest stimmt nicht mit den Feldern überein",
+                    "Metadata manifest digest does not match its fields",
+                ),
             ));
         }
         Ok(())
@@ -542,7 +582,10 @@ impl MetadataManifest {
             if self.sparse_extents.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Sparse-Bereiche und fehlende Beobachtung widersprechen sich",
+                    tr(
+                        "Sparse-Bereiche und fehlende Beobachtung widersprechen sich",
+                        "Sparse extents and missing observation contradict each other",
+                    ),
                 ));
             }
         }
@@ -550,13 +593,19 @@ impl MetadataManifest {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Hardlink-Gruppe widerspricht der gemeldeten Linkzahl",
+                tr(
+                    "Hardlink-Gruppe widerspricht der gemeldeten Linkzahl",
+                    "Hardlink group contradicts the reported link count",
+                ),
             ));
         }
         if self.mode & !0o7777 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Metadatenmodus enthält Dateityp- oder unbekannte Bits",
+                tr(
+                    "Metadatenmodus enthält Dateityp- oder unbekannte Bits",
+                    "Metadata mode contains file-type or unknown bits",
+                ),
             ));
         }
         if self
@@ -566,7 +615,10 @@ impl MetadataManifest {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "xattr-Name darf weder leer sein noch ein Nullbyte enthalten",
+                tr(
+                    "xattr-Name darf weder leer sein noch ein Nullbyte enthalten",
+                    "xattr name must neither be empty nor contain a null byte",
+                ),
             ));
         }
         if self
@@ -576,7 +628,10 @@ impl MetadataManifest {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "xattr-Namen sind nicht eindeutig byteweise sortiert",
+                tr(
+                    "xattr-Namen sind nicht eindeutig byteweise sortiert",
+                    "xattr names are not uniquely sorted bytewise",
+                ),
             ));
         }
         if let Some(streams) = &self.named_streams {
@@ -586,7 +641,10 @@ impl MetadataManifest {
             if streams.windows(2).any(|pair| pair[0].name >= pair[1].name) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Datenstromnamen sind nicht eindeutig byteweise sortiert",
+                    tr(
+                        "Datenstromnamen sind nicht eindeutig byteweise sortiert",
+                        "Data stream names are not uniquely sorted bytewise",
+                    ),
                 ));
             }
         }
@@ -598,7 +656,10 @@ impl MetadataManifest {
             if self.windows_security.is_some() || self.acl.is_some() || self.owner.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "DAV-Sicherheitsbeobachtung darf keine fremde ACL- oder Owner-Abbildung enthalten",
+                    tr(
+                        "DAV-Sicherheitsbeobachtung darf keine fremde ACL- oder Owner-Abbildung enthalten",
+                        "WebDAV security observation must not contain an unrelated ACL or owner mapping",
+                    ),
                 ));
             }
         }
@@ -608,13 +669,19 @@ impl MetadataManifest {
                 if acl.namespace != observation.namespace || observation.issue.is_some() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Windows-DACL und Sicherheitsbeobachtung widersprechen einander",
+                        tr(
+                            "Windows-DACL und Sicherheitsbeobachtung widersprechen einander",
+                            "Windows DACL and security observation contradict each other",
+                        ),
                     ));
                 }
             } else if self.acl.is_some() || observation.issue.is_none() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Vollständige Windows-Beobachtung benötigt den beobachteten DACL-Zustand",
+                    tr(
+                        "Vollständige Windows-Beobachtung benötigt den beobachteten DACL-Zustand",
+                        "Complete Windows observation requires the observed DACL state",
+                    ),
                 ));
             }
         }
@@ -780,7 +847,10 @@ pub fn validate_named_stream_name(name: &[u8]) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Datenstromname muss nichtleeres UTF-8 ohne Nullbyte, Slash, Backslash oder Doppelpunkt sein",
+            tr(
+                "Datenstromname muss nichtleeres UTF-8 ohne Nullbyte, Slash, Backslash oder Doppelpunkt sein",
+                "Data stream name must be non-empty UTF-8 without null byte, slash, backslash, or colon",
+            ),
         ));
     }
     Ok(())
@@ -792,16 +862,25 @@ fn validate_extents(extents: &[DataExtent]) -> io::Result<()> {
         if extent.length == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Sparse-Extent darf nicht leer sein",
+                tr(
+                    "Sparse-Extent darf nicht leer sein",
+                    "Sparse extent must not be empty",
+                ),
             ));
         }
         let end = extent.offset.checked_add(extent.length).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Sparse-Extent läuft über")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Sparse-Extent läuft über", "Sparse extent overflows"),
+            )
         })?;
         if index > 0 && extent.offset < previous_end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Sparse-Extents sind überlappend oder unsortiert",
+                tr(
+                    "Sparse-Extents sind überlappend oder unsortiert",
+                    "Sparse extents are overlapping or unsorted",
+                ),
             ));
         }
         previous_end = end;
@@ -1000,10 +1079,17 @@ pub fn verify_metadata_manifest(
         return Err(crate::error::coded_error(
             io::ErrorKind::Interrupted,
             crate::error::ErrorCode::PlanDrift,
-            format!(
-                "Metadaten-Planbindung verletzt: {} änderte sich seit der Vorschau",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Metadata plan binding violated: {} changed since the preview",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Metadaten-Planbindung verletzt: {} änderte sich seit der Vorschau",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(())

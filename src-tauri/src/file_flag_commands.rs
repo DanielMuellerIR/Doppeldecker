@@ -3,6 +3,7 @@ use super::*;
 use doppeldecker_core::file_properties::{
     change_local_file_flag, read_local_file_flags, FileFlagKind, FileFlagRow,
 };
+use doppeldecker_core::i18n::tr;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FileFlagReadRequest {
@@ -25,7 +26,10 @@ fn require_local(provider: &str) -> Result<(), AppError> {
     if provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Diese Dateieigenschaften benötigen lokale Objekte auf macOS",
+            tr(
+                "Diese Dateieigenschaften benötigen lokale Objekte auf macOS",
+                "These file properties require local items on macOS",
+            ),
         ));
     }
     Ok(())
@@ -47,7 +51,15 @@ pub(crate) async fn get_file_flags(
         .map_err(Into::into)
     })
     .await
-    .map_err(|_| AppError::new("io", "Dateieigenschaften konnten nicht gelesen werden"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            tr(
+                "Dateieigenschaften konnten nicht gelesen werden",
+                "File properties could not be read",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) async fn change_file_flag(
@@ -60,7 +72,10 @@ pub(crate) async fn change_file_flag(
         app,
         window,
         request.request_id.clone(),
-        "Dateieigenschaftsänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+        tr(
+            "Dateieigenschaftsänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+            "File property edit interrupted; check for possible partial effects before retrying",
+        ),
         move |sandbox, cancel| {
             change_local_file_flag(
                 Path::new(&request.root),

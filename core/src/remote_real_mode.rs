@@ -5,6 +5,7 @@
 //! Einmal-Permit und lokales append-only Audit. Ein SFTP-Reconnect ändert die gebundene
 //! Sitzungsgeneration und verwirft damit Vorbereitung und Permit.
 
+use crate::i18n::{is_en, tr};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,10 +188,13 @@ fn cleanup_probe_quarantine_root(
             coded_error(
                 error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "The quarantine folder created for the probe was left at {} for recovery: {error}",
+                    base.display()
+                ) } else { format!(
                     "Der nur für die Probe angelegte Quarantäneordner blieb zur Wiederherstellung unter {} stehen: {error}",
                     base.display()
-                ),
+                ) },
             ),
             &[&error],
             &[base],
@@ -201,10 +205,13 @@ fn cleanup_probe_quarantine_root(
             coded_error(
                 error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "The probe folder {} was removed conditionally, but its parent folder could not be confirmed as durable. The name may reappear after a crash: {error}",
+                    base.display()
+                ) } else { format!(
                     "Der Probeordner {} wurde bedingt entfernt, aber sein Elternordner konnte nicht bestätigt werden. Der Name kann nach einem Absturz wieder sichtbar sein: {error}",
                     base.display()
-                ),
+                ) },
             ),
             &[&error],
             &[base],
@@ -257,22 +264,33 @@ fn listed_bound_probe_directory(
             coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("Der {role} ist nicht eindeutig als UTF-8 darstellbar"),
+                if is_en() {
+                    format!("The {role} cannot be represented unambiguously in UTF-8")
+                } else {
+                    format!("Der {role} ist nicht eindeutig als UTF-8 darstellbar")
+                },
             )
         })?;
     let listing = vfs.list_complete(parent).map_err(|error| {
         coded_error(
             error.kind(),
             ErrorCode::InvalidData,
-            format!(
+            if is_en() { format!(
+                "A complete listing of the parent of {} could not be bound without symlinks: {error}",
+                directory.display()
+            ) } else { format!(
                 "Der Elternbestand von {} konnte nicht vollständig und symlinkfrei gebunden werden: {error}",
                 directory.display()
-            ),
+            ) },
         )
     })?;
     crate::real_mode::require_complete_safe_listing(
         &listing,
-        &format!("Gebundener Elternbestand für {}", directory.display()),
+        &if is_en() {
+            format!("Bound parent listing for {}", directory.display())
+        } else {
+            format!("Gebundener Elternbestand für {}", directory.display())
+        },
     )?;
     let mut matches = listing.entries.into_iter().filter(|entry| {
         entry.raw_name == name.as_bytes() || entry.entry.name.eq_ignore_ascii_case(name)
@@ -284,10 +302,17 @@ fn listed_bound_probe_directory(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!(
-                "Der {role} ist kein eindeutiger, symlinkfreier Ordner: {}",
-                directory.display()
-            ),
+            if is_en() {
+                format!(
+                    "The {role} is not an unambiguous folder free of symlinks: {}",
+                    directory.display()
+                )
+            } else {
+                format!(
+                    "Der {role} ist kein eindeutiger, symlinkfreier Ordner: {}",
+                    directory.display()
+                )
+            },
         ));
     }
     Ok(Some(found))
@@ -301,11 +326,20 @@ fn listed_bound_probe_file(
     let name = file
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| invalid("Restore-Probenname ist nicht eindeutig als UTF-8 darstellbar"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "Restore-Probenname ist nicht eindeutig als UTF-8 darstellbar",
+                "The restore probe name cannot be represented unambiguously in UTF-8",
+            ))
+        })?;
     let listing = vfs.list_complete(parent)?;
     crate::real_mode::require_complete_safe_listing(
         &listing,
-        &format!("Gebundener Elternbestand für {}", file.display()),
+        &if is_en() {
+            format!("Bound parent listing for {}", file.display())
+        } else {
+            format!("Gebundener Elternbestand für {}", file.display())
+        },
     )?;
     let mut matches = listing.entries.into_iter().filter(|entry| {
         entry.raw_name == name.as_bytes() || entry.entry.name.eq_ignore_ascii_case(name)
@@ -313,7 +347,14 @@ fn listed_bound_probe_file(
     let found = matches.next().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            format!("Restore-Probe fehlt nach Manifest-CAS: {}", file.display()),
+            if is_en() {
+                format!(
+                    "The restore probe is missing after the conditional manifest update: {}",
+                    file.display()
+                )
+            } else {
+                format!("Restore-Probe fehlt nach Manifest-CAS: {}", file.display())
+            },
         )
     })?;
     if matches.next().is_some()
@@ -321,10 +362,17 @@ fn listed_bound_probe_file(
         || !found.entry.is_file
         || found.entry.is_dir
     {
-        return Err(invalid(format!(
-            "Restore-Probe ist keine eindeutige, symlinkfreie Datei: {}",
-            file.display()
-        )));
+        return Err(invalid(if is_en() {
+            format!(
+                "The restore probe is not an unambiguous file free of symlinks: {}",
+                file.display()
+            )
+        } else {
+            format!(
+                "Restore-Probe ist keine eindeutige, symlinkfreie Datei: {}",
+                file.display()
+            )
+        }));
     }
     Ok(found)
 }
@@ -334,27 +382,42 @@ fn listed_probe_quarantine_root(
     parent: &Path,
     base: &Path,
 ) -> io::Result<Option<ProofListEntry>> {
-    listed_bound_probe_directory(vfs, parent, base, "Probe-Quarantäneroot")
+    listed_bound_probe_directory(
+        vfs,
+        parent,
+        base,
+        tr("Probe-Quarantäneroot", "probe quarantine root"),
+    )
 }
 
 fn bind_restore_target_root(vfs: &dyn Vfs, target: &Path) -> io::Result<ProofListEntry> {
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "Der Restore-Zielroot {} besitzt keinen bindbaren Elternordner",
-                target.display()
-            ),
+            if is_en() {
+                format!(
+                    "The restore destination root {} has no parent folder that can be bound",
+                    target.display()
+                )
+            } else {
+                format!(
+                    "Der Restore-Zielroot {} besitzt keinen bindbaren Elternordner",
+                    target.display()
+                )
+            },
         )
     })?;
-    listed_bound_probe_directory(vfs, parent, target, "Restore-Zielroot")?.ok_or_else(|| {
+    listed_bound_probe_directory(vfs, parent, target, tr("Restore-Zielroot", "restore destination root"))?.ok_or_else(|| {
         coded_error(
             io::ErrorKind::NotFound,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The identity of the restore destination root could not be verified before the probe: {}",
+                target.display()
+            ) } else { format!(
                 "Der Restore-Zielroot konnte vor der Probe nicht identitätsgebunden werden: {}",
                 target.display()
-            ),
+            ) },
         )
     })
 }
@@ -381,37 +444,57 @@ fn ensure_probe_quarantine_root(
                         Ok(_) => {
                             let error = io::Error::new(
                                 io::ErrorKind::AlreadyExists,
-                                "der sichtbare Name stimmt nicht mehr mit dem Erzeugungsbeleg überein",
+                                tr("der sichtbare Name stimmt nicht mehr mit dem Erzeugungsbeleg überein", "the visible name no longer matches the creation record"),
                             );
                             let original = coded_error(
                                 io::ErrorKind::Other,
                                 ErrorCode::OutcomeUnclear,
-                                format!(
+                                if is_en() {
+                                    format!(
+                                    "After syncing its parent, the new probe folder no longer matched its creation record ({error}). Recovery path: {}",
+                                    base.display()
+                                )
+                                } else {
+                                    format!(
                                     "Der neu angelegte Probeordner ließ sich nach dem Parent-Sync nicht mehr an seinen Erzeugungsbeleg binden ({error}). Recoverypfad: {}",
                                     base.display()
-                                ),
+                                )
+                                },
                             );
                             let cleanup =
                                 cleanup_probe_quarantine_root(vfs, parent, base, Some(&proof));
                             let original = with_recovery_context(original, &[&error], &[base]);
                             return combine_probe_outcome(
-                                "Quarantäne", Err(original), cleanup, &base.to_string_lossy(),
+                                tr("Quarantäne", "quarantine"),
+                                Err(original),
+                                cleanup,
+                                &base.to_string_lossy(),
                             );
                         }
                         Err(error) => {
                             let original = coded_error(
                                 io::ErrorKind::Other,
                                 ErrorCode::OutcomeUnclear,
-                                format!(
+                                if is_en() {
+                                    format!(
+                                    "The new probe folder could not be read back completely after syncing its parent ({error}). Recovery path: {}",
+                                    base.display()
+                                )
+                                } else {
+                                    format!(
                                     "Der neu angelegte Probeordner konnte nach dem Parent-Sync nicht mehr vollständig zurückgelesen werden ({error}). Recoverypfad: {}",
                                     base.display()
-                                ),
+                                )
+                                },
                             );
                             let cleanup =
                                 cleanup_probe_quarantine_root(vfs, parent, base, Some(&proof));
                             let original = with_recovery_context(original, &[&error], &[base]);
                             return combine_probe_outcome(
-                                "Quarantäne", Err(original), cleanup, &base.to_string_lossy(),
+                                tr("Quarantäne", "quarantine"),
+                                Err(original),
+                                cleanup,
+                                &base.to_string_lossy(),
                             );
                         }
                     };
@@ -427,21 +510,27 @@ fn ensure_probe_quarantine_root(
                     let original = coded_error(
                         sync_error.kind(),
                         ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() {
+                            format!(
+                            "The new probe quarantine folder was created at {}, but its parent folder could not be confirmed as durable ({sync_error}). Recovery path: {}",
+                            base.display(),
+                            base.display()
+                        )
+                        } else {
+                            format!(
                             "Der neue Probe-Quarantäneordner wurde unter {} angelegt, aber sein Elternordner konnte nicht bestätigt werden ({sync_error}). Recoverypfad: {}",
                             base.display(),
                             base.display()
-                        ),
+                        )
+                        },
                     );
-                    let cleanup = cleanup_probe_quarantine_root(
-                        vfs,
-                        parent,
-                        base,
-                        Some(&proof),
-                    );
+                    let cleanup = cleanup_probe_quarantine_root(vfs, parent, base, Some(&proof));
                     let original = with_recovery_context(original, &[&sync_error], &[base]);
                     combine_probe_outcome(
-                        "Quarantäne", Err(original), cleanup, &base.to_string_lossy(),
+                        tr("Quarantäne", "quarantine"),
+                        Err(original),
+                        cleanup,
+                        &base.to_string_lossy(),
                     )
                 }
             }
@@ -450,10 +539,17 @@ fn ensure_probe_quarantine_root(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The provider could not atomically bind the newly created probe folder to a removal record. It was left at {} for recovery.",
+                    base.display()
+                )
+                } else {
+                    format!(
                     "Der Provider konnte den neu angelegten Probeordner nicht atomar an einen Entfernungsbeleg binden. Er bleibt zur Wiederherstellung unter {} stehen",
                     base.display()
-                ),
+                )
+                },
             ),
             &[],
             &[base],
@@ -463,10 +559,17 @@ fn ensure_probe_quarantine_root(
             coded_error(
                 error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The outcome of creating the probe folder is uncertain. Check both listings. Possible recovery path: {}: {error}",
+                    base.display()
+                )
+                } else {
+                    format!(
                     "Die Anlage des Probeordners hat einen unklaren Ausgang. Bitte beide Bestände prüfen; der mögliche Recoverypfad ist {}: {error}",
                     base.display()
-                ),
+                )
+                },
             ),
             &[&error],
             &[base],
@@ -478,14 +581,21 @@ fn proof_at(mut proof: ProofListEntry, path: &Path) -> io::Result<ProofListEntry
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Probenpfad besitzt keinen Dateinamen: {}", path.display()),
+            if is_en() {
+                format!("The probe path has no filename: {}", path.display())
+            } else {
+                format!("Probenpfad besitzt keinen Dateinamen: {}", path.display())
+            },
         )
     })?;
     let name = name.to_str().ok_or_else(|| {
         coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Probenname ist nicht eindeutig als UTF-8 darstellbar",
+            tr(
+                "Probenname ist nicht eindeutig als UTF-8 darstellbar",
+                "The probe name cannot be represented unambiguously in UTF-8",
+            ),
         )
     })?;
     proof.entry.name = name.to_owned();
@@ -499,10 +609,17 @@ fn probe_recovery_error(path: &Path, action: &str, error: io::Error) -> io::Erro
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                    "{action}. The identity-bound probe was left at {} for recovery: {error}",
+                    path.display()
+                )
+            } else {
+                format!(
                 "{action}. Die identitätsgebundene Probe bleibt zur Wiederherstellung unter {} stehen: {error}",
                 path.display()
-            ),
+            )
+            },
         ),
         &[&error],
         &[path],
@@ -521,15 +638,26 @@ fn cleanup_bound_probe(
             Err(sync_error) => coded_error(
                 sync_error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The probe was removed conditionally, but directory durability could not be confirmed. The former probe path may reappear after a crash: {}: {sync_error}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Die Probe wurde bedingt entfernt, aber die Verzeichnisbestätigung scheiterte. Der frühere Probenpfad kann nach einem Absturz wieder sichtbar sein: {}: {sync_error}",
                     path.display()
-                ),
+                )
+                },
             ),
         },
         Err(cleanup_error) => probe_recovery_error(
             path,
-            &format!("Die Probe scheiterte ({cause}); auch die bedingte Bereinigung scheiterte"),
+            &if is_en() {
+                format!("The probe failed ({cause}), and conditional cleanup also failed")
+            } else {
+                format!("Die Probe scheiterte ({cause}); auch die bedingte Bereinigung scheiterte")
+            },
             cleanup_error,
         ),
     }
@@ -549,18 +677,28 @@ fn run_bound_restore_probe(
     let target_identity = vfs.root_identity(target)?;
     let current_quarantine = listed_probe_quarantine_root(
         vfs,
-        quarantine
-            .path
-            .parent()
-            .ok_or_else(|| invalid("Probe-Quarantäneroot besitzt keinen Elternpfad"))?,
+        quarantine.path.parent().ok_or_else(|| {
+            invalid(tr(
+                "Probe-Quarantäneroot besitzt keinen Elternpfad",
+                "The probe quarantine root has no parent path",
+            ))
+        })?,
         &quarantine.path,
     )?
-    .ok_or_else(|| invalid("Probe-Quarantäneroot fehlt vor der Restore-Probe"))?;
+    .ok_or_else(|| {
+        invalid(tr(
+            "Probe-Quarantäneroot fehlt vor der Restore-Probe",
+            "The probe quarantine root is missing before the restore probe",
+        ))
+    })?;
     if !same_probe_proof(&quarantine.identity, &current_quarantine) {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            "Probe-Quarantäneroot änderte sich vor der Restore-Probe",
+            tr(
+                "Probe-Quarantäneroot änderte sich vor der Restore-Probe",
+                "The probe quarantine root changed before the restore probe",
+            ),
         ));
     }
     let quarantine_identity = vfs.root_identity(&quarantine.path)?;
@@ -573,10 +711,17 @@ fn run_bound_restore_probe(
                 return Err(coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The provider could not atomically bind the exclusively created restore probe to a removal record. It was left at {}.",
+                        candidate.display()
+                    )
+                    } else {
+                        format!(
                         "Der Provider konnte die exklusiv angelegte Restore-Probe nicht atomar an einen Entfernungsbeleg binden. Sie bleibt unter {} stehen",
                         candidate.display()
-                    ),
+                    )
+                    },
                 ));
             }
             Err(MutationFailure::Unchanged(error))
@@ -588,7 +733,10 @@ fn run_bound_restore_probe(
             Err(MutationFailure::OutcomeUnclear(error)) => {
                 return Err(probe_recovery_error(
                     &candidate,
-                    "Die exklusive Anlage der Restore-Probe hat einen unklaren Ausgang",
+                    tr(
+                        "Die exklusive Anlage der Restore-Probe hat einen unklaren Ausgang",
+                        "The outcome of exclusively creating the restore probe is uncertain",
+                    ),
                     error,
                 ))
             }
@@ -617,29 +765,32 @@ fn run_bound_restore_probe(
         MutationFailure::Unchanged(error) => cleanup_bound_probe(vfs, &first, &proof, error),
         MutationFailure::OutcomeUnclear(error) => probe_recovery_error(
             &first,
-            "Der erfolgreiche Manifest-CAS der Restore-Probe hat einen unklaren Ausgang",
+            tr("Der erfolgreiche Manifest-CAS der Restore-Probe hat einen unklaren Ausgang", "The conditional manifest update for the restore probe reported success, but its outcome is uncertain"),
             error,
         ),
     })?;
     let proof = listed_bound_probe_file(vfs, target, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Die Restore-Probe konnte nach dem erfolgreichen Manifest-CAS nicht neu gebunden werden",
+            tr("Die Restore-Probe konnte nach dem erfolgreichen Manifest-CAS nicht neu gebunden werden", "The identity of the restore probe could not be bound again after the successful conditional manifest update"),
             error,
         )
     })?;
     let expected_hash = hash_vfs_file(vfs, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Der erfolgreiche Manifest-CAS konnte nicht zurückgelesen werden",
+            tr(
+                "Der erfolgreiche Manifest-CAS konnte nicht zurückgelesen werden",
+                "The manifest could not be read back after the successful conditional update",
+            ),
             error,
         )
     })?;
     if expected_hash != blake3::hash(CAS_CONTENT) {
         return Err(probe_recovery_error(
             &first,
-            "Der erfolgreiche Manifest-CAS schrieb nicht den erwarteten Inhalt",
-            io::Error::new(io::ErrorKind::InvalidData, "Inhaltsdigest weicht ab"),
+            tr("Der erfolgreiche Manifest-CAS schrieb nicht den erwarteten Inhalt", "The conditional manifest update reported success but did not write the expected contents"),
+            io::Error::new(io::ErrorKind::InvalidData, tr("Inhaltsdigest weicht ab", "Content digest does not match")),
         ));
     }
     let mut wrong_digest = *expected_hash.as_bytes();
@@ -653,17 +804,17 @@ fn run_bound_restore_probe(
         Err(MutationFailure::OutcomeUnclear(error)) => {
             return Err(probe_recovery_error(
                 &first,
-                "Der abgelehnte Manifest-CAS garantierte keinen unveränderten Bestand",
+                tr("Der abgelehnte Manifest-CAS garantierte keinen unveränderten Bestand", "The rejected conditional manifest update did not guarantee the listing was unchanged"),
                 error,
             ))
         }
         Ok(()) => {
             return Err(probe_recovery_error(
                 &first,
-                "Der Manifest-CAS akzeptierte einen falschen Inhaltsdigest",
+                tr("Der Manifest-CAS akzeptierte einen falschen Inhaltsdigest", "The conditional manifest update accepted an incorrect content digest"),
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Digestbedingung wurde übergangen",
+                    tr("Digestbedingung wurde übergangen", "The digest condition was ignored"),
                 ),
             ))
         }
@@ -671,15 +822,24 @@ fn run_bound_restore_probe(
     let rejected_hash = hash_vfs_file(vfs, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Der abgelehnte Manifest-CAS konnte nicht zurückgelesen werden",
+            tr(
+                "Der abgelehnte Manifest-CAS konnte nicht zurückgelesen werden",
+                "The manifest could not be read back after the conditional update was rejected",
+            ),
             error,
         )
     })?;
     if rejected_hash != expected_hash {
         return Err(probe_recovery_error(
             &first,
-            "Der abgelehnte Manifest-CAS veränderte den Probeninhalt",
-            io::Error::new(io::ErrorKind::InvalidData, "Inhaltsdigest weicht ab"),
+            tr(
+                "Der abgelehnte Manifest-CAS veränderte den Probeninhalt",
+                "The rejected conditional manifest update changed the probe contents",
+            ),
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Inhaltsdigest weicht ab", "Content digest does not match"),
+            ),
         ));
     }
     let renamed = sibling_candidate(&target.join("restore-probe"), "remote-restore-renamed")
@@ -698,29 +858,41 @@ fn run_bound_restore_probe(
     let proof = proof_at(proof, &renamed).map_err(|error| {
         probe_recovery_error(
             &renamed,
-            "Das erste Probe-Rename wurde sichtbar, der Beleg konnte aber nicht auf den neuen Namen übertragen werden",
+            tr("Das erste Probe-Rename wurde sichtbar, der Beleg konnte aber nicht auf den neuen Namen übertragen werden", "The first probe rename became visible, but its identity record could not be transferred to the new name"),
             error,
         )
     })?;
     sync_rename_parents(vfs, &first, &renamed).map_err(|error| {
         probe_recovery_error(
             &renamed,
-            "Das erste Probe-Rename wurde sichtbar, seine Bestätigung scheiterte",
+            tr(
+                "Das erste Probe-Rename wurde sichtbar, seine Bestätigung scheiterte",
+                "The first probe rename became visible, but verification failed",
+            ),
             error,
         )
     })?;
     let renamed_hash = hash_vfs_file(vfs, &renamed).map_err(|error| {
         probe_recovery_error(
             &renamed,
-            "Die umbenannte Restore-Probe konnte nicht zurückgelesen werden",
+            tr(
+                "Die umbenannte Restore-Probe konnte nicht zurückgelesen werden",
+                "The renamed restore probe could not be read back",
+            ),
             error,
         )
     })?;
     if renamed_hash != expected_hash {
         return Err(probe_recovery_error(
             &renamed,
-            "Der Inhalt der umbenannten Restore-Probe stimmt nicht mehr",
-            io::Error::new(io::ErrorKind::InvalidData, "Inhaltsdigest weicht ab"),
+            tr(
+                "Der Inhalt der umbenannten Restore-Probe stimmt nicht mehr",
+                "The renamed restore probe contents no longer match",
+            ),
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Inhaltsdigest weicht ab", "Content digest does not match"),
+            ),
         ));
     }
     let parked = sibling_candidate(
@@ -730,7 +902,10 @@ fn run_bound_restore_probe(
     .map_err(|error| {
         probe_recovery_error(
             &renamed,
-            "Für die Restore-Probe konnte kein sicherer Parkname gebildet werden",
+            tr(
+                "Für die Restore-Probe konnte kein sicherer Parkname gebildet werden",
+                "A safe temporary name could not be generated for the restore probe",
+            ),
             error,
         )
     })?;
@@ -751,14 +926,14 @@ fn run_bound_restore_probe(
     let proof = proof_at(proof, &parked).map_err(|error| {
         probe_recovery_error(
             &parked,
-            "Das Parken wurde sichtbar, der Beleg konnte aber nicht auf den Parknamen übertragen werden",
+            tr("Das Parken wurde sichtbar, der Beleg konnte aber nicht auf den Parknamen übertragen werden", "The move to its temporary location became visible, but the identity record could not be transferred to the temporary name"),
             error,
         )
     })?;
     sync_rename_parents(vfs, &renamed, &parked).map_err(|error| {
         probe_recovery_error(
             &parked,
-            "Das Parken der Restore-Probe wurde sichtbar, seine Bestätigung scheiterte",
+            tr("Das Parken der Restore-Probe wurde sichtbar, seine Bestätigung scheiterte", "The move of the restore probe to its temporary location became visible, but verification failed"),
             error,
         )
     })?;
@@ -776,42 +951,61 @@ fn run_bound_restore_probe(
     let proof = proof_at(proof, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Das Restore wurde sichtbar, der Beleg konnte aber nicht auf den Zielnamen übertragen werden",
+            tr("Das Restore wurde sichtbar, der Beleg konnte aber nicht auf den Zielnamen übertragen werden", "The restore became visible, but the identity record could not be transferred to the destination name"),
             error,
         )
     })?;
     sync_rename_parents(vfs, &parked, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Das Wiederherstellen der Restore-Probe wurde sichtbar, seine Bestätigung scheiterte",
+            tr("Das Wiederherstellen der Restore-Probe wurde sichtbar, seine Bestätigung scheiterte", "The restored probe became visible, but verification failed"),
             error,
         )
     })?;
     let restored_hash = hash_vfs_file(vfs, &first).map_err(|error| {
         probe_recovery_error(
             &first,
-            "Die wiederhergestellte Restore-Probe konnte nicht zurückgelesen werden",
+            tr(
+                "Die wiederhergestellte Restore-Probe konnte nicht zurückgelesen werden",
+                "The restored probe could not be read back",
+            ),
             error,
         )
     })?;
     if restored_hash != expected_hash {
         return Err(probe_recovery_error(
             &first,
-            "Der Inhalt der wiederhergestellten Restore-Probe stimmt nicht mehr",
-            io::Error::new(io::ErrorKind::InvalidData, "Inhaltsdigest weicht ab"),
+            tr(
+                "Der Inhalt der wiederhergestellten Restore-Probe stimmt nicht mehr",
+                "The restored probe contents no longer match",
+            ),
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Inhaltsdigest weicht ab", "Content digest does not match"),
+            ),
         ));
     }
     vfs.remove_if_matches(&first, &proof).map_err(|error| {
-        probe_recovery_error(&first, "Die bedingte Probe-Bereinigung scheiterte", error)
+        probe_recovery_error(
+            &first,
+            tr(
+                "Die bedingte Probe-Bereinigung scheiterte",
+                "Conditional probe cleanup failed",
+            ),
+            error,
+        )
     })?;
     vfs.sync_dir(target).map_err(|error| {
         coded_error(
             error.kind(),
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The restore probe was removed conditionally, but the destination folder could not be confirmed as durable. The former probe path may reappear after a crash: {}: {error}",
+                first.display()
+            ) } else { format!(
                 "Die Restore-Probe wurde bedingt entfernt, aber der Zielordner konnte nicht bestätigt werden. Der frühere Probenpfad kann nach einem Absturz wieder sichtbar sein: {}: {error}",
                 first.display()
-            ),
+            ) },
         )
     })
 }
@@ -960,9 +1154,9 @@ pub struct ProviderDeleteCapabilities {
 
 pub(crate) fn ordinary_remote_limitation(provider: ProviderKind) -> &'static str {
     match provider {
-        ProviderKind::Smb => "SMB verwendet echte exklusive Tempanlage und serverseitiges No-Replace-Rename; bestätigtes Ersetzen verwirft die Altversion dauerhaft. Root, Eltern, Bestand und Ergebnis werden frisch geprüft. Das erste Öffnen bleibt pfadbasiert: Gleichzeitiger Elternwechsel ist nicht atomar ausgeschlossen. Keine künstlichen Schreibproben oder blinden Mutationswiederholungen.",
-        ProviderKind::Ftps => "FTP/FTPS verwendet die echte STOU-Tempanlage, frische Zielprüfung und genau ein RNFR/RNTO; bestätigtes Ersetzen verwirft die Altversion dauerhaft. Zwischen Bestandscheck und Rename bleibt ein Kollisionsfenster; ein später Name-/Elternwechsel kann ein anderes Objekt treffen. Keine künstlichen Schreibproben oder blinden Mutationswiederholungen; bei Antwortverlust bleibt der Ausgang sichtbar unklar.",
-        _ => "WebDAV verwendet frische Versionsbedingungen, vollständige Listings und Ergebnisreadback als Best Effort; Elternwechsel bleiben möglich. Dauerhafte Löschungen und Ersetzungen besitzen keine Quarantäne. Keine blinde Mutationswiederholung.",
+        ProviderKind::Smb => tr("SMB verwendet echte exklusive Tempanlage und serverseitiges No-Replace-Rename; bestätigtes Ersetzen verwirft die Altversion dauerhaft. Root, Eltern, Bestand und Ergebnis werden frisch geprüft. Das erste Öffnen bleibt pfadbasiert: Gleichzeitiger Elternwechsel ist nicht atomar ausgeschlossen. Keine künstlichen Schreibproben oder blinden Mutationswiederholungen.", "SMB creates temporary files exclusively and uses server-side rename without replacement. Confirmed replacement permanently discards the old version. The root, parent folders, listing, and outcome are checked again. The initial open still uses the path, so a concurrent parent change remains possible. The operation performs no artificial write probes or automatic mutation retries."),
+        ProviderKind::Ftps => tr("FTP/FTPS verwendet die echte STOU-Tempanlage, frische Zielprüfung und genau ein RNFR/RNTO; bestätigtes Ersetzen verwirft die Altversion dauerhaft. Zwischen Bestandscheck und Rename bleibt ein Kollisionsfenster; ein später Name-/Elternwechsel kann ein anderes Objekt treffen. Keine künstlichen Schreibproben oder blinden Mutationswiederholungen; bei Antwortverlust bleibt der Ausgang sichtbar unklar.", "FTP/FTPS creates an exclusive temporary file with STOU, checks the destination again, and sends exactly one RNFR/RNTO sequence. Confirmed replacement permanently discards the old version. A collision remains possible between the listing check and rename, and a late name or parent change may affect another item. The operation performs no artificial write probes or automatic mutation retries. If the reply is lost, the outcome remains uncertain."),
+        _ => tr("WebDAV verwendet frische Versionsbedingungen, vollständige Listings und Ergebnisreadback als Best Effort; Elternwechsel bleiben möglich. Dauerhafte Löschungen und Ersetzungen besitzen keine Quarantäne. Keine blinde Mutationswiederholung.", "WebDAV uses fresh version conditions, complete listings, and readback to verify the result on a best-effort basis. Parent folders can still change. Permanent deletions and replacements use no quarantine. Mutations are never retried without verification."),
     }
 }
 
@@ -974,11 +1168,11 @@ pub fn interactive_file_preparation_notice(
     move_source: bool,
 ) -> Option<&'static str> {
     if source == ProviderKind::Sftp || target == ProviderKind::Sftp {
-        Some(crate::sftp::SFTP_WRITE_LIMITATION)
+        Some(crate::sftp::sftp_write_limitation())
     } else if source == ProviderKind::Ftps || target == ProviderKind::Ftps {
-        Some("FTP-/FTPS-Dateioperation wird vorbereitet. Abbruch verhindert die spätere Einreihung; ein bereits laufender Serverzugriff wird noch geprüft beendet.")
+        Some(tr("FTP-/FTPS-Dateioperation wird vorbereitet. Abbruch verhindert die spätere Einreihung; ein bereits laufender Serverzugriff wird noch geprüft beendet.", "Preparing the FTP/FTPS file operation. Cancelling prevents it from entering the queue. Any server request already in progress is still completed and checked."))
     } else if source == ProviderKind::Local && target == ProviderKind::WebDav && !move_source {
-        Some("Lokale Inhalte und WebDAV-Zielbedingungen werden frisch geprüft. Reguläre additive Dateien verwenden bedingtes PUT/MOVE als Best Effort ohne künstliche Collection-/Löschprobe. Die Quellprüfung ist auf 60 Sekunden begrenzt; Abbruch hält vor dem Zielcommit an.")
+        Some(tr("Lokale Inhalte und WebDAV-Zielbedingungen werden frisch geprüft. Reguläre additive Dateien verwenden bedingtes PUT/MOVE als Best Effort ohne künstliche Collection-/Löschprobe. Die Quellprüfung ist auf 60 Sekunden begrenzt; Abbruch hält vor dem Zielcommit an.", "Local contents and WebDAV destination conditions are checked again. New regular files use conditional PUT/MOVE on a best-effort basis without artificial collection or deletion probes. Source verification has a 60-second limit. Cancelling stops the operation before the destination commit."))
     } else {
         None
     }
@@ -1077,9 +1271,15 @@ fn require_quarantine_restore_contract(
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
+            if is_en() {
+                format!(
+                "{provider} restore requires verified Add Only and conditional rename without replacement"
+            )
+            } else {
+                format!(
                 "{provider}-Restore benötigt bewiesenes AddOnly und bedingtes No-Replace-Rename"
-            ),
+            )
+            },
         ))
     }
 }
@@ -1093,7 +1293,11 @@ fn require_quarantine_purge_contract(
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("{provider}-Purge benötigt bewiesenes identitätsgebundenes Löschen"),
+            if is_en() {
+                format!("{provider} purge requires verified identity-bound deletion")
+            } else {
+                format!("{provider}-Purge benötigt bewiesenes identitätsgebundenes Löschen")
+            },
         ))
     }
 }
@@ -1133,7 +1337,10 @@ impl ProviderEndpoint {
         let move_source = request.kind == crate::FileQueueKind::Move;
         self.validate_interactive_file_transfer(request.target, move_source, request.overwrite)?;
         if request.items.is_empty() {
-            return Err(invalid("Dateiauswahl ist leer"));
+            return Err(invalid(tr(
+                "Dateiauswahl ist leer",
+                "The file selection is empty",
+            )));
         }
         crate::validate_file_operation_scope(self.root(), request.items)?;
         if move_source {
@@ -1164,7 +1371,7 @@ impl ProviderEndpoint {
                 let mut expected = expected.to_vec();
                 expected.sort();
                 if expected != current_conflicts {
-                    return Err(crate::real_mode::plan_drift("FTPS-Konflikte wechselten vor der Wirkungsprobe; nichts neu vorbereiten oder übertragen"));
+                    return Err(crate::real_mode::plan_drift(tr("FTPS-Konflikte wechselten vor der Wirkungsprobe; nichts neu vorbereiten oder übertragen", "FTPS conflicts changed before the operation probe. Preparation and transfer were stopped.")));
                 }
             }
         }
@@ -1176,7 +1383,7 @@ impl ProviderEndpoint {
             let mut prepared = self.skipped_file_preparation(request.target.kind());
             prepared.skip_only = false;
             prepared.choice_required = true;
-            prepared.capabilities.as_mut().expect("Anzeigeobjekt").blockers = vec!["Zuerst Konfliktentscheidung wählen; erst danach werden die dafür nötigen Fähigkeiten geprüft.".into()];
+            prepared.capabilities.as_mut().expect("Display data").blockers = vec![tr("Zuerst Konfliktentscheidung wählen; erst danach werden die dafür nötigen Fähigkeiten geprüft.", "Choose how to resolve the conflict first. The required capabilities are checked after that choice.").into()];
             return Ok(prepared);
         }
         let mut rename_candidate = file_move_rename_candidate(
@@ -1236,9 +1443,16 @@ impl ProviderEndpoint {
                 if !matches!(self.kind(), ProviderKind::Ftps | ProviderKind::Sftp) {
                     let mut reasons = rename.blockers;
                     reasons.extend(rename.limitations.into_iter().filter(|note| {
-                        note != crate::remote_rename::SOURCE_PATH_BINDING_LIMITATION
+                        note != crate::remote_rename::source_path_binding_limitation()
                     }));
-                    return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Verschieben im selben Namespace benötigt bewiesenes No-Replace-Rename: {}", reasons.join("; "))));
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        if is_en() {
+                            format!("A move within the same namespace requires verified rename without replacement: {}", reasons.join("; "))
+                        } else {
+                            format!("Verschieben im selben Namespace benötigt bewiesenes No-Replace-Rename: {}", reasons.join("; "))
+                        },
+                    ));
                 }
             }
         }
@@ -1289,8 +1503,8 @@ impl ProviderEndpoint {
                         replace: false, replace_best_effort: false,
                         remove_source: false, remove_source_best_effort: false,
                         rename_noreplace: false,
-                        limitations: vec!["Nur Ordner ohne Dateiinhalt werden mit MKD und Readback angelegt; zwischen Zielprüfung und Anlage bleibt ein Kollisionsfenster (Best Effort). Dateiinhalt benötigt eine neue Vorbereitung.".into()],
-                        blockers: vec!["Ersetzen ist für die reine Ordnerauswahl nicht gebunden".into()],
+                        limitations: vec![tr("Nur Ordner ohne Dateiinhalt werden mit MKD und Readback angelegt; zwischen Zielprüfung und Anlage bleibt ein Kollisionsfenster (Best Effort). Dateiinhalt benötigt eine neue Vorbereitung.", "Only folders without file contents are created with MKD and readback. A collision remains possible between the destination check and creation (best effort). File contents require a new preparation.").into()],
+                        blockers: vec![tr("Ersetzen ist für die reine Ordnerauswahl nicht gebunden", "Replacement is unavailable for this folder-only selection").into()],
                     }),
                 });
             }
@@ -1330,7 +1544,7 @@ impl ProviderEndpoint {
                 remove_source: false, remove_source_best_effort: false,
                 rename_noreplace: false,
                 limitations: Vec::new(),
-                blockers: vec!["Diese Auswahl wird vollständig übersprungen; keine Schreib- oder Quellentfernungswirkung ist gebunden.".into()],
+                blockers: vec![tr("Diese Auswahl wird vollständig übersprungen; keine Schreib- oder Quellentfernungswirkung ist gebunden.", "The entire selection will be skipped. This preparation authorizes no writes or source removals.").into()],
             }),
         }
     }
@@ -1354,7 +1568,7 @@ impl ProviderEndpoint {
                 request
                     .target
                     .root()
-                    .join(root.file_name().expect("Quellscope zuvor validiert")),
+                    .join(root.file_name().expect("Source scope already validated")),
                 false,
             )];
             while let Some((path, destination, parent_missing)) = pending.pop() {
@@ -1396,9 +1610,10 @@ impl ProviderEndpoint {
                     match target.stat(&destination) {
                         Ok(entry) if entry.is_dir && !entry.is_symlink => false,
                         Ok(_) => {
-                            return Err(crate::real_mode::plan_drift(
+                            return Err(crate::real_mode::plan_drift(tr(
                                 "FTPS-Merge-Ziel wechselte seinen Typ",
-                            ))
+                                "The FTPS merge destination changed type",
+                            )))
                         }
                         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
                         Err(error) => return Err(error),
@@ -1406,7 +1621,10 @@ impl ProviderEndpoint {
                 };
                 effects.create_directories |= missing;
                 let listing = source.list_complete(&path)?;
-                crate::fileops::require_complete_safe_listing(&listing, "FTPS-Skip-Wirkung")?;
+                crate::fileops::require_complete_safe_listing(
+                    &listing,
+                    tr("FTPS-Skip-Wirkung", "FTPS skip verification"),
+                )?;
                 if visited + pending.len() + listing.entries.len() > maximum_entries {
                     return Ok(None);
                 }
@@ -1445,7 +1663,7 @@ impl ProviderEndpoint {
                         request
                             .target
                             .root()
-                            .join(path.file_name().expect("Quellscope zuvor validiert")),
+                            .join(path.file_name().expect("Source scope already validated")),
                         false,
                     )
                 });
@@ -1476,7 +1694,10 @@ impl ProviderEndpoint {
                 return Ok(None);
             }
             let listing = source.list_complete(&path)?;
-            crate::fileops::require_complete_safe_listing(&listing, "FTPS-Ordnerauswahl")?;
+            crate::fileops::require_complete_safe_listing(
+                &listing,
+                tr("FTPS-Ordnerauswahl", "FTPS folder selection"),
+            )?;
             if listing
                 .entries
                 .iter()
@@ -1494,7 +1715,7 @@ impl ProviderEndpoint {
                 } else {
                     match target
                         .as_ref()
-                        .expect("Ziel nur für FTPS gebunden")
+                        .expect("Destination bound for FTPS only")
                         .stat(&destination)
                     {
                         Ok(entry) if entry.is_dir && !entry.is_symlink => {
@@ -1568,9 +1789,10 @@ impl ProviderEndpoint {
         let root = std::fs::canonicalize(root)?;
         let metadata = std::fs::symlink_metadata(&root)?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Lokaler Provider-Endpunkt ist kein echtes Verzeichnis",
-            ));
+                "The local provider endpoint is not a real directory",
+            )));
         }
         Ok(Self {
             inner: ProviderEndpointInner::Local(root),
@@ -1595,9 +1817,10 @@ impl ProviderEndpoint {
     #[cfg(test)]
     pub(crate) fn test_remote_local(kind: ProviderKind, root: &Path) -> io::Result<Self> {
         if kind == ProviderKind::Local {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Test-Remote-Endpunkt benötigt eine Remote-Providerart",
-            ));
+                "The test endpoint requires a remote provider type",
+            )));
         }
         let root = std::fs::canonicalize(root)?;
         validate_real_target(&root)?;
@@ -1623,7 +1846,10 @@ impl ProviderEndpoint {
         cancel: &Cancel,
     ) -> io::Result<Vec<crate::resumable_copy::ResumeCopyPlan>> {
         if self.root() != Path::new(endpoint.root()) {
-            return Err(crate::real_mode::plan_drift("Quellpane wurde gewechselt"));
+            return Err(crate::real_mode::plan_drift(tr(
+                "Quellpane wurde gewechselt",
+                "The source pane changed",
+            )));
         }
         match &self.inner {
             ProviderEndpointInner::WebDav(vfs, _) => {
@@ -1658,7 +1884,10 @@ impl ProviderEndpoint {
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Fortsetzbarer Download benötigt WebDAV, FTPS oder SFTP",
+                tr(
+                    "Fortsetzbarer Download benötigt WebDAV, FTPS oder SFTP",
+                    "A resumable download requires WebDAV, FTPS, or SFTP",
+                ),
             )),
         }
     }
@@ -1668,7 +1897,7 @@ impl ProviderEndpoint {
     }
 
     fn remote(inner: ProviderEndpointInner, root: &Path) -> io::Result<Self> {
-        validate_remote_root(root, "Remote-Endpunkt")?;
+        validate_remote_root(root, tr("Remote-Endpunkt", "Remote endpoint"))?;
         Ok(Self { inner })
     }
 
@@ -1706,7 +1935,7 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Local(_) | ProviderEndpointInner::TestRemoteLocal(_, _) => {
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "Lokale Pane-Roots teilen ohne gemeinsame descriptor-relative Wurzel keinen Rename-Schnellweg",
+                    tr("Lokale Pane-Roots teilen ohne gemeinsame descriptor-relative Wurzel keinen Rename-Schnellweg", "Local pane roots without a common descriptor-relative root cannot use the rename fast path"),
                 ))
             }
         }
@@ -1835,14 +2064,19 @@ impl ProviderEndpoint {
         owner: Option<InteractiveFileOwner>,
     ) -> io::Result<Arc<dyn Vfs>> {
         let ProviderEndpointInner::Local(root) = &self.inner else {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Lokale Inhaltssync-Sicht benötigt einen lokalen Endpunkt",
-            ));
+                "The local content sync view requires a local endpoint",
+            )));
         };
         let internal = crate::real_mode::is_home_root(root)?;
         let anchor = if quarantine && !internal {
-            root.parent()
-                .ok_or_else(|| invalid("Lokales Ziel ohne Eltern"))?
+            root.parent().ok_or_else(|| {
+                invalid(tr(
+                    "Lokales Ziel ohne Eltern",
+                    "The local destination has no parent",
+                ))
+            })?
         } else {
             root.as_path()
         };
@@ -1896,7 +2130,10 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Ftps(vfs, root) => vfs.content_sync_mutations(root),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Provider unterstützt keinen gewöhnlichen Unix-Rechteeditor",
+                tr(
+                    "Provider unterstützt keinen gewöhnlichen Unix-Rechteeditor",
+                    "The provider does not support the standard Unix permissions editor",
+                ),
             )),
         }
     }
@@ -2131,13 +2368,13 @@ impl ProviderEndpoint {
 
     pub fn interactive_file_read_limitations(&self) -> Vec<String> {
         if self.kind() == ProviderKind::Sftp {
-            vec![crate::sftp::SFTP_CONTENT_READ_LIMITATION.into()]
+            vec![crate::sftp::sftp_content_read_limitation().into()]
         } else if self.kind() == ProviderKind::Ftps {
-            vec![crate::ftps::FTP_CONTENT_READ_LIMITATION.into()]
+            vec![crate::ftps::ftp_content_read_limitation().into()]
         } else if self.kind() == ProviderKind::WebDav {
-            vec![crate::webdav::WEBDAV_CONTENT_READ_LIMITATION.into()]
+            vec![crate::webdav::webdav_content_read_limitation().into()]
         } else if self.kind() == ProviderKind::Smb {
-            vec![crate::smb::SMB_CONTENT_READ_LIMITATION.into()]
+            vec![crate::smb::smb_content_read_limitation().into()]
         } else {
             Vec::new()
         }
@@ -2193,7 +2430,10 @@ impl ProviderEndpoint {
         if !listing.complete {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Provider-Listing ist nicht vollständig",
+                tr(
+                    "Provider-Listing ist nicht vollständig",
+                    "The provider listing is incomplete",
+                ),
             ));
         }
         Ok(ProviderInteractiveListing {
@@ -2282,7 +2522,7 @@ impl ProviderEndpoint {
             return Ok(crate::DirectoryCreateReport {
                 path,
                 execution_class: expected_class,
-                limitations: vec![crate::sftp::SFTP_WRITE_LIMITATION.into()],
+                limitations: vec![crate::sftp::sftp_write_limitation().into()],
             });
         }
         if !matches!(
@@ -2360,7 +2600,7 @@ impl ProviderEndpoint {
         if !self.kind().quarantine_management_capabilities().restore {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Dieser Provider bindet Restore noch nicht atomar an den manifestierten Quarantänelauf",
+                tr("Dieser Provider bindet Restore noch nicht atomar an den manifestierten Quarantänelauf", "This provider cannot yet atomically bind restore to the quarantine run recorded in the manifest"),
             ));
         }
         match &self.inner {
@@ -2381,7 +2621,10 @@ impl ProviderEndpoint {
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+                tr(
+                    "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+                    "This provider has no manageable remote quarantine",
+                ),
             )),
         }
     }
@@ -2393,7 +2636,7 @@ impl ProviderEndpoint {
         if !self.kind().quarantine_management_capabilities().purge {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Dieser Provider bindet Purge noch nicht atomar an den manifestierten Quarantänelauf",
+                tr("Dieser Provider bindet Purge noch nicht atomar an den manifestierten Quarantänelauf", "This provider cannot yet atomically bind purge to the quarantine run recorded in the manifest"),
             ));
         }
         match &self.inner {
@@ -2410,7 +2653,10 @@ impl ProviderEndpoint {
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+                tr(
+                    "Dieser Provider besitzt keine verwaltbare Remote-Quarantäne",
+                    "This provider has no manageable remote quarantine",
+                ),
             )),
         }
     }
@@ -2450,16 +2696,16 @@ impl ProviderEndpoint {
                     let assured = LocalVfs::rooted(root)?.file_commit_class_at(root)?
                         == crate::vfs::FileCommitClass::Assured;
                     if !assured {
-                        limitations.push(crate::vfs::LOCAL_FILE_COMMIT_LIMITATION.into());
+                        limitations.push(crate::vfs::local_file_commit_limitation().into());
                     }
                     if provider != ProviderKind::Local {
-                        blockers.push("Starkes Ersetzen benötigt ein identitätsgebundenes bedingtes Rename; die gewöhnliche Klasse verwendet stattdessen dauerhaftes Best Effort".into());
+                        blockers.push(tr("Starkes Ersetzen benötigt ein identitätsgebundenes bedingtes Rename; die gewöhnliche Klasse verwendet stattdessen dauerhaftes Best Effort", "Assured replacement requires an identity-bound conditional rename. Ordinary operations can use permanent best-effort replacement.").into());
                     }
                     (assured, !assured, assured, true)
                 }
                 ProviderEndpointInner::Sftp(vfs, root) => {
                     vfs.interactive_mutations(root, &Cancel::new(), None)?;
-                    limitations.push(crate::sftp::SFTP_WRITE_LIMITATION.into());
+                    limitations.push(crate::sftp::sftp_write_limitation().into());
                     (false, true, false, probe_source_removal)
                 }
                 ProviderEndpointInner::Ftps(_, _) => {
@@ -2474,9 +2720,9 @@ impl ProviderEndpoint {
                     return Ok(crate::webdav::ordinary_upload_capabilities())
                 }
             };
-        limitations.push("Bestätigte vorhandene reguläre Dateien können als Best Effort ersetzt werden: Die Altversion wird ohne Quarantäne dauerhaft verworfen; Zielbestand unmittelbar vorher prüfen, genau eine Mutation und Ergebnisreadback.".into());
+        limitations.push(tr("Bestätigte vorhandene reguläre Dateien können als Best Effort ersetzt werden: Die Altversion wird ohne Quarantäne dauerhaft verworfen; Zielbestand unmittelbar vorher prüfen, genau eine Mutation und Ergebnisreadback.", "Confirmed existing regular files can be replaced on a best-effort basis. The old version is permanently discarded without quarantine. The destination listing is checked immediately before a single mutation, and the result is read back.").into());
         if remove_source_best_effort {
-            limitations.push("Move-Quellen werden als Best Effort nach vollständigem frischem Readback manifestgebunden Blatt für Blatt und Ordner nur leer entfernt; zwischen Readback und Einzelwirkung bleibt ein Austauschfenster.".into());
+            limitations.push(tr("Move-Quellen werden als Best Effort nach vollständigem frischem Readback manifestgebunden Blatt für Blatt und Ordner nur leer entfernt; zwischen Readback und Einzelwirkung bleibt ein Austauschfenster.", "Move sources are removed on a best-effort basis after a fresh, complete readback. Each leaf is matched against the manifest and removed individually, and folders are removed only when empty. An item can still be replaced between readback and removal.").into());
         }
         Ok(ProviderFileCapabilities {
             provider,
@@ -2510,14 +2756,14 @@ impl ProviderEndpoint {
                     false,
                     true,
                     vec![
-                        crate::sftp::SFTP_WRITE_LIMITATION.into(),
-                        crate::sftp::SFTP_DELETE_LIMITATION.into(),
+                        crate::sftp::sftp_write_limitation().into(),
+                        crate::sftp::sftp_delete_limitation().into(),
                     ],
                 )
             }
             _ => {
                 (false, true, vec![ordinary_remote_limitation(provider).into(),
-                    "Dauerhaftes Löschen ohne Wiederherstellung: vollständige Umfangsplanung, frische Einzelprüfung und Abwesenheitsreadback. Ein später Name-/Elternwechsel kann ein anderes Objekt treffen. WebDAV-Collection-DELETE bleibt wegen seiner nicht auf leere Ordner begrenzbaren rekursiven Wirkung technisch ausgespart; bestätigte Dateien bleiben einzeln entfernbar. Unklare Wirkungen werden nie automatisch wiederholt.".into()])
+                    tr("Dauerhaftes Löschen ohne Wiederherstellung: vollständige Umfangsplanung, frische Einzelprüfung und Abwesenheitsreadback. Ein später Name-/Elternwechsel kann ein anderes Objekt treffen. WebDAV-Collection-DELETE bleibt wegen seiner nicht auf leere Ordner begrenzbaren rekursiven Wirkung technisch ausgespart; bestätigte Dateien bleiben einzeln entfernbar. Unklare Wirkungen werden nie automatisch wiederholt.", "Deletion is permanent, with no recovery. The full scope is planned, each item is checked again, and readback verifies that it is gone. A late name or parent change can affect another item. WebDAV collection DELETE is excluded because its recursive effect cannot be limited to empty folders. Confirmed files can still be removed individually. Operations with uncertain outcomes are never retried automatically.").into()])
             }
         };
         Ok(ProviderDeleteCapabilities {
@@ -2528,7 +2774,11 @@ impl ProviderEndpoint {
             blockers: if quarantine || permanent {
                 Vec::new()
             } else {
-                vec!["Lokale Einträge verwenden den Systempapierkorb".into()]
+                vec![tr(
+                    "Lokale Einträge verwenden den Systempapierkorb",
+                    "Local items use the system trash",
+                )
+                .into()]
             },
         })
     }
@@ -2548,15 +2798,19 @@ impl ProviderEndpoint {
             return self.probe_rename_capabilities();
         }
         if path.parent() != Some(self.root()) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Rename-Quelle liegt nicht unmittelbar im gewählten Pane-Root",
-            ));
+                "The source to rename is not directly inside the selected pane root",
+            )));
         }
         let entry = self.ordinary_file_context()?.0.stat(path)?;
         if entry.is_symlink || (!entry.is_file && !entry.is_dir) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "FTPS-Rename benötigt eine normale Datei oder ein echtes Verzeichnis",
+                tr(
+                    "FTPS-Rename benötigt eine normale Datei oder ein echtes Verzeichnis",
+                    "FTPS rename requires a regular file or a real directory",
+                ),
             ));
         }
         self.probe_rename_capabilities_for_types(entry.is_file, entry.is_dir)
@@ -2568,9 +2822,10 @@ impl ProviderEndpoint {
         directories: bool,
     ) -> io::Result<ProviderRenameCapabilities> {
         if !files && !directories {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Rename-Auswahl enthält keinen unterstützten Eintragstyp",
-            ));
+                "The rename selection contains an unsupported item type",
+            )));
         }
         self.probe_rename_capabilities_inner(Some((files, directories)))
     }
@@ -2590,29 +2845,30 @@ impl ProviderEndpoint {
                 assured = LocalVfs::rooted(root)?.file_commit_class_at(root)?
                     == crate::vfs::FileCommitClass::Assured;
                 if !assured {
-                    blockers.push("Dieses lokale Volume unterstützt kein exklusives Rename; Kopieren bleibt als bestätigtes Best Effort verfügbar".into());
+                    blockers.push(tr("Dieses lokale Volume unterstützt kein exklusives Rename; Kopieren bleibt als bestätigtes Best Effort verfügbar", "This local volume does not support exclusive rename. Copying is still available with best-effort confirmation.").into());
                 }
             }
             ProviderEndpointInner::Sftp(vfs, root) => {
                 vfs.interactive_mutations(root, &Cancel::new(), None)?;
                 best_effort = true;
-                limitations.push(crate::sftp::SFTP_WRITE_LIMITATION.into());
+                limitations.push(crate::sftp::sftp_write_limitation().into());
             }
             ProviderEndpointInner::Ftps(_, _) => {
                 best_effort = true;
-                limitations.push("FTP/FTPS prüft Quelle, Eltern und freien Zielnamen frisch und führt genau ein RNFR/RNTO aus. Zwischen Zielprüfung und Rename bleibt ein Kollisionsfenster; ein gleichzeitiger Name- oder Elternwechsel kann ein anderes Objekt treffen. Keine Tempdatei und kein Inhaltsdownload. Bei Antwortverlust bleibt der Ausgang unklar; kein automatischer Wiederholversuch.".into());
+                limitations.push(tr("FTP/FTPS prüft Quelle, Eltern und freien Zielnamen frisch und führt genau ein RNFR/RNTO aus. Zwischen Zielprüfung und Rename bleibt ein Kollisionsfenster; ein gleichzeitiger Name- oder Elternwechsel kann ein anderes Objekt treffen. Keine Tempdatei und kein Inhaltsdownload. Bei Antwortverlust bleibt der Ausgang unklar; kein automatischer Wiederholversuch.", "FTP/FTPS checks the source, parent folders, and availability of the destination name again, then sends one RNFR/RNTO sequence. A collision remains possible between the destination check and rename. A concurrent name or parent change can affect another item. The operation uses no temporary file or content download. If the reply is lost, the outcome remains uncertain and there is no automatic retry.").into());
             }
             ProviderEndpointInner::WebDav(vfs, root) => {
                 match vfs.probe_rename_capability_at(root) {
                     Ok(_) => assured = true,
-                    Err(error) => {
-                        blockers.push(Self::probe_blocker_or_error(error, "WebDAV-Rename-Probe")?)
-                    }
+                    Err(error) => blockers.push(Self::probe_blocker_or_error(
+                        error,
+                        tr("WebDAV-Rename-Probe", "WebDAV rename probe"),
+                    )?),
                 }
             }
             ProviderEndpointInner::Smb(_, _) => {
                 assured = true;
-                limitations.push("SMB schützt vorhandene Ziele mit serverseitigem No-Replace. Root, Elternpfade und Quellbelege werden frisch geprüft; das anfängliche Öffnen der Quelle bleibt pfadbasiert. Der anschließende Readback prüft alten und neuen Namen sowie den Ergebnistyp. Bei unklarem Ausgang beide Namen prüfen; kein automatischer Wiederholversuch.".into());
+                limitations.push(tr("SMB schützt vorhandene Ziele mit serverseitigem No-Replace. Root, Elternpfade und Quellbelege werden frisch geprüft; das anfängliche Öffnen der Quelle bleibt pfadbasiert. Der anschließende Readback prüft alten und neuen Namen sowie den Ergebnistyp. Bei unklarem Ausgang beide Namen prüfen; kein automatischer Wiederholversuch.", "SMB protects existing destinations with server-side rename without replacement. The root, parent paths, and source records are checked again, but the initial open still uses the source path. Readback checks both names and the resulting item type. If the outcome is uncertain, check both names. There is no automatic retry.").into());
             }
         }
         // Beide Klassen sichern nur das ZIEL. Die Quelle ist in beiden über ihren
@@ -2621,7 +2877,7 @@ impl ProviderEndpoint {
         // Sie steht bewusst hinten: Oberflächen, die nur den ersten Eintrag zeigen,
         // zeigen weiterhin die klassenspezifische Einschränkung.
         if assured || best_effort {
-            limitations.push(crate::remote_rename::SOURCE_PATH_BINDING_LIMITATION.to_string());
+            limitations.push(crate::remote_rename::source_path_binding_limitation().to_string());
         }
         Ok(ProviderRenameCapabilities {
             provider,
@@ -2648,9 +2904,10 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Smb(vfs, root) if path.parent() == Some(root) => {
                 vfs.batch_rename_source(path)
             }
-            _ => Err(invalid(
+            _ => Err(invalid(tr(
                 "Remote-Stapel benötigt einen unterstützten Endpunkt",
-            )),
+                "The remote batch operation requires a supported endpoint",
+            ))),
         }
     }
     pub(crate) fn remote_batch_parents(
@@ -2668,9 +2925,10 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Ftps(vfs, root) => {
                 vfs.batch_rename_parents(root, cancel).map(Some)
             }
-            _ => Err(invalid(
+            _ => Err(invalid(tr(
                 "Remote-Stapel benötigt einen unterstützten Endpunkt",
-            )),
+                "The remote batch operation requires a supported endpoint",
+            ))),
         }
     }
     pub(crate) fn remote_batch_context(&self, cancel: &Cancel) -> io::Result<Arc<dyn Vfs>> {
@@ -2682,9 +2940,10 @@ impl ProviderEndpoint {
                 vfs.require_mutation_owner()?;
                 vfs.ordinary_mutations(root)
             }
-            _ => Err(invalid(
+            _ => Err(invalid(tr(
                 "Remote-Stapel benötigt einen unterstützten Endpunkt",
-            )),
+                "The remote batch operation requires a supported endpoint",
+            ))),
         }
     }
     pub(crate) fn execute_webdav_batch_rename(
@@ -2703,7 +2962,10 @@ impl ProviderEndpoint {
             Some(crate::RenameExecutionClass::BestEffort),
         )?;
         let ProviderEndpointInner::WebDav(vfs, _) = &self.inner else {
-            return Err(invalid("WebDAV-Stapel braucht WebDAV"));
+            return Err(invalid(tr(
+                "WebDAV-Stapel braucht WebDAV",
+                "This batch operation requires a WebDAV endpoint",
+            )));
         };
         vfs.execute_batch_rename(old, new_name, identity, parents, source)
     }
@@ -2715,7 +2977,10 @@ impl ProviderEndpoint {
         source: [u8; 32],
     ) -> io::Result<()> {
         let ProviderEndpointInner::Smb(vfs, root) = &self.inner else {
-            return Err(invalid("SMB-Schreibweisenstapel benötigt SMB"));
+            return Err(invalid(tr(
+                "SMB-Schreibweisenstapel benötigt SMB",
+                "The SMB name spelling batch requires an SMB endpoint",
+            )));
         };
         crate::validate_ordinary_rename_request(ProviderKind::Smb, root, old, new_name, None)?;
         vfs.batch_spelling_rename(root, old, &root.join(new_name), identity, source)
@@ -2874,10 +3139,11 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Local(_) | ProviderEndpointInner::TestRemoteLocal(_, _) => {
                 validate_real_target(&root)?
             }
-            _ => validate_remote_root(&root, "Remote-Inhaltssync")?,
+            _ => validate_remote_root(&root, tr("Remote-Inhaltssync", "Remote content sync"))?,
         }
         let vfs = self.content_sync_context(false, cancel, None)?;
         let identity = vfs.root_identity(&root)?;
+        validate_bound_sync_target(&identity, &root)?;
         let account = match &self.inner {
             ProviderEndpointInner::Local(_) | ProviderEndpointInner::TestRemoteLocal(_, _) => None,
             ProviderEndpointInner::Sftp(vfs, _) => Some(vfs.account_digest()),
@@ -2903,9 +3169,12 @@ impl ProviderEndpoint {
             ProviderEndpointInner::Local(root)
             | ProviderEndpointInner::TestRemoteLocal(_, root) => {
                 validate_real_target(root)?;
-                let parent = root
-                    .parent()
-                    .ok_or_else(|| invalid("Lokaler Endpunkt besitzt keinen Elternordner"))?;
+                let parent = root.parent().ok_or_else(|| {
+                    invalid(tr(
+                        "Lokaler Endpunkt besitzt keinen Elternordner",
+                        "The local endpoint has no parent folder",
+                    ))
+                })?;
                 let vfs = LocalVfs::rooted(parent)?;
                 let vfs = if crate::real_mode::is_home_root(root)? {
                     vfs.with_sync_protected_entry(root)
@@ -2932,6 +3201,7 @@ impl ProviderEndpoint {
             }
         };
         let identity = vfs.root_identity(&root)?;
+        validate_bound_sync_target(&identity, &root)?;
         let binding = match account_digest {
             Some(account) => crate::EndpointBinding::remote(&identity, account)?,
             None => crate::EndpointBinding::local(&identity)?,
@@ -2945,7 +3215,12 @@ impl ProviderEndpoint {
             | ProviderEndpointInner::TestRemoteLocal(_, root) => {
                 let parent = root
                     .parent()
-                    .ok_or_else(|| invalid("Lokaler Endpunkt besitzt keinen Elternordner"))?
+                    .ok_or_else(|| {
+                        invalid(tr(
+                            "Lokaler Endpunkt besitzt keinen Elternordner",
+                            "The local endpoint has no parent folder",
+                        ))
+                    })?
                     .to_path_buf();
                 if target {
                     validate_real_target(&root)?;
@@ -3002,7 +3277,12 @@ fn materialize_remote(
     let parent = match root.parent() {
         Some(parent) => parent.to_path_buf(),
         None if !target => root.clone(),
-        None => return Err(invalid("Remote-Ziel besitzt keinen Eltern-Namespace")),
+        None => {
+            return Err(invalid(tr(
+                "Remote-Ziel besitzt keinen Eltern-Namespace",
+                "The remote destination has no parent namespace",
+            )))
+        }
     };
     Ok(MaterializedEndpoint {
         vfs,
@@ -3099,13 +3379,14 @@ pub fn prepare_provider_transfer(
         (ProviderEndpointInner::Ftps(vfs,_),_)=>Some(vfs.staging_owner_context()?),
         (_,ProviderEndpointInner::Ftps(vfs,_))=>Some(vfs.staging_owner_context()?),
         _=>None,
-    }.ok_or_else(||coded_error(io::ErrorKind::Unsupported,ErrorCode::Unsupported,"Provider-Sync benötigt den privaten Fensterqueue-Kontext; prepare_provider_transfer_for_queue verwenden"))?;
+    }.ok_or_else(||coded_error(io::ErrorKind::Unsupported,ErrorCode::Unsupported,tr("Provider-Sync benötigt den privaten Fensterqueue-Kontext; prepare_provider_transfer_for_queue verwenden", "Provider sync requires the private window queue context. Use prepare_provider_transfer_for_queue.")))?;
     for endpoint in [&source, &target] {
         if let ProviderEndpointInner::Ftps(vfs, _) = &endpoint.inner {
             if vfs.staging_owner_context()?.queue.parent() != owner.queue.parent() {
-                return Err(plan_drift(
+                return Err(plan_drift(tr(
                     "Provider-Endpunkte gehören zu verschiedenen privaten Queuekontexten",
-                ));
+                    "The provider endpoints belong to different private queue contexts",
+                )));
             }
         }
     }
@@ -3341,6 +3622,7 @@ fn bind_nonoverlapping_roots_before_probe<T>(
     // laufen.
     let source_identity = source_vfs.as_vfs().root_identity(source_root)?;
     let target_identity = target_vfs.as_vfs().root_identity(target_root)?;
+    validate_bound_sync_target(&target_identity, target_root)?;
     if !source_vfs.is_projected() {
         reject_overlapping_roots(&source_identity, source_root, &target_identity, target_root)?;
     }
@@ -3361,7 +3643,7 @@ fn probe_target_add_only_for_mode<T>(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Remote-Update und -Mirror benötigen proofgebundene Datei- und Ordneranlage, bedingtes Rename sowie bedingte Entfernung für die Restore-Probe; dieser Provider implementiert den vollständigen Vertrag nicht",
+            tr("Remote-Update und -Mirror benötigen proofgebundene Datei- und Ordneranlage, bedingtes Rename sowie bedingte Entfernung für die Restore-Probe; dieser Provider implementiert den vollständigen Vertrag nicht", "Remote Update and Mirror require creation of files and folders with identity verification, conditional rename, and conditional removal for the restore probe. This provider does not implement all of those operations."),
         ));
     }
     // Erst nach dem vollständigen Supportgate darf eine Capability-Probe eigene
@@ -3395,7 +3677,7 @@ fn prepare_remote_run_guarded(
     target_vfs: RunVfs,
     target_root: PathBuf,
     target_parent: PathBuf,
-    mut options: SyncOptions,
+    options: SyncOptions,
     staging: Option<crate::real_mode::RunStagingBinding>,
 ) -> io::Result<PreparedSftpRealRun> {
     // Optionssyntax ist reine Eingabevalidierung und muss vor jedem Listing sowie
@@ -3410,33 +3692,28 @@ fn prepare_remote_run_guarded(
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Der strikte Remote-Sync verlangt ContentHash für Update und Mirror",
+            tr(
+                "Der strikte Remote-Sync verlangt ContentHash für Update und Mirror",
+                "Strict remote sync requires content hashing for Update and Mirror",
+            ),
         ));
     }
     if source_vfs.is_webdav() && options.compare != Compare::ContentHash {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "WebDAV-Quellen verlangen ContentHash zusätzlich zur ETag-Bindung",
+            tr(
+                "WebDAV-Quellen verlangen ContentHash zusätzlich zur ETag-Bindung",
+                "WebDAV sources require content hashing in addition to ETag binding",
+            ),
         ));
     }
     let internal_quarantine =
         target_vfs.uses_local_restore_probe() && crate::real_mode::is_home_root(&target_root)?;
-    if internal_quarantine
-        && !options
-            .exclude
-            .iter()
-            .any(|pattern| pattern == ".doppeldecker-quarantine/**")
-    {
-        // Die geschützte HOME-Quarantäne gehört auch auf der Gegenseite nicht zur
-        // Syncauswahl. Das gebundene Optionsobjekt zeigt den Ausschluss ausdrücklich.
-        options.exclude.push(".doppeldecker-quarantine/**".into());
-        options.validate()?;
-    }
     if let Some(binding) = &staging {
         binding.check(false, false)?;
     }
-    ensure_directory(source_vfs.as_vfs(), &source_root, "Quelle")?;
-    ensure_directory(target_vfs.as_vfs(), &target_root, "Ziel")?;
+    ensure_directory(source_vfs.as_vfs(), &source_root, tr("Quelle", "Source"))?;
+    ensure_directory(target_vfs.as_vfs(), &target_root, tr("Ziel", "Destination"))?;
 
     let (source_identity, target_identity, mut remote_capabilities) =
         bind_nonoverlapping_roots_before_probe(
@@ -3457,7 +3734,10 @@ fn prepare_remote_run_guarded(
         if !capabilities.permits_add_only() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Remote-Ziel erfüllt den geprüften AddOnly-Vertrag nicht",
+                tr(
+                    "Remote-Ziel erfüllt den geprüften AddOnly-Vertrag nicht",
+                    "The remote destination does not meet the verified Add Only requirements",
+                ),
             ));
         }
         target_vfs.remote_generation()
@@ -3477,8 +3757,8 @@ fn prepare_remote_run_guarded(
         build_listing_proof(source_vfs.as_vfs(), &source_root, source_identity.clone());
     let target_listing =
         build_listing_proof(target_vfs.as_vfs(), &target_root, target_identity.clone());
-    require_complete("Quelle", &source_listing)?;
-    require_complete("Ziel", &target_listing)?;
+    require_complete(tr("Quelle", "Source"), &source_listing)?;
+    require_complete(tr("Ziel", "Destination"), &target_listing)?;
 
     let plan = sync::plan(
         source_vfs.as_vfs(),
@@ -3508,7 +3788,10 @@ fn prepare_remote_run_guarded(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Remote-Mirror bleibt ohne starke Verzeichnis-Dauerhaftigkeit gesperrt",
+            tr(
+                "Remote-Mirror bleibt ohne starke Verzeichnis-Dauerhaftigkeit gesperrt",
+                "Remote Mirror requires strong directory durability",
+            ),
         ));
     }
 
@@ -3530,7 +3813,18 @@ fn prepare_remote_run_guarded(
                 false,
             )
         } else {
-            let quarantine_root = target_parent.join(".doppeldecker-quarantine");
+            // Projektionen benutzen den Zielpfad als virtuelle Quelle. Die
+            // echten Gegenstellen werden vor der Projektion geprüft.
+            if !source_vfs.is_projected() {
+                check_quarantine_source(
+                    &source_identity,
+                    &source_root,
+                    &target_identity,
+                    &target_root,
+                    internal_quarantine,
+                )?;
+            }
+            let quarantine_root = target_parent.join(crate::sync::exclude::QUARANTINE_DIR_NAME);
             if target_vfs.uses_local_restore_probe() {
                 // Der lokale Realmodus besitzt seinen eigenen descriptor-relativen
                 // Restorevertrag. Die hier eingeführte Providergrenze gilt für
@@ -3582,10 +3876,17 @@ fn prepare_remote_run_guarded(
     if !capabilities.permits(required_target_mode) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!(
-                "Zielrichtung {:?} erfüllt den geprüften {:?}-Vertrag nicht",
-                capabilities.target, required_target_mode
-            ),
+            if is_en() {
+                format!(
+                    "Destination direction {:?} does not meet the verified {:?} requirements",
+                    capabilities.target, required_target_mode
+                )
+            } else {
+                format!(
+                    "Zielrichtung {:?} erfüllt den geprüften {:?}-Vertrag nicht",
+                    capabilities.target, required_target_mode
+                )
+            },
         ));
     }
     let mut impact = impact_for_plan(&plan);
@@ -3604,10 +3905,17 @@ fn prepare_remote_run_guarded(
     if impact.available_bytes_known && impact.available_bytes < impact.required_available_bytes {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
-            format!(
-                "Zu wenig freier Platz: {} Bytes benötigt, {} Bytes verfügbar",
-                impact.required_available_bytes, impact.available_bytes
-            ),
+            if is_en() {
+                format!(
+                    "Not enough free space: {} bytes required, {} bytes available",
+                    impact.required_available_bytes, impact.available_bytes
+                )
+            } else {
+                format!(
+                    "Zu wenig freier Platz: {} Bytes benötigt, {} Bytes verfügbar",
+                    impact.required_available_bytes, impact.available_bytes
+                )
+            },
         ));
     }
 
@@ -3642,10 +3950,17 @@ fn prepare_remote_run_guarded(
         scope_warnings.extend(crate::real_mode::target_scope_warnings(&target_root)?);
     }
     if internal_quarantine {
-        scope_warnings.push(format!(
+        scope_warnings.push(if is_en() {
+            format!(
+                "The backup area {} is excluded from sync on both sides.",
+                quarantine_root.display()
+            )
+        } else {
+            format!(
             "Sicherungsbereich {} bleibt auf beiden Seiten ausdrücklich vom Sync ausgeschlossen.",
             quarantine_root.display()
-        ));
+        )
+        });
     }
     let preview = RealRunPreview {
         source_identity,
@@ -3698,9 +4013,10 @@ impl PreparedSftpRealRun {
 
     pub fn confirm_effects(self, effects_confirmed: bool) -> io::Result<SftpRealRun> {
         if !effects_confirmed {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Remote-Sync-Wirkung wurde nicht bestätigt",
-            ));
+                "The effects of remote sync were not confirmed",
+            )));
         }
         let phrase = self.preview.confirmation_phrase.clone();
         self.confirm(&phrase, true)
@@ -3708,33 +4024,40 @@ impl PreparedSftpRealRun {
 
     pub fn confirm(self, phrase: &str, backup_confirmed: bool) -> io::Result<SftpRealRun> {
         if phrase != self.preview.confirmation_phrase {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Remote-Realmodus-Bestätigung stimmt nicht exakt überein",
-            ));
+                "The remote sync confirmation phrase does not match exactly",
+            )));
         }
         if self.preview.backup_confirmation_required && !backup_confirmed {
-            return Err(confirmation_mismatch(
+            return Err(confirmation_mismatch(tr(
                 "Remote-Update/Mirror benötigt ein bestätigtes unabhängiges Backup",
-            ));
+                "Remote Update and Mirror require confirmation of an independent backup",
+            )));
         }
         let now = SystemTime::now();
         if now > self.expires_at {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Remote-Realmodus-Vorprüfung ist älter als zehn Minuten",
+                tr(
+                    "Remote-Realmodus-Vorprüfung ist älter als zehn Minuten",
+                    "The remote sync preparation is more than ten minutes old",
+                ),
             ));
         }
         if !self.source_vfs.as_vfs().anchor_is_current()?
             || !self.target_vfs.as_vfs().anchor_is_current()?
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Lokale Wurzel änderte sich seit der Remote-Vorschau",
-            ));
+                "The local root changed after the remote preview",
+            )));
         }
         if self.target_vfs.current_transfer_capabilities() != self.capabilities {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Geprüfte Ziel-Fähigkeiten änderten sich seit der Vorschau",
-            ));
+                "The verified destination capabilities changed after the preview",
+            )));
         }
         if let Some(binding) = &self.staging {
             binding.check(false, false)?;
@@ -3749,9 +4072,10 @@ impl PreparedSftpRealRun {
             || target_identity != self.preview.target_identity
             || quarantine_identity != self.preview.quarantine_identity
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Provider-, Root- oder Sitzungsidentität änderte sich seit der Vorschau",
-            ));
+                "The provider, root, or session identity changed after the preview",
+            )));
         }
         let source_listing = build_listing_proof(
             self.source_vfs.as_vfs(),
@@ -3763,14 +4087,15 @@ impl PreparedSftpRealRun {
             &self.target_root,
             target_identity.clone(),
         );
-        require_complete("Quelle", &source_listing)?;
-        require_complete("Ziel", &target_listing)?;
+        require_complete(tr("Quelle", "Source"), &source_listing)?;
+        require_complete(tr("Ziel", "Destination"), &target_listing)?;
         if source_listing != self.preview.source_listing
             || target_listing != self.preview.target_listing
         {
-            return Err(plan_drift(
+            return Err(plan_drift(tr(
                 "Quelle oder Ziel änderte sich seit dem vollständigen Remote-Listing",
-            ));
+                "The source or destination changed after the complete remote listing",
+            )));
         }
         let fresh_plan = sync::plan(
             self.source_vfs.as_vfs(),
@@ -3780,7 +4105,10 @@ impl PreparedSftpRealRun {
             &self.preview.options,
         )?;
         if fresh_plan != self.preview.plan {
-            return Err(plan_drift("Remote-Plan änderte sich seit der Vorschau"));
+            return Err(plan_drift(tr(
+                "Remote-Plan änderte sich seit der Vorschau",
+                "The remote sync plan changed after the preview",
+            )));
         }
         let insufficient_space = if self.preview.impact.available_bytes_known {
             self.target_vfs
@@ -3793,7 +4121,10 @@ impl PreparedSftpRealRun {
         if insufficient_space {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
-                "Freier Platz reicht vor der Remote-Permit-Ausgabe nicht mehr aus",
+                tr(
+                    "Freier Platz reicht vor der Remote-Permit-Ausgabe nicht mehr aus",
+                    "There is no longer enough free space to issue the remote permit",
+                ),
             ));
         }
 
@@ -3916,8 +4247,65 @@ fn ensure_directory(vfs: &dyn Vfs, root: &Path, role: &str) -> io::Result<()> {
     if entry.is_dir && !entry.is_symlink {
         Ok(())
     } else {
-        Err(invalid(format!("{role} ist kein echtes Verzeichnis")))
+        Err(invalid(if is_en() {
+            format!("{role} is not a real directory")
+        } else {
+            format!("{role} ist kein echtes Verzeichnis")
+        }))
     }
+}
+
+/// Das Profilpräfix kann den reservierten Ordner bereits oberhalb des
+/// virtuellen Roots enthalten. Vor einer Schreibprobe den gebundenen Pfad prüfen.
+pub(crate) fn validate_bound_sync_target(
+    identity: &crate::RootIdentity,
+    root: &Path,
+) -> io::Result<()> {
+    let (_, _, full) = root_namespace_relation(identity, root, identity, root);
+    crate::sync::exclude::validate_not_quarantine_target(&full)
+}
+
+pub(crate) fn check_quarantine_source(
+    source_identity: &crate::RootIdentity,
+    source_root: &Path,
+    target_identity: &crate::RootIdentity,
+    target_root: &Path,
+    internal: bool,
+) -> io::Result<()> {
+    let (shared, source, target) =
+        root_namespace_relation(source_identity, source_root, target_identity, target_root);
+    if !shared {
+        return Ok(());
+    }
+    // Erst das Profil auflösen, dann den Geschwisterpfad bilden. Eine noch
+    // fehlende Quarantäne hat selbst keine bindbare Verzeichnisidentität.
+    let parent = if internal {
+        target.as_path()
+    } else {
+        target.parent().ok_or_else(|| {
+            invalid(tr(
+                "Ziel ohne Elternordner",
+                "The destination has no parent folder",
+            ))
+        })?
+    };
+    // Für den Profilpfad gilt derselbe Vergleich wie bei den Sync-Wurzeln.
+    // Nur der reservierte Name ist in jeder ASCII-Schreibweise geschützt.
+    let inside_backup = source
+        .strip_prefix(parent)
+        .ok()
+        .and_then(|relative| relative.iter().next())
+        .is_some_and(crate::sync::exclude::is_quarantine_os_name);
+    if parent.starts_with(&source) || inside_backup {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr(
+                "Der Quarantänebereich überlappt die Quelle",
+                "The quarantine area overlaps with the source",
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn reject_overlapping_roots(
@@ -3941,7 +4329,7 @@ pub(crate) fn root_namespace_relation(
         let mut full = PathBuf::from(canonical_root);
         for component in Path::new(virtual_root).components() {
             if let std::path::Component::Normal(name) = component {
-                full.push(name);
+                full = crate::path::join_remote_path(&full, &name.to_string_lossy());
             }
         }
         full
@@ -4024,26 +4412,38 @@ fn reject_related_paths(
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Provider-Quelle und -Ziel sind gleich oder ineinander verschachtelt",
+            tr(
+                "Provider-Quelle und -Ziel sind gleich oder ineinander verschachtelt",
+                "The provider source and destination are identical or one contains the other",
+            ),
         ));
     }
     Ok(())
 }
 
 fn validate_remote_target(path: &Path) -> io::Result<()> {
-    validate_remote_root(path, "Remote-Ziel")?;
+    validate_remote_root(path, tr("Remote-Ziel", "Remote destination"))?;
     if path == Path::new("/") {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Gebundener Remote-Serverroot darf nicht selbst Ziel sein",
+            tr(
+                "Gebundener Remote-Serverroot darf nicht selbst Ziel sein",
+                "The bound remote server root cannot itself be the destination",
+            ),
         ));
     }
     Ok(())
 }
 
 fn validate_remote_root(path: &Path, role: &str) -> io::Result<()> {
-    if !path.is_absolute() || path.components().any(|part| part.as_os_str() == "..") {
-        return Err(invalid(format!("{role} ist kein sicherer absoluter Pfad")));
+    if !crate::path::is_remote_absolute(path)
+        || path.components().any(|part| part.as_os_str() == "..")
+    {
+        return Err(invalid(if is_en() {
+            format!("{role} is not a safe absolute path")
+        } else {
+            format!("{role} ist kein sicherer absoluter Pfad")
+        }));
     }
     Ok(())
 }
@@ -4054,7 +4454,11 @@ fn require_complete(role: &str, proof: &crate::real_mode::ListingProof) -> io::R
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{role}-Listing ist unvollständig"),
+            if is_en() {
+                format!("The listing for {role} is incomplete")
+            } else {
+                format!("{role}-Listing ist unvollständig")
+            },
         ))
     }
 }
@@ -4346,6 +4750,7 @@ mod tests {
                     mode: Some(metadata.mode() & 0o7777),
                     device: Some(metadata.dev()),
                     inode: Some(metadata.ino()),
+                    inode_high: None,
                     hard_links: None,
                 },
                 raw_name: path.file_name().unwrap().as_bytes().to_vec(),
@@ -5167,6 +5572,26 @@ mod tests {
             })
         };
 
+        let root = Path::new("/");
+        let backup = identity("/data/.Doppeldecker-Quarantine/run");
+        assert!(validate_bound_sync_target(&backup, root).is_err());
+        // Zwei Verzeichnisse, deren Namen sich nur in der Schreibung
+        // unterscheiden, können auf dem Server unabhängig voneinander sein.
+        check_quarantine_source(
+            &identity("/Data"),
+            root,
+            &identity("/data/target"),
+            root,
+            false,
+        )
+        .unwrap();
+        let mut other = identity("/data/target");
+        assert!(check_quarantine_source(&backup, root, &other, root, false).is_err());
+        if let crate::RootIdentity::Sftp(ref mut target) = other {
+            target.server.host = "other.example.test".into();
+        }
+        check_quarantine_source(&backup, root, &other, root, false).unwrap();
+
         let nested = reject_overlapping_roots(
             &identity("/data"),
             Path::new("/"),
@@ -5191,6 +5616,7 @@ mod tests {
             crate::RootIdentity::Local(crate::vfs::LocalRootIdentity {
                 device,
                 inode: device + 100,
+                inode_high: None,
                 is_directory: true,
                 mount: crate::vfs::LocalMountIdentity {
                     mount_id,
@@ -5244,7 +5670,7 @@ mod tests {
         assert!(capabilities.assured);
         assert_eq!(
             capabilities.limitations,
-            vec![crate::remote_rename::SOURCE_PATH_BINDING_LIMITATION.to_string()]
+            vec![crate::remote_rename::source_path_binding_limitation().to_string()]
         );
         assert!(capabilities.blockers.is_empty());
 
@@ -5255,7 +5681,7 @@ mod tests {
         assert_eq!(report.class, crate::RenameExecutionClass::Assured);
         assert_eq!(
             report.limitations,
-            vec![crate::remote_rename::SOURCE_PATH_BINDING_LIMITATION.to_string()]
+            vec![crate::remote_rename::source_path_binding_limitation().to_string()]
         );
         assert_eq!(std::fs::read(root.join("neu.txt")).unwrap(), b"inhalt");
     }

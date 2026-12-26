@@ -6,10 +6,10 @@
 //! Fehlende oder fehlerhafte Pflichtangaben regulärer Dateien bleiben Fehler. Dateien
 //! benötigen eine starke ETag; schwache oder fehlende ETags sperren den Plan.
 
+use crate::i18n::{is_en, tr};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -51,7 +51,7 @@ use crate::vfs::{entry_extension, CompleteDirectoryListing, Entry, ProofListEntr
 mod interactive_folder;
 #[path = "webdav_read.rs"]
 mod interactive_read;
-pub(crate) use interactive_read::WEBDAV_CONTENT_READ_LIMITATION;
+pub(crate) use interactive_read::webdav_content_read_limitation;
 #[path = "webdav_mtime.rs"]
 mod content_mtime;
 #[path = "webdav_upload.rs"]
@@ -59,8 +59,16 @@ mod interactive_upload;
 #[path = "webdav_security_read.rs"]
 mod security_read;
 
-pub(crate) const STRICT_MUTATION_BLOCKER: &str = "Strikte WebDAV-Mutationen sind nicht ausführbar: Standardbedingungen binden höchstens eine Elternressource zusätzlich zur Request-Version, nicht die vollständige Root-/Elternkette. Deshalb keine künstliche Schreib-/Löschprobe, allgemeine VFS-Schreibfreigabe, Quellentfernung oder Quarantäne. Gewöhnliche additive Uploads, Ordneranlage und Umbenennung behalten ihre eigene bestätigte Best-Effort-Klasse.";
-pub(crate) const NAMESPACE_BINDING_LIMITATION: &str = "Gewöhnliches WebDAV ist Best Effort: Collections und Eltern werden vor und nach der Wirkung frisch geprüft, nicht über eine bei Sabre/Nextcloud wirkungslose Collection-ETag-Bedingung gebunden. Ein gleichzeitiger serverseitiger Pfadtausch kann auf andere Inhalte desselben Kontos umleiten und ist nicht atomar ausgeschlossen. Wirksame Dateibedingungen bleiben erhalten; unklare Wirkungen werden nicht wiederholt oder automatisch zurückgetauscht.";
+const STRICT_MUTATION_BLOCKER: &str = "Strikte WebDAV-Mutationen sind nicht ausführbar: Standardbedingungen binden höchstens eine Elternressource zusätzlich zur Request-Version, nicht die vollständige Root-/Elternkette. Deshalb keine künstliche Schreib-/Löschprobe, allgemeine VFS-Schreibfreigabe, Quellentfernung oder Quarantäne. Gewöhnliche additive Uploads, Ordneranlage und Umbenennung behalten ihre eigene bestätigte Best-Effort-Klasse.";
+
+pub(crate) fn strict_mutation_blocker() -> &'static str {
+    tr(STRICT_MUTATION_BLOCKER, "Strict WebDAV changes are unavailable. Standard conditions bind at most one parent resource in addition to the request version without binding the entire root and parent chain. This rules out write and deletion probes, general VFS write access, source removal and quarantine. Ordinary additive uploads, directory creation and rename retain their separate confirmed best-effort mode.")
+}
+const NAMESPACE_BINDING_LIMITATION: &str = "Gewöhnliches WebDAV ist Best Effort: Collections und Eltern werden vor und nach der Wirkung frisch geprüft, nicht über eine bei Sabre/Nextcloud wirkungslose Collection-ETag-Bedingung gebunden. Ein gleichzeitiger serverseitiger Pfadtausch kann auf andere Inhalte desselben Kontos umleiten und ist nicht atomar ausgeschlossen. Wirksame Dateibedingungen bleiben erhalten; unklare Wirkungen werden nicht wiederholt oder automatisch zurückgetauscht.";
+
+pub(crate) fn namespace_binding_limitation() -> &'static str {
+    tr(NAMESPACE_BINDING_LIMITATION, "Ordinary WebDAV uses best effort. Collections and parents are checked again before and after the operation because the collection ETag condition is ineffective on Sabre/Nextcloud. A concurrent change to a server-side path may redirect the operation to other content in the same account. There is no atomic protection against such a change. Effective file conditions still apply. Operations with an unclear outcome are neither retried nor reversed automatically.")
+}
 
 pub(crate) fn ensure_file_profile_current(
     queue: &Path,
@@ -203,7 +211,10 @@ impl WebDavVfs {
         if session.identity != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "WebDAV-Identität änderte sich beim Reconnect",
+                tr(
+                    "WebDAV-Identität änderte sich beim Reconnect",
+                    "The WebDAV identity changed on reconnect",
+                ),
             ));
         }
         let mut state = lock(&self.state);
@@ -372,21 +383,31 @@ impl WebDavVfs {
             || (!expected_collection && !proof.entry.is_file)
         {
             return Err(invalid(if expected_collection {
-                "WebDAV-Elternbindung benötigt eine echte Collection"
+                tr(
+                    "WebDAV-Elternbindung benötigt eine echte Collection",
+                    "WebDAV parent binding requires a real collection",
+                )
             } else {
-                "WebDAV-Ressourcenbindung benötigt eine reguläre Datei"
+                tr(
+                    "WebDAV-Ressourcenbindung benötigt eine reguläre Datei",
+                    "WebDAV resource binding requires a regular file",
+                )
             }));
         }
         let etag = proof
             .provider_token
-            .map(|value| String::from_utf8(value).map_err(|_| invalid("Ungültige WebDAV-ETag")))
+            .map(|value| {
+                String::from_utf8(value)
+                    .map_err(|_| invalid(tr("Ungültige WebDAV-ETag", "Invalid WebDAV ETag")))
+            })
             .transpose()?;
         if let Some(etag) = &etag {
             validate_strong_etag(etag)?;
         } else if !expected_collection {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Ressourcenbindung benötigt eine starke ETag",
-            ));
+                "WebDAV resource binding requires a strong ETag",
+            )));
         }
         Ok(WebDavResourceIdentity {
             remote: remote.to_owned(),
@@ -401,7 +422,10 @@ impl WebDavVfs {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "WebDAV-Sitzung wechselte während der gebundenen Operation",
+                tr(
+                    "WebDAV-Sitzung wechselte während der gebundenen Operation",
+                    "The WebDAV session changed during the bound operation",
+                ),
             ));
         }
         Ok(())
@@ -414,9 +438,10 @@ impl WebDavVfs {
         let mut entries =
             parse_collection_listing(&response, &state.session.identity.origin, &remote, false)?;
         if entries.len() != 1 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Depth-0 lieferte nicht genau eine Ressource",
-            ));
+                "WebDAV Depth: 0 did not return exactly one resource",
+            )));
         }
         Ok(entries.remove(0))
     }
@@ -498,9 +523,17 @@ impl Vfs for WebDavVfs {
         let etag = proof
             .provider_token
             .and_then(|value| String::from_utf8(value).ok())
-            .ok_or_else(|| invalid("WebDAV-Datei besitzt keine starke ETag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Datei besitzt keine starke ETag",
+                    "The WebDAV file has no strong ETag",
+                ))
+            })?;
         if !proof.entry.is_file || proof.entry.is_symlink {
-            return Err(invalid("WebDAV-GET benötigt eine reguläre Datei"));
+            return Err(invalid(tr(
+                "WebDAV-GET benötigt eine reguläre Datei",
+                "WebDAV GET requires a regular file",
+            )));
         }
         let state = lock(&self.state);
         let url = resource_url(&state.session.identity.origin, &remote)?;
@@ -528,9 +561,10 @@ impl Vfs for WebDavVfs {
         if entry.is_dir && !entry.is_symlink {
             Ok(())
         } else {
-            Err(invalid(
+            Err(invalid(tr(
                 "WebDAV-Namespace-Readback benötigt eine Collection",
-            ))
+                "WebDAV namespace readback requires a collection",
+            )))
         }
     }
     fn set_mtime(&self, _path: &Path, _mtime: i64) -> io::Result<()> {
@@ -577,7 +611,10 @@ impl Vfs for WebDavVfs {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "WebDAV-Sitzung wechselte während der Sicherheitsbeobachtung",
+                    tr(
+                        "WebDAV-Sitzung wechselte während der Sicherheitsbeobachtung",
+                        "The WebDAV session changed during the security observation",
+                    ),
                 ));
             }
             Ok(())
@@ -601,7 +638,10 @@ impl Vfs for WebDavVfs {
         let (binding, remote) = self.bind_mutation(
             path,
             |_| true,
-            "WebDAV-Root-Identität besitzt keine gebundene Sitzung",
+            tr(
+                "WebDAV-Root-Identität besitzt keine gebundene Sitzung",
+                "The WebDAV root identity has no bound session",
+            ),
         )?;
         let identity = Self::resource_identity_bound(&binding, &remote, true)?;
         self.ensure_mutation_binding_current(&binding)?;
@@ -615,10 +655,10 @@ impl Vfs for WebDavVfs {
     }
 }
 
-/// Der synchrone VFS-Schreibvertrag reicht Bytes über ein lokales Socketpaar an den
+/// Der synchrone VFS-Schreibvertrag reicht Bytes über eine anonyme OS-Pipe an den
 /// PUT-Worker. Dadurch liegt auch bei einem Prozessabsturz kein Klartext-Spool auf Platte.
 struct WebDavWrite {
-    writer: Option<UnixStream>,
+    writer: Option<PipeWriter>,
     task: Option<std::thread::JoinHandle<io::Result<(String, blake3::Hash)>>>,
     source_hash: blake3::Hasher,
     finished: bool,
@@ -629,24 +669,34 @@ impl WebDavWrite {
         if self.finished {
             return Ok(());
         }
-        let mut writer = self
-            .writer
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "WebDAV-Pipe fehlt"))?;
+        let mut writer = self.writer.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr("WebDAV-Pipe fehlt", "The WebDAV pipe is missing"),
+            )
+        })?;
         writer.flush()?;
-        writer.shutdown(std::net::Shutdown::Write)?;
         drop(writer);
-        let task = self
-            .task
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "WebDAV-PUT-Worker fehlt"))?;
-        let (_etag, target_hash) = task
-            .join()
-            .map_err(|_| io::Error::other("WebDAV-PUT-Worker ist abgestürzt"))??;
+        let task = self.task.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr(
+                    "WebDAV-PUT-Worker fehlt",
+                    "The WebDAV PUT worker is missing",
+                ),
+            )
+        })?;
+        let (_etag, target_hash) = task.join().map_err(|_| {
+            io::Error::other(tr(
+                "WebDAV-PUT-Worker ist abgestürzt",
+                "The WebDAV PUT worker crashed",
+            ))
+        })??;
         if target_hash != self.source_hash.finalize() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-PUT-Readback stimmt nicht mit den Quelldaten überein",
-            ));
+                "WebDAV PUT readback does not match the source data",
+            )));
         }
         self.finished = true;
         Ok(())
@@ -658,13 +708,21 @@ impl Write for WebDavWrite {
         if self.finished {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "WebDAV-Schreibstrom ist bereits abgeschlossen",
+                tr(
+                    "WebDAV-Schreibstrom ist bereits abgeschlossen",
+                    "The WebDAV write stream has already finished",
+                ),
             ));
         }
         let count = self
             .writer
             .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "WebDAV-Pipe fehlt"))?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    tr("WebDAV-Pipe fehlt", "The WebDAV pipe is missing"),
+                )
+            })?
             .write(buffer)?;
         self.source_hash.update(&buffer[..count]);
         Ok(count)
@@ -688,7 +746,7 @@ fn put_stream_and_readback(
     session: WebDavSession,
     remote: String,
     parents: Vec<WebDavResourceIdentity>,
-    reader: UnixStream,
+    reader: PipeReader,
     owned_files: Arc<Mutex<BTreeMap<String, String>>>,
     timeout: Duration,
     mtime_hint: Option<i64>,
@@ -730,9 +788,12 @@ fn put_stream_and_readback(
 
 fn parent_server_path(child: &str) -> io::Result<String> {
     let child = child.trim_end_matches('/');
-    let split = child
-        .rfind('/')
-        .ok_or_else(|| invalid("WebDAV-Kindpfad besitzt keinen Elternpfad"))?;
+    let split = child.rfind('/').ok_or_else(|| {
+        invalid(tr(
+            "WebDAV-Kindpfad besitzt keinen Elternpfad",
+            "The WebDAV child path has no parent path",
+        ))
+    })?;
     if split == 0 {
         Ok("/".to_owned())
     } else {
@@ -744,7 +805,7 @@ fn require_strict_mutation_contract<T>() -> io::Result<T> {
     Err(coded_error(
         io::ErrorKind::Unsupported,
         ErrorCode::Unsupported,
-        STRICT_MUTATION_BLOCKER,
+        strict_mutation_blocker(),
     ))
 }
 
@@ -756,8 +817,12 @@ enum WebDavRequestClass {
 }
 
 const COLLECTION_DELETE_LIMITATION: &str = "WebDAV-Collection-DELETE wirkt rekursiv. Ein frischer Leercheck kann neu hinzukommende Kinder während des Requests nicht schützen; diese Ordnerentfernung wird ausgelassen, bestätigte Dateien bleiben einzeln entfernbar";
+
+fn collection_delete_limitation() -> &'static str {
+    tr(COLLECTION_DELETE_LIMITATION, "WebDAV collection DELETE is recursive. A fresh check for an empty collection cannot protect children created during the request. This directory removal is skipped. Confirmed files can still be removed individually")
+}
 fn ordinary_delete_blocker(directory: bool) -> Option<String> {
-    directory.then(|| COLLECTION_DELETE_LIMITATION.to_owned())
+    directory.then(|| collection_delete_limitation().to_owned())
 }
 
 fn with_parent_condition(
@@ -778,13 +843,21 @@ fn with_parent_condition(
                 return Err(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::PlanDrift,
-                    "Widersprüchliche WebDAV-Elternversionen; keine Mutation",
+                    tr(
+                        "Widersprüchliche WebDAV-Elternversionen; keine Mutation",
+                        "WebDAV parent versions conflict. No change was made",
+                    ),
                 ));
             }
             selected = Some(identity);
         }
     }
-    let identity = selected.ok_or_else(|| invalid("Der unmittelbare WebDAV-Elternbeleg fehlt"))?;
+    let identity = selected.ok_or_else(|| {
+        invalid(tr(
+            "Der unmittelbare WebDAV-Elternbeleg fehlt",
+            "Proof of the immediate WebDAV parent is missing",
+        ))
+    })?;
     // Gewöhnliche Wirkungen prüfen Eltern vor und nach dem Request frisch.
     // Collection-ETags sind insbesondere bei Sabre/Nextcloud keine auswertbare
     // If-Bedingung. Nur der getrennte strikte Vertrag verlangt sie weiter.
@@ -792,14 +865,21 @@ fn with_parent_condition(
         return Ok(request);
     }
     let etag = identity.etag.as_deref().ok_or_else(|| {
-        invalid("Die strikte WebDAV-Elternbedingung benötigt eine starke Collection-ETag")
+        invalid(tr(
+            "Die strikte WebDAV-Elternbedingung benötigt eine starke Collection-ETag",
+            "The strict WebDAV parent condition requires a strong collection ETag",
+        ))
     })?;
     // Genau eine Tagged-list: Weitere wahre Listen könnten eine falsche
     // Elternversion nach RFC 4918 §10.4.3 überdecken. Die restliche Kette bleibt
     // ausschließlich durch die getrennten Vorher-/Nachherprüfungen beobachtet.
     let value = format!("<{}> ([{etag}])", resource_url(origin, &parent)?);
-    let value = HeaderValue::from_str(&value)
-        .map_err(|_| invalid("WebDAV-Elternbedingung ließ sich nicht sicher kodieren"))?;
+    let value = HeaderValue::from_str(&value).map_err(|_| {
+        invalid(tr(
+            "WebDAV-Elternbedingung ließ sich nicht sicher kodieren",
+            "The WebDAV parent condition could not be encoded safely",
+        ))
+    })?;
     Ok(request.header(HeaderName::from_static("if"), value))
 }
 
@@ -818,9 +898,13 @@ fn get_hash_with_timeout(
     require_status(
         response.status(),
         &[StatusCode::OK],
-        "WebDAV-Inhaltsreadback",
+        tr("WebDAV-Inhaltsreadback", "WebDAV content readback"),
     )?;
-    require_matching_etag(response.headers(), etag, "WebDAV-Inhaltsreadback")?;
+    require_matching_etag(
+        response.headers(),
+        etag,
+        tr("WebDAV-Inhaltsreadback", "WebDAV content readback"),
+    )?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0u8; 8192];
     loop {
@@ -878,8 +962,13 @@ fn move_replace_request(
     // If-Match gilt für die Request-Tempdatei. Genau eine getaggte If-Liste
     // verlangt die bestätigte Altzielversion. Keine Elternliste hinzufügen:
     // Die Listen wären ODER und könnten ein inzwischen fremdes Ziel freigeben.
-    let condition = HeaderValue::from_str(&format!("<{destination}> ([{target_etag}])"))
-        .map_err(|_| invalid("WebDAV-Altzielbedingung ist ungültig"))?;
+    let condition =
+        HeaderValue::from_str(&format!("<{destination}> ([{target_etag}])")).map_err(|_| {
+            invalid(tr(
+                "WebDAV-Altzielbedingung ist ungültig",
+                "The WebDAV condition for the existing destination is invalid",
+            ))
+        })?;
     authenticated(
         http.mutation_client
             .request(custom_method(b"MOVE")?, resource_url(origin, from)?),
@@ -921,7 +1010,7 @@ fn delete_owned(
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::PlanDrift,
-            "WebDAV-Temp-DELETE abgelehnt: Datei- oder unmittelbare Elternversion passt nicht mehr; Bestand prüfen, nicht automatisch wiederholen",
+            tr("WebDAV-Temp-DELETE abgelehnt: Datei- oder unmittelbare Elternversion passt nicht mehr; Bestand prüfen, nicht automatisch wiederholen", "WebDAV temporary file DELETE was rejected because the file or immediate parent version changed. Check the current entries and do not retry automatically"),
         ));
     }
     require_status(
@@ -950,7 +1039,7 @@ fn delete_request(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            COLLECTION_DELETE_LIMITATION,
+            collection_delete_limitation(),
         ));
     }
     let mut request = with_parent_condition(
@@ -980,9 +1069,10 @@ fn stat_proof_in_session(session: &WebDavSession, remote: &str) -> io::Result<Pr
     let response = propfind(session, remote, "0")?;
     let mut entries = parse_collection_listing(&response, &session.identity.origin, remote, false)?;
     if entries.len() != 1 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Depth-0 lieferte nicht genau eine Ressource",
-        ));
+            "WebDAV Depth: 0 did not return exactly one resource",
+        )));
     }
     Ok(entries.remove(0))
 }
@@ -997,24 +1087,41 @@ fn require_absent_after_delete_readback(
         Ok(_) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                    "{label} reported success, but the path is still present on readback: {remote}"
+                )
+            } else {
+                format!(
                 "{label} meldete Erfolg, aber der Pfad ist im Readback weiter vorhanden: {remote}"
-            ),
+            )
+            },
         )),
         Err(error) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                "{label} reported success, but the required verification of absence failed: {error}"
+            )
+            } else {
+                format!(
                 "{label} meldete Erfolg, aber der verpflichtende Abwesenheitsbeleg scheiterte: {error}"
-            ),
+            )
+            },
         )),
     }
 }
 
 fn require_strong_etag(headers: &HeaderMap, action: &str) -> io::Result<String> {
     let etag = required_header(headers, ETAG, "ETag")?;
-    validate_strong_etag(&etag)
-        .map_err(|_| invalid(format!("{action} lieferte keine starke ETag")))?;
+    validate_strong_etag(&etag).map_err(|_| {
+        invalid(if is_en() {
+            format!("{action} did not return a strong ETag")
+        } else {
+            format!("{action} lieferte keine starke ETag")
+        })
+    })?;
     Ok(etag)
 }
 
@@ -1025,7 +1132,11 @@ fn require_matching_etag(headers: &HeaderMap, expected: &str, action: &str) -> i
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{action} lieferte eine andere ETag"),
+            if is_en() {
+                format!("{action} returned a different ETag")
+            } else {
+                format!("{action} lieferte eine andere ETag")
+            },
         ))
     }
 }
@@ -1033,9 +1144,18 @@ fn require_matching_etag(headers: &HeaderMap, expected: &str, action: &str) -> i
 pub(crate) fn confirmed_delete_etag(token: Option<&[u8]>) -> io::Result<&str> {
     let etag = token
         .and_then(|value| std::str::from_utf8(value).ok())
-        .ok_or_else(|| invalid("WebDAV-DELETE benötigt die bestätigte starke ETag"))?;
-    validate_strong_etag(etag)
-        .map_err(|_| invalid("WebDAV-DELETE benötigt die bestätigte starke ETag"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-DELETE benötigt die bestätigte starke ETag",
+                "WebDAV DELETE requires the confirmed strong ETag",
+            ))
+        })?;
+    validate_strong_etag(etag).map_err(|_| {
+        invalid(tr(
+            "WebDAV-DELETE benötigt die bestätigte starke ETag",
+            "WebDAV DELETE requires the confirmed strong ETag",
+        ))
+    })?;
     Ok(etag)
 }
 
@@ -1052,7 +1172,10 @@ fn validate_strong_etag(etag: &str) -> io::Result<()> {
                     .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
         })
     {
-        return Err(invalid("WebDAV-Datei benötigt eine starke ETag"));
+        return Err(invalid(tr(
+            "WebDAV-Datei benötigt eine starke ETag",
+            "The WebDAV file requires a strong ETag",
+        )));
     }
     Ok(())
 }
@@ -1070,19 +1193,27 @@ pub fn discover_webdav_certificate(origin: &str) -> io::Result<WebDavCertificate
     let observed = Arc::new(Mutex::new(None));
     let verifier = Arc::new(PinnedCertificateVerifier::discovery(observed.clone()));
     let config = tls_config(verifier)?;
-    let server_name = ServerName::try_from(host.to_owned())
-        .map_err(|_| invalid("WebDAV-TLS-Hostname ist ungültig"))?;
+    let server_name = ServerName::try_from(host.to_owned()).map_err(|_| {
+        invalid(tr(
+            "WebDAV-TLS-Hostname ist ungültig",
+            "The WebDAV TLS host name is invalid",
+        ))
+    })?;
     let tcp = connect_tcp(&host, port)?;
     let connection = ClientConnection::new(config, server_name).map_err(io::Error::other)?;
     let mut stream = StreamOwned::new(connection, tcp);
     stream.conn.complete_io(&mut stream.sock)?;
-    let digest =
-        lock(&observed).ok_or_else(|| invalid("WebDAV-TLS-Verbindung lieferte kein Zertifikat"))?;
+    let digest = lock(&observed).ok_or_else(|| {
+        invalid(tr(
+            "WebDAV-TLS-Verbindung lieferte kein Zertifikat",
+            "The WebDAV TLS connection did not return a certificate",
+        ))
+    })?;
     Ok(WebDavCertificatePin { sha256: digest })
 }
 
 fn discovery_host(url: &Url) -> String {
-    match url.host().expect("Origin wurde vorher validiert") {
+    match url.host().expect("The origin was validated earlier") {
         url::Host::Domain(host) => host.to_owned(),
         url::Host::Ipv4(address) => address.to_string(),
         url::Host::Ipv6(address) => address.to_string(),
@@ -1143,7 +1274,10 @@ fn connect_once(
     if !dav.split(',').any(|token| token == "1") {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "WebDAV-Server weist DAV-Klasse 1 nicht aus",
+            tr(
+                "WebDAV-Server weist DAV-Klasse 1 nicht aus",
+                "The WebDAV server does not advertise DAV class 1",
+            ),
         ));
     }
     let server_header_digest = server_header_identity_digest(response.headers());
@@ -1167,9 +1301,10 @@ fn connect_once(
     // bindet daher die Selbstressource exakt an `requested_root`.
     let resources = parse_collection_listing(&body, &origin, &requested_root, false)?;
     if resources.len() != 1 || !resources[0].entry.is_dir || resources[0].entry.is_symlink {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Root-PROPFIND lieferte keine einzelne Collection",
-        ));
+            "WebDAV root PROPFIND did not return a single collection",
+        )));
     }
     let identity = WebDavServerIdentity {
         canonical_root: requested_root,
@@ -1206,9 +1341,10 @@ fn propfind(session: &WebDavSession, path: &str, depth: &str) -> io::Result<Vec<
         .take((MAX_MULTISTATUS_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_MULTISTATUS_BYTES {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Multi-Status überschreitet die Größenbegrenzung",
-        ));
+            "The WebDAV multistatus response exceeds the size limit",
+        )));
     }
     Ok(bytes)
 }
@@ -1290,9 +1426,10 @@ fn validate_nonfield_xml_value(value: &str, stack: &[(bool, Vec<u8>)]) -> io::Re
     if inside_foreign_property(stack) || value.chars().all(char::is_whitespace) {
         return Ok(());
     }
-    Err(invalid(
+    Err(invalid(tr(
         "WebDAV-Struktur enthält einen Nicht-Whitespace-Wert außerhalb eines Skalarfelds",
-    ))
+        "The WebDAV structure contains non-whitespace content outside a scalar field",
+    )))
 }
 
 fn parse_multistatus(payload: &[u8]) -> io::Result<Vec<DavResource>> {
@@ -1314,23 +1451,43 @@ fn parse_multistatus(payload: &[u8]) -> io::Result<Vec<DavResource>> {
             Event::End(event) => parser.end(dav, event.local_name().as_ref().to_vec())?,
             Event::Text(text) => {
                 let value = text.decode().map_err(|error| invalid(error.to_string()))?;
-                parser.scalar_value(&value, "WebDAV-Text außerhalb einer response")?;
+                parser.scalar_value(
+                    &value,
+                    tr(
+                        "WebDAV-Text außerhalb einer response",
+                        "WebDAV text is outside a response element",
+                    ),
+                )?;
             }
             Event::CData(text) => {
                 let value = text.decode().map_err(|error| invalid(error.to_string()))?;
                 // CDATA ändert nur die XML-Schreibweise. Die Grenze des
                 // Skalarfelds gilt für den gesamten dekodierten Wert.
-                parser.scalar_value(&value, "WebDAV-CDATA steht außerhalb einer response")?;
+                parser.scalar_value(
+                    &value,
+                    tr(
+                        "WebDAV-CDATA steht außerhalb einer response",
+                        "WebDAV CDATA is outside a response element",
+                    ),
+                )?;
             }
             Event::GeneralRef(reference) => {
                 let character = decode_dav_reference(&reference)?;
                 parser.scalar_value(
                     character.encode_utf8(&mut [0; 4]),
-                    "WebDAV-Entität steht außerhalb einer response",
+                    tr(
+                        "WebDAV-Entität steht außerhalb einer response",
+                        "A WebDAV entity is outside a response element",
+                    ),
                 )?;
             }
             Event::Eof => break,
-            Event::DocType(_) => return Err(invalid("WebDAV-XML darf keine DTD enthalten")),
+            Event::DocType(_) => {
+                return Err(invalid(tr(
+                    "WebDAV-XML darf keine DTD enthalten",
+                    "WebDAV XML must not contain a DTD",
+                )))
+            }
             _ => {}
         }
         buffer.clear();
@@ -1351,10 +1508,18 @@ fn decode_dav_reference(reference: &quick_xml::events::BytesRef<'_>) -> io::Resu
         _ => reference
             .resolve_char_ref()
             .map_err(|error| invalid(error.to_string()))?
-            .ok_or_else(|| invalid("WebDAV-XML enthält eine unbekannte Entität"))?,
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-XML enthält eine unbekannte Entität",
+                    "WebDAV XML contains an unknown entity",
+                ))
+            })?,
     };
     if character.is_control() && !matches!(character, '\t' | '\n' | '\r') {
-        return Err(invalid("WebDAV-XML enthält ein unzulässiges Steuerzeichen"));
+        return Err(invalid(tr(
+            "WebDAV-XML enthält ein unzulässiges Steuerzeichen",
+            "WebDAV XML contains a disallowed control character",
+        )));
     }
     Ok(character)
 }
@@ -1362,60 +1527,83 @@ fn decode_dav_reference(reference: &quick_xml::events::BytesRef<'_>) -> io::Resu
 fn validate_dav_start(name: &[u8], stack: &[(bool, Vec<u8>)]) -> io::Result<()> {
     match name {
         b"multistatus" if !stack.is_empty() => {
-            return Err(invalid("WebDAV-multistatus steht nicht an der Wurzel"));
+            return Err(invalid(tr(
+                "WebDAV-multistatus steht nicht an der Wurzel",
+                "WebDAV multistatus is not the root element",
+            )));
         }
         b"response" if !direct_dav_parent(stack, b"multistatus") => {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-response steht nicht direkt unter multistatus",
-            ));
+                "WebDAV response is not a direct child of multistatus",
+            )));
         }
         b"href" if !direct_dav_parent(stack, b"response") => {
-            return Err(invalid("WebDAV-href steht nicht direkt unter response"));
+            return Err(invalid(tr(
+                "WebDAV-href steht nicht direkt unter response",
+                "WebDAV href is not a direct child of response",
+            )));
         }
         b"propstat" if !direct_dav_parent(stack, b"response") => {
-            return Err(invalid("WebDAV-propstat steht nicht direkt unter response"));
+            return Err(invalid(tr(
+                "WebDAV-propstat steht nicht direkt unter response",
+                "WebDAV propstat is not a direct child of response",
+            )));
         }
         b"prop" if !direct_dav_parent(stack, b"propstat") => {
-            return Err(invalid("WebDAV-prop steht nicht direkt unter propstat"));
+            return Err(invalid(tr(
+                "WebDAV-prop steht nicht direkt unter propstat",
+                "WebDAV prop is not a direct child of propstat",
+            )));
         }
         b"status" if !direct_dav_parent(stack, b"propstat") => {
-            return Err(invalid("WebDAV-status steht nicht direkt unter propstat"));
+            return Err(invalid(tr(
+                "WebDAV-status steht nicht direkt unter propstat",
+                "WebDAV status is not a direct child of propstat",
+            )));
         }
         b"resourcetype" | b"getcontentlength" | b"getlastmodified" | b"creationdate"
         | b"getetag"
             if !direct_dav_parent(stack, b"prop") =>
         {
-            return Err(invalid("WebDAV-Eigenschaft steht nicht direkt unter prop"));
+            return Err(invalid(tr(
+                "WebDAV-Eigenschaft steht nicht direkt unter prop",
+                "The WebDAV property is not a direct child of prop",
+            )));
         }
         b"collection" if !direct_dav_parent(stack, b"resourcetype") => {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Collection steht nicht direkt unter resourcetype",
-            ));
+                "WebDAV collection is not a direct child of resourcetype",
+            )));
         }
         b"responsedescription"
             if direct_dav_parent(stack, b"multistatus")
                 || direct_dav_parent(stack, b"response")
                 || direct_dav_parent(stack, b"propstat") => {}
         b"responsedescription" => {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Antwortbeschreibung steht nicht an einer erlaubten Strukturkante",
-            ))
+                "The WebDAV response description is in an invalid location",
+            )))
         }
         b"multistatus" | b"response" | b"href" | b"propstat" | b"prop" | b"status"
         | b"resourcetype" | b"getcontentlength" | b"getlastmodified" | b"creationdate"
         | b"getetag" | b"collection" => {}
         _ if direct_dav_parent(stack, b"resourcetype") => {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-resourcetype enthält einen unbekannten DAV-Ressourcentyp",
-            ));
+                "WebDAV resourcetype contains an unknown DAV resource type",
+            )));
         }
         _ if direct_dav_parent(stack, b"multistatus")
             || direct_dav_parent(stack, b"response")
             || direct_dav_parent(stack, b"propstat") =>
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Struktur enthält einen unbekannten DAV-Wrapper",
-            ));
+                "The WebDAV structure contains an unknown DAV wrapper",
+            )));
         }
         _ => {}
     }
@@ -1462,18 +1650,28 @@ impl DavMultistatus {
     fn start(&mut self, dav: bool, name: Vec<u8>) -> io::Result<()> {
         self.depth = self.depth.saturating_add(1);
         if self.depth > 64 {
-            return Err(invalid("WebDAV-XML ist zu tief verschachtelt"));
+            return Err(invalid(tr(
+                "WebDAV-XML ist zu tief verschachtelt",
+                "WebDAV XML is nested too deeply",
+            )));
         }
         if !self.field.is_empty() {
-            return Err(invalid("WebDAV-Skalar enthält verschachteltes XML"));
+            return Err(invalid(tr(
+                "WebDAV-Skalar enthält verschachteltes XML",
+                "The WebDAV scalar contains nested XML",
+            )));
         }
         if self.root_closed {
-            return Err(invalid("WebDAV-XML enthält Inhalt nach multistatus"));
+            return Err(invalid(tr(
+                "WebDAV-XML enthält Inhalt nach multistatus",
+                "WebDAV XML contains content after multistatus",
+            )));
         }
         if !self.root_seen && (!dav || name.as_slice() != b"multistatus") {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-XML besitzt Inhalt vor der multistatus-Wurzel",
-            ));
+                "WebDAV XML contains content before the multistatus root",
+            )));
         }
         if !dav {
             if direct_dav_parent(&self.element_stack, b"prop")
@@ -1485,22 +1683,29 @@ impl DavMultistatus {
                 self.element_stack.push((false, name));
                 return Ok(());
             }
-            return Err(invalid("WebDAV-Struktur enthält einen fremden XML-Wrapper"));
+            return Err(invalid(tr(
+                "WebDAV-Struktur enthält einen fremden XML-Wrapper",
+                "The WebDAV structure contains an unexpected XML wrapper",
+            )));
         }
         validate_dav_start(&name, &self.element_stack)?;
         self.element_stack.push((true, name.clone()));
         match name.as_slice() {
             b"multistatus" => {
                 if self.root_seen || self.depth != 1 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-Multi-Status besitzt keine eindeutige Wurzel",
-                    ));
+                        "The WebDAV multistatus response does not have a unique root",
+                    )));
                 }
                 self.root_seen = true;
             }
             b"response" => {
                 if !self.root_seen || self.root_closed || self.current.is_some() {
-                    return Err(invalid("WebDAV-Multi-Status verschachtelt response"));
+                    return Err(invalid(tr(
+                        "WebDAV-Multi-Status verschachtelt response",
+                        "The WebDAV multistatus response contains a nested response element",
+                    )));
                 }
                 self.current = Some(DavResource::default());
                 self.response_semantic_errors.clear();
@@ -1510,7 +1715,10 @@ impl DavMultistatus {
             }
             b"propstat" => {
                 if self.current.is_none() || self.inside_propstat {
-                    return Err(invalid("WebDAV-propstat steht an falscher Stelle"));
+                    return Err(invalid(tr(
+                        "WebDAV-propstat steht an falscher Stelle",
+                        "WebDAV propstat is in an invalid location",
+                    )));
                 }
                 self.inside_propstat = true;
                 self.prop_depth = None;
@@ -1518,13 +1726,17 @@ impl DavMultistatus {
             }
             b"prop" => {
                 if !self.inside_propstat || self.inside_prop {
-                    return Err(invalid("WebDAV-prop steht an falscher Stelle"));
+                    return Err(invalid(tr(
+                        "WebDAV-prop steht an falscher Stelle",
+                        "WebDAV prop is in an invalid location",
+                    )));
                 }
                 self.propstat.prop_count = self.propstat.prop_count.saturating_add(1);
                 if self.propstat.prop_count != 1 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-propstat enthält mehr als ein direktes prop",
-                    ));
+                        "WebDAV propstat contains more than one direct prop child",
+                    )));
                 }
                 self.inside_prop = true;
                 self.prop_depth = Some(self.depth);
@@ -1548,7 +1760,10 @@ impl DavMultistatus {
                 self.resourcetype_depth = Some(self.depth);
             }
             b"resourcetype" => {
-                return Err(invalid("WebDAV-resourcetype steht nicht direkt unter prop"));
+                return Err(invalid(tr(
+                    "WebDAV-resourcetype steht nicht direkt unter prop",
+                    "WebDAV resourcetype is not a direct child of prop",
+                )));
             }
             b"getcontentlength" | b"getlastmodified" | b"creationdate" | b"getetag"
                 if self.inside_prop && self.prop_depth == Some(self.depth - 1) =>
@@ -1558,13 +1773,17 @@ impl DavMultistatus {
                 self.field_value.clear();
             }
             b"getcontentlength" | b"getlastmodified" | b"creationdate" | b"getetag" => {
-                return Err(invalid("WebDAV-Pflichtfeld steht nicht direkt unter prop"));
+                return Err(invalid(tr(
+                    "WebDAV-Pflichtfeld steht nicht direkt unter prop",
+                    "The required WebDAV field is not a direct child of prop",
+                )));
             }
             b"collection" => {
                 if self.resourcetype_depth != Some(self.depth - 1) {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-Collection steht nicht direkt unter resourcetype",
-                    ));
+                        "WebDAV collection is not a direct child of resourcetype",
+                    )));
                 }
                 self.propstat.collection = true;
             }
@@ -1575,12 +1794,16 @@ impl DavMultistatus {
 
     fn empty(&mut self, dav: bool, name: Vec<u8>) -> io::Result<()> {
         if !self.field.is_empty() {
-            return Err(invalid("WebDAV-Skalar enthält verschachteltes XML"));
+            return Err(invalid(tr(
+                "WebDAV-Skalar enthält verschachteltes XML",
+                "The WebDAV scalar contains nested XML",
+            )));
         }
         if !self.root_seen || self.root_closed {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-XML enthält ein leeres Element außerhalb von multistatus",
-            ));
+                "WebDAV XML contains an empty element outside multistatus",
+            )));
         }
         if !dav {
             if direct_dav_parent(&self.element_stack, b"prop")
@@ -1588,24 +1811,31 @@ impl DavMultistatus {
             {
                 return Ok(());
             }
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Struktur enthält einen leeren fremden XML-Wrapper",
-            ));
+                "The WebDAV structure contains an unexpected empty XML wrapper",
+            )));
         }
         match name.as_slice() {
             b"multistatus" | b"response" | b"propstat" | b"prop" | b"status" => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "WebDAV-Strukturknoten darf kein leeres Element sein",
-                ));
+                    "The WebDAV structural node cannot be an empty element",
+                )));
             }
             b"href" => {
                 if !direct_dav_parent(&self.element_stack, b"response") {
-                    return Err(invalid("WebDAV-href steht nicht direkt unter response"));
+                    return Err(invalid(tr(
+                        "WebDAV-href steht nicht direkt unter response",
+                        "WebDAV href is not a direct child of response",
+                    )));
                 }
-                let resource = self
-                    .current
-                    .as_mut()
-                    .ok_or_else(|| invalid("WebDAV-href steht außerhalb einer response"))?;
+                let resource = self.current.as_mut().ok_or_else(|| {
+                    invalid(tr(
+                        "WebDAV-href steht außerhalb einer response",
+                        "WebDAV href is outside a response element",
+                    ))
+                })?;
                 // `<href/>` ist dieselbe vorhandene, aber leere Angabe wie
                 // `<href></href>`. Der Vorkommenszähler muss deshalb gesetzt
                 // werden. Ein weiteres href bleibt ein semantischer Fehler,
@@ -1617,15 +1847,19 @@ impl DavMultistatus {
             }
             b"collection" => {
                 if !direct_dav_parent(&self.element_stack, b"resourcetype") {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-Collection steht nicht direkt unter resourcetype",
-                    ));
+                        "WebDAV collection is not a direct child of resourcetype",
+                    )));
                 }
                 self.propstat.collection = true;
             }
             b"resourcetype" => {
                 if !direct_dav_parent(&self.element_stack, b"prop") {
-                    return Err(invalid("WebDAV-resourcetype steht nicht direkt unter prop"));
+                    return Err(invalid(tr(
+                        "WebDAV-resourcetype steht nicht direkt unter prop",
+                        "WebDAV resourcetype is not a direct child of prop",
+                    )));
                 }
                 self.propstat.properties.insert(name);
                 self.propstat.resourcetype_count =
@@ -1633,7 +1867,10 @@ impl DavMultistatus {
             }
             b"getcontentlength" | b"getlastmodified" | b"creationdate" | b"getetag" => {
                 if !direct_dav_parent(&self.element_stack, b"prop") {
-                    return Err(invalid("WebDAV-Pflichtfeld steht nicht direkt unter prop"));
+                    return Err(invalid(tr(
+                        "WebDAV-Pflichtfeld steht nicht direkt unter prop",
+                        "The required WebDAV field is not a direct child of prop",
+                    )));
                 }
                 self.propstat.properties.insert(name.clone());
                 self.propstat.fields.push((name, String::new()));
@@ -1643,22 +1880,25 @@ impl DavMultistatus {
                     || direct_dav_parent(&self.element_stack, b"response")
                     || direct_dav_parent(&self.element_stack, b"propstat") => {}
             b"responsedescription" => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Leere WebDAV-Antwortbeschreibung steht nicht an einer erlaubten Strukturkante",
-                ))
+                    "The empty WebDAV response description is in an invalid location",
+                )))
             }
             _ if direct_dav_parent(&self.element_stack, b"resourcetype") => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "WebDAV-resourcetype enthält einen leeren unbekannten DAV-Ressourcentyp",
-                ));
+                    "WebDAV resourcetype contains an unknown, empty DAV resource type",
+                )));
             }
             _ if direct_dav_parent(&self.element_stack, b"multistatus")
                 || direct_dav_parent(&self.element_stack, b"response")
                 || direct_dav_parent(&self.element_stack, b"propstat") =>
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "WebDAV-Struktur enthält einen leeren unbekannten DAV-Wrapper",
-                ));
+                    "The WebDAV structure contains an unknown, empty DAV wrapper",
+                )));
             }
             _ => {}
         }
@@ -1674,19 +1914,26 @@ impl DavMultistatus {
         }
         self.field_value.push_str(value);
         if self.field_value.len() > 8192 {
-            return Err(invalid("WebDAV-Skalar überschreitet die Größenbegrenzung"));
+            return Err(invalid(tr(
+                "WebDAV-Skalar überschreitet die Größenbegrenzung",
+                "The WebDAV scalar exceeds the size limit",
+            )));
         }
         Ok(())
     }
 
     fn end(&mut self, dav: bool, closing_name: Vec<u8>) -> io::Result<()> {
         let Some((opened_dav, opened_name)) = self.element_stack.last() else {
-            return Err(invalid("WebDAV-XML schließt ein Element ohne Anfang"));
+            return Err(invalid(tr(
+                "WebDAV-XML schließt ein Element ohne Anfang",
+                "WebDAV XML closes an element that was never opened",
+            )));
         };
         if *opened_dav != dav || *opened_name != closing_name {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-XML schließt einen anderen Strukturknoten als geöffnet",
-            ));
+                "WebDAV XML closes a different structural node than the one opened",
+            )));
         }
         if dav {
             match closing_name.as_slice() {
@@ -1695,10 +1942,12 @@ impl DavMultistatus {
                     self.field.clear();
                 }
                 b"href" => {
-                    let resource = self
-                        .current
-                        .as_mut()
-                        .ok_or_else(|| invalid("WebDAV-Skalar endet außerhalb einer response"))?;
+                    let resource = self.current.as_mut().ok_or_else(|| {
+                        invalid(tr(
+                            "WebDAV-Skalar endet außerhalb einer response",
+                            "The WebDAV scalar ends outside a response element",
+                        ))
+                    })?;
                     if let Err(error) = apply_resource_field(
                         resource,
                         &self.field,
@@ -1716,8 +1965,13 @@ impl DavMultistatus {
                     match status_line_code(&self.field_value) {
                         Ok(status) => {
                             if self.propstat.status.replace(status).is_some() {
-                                self.propstat.status_error =
-                                    Some("WebDAV-propstat enthält mehrere Status".to_owned());
+                                self.propstat.status_error = Some(
+                                    tr(
+                                        "WebDAV-propstat enthält mehrere Status",
+                                        "WebDAV propstat contains multiple status elements",
+                                    )
+                                    .to_owned(),
+                                );
                             }
                         }
                         Err(error) => {
@@ -1754,10 +2008,12 @@ impl DavMultistatus {
 
     fn finish_propstat(&mut self) -> io::Result<()> {
         self.propstat_index = self.propstat_index.saturating_add(1);
-        let resource = self
-            .current
-            .as_mut()
-            .ok_or_else(|| invalid("WebDAV-propstat-Ende ohne response"))?;
+        let resource = self.current.as_mut().ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-propstat-Ende ohne response",
+                "WebDAV propstat ends outside a response element",
+            ))
+        })?;
         let mut semantic_errors = Vec::new();
         let had_status_error = self.propstat.status_error.is_some();
         if let Some(error) = self.propstat.status_error.take() {
@@ -1766,26 +2022,32 @@ impl DavMultistatus {
         match self.propstat.status {
             Some(200) => {
                 if self.propstat.prop_count != 1 {
-                    semantic_errors.push(format!(
+                    semantic_errors.push(if is_en() { format!(
+                        "A successful propstat contains {} direct prop children. Exactly one is required",
+                        self.propstat.prop_count
+                    ) } else { format!(
                         "erfolgreicher propstat besitzt {} direkte prop statt genau einem",
                         self.propstat.prop_count
-                    ));
+                    ) });
                 }
                 if self.propstat.resourcetype_count > 1 {
-                    semantic_errors.push(format!(
+                    semantic_errors.push(if is_en() { format!(
+                        "A successful propstat contains {} direct resourcetype children. At most one is allowed",
+                        self.propstat.resourcetype_count
+                    ) } else { format!(
                         "erfolgreicher propstat besitzt {} direkte resourcetype statt höchstens einem",
                         self.propstat.resourcetype_count
-                    ));
+                    ) });
                 } else if self.propstat.resourcetype_count == 1 {
                     if let Some(previous) = resource.successful_resourcetype {
                         if previous != self.propstat.collection {
                             semantic_errors.push(
-                                "resourcetype widerspricht einem früheren erfolgreichen propstat"
+                                tr("resourcetype widerspricht einem früheren erfolgreichen propstat", "The resourcetype conflicts with an earlier successful propstat")
                                     .to_owned(),
                             );
                         } else {
                             semantic_errors.push(
-                                "resourcetype steht in mehreren erfolgreichen propstat-Blöcken"
+                                tr("resourcetype steht in mehreren erfolgreichen propstat-Blöcken", "The resourcetype appears in multiple successful propstat blocks")
                                     .to_owned(),
                             );
                         }
@@ -1833,11 +2095,19 @@ impl DavMultistatus {
                         .push(self.propstat_index);
                 }
             }
-            Some(status) => semantic_errors.push(format!(
-                "Status {status} ist für eine Pflichtmetadatenklasse nicht erfolgreich"
-            )),
+            Some(status) => semantic_errors.push(if is_en() {
+                format!("Status {status} indicates failure for a required metadata class")
+            } else {
+                format!("Status {status} ist für eine Pflichtmetadatenklasse nicht erfolgreich")
+            }),
             None if !had_status_error => {
-                semantic_errors.push("WebDAV-propstat besitzt keinen Status".to_owned());
+                semantic_errors.push(
+                    tr(
+                        "WebDAV-propstat besitzt keinen Status",
+                        "WebDAV propstat has no status",
+                    )
+                    .to_owned(),
+                );
             }
             None => {}
         }
@@ -1862,12 +2132,17 @@ impl DavMultistatus {
 
     fn finish_response(&mut self) -> io::Result<()> {
         if self.inside_propstat || self.inside_prop {
-            return Err(invalid("WebDAV-response endet innerhalb von propstat"));
+            return Err(invalid(tr(
+                "WebDAV-response endet innerhalb von propstat",
+                "WebDAV response ends inside propstat",
+            )));
         }
-        let resource = self
-            .current
-            .take()
-            .ok_or_else(|| invalid("WebDAV-response-Ende ohne Anfang"))?;
+        let resource = self.current.take().ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-response-Ende ohne Anfang",
+                "WebDAV response ends without a matching start",
+            ))
+        })?;
         let href = if resource.href.is_empty() {
             "<fehlender href>".to_owned()
         } else {
@@ -1875,16 +2150,20 @@ impl DavMultistatus {
         };
         if resource.successful_resourcetype != Some(true) {
             for index in &self.absent_length_propstats {
-                self.response_semantic_errors.push(format!("propstat {index}: Status 404 für getcontentlength ist nur bei einer bestätigten Collection zulässig"));
+                self.response_semantic_errors.push(if is_en() { format!("propstat {index}: status 404 for getcontentlength is allowed only for a confirmed collection") } else { format!("propstat {index}: Status 404 für getcontentlength ist nur bei einer bestätigten Collection zulässig") });
             }
         }
         for index in &self.absent_collection_etag_propstats {
             if resource.successful_resourcetype != Some(true) {
-                self.response_semantic_errors.push(format!("propstat {index}: Status 404 für getetag ist nur bei einer bestätigten Collection zulässig"));
+                self.response_semantic_errors.push(if is_en() { format!("propstat {index}: status 404 for getetag is allowed only for a confirmed collection") } else { format!("propstat {index}: Status 404 für getetag ist nur bei einer bestätigten Collection zulässig") });
             } else if resource.etag.is_some() {
-                self.response_semantic_errors.push(format!(
+                self.response_semantic_errors.push(if is_en() {
+                    format!("propstat {index}: getetag is reported as both successful and missing")
+                } else {
+                    format!(
                     "propstat {index}: getetag wird zugleich erfolgreich und als fehlend gemeldet"
-                ));
+                )
+                });
             }
         }
         if let Err(error) = validate_resource(&resource) {
@@ -1908,13 +2187,19 @@ impl DavMultistatus {
             || self.depth != 0
             || !self.element_stack.is_empty()
         {
-            return Err(invalid("WebDAV-Multi-Status ist unvollständig oder leer"));
+            return Err(invalid(tr(
+                "WebDAV-Multi-Status ist unvollständig oder leer",
+                "The WebDAV multistatus response is incomplete or empty",
+            )));
         }
         if !self.semantic_errors.is_empty() {
             return Err(invalid(self.semantic_errors.join("; ")));
         }
         if self.resources.is_empty() {
-            return Err(invalid("WebDAV-Multi-Status ist leer"));
+            return Err(invalid(tr(
+                "WebDAV-Multi-Status ist leer",
+                "The WebDAV multistatus response is empty",
+            )));
         }
         Ok(self.resources)
     }
@@ -1927,73 +2212,137 @@ fn apply_resource_field(resource: &mut DavResource, field: &[u8], value: String)
             // Einmaligkeit am String prüfen, könnte ein zweites href das leere
             // erste still „heilen“ und die Ressourcenidentität austauschen.
             if resource.href_seen {
-                return Err(invalid("WebDAV-href ist doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-href ist doppelt",
+                    "WebDAV href is duplicated",
+                )));
             }
             resource.href_seen = true;
             resource.href = value;
             Ok(())
         }
         b"getcontentlength" => {
-            let length = value
-                .parse()
-                .map_err(|_| invalid("WebDAV-Länge ist ungültig"))?;
+            let length = value.parse().map_err(|_| {
+                invalid(tr(
+                    "WebDAV-Länge ist ungültig",
+                    "The WebDAV length is invalid",
+                ))
+            })?;
             if resource.length.replace(length).is_some() {
-                return Err(invalid("WebDAV-Länge ist doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-Länge ist doppelt",
+                    "The WebDAV length is duplicated",
+                )));
             }
             Ok(())
         }
         b"getlastmodified" => {
-            let time = httpdate::parse_http_date(&value)
-                .map_err(|_| invalid("WebDAV-Änderungszeit ist ungültig"))?;
-            let timestamp = time
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| invalid("WebDAV-Änderungszeit liegt vor der Unix-Epoche"))?;
-            let timestamp = i64::try_from(timestamp.as_secs())
-                .map_err(|_| invalid("WebDAV-Änderungszeit ist zu groß"))?;
+            let time = httpdate::parse_http_date(&value).map_err(|_| {
+                invalid(tr(
+                    "WebDAV-Änderungszeit ist ungültig",
+                    "The WebDAV modification time is invalid",
+                ))
+            })?;
+            let timestamp = time.duration_since(std::time::UNIX_EPOCH).map_err(|_| {
+                invalid(tr(
+                    "WebDAV-Änderungszeit liegt vor der Unix-Epoche",
+                    "The WebDAV modification time is before the Unix epoch",
+                ))
+            })?;
+            let timestamp = i64::try_from(timestamp.as_secs()).map_err(|_| {
+                invalid(tr(
+                    "WebDAV-Änderungszeit ist zu groß",
+                    "The WebDAV modification time is too large",
+                ))
+            })?;
             if resource.mtime.replace(timestamp).is_some() {
-                return Err(invalid("WebDAV-Änderungszeit ist doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-Änderungszeit ist doppelt",
+                    "The WebDAV modification time is duplicated",
+                )));
             }
             Ok(())
         }
         b"creationdate" => {
             let time =
                 time::OffsetDateTime::parse(&value, &time::format_description::well_known::Rfc3339)
-                    .map_err(|_| invalid("WebDAV-Erstellungszeit ist ungültig"))?;
+                    .map_err(|_| {
+                        invalid(tr(
+                            "WebDAV-Erstellungszeit ist ungültig",
+                            "The WebDAV creation time is invalid",
+                        ))
+                    })?;
             if resource.created.replace(time.unix_timestamp()).is_some() {
-                return Err(invalid("WebDAV-Erstellungszeit ist doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-Erstellungszeit ist doppelt",
+                    "The WebDAV creation time is duplicated",
+                )));
             }
             Ok(())
         }
         b"getetag" => {
             if resource.etag.replace(value).is_some() {
-                return Err(invalid("WebDAV-ETag ist doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-ETag ist doppelt",
+                    "The WebDAV ETag is duplicated",
+                )));
             }
             Ok(())
         }
-        _ => Err(invalid("WebDAV-Skalarfeld ist unbekannt")),
+        _ => Err(invalid(tr(
+            "WebDAV-Skalarfeld ist unbekannt",
+            "The WebDAV scalar field is unknown",
+        ))),
     }
 }
 
 fn validate_resource(resource: &DavResource) -> io::Result<()> {
     let mut errors = Vec::new();
     if resource.href.is_empty() {
-        errors.push("WebDAV-Ressource besitzt keinen href".to_owned());
+        errors.push(
+            tr(
+                "WebDAV-Ressource besitzt keinen href",
+                "The WebDAV resource has no href",
+            )
+            .to_owned(),
+        );
     }
     if resource.successful_propstats == 0 {
-        errors
-            .push("WebDAV-Ressource besitzt keinen vollständig erfolgreichen propstat".to_owned());
+        errors.push(
+            tr(
+                "WebDAV-Ressource besitzt keinen vollständig erfolgreichen propstat",
+                "The WebDAV resource has no fully successful propstat",
+            )
+            .to_owned(),
+        );
     }
     if resource.successful_resourcetype.is_none() {
         errors.push(
-            "WebDAV-Ressource besitzt kein erfolgreiches resourcetype direkt unter prop".to_owned(),
+            tr(
+                "WebDAV-Ressource besitzt kein erfolgreiches resourcetype direkt unter prop",
+                "The WebDAV resource has no successful resourcetype directly under prop",
+            )
+            .to_owned(),
         );
     }
     if !resource.is_collection {
         if resource.length.is_none() {
-            errors.push("WebDAV-Datei enthält keine Länge".to_owned());
+            errors.push(
+                tr(
+                    "WebDAV-Datei enthält keine Länge",
+                    "The WebDAV file has no length",
+                )
+                .to_owned(),
+            );
         }
         if resource.mtime.is_none() {
-            errors.push("WebDAV-Datei enthält keine Änderungszeit".to_owned());
+            errors.push(
+                tr(
+                    "WebDAV-Datei enthält keine Änderungszeit",
+                    "The WebDAV file has no modification time",
+                )
+                .to_owned(),
+            );
         }
         match resource.etag.as_deref() {
             Some(etag) => {
@@ -2001,7 +2350,13 @@ fn validate_resource(resource: &DavResource) -> io::Result<()> {
                     errors.push(error.to_string());
                 }
             }
-            None => errors.push("WebDAV-Datei enthält keine ETag".to_owned()),
+            None => errors.push(
+                tr(
+                    "WebDAV-Datei enthält keine ETag",
+                    "The WebDAV file has no ETag",
+                )
+                .to_owned(),
+            ),
         }
     }
     if !errors.is_empty() {
@@ -2030,13 +2385,17 @@ fn parse_collection_listing(
         let path = href_path(origin, &resource.href)?;
         if path.trim_end_matches('/') == requested_trimmed {
             if saw_self {
-                return Err(invalid("WebDAV-PROPFIND enthält die Collection doppelt"));
+                return Err(invalid(tr(
+                    "WebDAV-PROPFIND enthält die Collection doppelt",
+                    "WebDAV PROPFIND contains the collection twice",
+                )));
             }
             saw_self = true;
             if include_children && !resource.is_collection {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "WebDAV-PROPFIND-Selbstressource ist keine Collection",
-                ));
+                    "The WebDAV PROPFIND resource for the requested path is not a collection",
+                )));
             }
             if !include_children {
                 let name = requested_trimmed
@@ -2049,32 +2408,43 @@ fn parse_collection_listing(
             continue;
         }
         if !include_children {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Depth-0 enthält eine unerwartete Kindressource",
-            ));
+                "WebDAV Depth: 0 contains an unexpected child resource",
+            )));
         }
         let prefix = format!("{requested_trimmed}/");
         let relative = path
             .trim_end_matches('/')
             .strip_prefix(&prefix)
-            .ok_or_else(|| invalid("WebDAV-href liegt außerhalb der angefragten Collection"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-href liegt außerhalb der angefragten Collection",
+                    "The WebDAV href is outside the requested collection",
+                ))
+            })?;
         if relative.is_empty() || relative.contains('/') {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Depth-1 enthält keine direkte Kindressource",
-            ));
+                "WebDAV Depth: 1 contains a resource that is not a direct child",
+            )));
         }
         // `href_path` hat bereits genau einmal dekodiert.
         let name = relative.to_owned();
         validate_name(&name)?;
         if !names.insert(name.clone()) {
-            return Err(invalid("WebDAV-PROPFIND enthält einen doppelten Namen"));
+            return Err(invalid(tr(
+                "WebDAV-PROPFIND enthält einen doppelten Namen",
+                "WebDAV PROPFIND contains a duplicate name",
+            )));
         }
         result.push(resource_entry(&name, resource)?);
     }
     if !saw_self {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-PROPFIND enthält die angefragte Collection nicht",
-        ));
+            "WebDAV PROPFIND does not contain the requested collection",
+        )));
     }
     Ok(result)
 }
@@ -2100,6 +2470,7 @@ fn resource_entry(name: &str, resource: DavResource) -> io::Result<ProofListEntr
             mode: None,
             device: None,
             inode: None,
+            inode_high: None,
             hard_links: None,
         },
         provider_token: etag.map(String::into_bytes),
@@ -2108,18 +2479,27 @@ fn resource_entry(name: &str, resource: DavResource) -> io::Result<ProofListEntr
 
 fn status_line_code(value: &str) -> io::Result<u16> {
     let mut parts = value.split_whitespace();
-    let version = parts
-        .next()
-        .ok_or_else(|| invalid("WebDAV-propstat-Status ist unvollständig"))?;
+    let version = parts.next().ok_or_else(|| {
+        invalid(tr(
+            "WebDAV-propstat-Status ist unvollständig",
+            "The WebDAV propstat status is incomplete",
+        ))
+    })?;
     if version != "HTTP/1.1" {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-propstat-Status verwendet keine HTTP/1.1-Statuszeile",
-        ));
+            "The WebDAV propstat status does not use an HTTP/1.1 status line",
+        )));
     }
     let code = parts
         .next()
         .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| invalid("WebDAV-propstat-Status ist ungültig"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-propstat-Status ist ungültig",
+                "The WebDAV propstat status is invalid",
+            ))
+        })?;
     Ok(code)
 }
 
@@ -2143,8 +2523,13 @@ fn listing_token(entries: &[ProofListEntry], generation: u64) -> io::Result<Vec<
         })
         .collect::<Vec<_>>();
     rows.sort();
-    let payload = serde_json::to_vec(&(1u32, generation, rows))
-        .map_err(|error| invalid(format!("WebDAV-Listingtoken ist nicht bildbar: {error}")))?;
+    let payload = serde_json::to_vec(&(1u32, generation, rows)).map_err(|error| {
+        invalid(if is_en() {
+            format!("The WebDAV listing token could not be calculated: {error}")
+        } else {
+            format!("WebDAV-Listingtoken ist nicht bildbar: {error}")
+        })
+    })?;
     Ok(blake3::hash(&payload).as_bytes().to_vec())
 }
 
@@ -2159,7 +2544,10 @@ fn finish_bound_webdav_listing(
     if generation != current_generation || identity != current_identity {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "WebDAV-Sitzung oder Root-Identität wechselte während des vollständigen Listings",
+            tr(
+                "WebDAV-Sitzung oder Root-Identität wechselte während des vollständigen Listings",
+                "The WebDAV session or root identity changed during the complete listing",
+            ),
         ));
     }
     Ok((
@@ -2195,11 +2583,15 @@ fn complete_bound_webdav_listing_with<S>(
 }
 
 fn href_path(origin: &str, href: &str) -> io::Result<String> {
-    let base =
-        Url::parse(&format!("{origin}/")).map_err(|_| invalid("WebDAV-Origin ist ungültig"))?;
+    let base = Url::parse(&format!("{origin}/")).map_err(|_| {
+        invalid(tr(
+            "WebDAV-Origin ist ungültig",
+            "The WebDAV origin is invalid",
+        ))
+    })?;
     let url = base
         .join(href)
-        .map_err(|_| invalid("WebDAV-href ist ungültig"))?;
+        .map_err(|_| invalid(tr("WebDAV-href ist ungültig", "The WebDAV href is invalid")))?;
     if url.scheme() != base.scheme()
         || url.host_str() != base.host_str()
         || url.port_or_known_default() != base.port_or_known_default()
@@ -2208,17 +2600,27 @@ fn href_path(origin: &str, href: &str) -> io::Result<String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(invalid("WebDAV-href wechselt die gebundene Origin"));
+        return Err(invalid(tr(
+            "WebDAV-href wechselt die gebundene Origin",
+            "The WebDAV href changes the bound origin",
+        )));
     }
-    let decoded = percent_decode_str(url.path())
-        .decode_utf8()
-        .map_err(|_| invalid("WebDAV-href-Pfad ist nicht UTF-8"))?;
+    let decoded = percent_decode_str(url.path()).decode_utf8().map_err(|_| {
+        invalid(tr(
+            "WebDAV-href-Pfad ist nicht UTF-8",
+            "The WebDAV href path is not UTF-8",
+        ))
+    })?;
     normalize_server_path(&decoded)
 }
 
 fn resource_url(origin: &str, path: &str) -> io::Result<Url> {
-    let mut url =
-        Url::parse(&format!("{origin}/")).map_err(|_| invalid("WebDAV-Origin ist ungültig"))?;
+    let mut url = Url::parse(&format!("{origin}/")).map_err(|_| {
+        invalid(tr(
+            "WebDAV-Origin ist ungültig",
+            "The WebDAV origin is invalid",
+        ))
+    })?;
     let path = normalize_server_path(path)?;
     {
         // Der interne Pfad ist bereits genau einmal dekodiert. `Url::set_path`
@@ -2226,9 +2628,12 @@ fn resource_url(origin: &str, path: &str) -> io::Result<Url> {
         // übernehmen und damit einen wörtlichen Dateinamen in einen Pfadtrenner
         // umdeuten. `PathSegmentsMut::push` kodiert dagegen jedes Prozentzeichen
         // und jeden Slash innerhalb einer einzelnen Komponente erneut.
-        let mut segments = url
-            .path_segments_mut()
-            .map_err(|_| invalid("WebDAV-Origin erlaubt keine Pfadsegmente"))?;
+        let mut segments = url.path_segments_mut().map_err(|_| {
+            invalid(tr(
+                "WebDAV-Origin erlaubt keine Pfadsegmente",
+                "The WebDAV origin cannot include path segments",
+            ))
+        })?;
         segments.clear();
         for segment in path.split('/').filter(|segment| !segment.is_empty()) {
             segments.push(segment);
@@ -2242,15 +2647,21 @@ fn normalize_server_path(path: &str) -> io::Result<String> {
 }
 
 fn normalize_virtual_path(path: &Path) -> io::Result<String> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| invalid("WebDAV-Pfad ist nicht UTF-8"))?;
+    let text = path.to_str().ok_or_else(|| {
+        invalid(tr(
+            "WebDAV-Pfad ist nicht UTF-8",
+            "The WebDAV path is not UTF-8",
+        ))
+    })?;
     normalize_absolute_text(text)
 }
 
 fn normalize_absolute_text(path: &str) -> io::Result<String> {
     if !path.starts_with('/') || path.chars().any(char::is_control) {
-        return Err(invalid("WebDAV-Pfad muss sicher und absolut sein"));
+        return Err(invalid(tr(
+            "WebDAV-Pfad muss sicher und absolut sein",
+            "The WebDAV path must be safe and absolute",
+        )));
     }
     let mut components = Vec::new();
     let parts = path.split('/').collect::<Vec<_>>();
@@ -2259,7 +2670,10 @@ fn normalize_absolute_text(path: &str) -> io::Result<String> {
             if index + 1 == parts.len() {
                 continue;
             }
-            return Err(invalid("WebDAV-Pfad enthält eine leere Komponente"));
+            return Err(invalid(tr(
+                "WebDAV-Pfad enthält eine leere Komponente",
+                "The WebDAV path contains an empty component",
+            )));
         }
         validate_name(part)?;
         components.push(*part);
@@ -2304,7 +2718,10 @@ fn validate_name(name: &str) -> io::Result<()> {
         || name.contains('/')
         || name.chars().any(char::is_control)
     {
-        return Err(invalid("WebDAV-Name ist ungültig"));
+        return Err(invalid(tr(
+            "WebDAV-Name ist ungültig",
+            "The WebDAV name is invalid",
+        )));
     }
     Ok(())
 }
@@ -2321,7 +2738,12 @@ fn connect_tcp(host: &str, port: u16) -> io::Result<TcpStream> {
             Err(error) => last = Some(error),
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "WebDAV-Host fehlt")))
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            tr("WebDAV-Host fehlt", "The WebDAV host is missing"),
+        )
+    }))
 }
 
 fn required_header(
@@ -2334,9 +2756,19 @@ fn required_header(
         .iter()
         .map(|value| value.to_str())
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| invalid(format!("WebDAV-{label}-Header ist ungültig")))?;
+        .map_err(|_| {
+            invalid(if is_en() {
+                format!("The WebDAV {label} header is invalid")
+            } else {
+                format!("WebDAV-{label}-Header ist ungültig")
+            })
+        })?;
     if values.is_empty() {
-        return Err(invalid(format!("WebDAV-{label}-Header fehlt")));
+        return Err(invalid(if is_en() {
+            format!("The WebDAV {label} header is missing")
+        } else {
+            format!("WebDAV-{label}-Header fehlt")
+        }));
     }
     Ok(values.join(","))
 }
@@ -2402,7 +2834,10 @@ fn canonical_dav_header(raw: &str) -> io::Result<String> {
             .iter()
             .any(|token| token.chars().any(char::is_control))
     {
-        return Err(invalid("WebDAV-DAV-Header ist ungültig"));
+        return Err(invalid(tr(
+            "WebDAV-DAV-Header ist ungültig",
+            "The WebDAV DAV header is invalid",
+        )));
     }
     tokens.sort_unstable();
     tokens.dedup();
@@ -2422,7 +2857,11 @@ fn require_status(actual: StatusCode, expected: &[StatusCode], action: &str) -> 
     };
     Err(io::Error::new(
         kind,
-        format!("{action} antwortete mit HTTP {}", actual.as_u16()),
+        if is_en() {
+            format!("{action} returned HTTP {}", actual.as_u16())
+        } else {
+            format!("{action} antwortete mit HTTP {}", actual.as_u16())
+        },
     ))
 }
 
@@ -2430,10 +2869,19 @@ fn http_error(error: reqwest::Error) -> io::Error {
     if error.is_timeout() {
         io::Error::new(
             io::ErrorKind::TimedOut,
-            "WebDAV-Anfrage lief in ein Timeout",
+            tr(
+                "WebDAV-Anfrage lief in ein Timeout",
+                "The WebDAV request timed out",
+            ),
         )
     } else if error.is_connect() {
-        io::Error::new(io::ErrorKind::NotConnected, "WebDAV-Verbindung schlug fehl")
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            tr(
+                "WebDAV-Verbindung schlug fehl",
+                "The WebDAV connection failed",
+            ),
+        )
     } else if error.is_request() || error.is_body() {
         // Abbruch während einer bereits laufenden Anfrage oder beim Streamen des
         // Bodys: Der Server kann die Mutation (MOVE/PUT/DELETE) schon ausgeführt
@@ -2443,7 +2891,11 @@ fn http_error(error: reqwest::Error) -> io::Error {
         // klärt, statt dass Aufrufer die Mutation irrtümlich wiederholen.
         io::Error::new(
             io::ErrorKind::ConnectionAborted,
-            format!("WebDAV-Anfrage brach ab: {error}"),
+            if is_en() {
+                format!("The WebDAV request was interrupted: {error}")
+            } else {
+                format!("WebDAV-Anfrage brach ab: {error}")
+            },
         )
     } else {
         io::Error::other(error.to_string())
@@ -2453,7 +2905,10 @@ fn http_error(error: reqwest::Error) -> io::Error {
 fn read_only() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        "Diese WebDAV-VFS-Operation ist nicht verfügbar",
+        tr(
+            "Diese WebDAV-VFS-Operation ist nicht verfügbar",
+            "This WebDAV VFS operation is unavailable",
+        ),
     )
 }
 
@@ -3449,6 +3904,7 @@ mod tests {
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: b"datei.txt".to_vec(),

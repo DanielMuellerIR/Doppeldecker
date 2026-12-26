@@ -9,6 +9,7 @@ use std::io::{self, Read};
 use std::net::Ipv6Addr;
 use std::str::FromStr;
 
+use doppeldecker_core::i18n::{is_en, tr};
 use percent_encoding::percent_decode_str;
 use url::Url;
 use zeroize::Zeroizing;
@@ -80,17 +81,26 @@ pub(crate) fn read_and_parse(reader: impl Read) -> io::Result<ParsedConnection> 
     reader
         .take(MAX_INPUT_BYTES + 1)
         .read_to_end(bytes.as_mut())
-        .map_err(|_| invalid("Verbindungsdaten konnten nicht von stdin gelesen werden"))?;
+        .map_err(|_| {
+            invalid(tr(
+                "Verbindungsdaten konnten nicht von stdin gelesen werden",
+                "Could not read connection details from stdin",
+            ))
+        })?;
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(invalid("Verbindungsdaten auf stdin sind zu groß"));
+        return Err(invalid(tr(
+            "Verbindungsdaten auf stdin sind zu groß",
+            "Connection details on stdin are too large",
+        )));
     }
     let text = match String::from_utf8(std::mem::take(bytes.as_mut())) {
         Ok(text) => text,
         Err(error) => {
             let _invalid_bytes = Zeroizing::new(error.into_bytes());
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Verbindungsdaten auf stdin sind kein gültiges UTF-8",
-            ));
+                "Connection details on stdin are not valid UTF-8",
+            )));
         }
     };
     parse_text(Zeroizing::new(text))
@@ -98,7 +108,10 @@ pub(crate) fn read_and_parse(reader: impl Read) -> io::Result<ParsedConnection> 
 
 fn parse_text(text: Zeroizing<String>) -> io::Result<ParsedConnection> {
     if text.contains('\0') {
-        return Err(invalid("Verbindungsdaten enthalten ein NUL-Zeichen"));
+        return Err(invalid(tr(
+            "Verbindungsdaten enthalten ein NUL-Zeichen",
+            "Connection details contain a NUL character",
+        )));
     }
     let lines = text
         .lines()
@@ -106,9 +119,10 @@ fn parse_text(text: Zeroizing<String>) -> io::Result<ParsedConnection> {
         .filter(|line| !line.trim().is_empty())
         .collect::<Vec<_>>();
     if lines.is_empty() || lines.len() > MAX_LINES {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Verbindungsdaten fehlen oder enthalten zu viele Zeilen",
-        ));
+            "Connection details are missing or contain too many lines",
+        )));
     }
 
     let mut username = None;
@@ -117,12 +131,19 @@ fn parse_text(text: Zeroizing<String>) -> io::Result<ParsedConnection> {
     let mut unlabeled = Vec::new();
     for line in lines {
         match split_labeled_line(line) {
-            Some((Field::Username, value)) => set_once(&mut username, value.trim(), "Nutzername")?,
-            Some((Field::Password, value)) => set_once(&mut password, value, "Passwort")?,
+            Some((Field::Username, value)) => {
+                set_once(&mut username, value.trim(), tr("Nutzername", "Username"))?
+            }
+            Some((Field::Password, value)) => {
+                set_once(&mut password, value, tr("Passwort", "Password"))?
+            }
             Some((Field::Endpoint { primary }, value)) => {
                 let value = value.trim();
                 if value.is_empty() {
-                    return Err(invalid("Eine Verbindungsadresse ist leer"));
+                    return Err(invalid(tr(
+                        "Eine Verbindungsadresse ist leer",
+                        "A connection address is empty",
+                    )));
                 }
                 endpoint_values.push((value, primary));
             }
@@ -160,10 +181,13 @@ fn parse_text(text: Zeroizing<String>) -> io::Result<ParsedConnection> {
         }
     }
 
-    let username = required(username, "Nutzername")?;
-    let password = required(password, "Passwort")?;
+    let username = required(username, tr("Nutzername", "Username"))?;
+    let password = required(password, tr("Passwort", "Password"))?;
     if endpoint_values.is_empty() {
-        return Err(invalid("Verbindungsadresse fehlt"));
+        return Err(invalid(tr(
+            "Verbindungsadresse fehlt",
+            "Connection address is missing",
+        )));
     }
     validate_username(username)?;
 
@@ -177,9 +201,10 @@ fn parse_text(text: Zeroizing<String>) -> io::Result<ParsedConnection> {
         .try_fold(None, |current, protocol| match current {
             None => Ok(Some(protocol)),
             Some(existing) if existing == protocol => Ok(current),
-            Some(_) => Err(invalid(
+            Some(_) => Err(invalid(tr(
                 "Verbindungsadressen nennen widersprüchliche Protokolle",
-            )),
+                "Connection addresses specify conflicting protocols",
+            ))),
         })?;
 
     // Eine allgemeine beziehungsweise IPv4-Adresse ist der logische TLS-/SSH-Name.
@@ -215,12 +240,17 @@ impl ParsedConnection {
             .explicit_protocol
             .is_some_and(|explicit| explicit != protocol)
         {
-            return Err(invalid("Verbindungsprotokoll passt nicht zur Adresse"));
+            return Err(invalid(tr(
+                "Verbindungsprotokoll passt nicht zur Adresse",
+                "Connection protocol does not match the address",
+            )));
         }
-        let primary = self
-            .endpoints
-            .first()
-            .ok_or_else(|| invalid("Verbindungsadresse fehlt"))?;
+        let primary = self.endpoints.first().ok_or_else(|| {
+            invalid(tr(
+                "Verbindungsadresse fehlt",
+                "Connection address is missing",
+            ))
+        })?;
         let port = primary.port.unwrap_or_else(|| protocol.default_port());
         let root = primary.requested_root.clone();
         let mut hosts = Vec::new();
@@ -237,19 +267,22 @@ impl ParsedConnection {
                 || endpoint.port.unwrap_or(port) != port
                 || endpoint_root != root
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Alternativadressen müssen Protokoll, Port und Root teilen",
-                ));
+                    "Alternate addresses must share protocol, port, and root",
+                )));
             }
             let normalized = endpoint.host.trim_end_matches('.').to_ascii_lowercase();
             if seen.insert(normalized.clone()) {
                 hosts.push(normalized);
             }
         }
-        let host = hosts
-            .first()
-            .cloned()
-            .ok_or_else(|| invalid("Verbindungsadresse fehlt"))?;
+        let host = hosts.first().cloned().ok_or_else(|| {
+            invalid(tr(
+                "Verbindungsadresse fehlt",
+                "Connection address is missing",
+            ))
+        })?;
         let alternate_hosts = hosts.into_iter().skip(1).collect::<Vec<_>>();
         let name = generated_name(&host, &self.username);
         let id = stable_id(
@@ -305,7 +338,10 @@ fn normalize_label(value: &str) -> String {
 
 fn parse_endpoint(raw: &str, primary: bool) -> io::Result<ParsedEndpoint> {
     if raw.is_empty() || raw.chars().any(char::is_control) {
-        return Err(invalid("Verbindungsadresse ist ungültig"));
+        return Err(invalid(tr(
+            "Verbindungsadresse ist ungültig",
+            "Connection address is invalid",
+        )));
     }
     let explicit_scheme = raw
         .split_once("://")
@@ -314,7 +350,12 @@ fn parse_endpoint(raw: &str, primary: bool) -> io::Result<ParsedEndpoint> {
         Some("sftp") => Some(ImportProtocol::Sftp),
         Some("ftp") => Some(ImportProtocol::Ftp),
         Some("ftps") => Some(ImportProtocol::Ftps),
-        Some(_) => return Err(invalid("Verbindungsprotokoll wird nicht unterstützt")),
+        Some(_) => {
+            return Err(invalid(tr(
+                "Verbindungsprotokoll wird nicht unterstützt",
+                "Connection protocol is not supported",
+            )))
+        }
         None => None,
     };
     let parseable = if explicit_scheme.is_some() {
@@ -324,27 +365,43 @@ fn parse_endpoint(raw: &str, primary: bool) -> io::Result<ParsedEndpoint> {
     } else {
         format!("sftp://{raw}")
     };
-    let url = Url::parse(&parseable).map_err(|_| invalid("Verbindungsadresse ist ungültig"))?;
+    let url = Url::parse(&parseable).map_err(|_| {
+        invalid(tr(
+            "Verbindungsadresse ist ungültig",
+            "Connection address is invalid",
+        ))
+    })?;
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Verbindungsadresse darf keine Zugangsdaten, Query oder Fragment enthalten",
-        ));
+            "Connection address must not contain credentials, query, or fragment",
+        )));
     }
     let host = url
         .host_str()
         .filter(|host| !host.is_empty())
-        .ok_or_else(|| invalid("Verbindungsadresse enthält keinen Host"))?
+        .ok_or_else(|| {
+            invalid(tr(
+                "Verbindungsadresse enthält keinen Host",
+                "Connection address does not contain a host",
+            ))
+        })?
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
     let root_specified = !url.path().is_empty();
     let requested_root = percent_decode_str(url.path())
         .decode_utf8()
-        .map_err(|_| invalid("Remote-Root ist nicht gültiges UTF-8"))?
+        .map_err(|_| {
+            invalid(tr(
+                "Remote-Root ist nicht gültiges UTF-8",
+                "Remote root is not valid UTF-8",
+            ))
+        })?
         .into_owned();
     let requested_root = if requested_root.is_empty() {
         "/".to_owned()
@@ -355,7 +412,10 @@ fn parse_endpoint(raw: &str, primary: bool) -> io::Result<ParsedEndpoint> {
         || requested_root.len() > 4096
         || requested_root.split('/').any(|part| part == "..")
     {
-        return Err(invalid("Remote-Root ist ungültig"));
+        return Err(invalid(tr(
+            "Remote-Root ist ungültig",
+            "Remote root is invalid",
+        )));
     }
     Ok(ParsedEndpoint {
         host,
@@ -376,7 +436,10 @@ fn looks_like_endpoint(value: &str) -> bool {
 
 fn validate_username(value: &str) -> io::Result<()> {
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
-        return Err(invalid("Nutzername ist ungültig"));
+        return Err(invalid(tr(
+            "Nutzername ist ungültig",
+            "Username is invalid",
+        )));
     }
     Ok(())
 }
@@ -400,7 +463,7 @@ fn generated_name(host: &str, username: &str) -> String {
         result.pop();
     }
     if result.is_empty() {
-        "remote-verbindung".to_owned()
+        tr("remote-verbindung", "remote-connection").to_owned()
     } else {
         result
     }
@@ -432,20 +495,37 @@ fn set_once<'text>(
     field: &str,
 ) -> io::Result<()> {
     if target.replace(value).is_some() {
-        return Err(invalid(format!("{field} ist mehrfach angegeben")));
+        return Err(invalid(if is_en() {
+            format!("{field} is specified multiple times")
+        } else {
+            format!("{field} ist mehrfach angegeben")
+        }));
     }
     if value.is_empty() {
-        return Err(invalid(format!("{field} ist leer")));
+        return Err(invalid(if is_en() {
+            format!("{field} is empty")
+        } else {
+            format!("{field} ist leer")
+        }));
     }
     Ok(())
 }
 
 fn required<'text>(value: Option<&'text str>, field: &str) -> io::Result<&'text str> {
-    value.ok_or_else(|| invalid(format!("{field} fehlt")))
+    value.ok_or_else(|| {
+        invalid(if is_en() {
+            format!("{field} is missing")
+        } else {
+            format!("{field} fehlt")
+        })
+    })
 }
 
 fn ambiguous() -> io::Error {
-    invalid("Verbindungsdaten sind mehrdeutig; bitte user, password und url beschriften")
+    invalid(tr(
+        "Verbindungsdaten sind mehrdeutig; bitte user, password und url beschriften",
+        "Connection details are ambiguous; please label user, password, and url",
+    ))
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {

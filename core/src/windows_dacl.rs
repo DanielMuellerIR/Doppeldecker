@@ -1,4 +1,5 @@
 //! Getrennte Windows-DACL-Verträge für eigene Datei-Temps und bestehende Ordner.
+use crate::i18n::tr;
 use crate::windows_security::{WindowsDaclWriteIssue, WindowsSid};
 use std::io;
 
@@ -14,7 +15,10 @@ impl WindowsDaclWriteContext {
         if self.namespace == [0; 16] {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Windows-DACL-Zielkontext hat keinen Servernamensraum",
+                tr(
+                    "Windows-DACL-Zielkontext hat keinen Servernamensraum",
+                    "Windows DACL target context has no server namespace",
+                ),
             ));
         }
         self.owner.validate()?;
@@ -58,19 +62,58 @@ impl WindowsDaclTargetIssue {
 
     pub fn reason(self) -> &'static str {
         match self {
-            Self::OptionalResources => "Zusätzliche Handles für die Rechteübernahme sind derzeit nicht verfügbar; die normale Ordneranlage und Zeitübernahme bleiben erhalten",
-            Self::OptionalObservation => "Die zusätzliche Bindung für die Rechteübernahme konnte nicht vollständig beobachtet werden; die normale Ordneranlage bleibt erhalten",
-            Self::AlreadyDesired => "Der neue Ordner besitzt bereits die gewünschten Rechte; keine Rechteänderung nötig",
-            Self::NotPrepared => "Für diesen Zielkontext ist kein exakter DACL-Roundtrip vorbereitet",
-            Self::UnsupportedBackend => "Der Zieladapter besitzt keinen Windows-DACL-Schreibvertrag",
-            Self::NoStagingOwner => "Die DACL-Probe benötigt einen wiederherstellbar gebundenen Queue-Temp",
-            Self::RequiredAccessDenied => "Der Server verweigert WRITE_DAC oder einen für den Objektabschluss benötigten Zugriff",
-            Self::SecurityUnsupported => "Der Server unterstützt die benötigte Security-Abfrage oder DACL-Wirkung nicht",
-            Self::MissingOwner => "Der Owner-SID-Kontext des neuen Zielobjekts konnte nicht vollständig beobachtet werden",
-            Self::DirectoryContextMismatch => "Der bestehende Zielordner besitzt einen anderen Owner-/Group-Kontext als die Verzeichnis-DACL-Probe; die ACL wird ausgelassen",
-            Self::DifferentTempContext => "Die neue Zieldatei besitzt einen anderen Owner-/Group-Kontext als die DACL-Probe; die ACL wird ausgelassen",
-            Self::Normalized => "Der Server verändert die angefragte DACL; ein exakter Roundtrip ist nicht belegt",
-            Self::ReopenDenied => "Die DACL-Probe erlaubt das frische Öffnen für Readback und Objektabschluss nicht",
+            Self::OptionalResources => tr(
+                "Zusätzliche Handles für die Rechteübernahme sind derzeit nicht verfügbar; die normale Ordneranlage und Zeitübernahme bleiben erhalten",
+                "Additional handles for transferring permissions are currently unavailable; the directory will still be created and its timestamp transferred",
+            ),
+            Self::OptionalObservation => tr(
+                "Die zusätzliche Bindung für die Rechteübernahme konnte nicht vollständig beobachtet werden; die normale Ordneranlage bleibt erhalten",
+                "The additional binding for transferring permissions could not be fully verified; the directory will still be created",
+            ),
+            Self::AlreadyDesired => tr(
+                "Der neue Ordner besitzt bereits die gewünschten Rechte; keine Rechteänderung nötig",
+                "The new directory already has the requested permissions",
+            ),
+            Self::NotPrepared => tr(
+                "Für diesen Zielkontext ist kein exakter DACL-Roundtrip vorbereitet",
+                "An exact DACL round trip has not been prepared for this target context",
+            ),
+            Self::UnsupportedBackend => tr(
+                "Der Zieladapter besitzt keinen Windows-DACL-Schreibvertrag",
+                "The target adapter does not support writing Windows DACLs",
+            ),
+            Self::NoStagingOwner => tr(
+                "Die DACL-Probe benötigt einen wiederherstellbar gebundenen Queue-Temp",
+                "The DACL probe requires a recoverably bound queue temporary file",
+            ),
+            Self::RequiredAccessDenied => tr(
+                "Der Server verweigert WRITE_DAC oder einen für den Objektabschluss benötigten Zugriff",
+                "The server denied WRITE_DAC or access required to complete the operation on the object",
+            ),
+            Self::SecurityUnsupported => tr(
+                "Der Server unterstützt die benötigte Security-Abfrage oder DACL-Wirkung nicht",
+                "The server does not support the required security query or DACL operation",
+            ),
+            Self::MissingOwner => tr(
+                "Der Owner-SID-Kontext des neuen Zielobjekts konnte nicht vollständig beobachtet werden",
+                "The owner SID context of the new target object could not be fully observed",
+            ),
+            Self::DirectoryContextMismatch => tr(
+                "Der bestehende Zielordner besitzt einen anderen Owner-/Group-Kontext als die Verzeichnis-DACL-Probe; die ACL wird ausgelassen",
+                "The existing target directory has a different owner or group context from the directory DACL probe; the ACL is skipped",
+            ),
+            Self::DifferentTempContext => tr(
+                "Die neue Zieldatei besitzt einen anderen Owner-/Group-Kontext als die DACL-Probe; die ACL wird ausgelassen",
+                "The new target file has a different owner or group context from the DACL probe; the ACL is skipped",
+            ),
+            Self::Normalized => tr(
+                "Der Server verändert die angefragte DACL; ein exakter Roundtrip ist nicht belegt",
+                "The server changes the requested DACL, so an exact round trip could not be verified",
+            ),
+            Self::ReopenDenied => tr(
+                "Die DACL-Probe erlaubt das frische Öffnen für Readback und Objektabschluss nicht",
+                "The DACL probe could not reopen the object for readback and completion",
+            ),
         }
     }
 }
@@ -108,18 +151,54 @@ impl WindowsDaclOmission {
             Self::Target(value) => value.reason(),
             Self::Source(value) => value.reason(),
             Self::TargetDacl(value) => value.reason(),
-            Self::CreatedDirectoryListingUnobserved => "Die zusätzliche vollständige Leerheitsbeobachtung des Quellordners ist nicht verfügbar; die Rechte des neuen Ordners werden ausgelassen",
-            Self::CreatedDirectoryNonempty => "Rechte neuer Ordner werden derzeit nur für nachweislich leere Quellordner übernommen; ausgeblendete Kinder zählen weiterhin als Inhalt",
-            Self::CreatedDirectoryStreamsUnobserved => "Die vollständige Menge der Ordnerdatenströme ist nicht beobachtet; die Rechte des neuen Ordners werden ausgelassen",
-            Self::CreatedDirectoryStreamsNonempty => "Rechte neuer Ordner mit Datenströmen werden in dieser Implementierung noch nicht übernommen",
-            Self::Directory => "Verzeichnis-DACLs benötigen einen getrennten Vertrag für die dauerhafte Einzelwirkung und werden hier nicht geschrieben",
-            Self::AclOnlyChange => "Diese Ausführung unterstützt die begrenzte Rechteänderung an bestehenden Dateien nicht; gleicher Hauptinhalt wird dafür nicht ersetzt",
-            Self::FileSidContextMismatch => "Die vorhandene Datei besitzt einen anderen Owner-/Group-SID-Kontext als die Quelle; die objektweiten Dateirechte werden ausgelassen",
-            Self::FileStreamMismatch => "Quelle und Ziel besitzen unterschiedliche benannte Datenströme; die begrenzte Dateirechteänderung darf diese Abweichung nicht durch einen Inhaltsaustausch lösen",
-            Self::FileStreamsUnobserved => "Die vollständige Menge benannter Datenströme ist nicht auf beiden Seiten beobachtet; die vorhandenen Dateirechte bleiben erhalten",
-            Self::FileTargetIdentityMissing => "Die vorhandene Zieldatei besitzt keinen vollständigen Datei-ID- und Inhaltsbeleg für eine objektweite Rechteänderung",
-            Self::MissingTargetObservation => "Die Windows-DACL oder der Owner-/Group-Kontext des Zielobjekts ist nicht vollständig beobachtet",
-            Self::MissingObservation => "Die Windows-DACL der Quelle ist nicht vollständig beobachtet",
+            Self::CreatedDirectoryListingUnobserved => tr(
+                "Die zusätzliche vollständige Leerheitsbeobachtung des Quellordners ist nicht verfügbar; die Rechte des neuen Ordners werden ausgelassen",
+                "A complete additional check for an empty source directory is unavailable; permissions for the new directory are skipped",
+            ),
+            Self::CreatedDirectoryNonempty => tr(
+                "Rechte neuer Ordner werden derzeit nur für nachweislich leere Quellordner übernommen; ausgeblendete Kinder zählen weiterhin als Inhalt",
+                "Permissions are currently transferred to new directories only when the source directory is confirmed empty; hidden entries count as contents",
+            ),
+            Self::CreatedDirectoryStreamsUnobserved => tr(
+                "Die vollständige Menge der Ordnerdatenströme ist nicht beobachtet; die Rechte des neuen Ordners werden ausgelassen",
+                "The full set of directory data streams was not observed; permissions for the new directory are skipped",
+            ),
+            Self::CreatedDirectoryStreamsNonempty => tr(
+                "Rechte neuer Ordner mit Datenströmen werden in dieser Implementierung noch nicht übernommen",
+                "Transferring permissions to new directories with data streams is not yet supported",
+            ),
+            Self::Directory => tr(
+                "Verzeichnis-DACLs benötigen einen getrennten Vertrag für die dauerhafte Einzelwirkung und werden hier nicht geschrieben",
+                "Writing a directory DACL requires a separate protocol for a persistent individual change; the DACL is skipped here",
+            ),
+            Self::AclOnlyChange => tr(
+                "Diese Ausführung unterstützt die begrenzte Rechteänderung an bestehenden Dateien nicht; gleicher Hauptinhalt wird dafür nicht ersetzt",
+                "This run cannot apply a limited permissions change to existing files; identical main file contents will not be replaced to apply it",
+            ),
+            Self::FileSidContextMismatch => tr(
+                "Die vorhandene Datei besitzt einen anderen Owner-/Group-SID-Kontext als die Quelle; die objektweiten Dateirechte werden ausgelassen",
+                "The existing file and source have different owner or group SID contexts; object-wide file permissions are skipped",
+            ),
+            Self::FileStreamMismatch => tr(
+                "Quelle und Ziel besitzen unterschiedliche benannte Datenströme; die begrenzte Dateirechteänderung darf diese Abweichung nicht durch einen Inhaltsaustausch lösen",
+                "Source and target have different named data streams; the limited permissions change cannot resolve this by replacing file contents",
+            ),
+            Self::FileStreamsUnobserved => tr(
+                "Die vollständige Menge benannter Datenströme ist nicht auf beiden Seiten beobachtet; die vorhandenen Dateirechte bleiben erhalten",
+                "The full set of named data streams was not observed on both sides; existing file permissions are kept",
+            ),
+            Self::FileTargetIdentityMissing => tr(
+                "Die vorhandene Zieldatei besitzt keinen vollständigen Datei-ID- und Inhaltsbeleg für eine objektweite Rechteänderung",
+                "The existing target file lacks complete file ID and content proof for an object-wide permission change",
+            ),
+            Self::MissingTargetObservation => tr(
+                "Die Windows-DACL oder der Owner-/Group-Kontext des Zielobjekts ist nicht vollständig beobachtet",
+                "The target object's Windows DACL or owner and group context was not fully observed",
+            ),
+            Self::MissingObservation => tr(
+                "Die Windows-DACL der Quelle ist nicht vollständig beobachtet",
+                "The source Windows DACL was not fully observed",
+            ),
         }
     }
 }

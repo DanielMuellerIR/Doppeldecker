@@ -2,10 +2,11 @@
 // er erhält den jeweils aktuellen Zustand und die sichere Backendbrücke von außen.
 
 import { createFileTransfer } from "./file-transfer.js";
+import { t, tn } from "./i18n.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { invoke } from "./tauri-api.js";
 import { choiceModal, promptModal } from "./modal.js";
-import { escapeHtml, isEntryNameSafe, joinPath, errCode } from "./ui-utils.js";
+import { baseName, escapeHtml, isEntryNameSafe, joinPath, parentPath, pathSeparator, pathWithin, errCode } from "./ui-utils.js";
 
 const resumableProtocols = new Map([["webdav", "WebDAV"], ["ftps", "FTPS"], ["sftp", "SFTP"]]);
 
@@ -32,9 +33,8 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
 
   function directMutationBlocked(action) {
     if (!running()) return false;
-    showDock(`<span class="pill none">${escapeHtml(action)} derzeit belegt</span>` +
-      "Diese direkte Dateiaktion ist nach dem laufenden Auftrag wieder verfügbar. " +
-      "Navigation sowie weitere Copy-/Move-Aufträge bleiben erreichbar.", { closable: true });
+    showDock(`<span class="pill none">${escapeHtml(t("ws.actions.busyPill", { action }))}</span>` +
+      escapeHtml(t("ws.actions.busyBody")), { closable: true });
     return true;
   }
 
@@ -121,7 +121,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     const entries = selectedEntries(side);
     if (entries.some((entry) => !isEntryNameSafe(entry))) {
       showDock(
-        `<span class="pill delete">Unsicherer Dateiname</span>${escapeHtml(action)} ist für Namen ohne eindeutige UTF-8-Abbildung gesperrt. Der Eintrag bleibt unverändert.`,
+        `<span class="pill delete">${escapeHtml(t("ws.common.unsafeFilenamePill"))}</span>${escapeHtml(t("ws.actions.unsafeFilenameBody", { action }))}`,
         { closable: true },
       );
       return null;
@@ -144,7 +144,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         endpoint.provider === scope.provider
         && endpoint.profileId === scope.profileId
         && endpoint.profileRevision === scope.profileRevision
-        && (scope.path === endpoint.path || scope.path.startsWith(endpoint.path.replace(/\/$/, "") + "/"))
+        && pathWithin(scope.path, endpoint.path, scope.provider)
       ))) {
         return Promise.resolve();
       }
@@ -179,9 +179,9 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     const destinationSide = side === "left" ? "right" : "left";
     const source = paneScope(side);
     const target = paneScope(destinationSide);
-    const entries = safeSelectedEntries(side, kind === "copy" ? "Kopieren" : "Verschieben");
+    const entries = safeSelectedEntries(side, kind === "copy" ? t("ws.actions.copy") : t("ws.actions.move"));
     if (!entries) return;
-    return transfer(kind, source, target, entries.map(entry => joinPath(source.path, entry.name)),
+    return transfer(kind, source, target, entries.map(entry => joinPath(source.path, entry.name, source.provider)),
       beginAction([source, target]));
   }
 
@@ -197,10 +197,10 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     if (enqueueBlocked()) return;
     const source = paneScope(side);
     const target = paneScope(side === "left" ? "right" : "left");
-    const entries = safeSelectedEntries(side, "Fortsetzbares Kopieren");
+    const entries = safeSelectedEntries(side, t("ws.actions.resumableCopyAction"));
     if (!entries) return;
     if (!canResumeCopy(side, entries)) {
-      showDock('<span class="pill none">Fortsetzbar kopieren</span>Wähle reguläre Dateien lokal, über WebDAV, FTPS oder SFTP. Öffne im anderen Pane einen lokalen Zielordner.', { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("ws.actions.resumableCopyPill"))}</span>${escapeHtml(t("ws.actions.resumableCopyHint"))}`, { closable: true });
       return;
     }
     const remoteProtocol = resumableProtocols.get(source.provider);
@@ -212,10 +212,10 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       const clientId = crypto.randomUUID();
       requestId = clientId;
       const check = source.provider !== "webdav"
-        ? "Der Server berechnet die Prüfsumme der gesamten Datei."
-        : "Die Dateiversion und ein kurzer Bytebereich werden geprüft.";
+        ? t("ws.actions.resumablePrepChecksum")
+        : t("ws.actions.resumablePrepWebdav");
       finishPreparation = showDownloadPreparation(
-        `<span class="pill copy">${remoteProtocol} · Fortsetzbarer Download</span> ${check}`,
+        `<span class="pill copy">${escapeHtml(t("ws.actions.resumableDownloadPill", { protocol: remoteProtocol }))}</span> ${escapeHtml(check)}`,
         () => invoke("cancel_resumable_copy_preparation", { requestId: clientId }),
       );
     }
@@ -223,19 +223,18 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     try {
       await invoke("enqueue_resumable_copy", {
         sourceRoot: source.path,
-        sourcePaths: entries.map(entry => joinPath(source.path, entry.name)),
+        sourcePaths: entries.map(entry => joinPath(source.path, entry.name, source.provider)),
         targetRoot: target.path,
         ...(remoteProtocol ? { remoteSource: paneEndpoint(source), requestId } : {}),
       });
       if (revision === dockRevision()) {
-        const selection = entries.length === 1 ? "Eine Datei" : `${entries.length} Dateien`;
-        showDock(`<span class="pill copy">Fortsetzbare Kopie</span>${selection} eingereiht.`, { closable: true });
+        showDock(`<span class="pill copy">${escapeHtml(t("ws.actions.resumableEnqueuedPill"))}</span>${escapeHtml(tn("ws.actions.resumableEnqueuedBody", entries.length, { count: entries.length }))}`, { closable: true });
       }
     } catch (error) {
       if (remoteProtocol && errCode(error) === "interrupted") {
-        if (revision === dockRevision()) showDock('<span class="pill none">Downloadvorbereitung abgebrochen</span>', { closable: true });
+        if (revision === dockRevision()) showDock(`<span class="pill none">${escapeHtml(t("ws.actions.resumablePrepCancelled"))}</span>`, { closable: true });
       } else {
-        showError("Kopieren", error);
+        showError(t("ws.actions.copy"), error);
       }
     } finally {
       if (finishPreparation) {
@@ -249,7 +248,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     const pane = panes[side];
     const entries = pane.sel.has(index) ? selectedEntries(side) : [pane.entries[index]];
     if (!entries.length || entries.some(entry => !entry || !isEntryNameSafe(entry))) return null;
-    return { source: paneScope(side), items: entries.map(entry => joinPath(pane.path, entry.name)) };
+    return { source: paneScope(side), items: entries.map(entry => joinPath(pane.path, entry.name, pane.provider)) };
   }
 
   async function copyDrop(side, drag, paths = []) {
@@ -259,23 +258,24 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       if (!sameScope(drag.source)) return;
       return transfer("copy", drag.source, target, drag.items, beginAction([drag.source, target]));
     }
-    return pastePaths("copy", target, paths, undefined, "Drop");
+    return pastePaths("copy", target, paths, undefined, t("ws.actions.originDrop"));
   }
 
-  async function pastePaths(kind, target, paths, onEnqueued, origin = "Zwischenablage") {
+  async function pastePaths(kind, target, paths, onEnqueued, origin = t("ws.actions.originClipboard")) {
     if (enqueueBlocked() || !sameScope(target)) return false;
-    // Finder kann Dateien aus mehreren Ordnern liefern. Jeder Elternordner bleibt
-    // ein eigener Quell-Root; die bestehende Backendprüfung bindet die echten Pfade.
+    // Die native Übergabe kann mehrere Ordner betreffen. Jeder Elternordner
+    // bleibt ein eigener Quell-Root, den das Backend prüft.
     const groups = new Map();
     for (const path of new Set(paths)) {
-      if (typeof path !== "string" || !path.startsWith("/") || path.endsWith("/")) continue;
-      const parent = path.slice(0, path.lastIndexOf("/")) || "/";
+      if (typeof path !== "string" || path.endsWith("/") || path.endsWith(pathSeparator(path))) continue;
+      const parent = parentPath(path);
+      if (parent === null) continue;
       if (!groups.has(parent)) groups.set(parent, []);
       groups.get(parent).push(path);
     }
     if (groups.size === 0) {
       showDock(
-        `<span class="pill delete">${escapeHtml(origin)} nicht eingereiht</span>Die Übergabe enthielt keine regulären absoluten Dateipfade.`,
+        `<span class="pill delete">${escapeHtml(t("ws.actions.originNotQueuedPill", { origin }))}</span>${escapeHtml(t("ws.actions.noRegularAbsolutePaths"))}`,
         { closable: true },
       );
       return;
@@ -301,12 +301,12 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     if (remaining > 0) {
       // Ein stiller Teilabbruch wäre Datenverlust aus Nutzersicht: sichtbar machen,
       // wie viele Quellordner dieses Drops nicht eingereiht wurden.
-      const detail = `${remaining} von ${groups.size} Quellordnern wurden nicht eingereiht.`;
+      const detail = t("ws.actions.remainingSourceFolders", { remaining, total: groups.size });
       if (stopped?.error) {
-        showError(`Übertragung unvollständig · ${detail}`, stopped.error);
+        showError(t("ws.actions.transferIncompleteError", { detail }), stopped.error);
       } else {
         showDock(
-          `<span class="pill delete">${escapeHtml(origin)} unvollständig</span>${detail}${stopped?.blockerHtml ? `<br>${stopped.blockerHtml}` : ""}`,
+          `<span class="pill delete">${escapeHtml(t("ws.actions.originIncompletePill", { origin }))}</span>${escapeHtml(detail)}${stopped?.blockerHtml ? `<br>${stopped.blockerHtml}` : ""}`,
           { closable: true },
         );
       }
@@ -315,13 +315,13 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
   }
 
   async function trashSelection() {
-    if (directMutationBlocked("Löschen")) return;
+    if (directMutationBlocked(t("ws.actions.delete"))) return;
     const side = activeSide();
     const scope = paneScope(side);
     const action = beginAction([scope]);
-    const entries = safeSelectedEntries(side, "Papierkorb");
+    const entries = safeSelectedEntries(side, t("ws.actions.trash"));
     if (!entries?.length) return;
-    const items = entries.map((entry) => joinPath(scope.path, entry.name));
+    const items = entries.map((entry) => joinPath(scope.path, entry.name, scope.provider));
     if (scope.provider !== "local") {
       const operation = /** @satisfies {import("./routine-file-wire.js").ProviderDeleteRequestWire} */ ({
         endpoint: paneEndpoint(scope), items,
@@ -331,34 +331,51 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         if (!actionIsCurrent(action)) return;
         let confirmation = null;
         if (preview.mode === "quarantine") {
+          const bodyHtml = escapeHtml(t("ws.actions.deleteQuarantineBody", {
+            items: "\u0001",
+            entries: "\u0002",
+            bytes: "\u0003",
+            provider: scope.provider.toUpperCase(),
+            profileId: scope.profileId,
+            path: "\u0004",
+          }))
+            .replace("\u0001", `<b>${preview.plan.items.length}</b>`)
+            .replace("\u0002", `<b>${preview.plan.entries}</b>`)
+            .replace("\u0003", `<b>${preview.plan.bytes}</b>`)
+            .replace("\u0004", `<code>${escapeHtml(scope.path)}</code>`) +
+            `<br><br>${escapeHtml(t("ws.actions.deleteQuarantineHint"))}`;
           const choice = await choiceModal(
-            "Entfernen und sichern",
-            `<b>${preview.plan.items.length}</b> ausgewählte Einträge mit insgesamt ` +
-              `<b>${preview.plan.entries}</b> Objekten und <b>${preview.plan.bytes}</b> Byte werden ` +
-              `unter ${escapeHtml(scope.provider.toUpperCase())} · ${escapeHtml(scope.profileId)} · ` +
-              `<code>${escapeHtml(scope.path)}</code> entfernt und gesichert.` +
-              "<br><br>Sie finden die Sicherung unter „Gehe zu → Frühere Versionen wiederherstellen“. Der lokale Papierkorb bleibt unverändert.",
+            t("ws.actions.removeAndBackup"),
+            bodyHtml,
             [
-              { label: "Abbrechen", value: "cancel", cls: "ghost" },
-              { label: "Entfernen und sichern", value: "quarantine", cls: "danger" },
+              { label: t("ws.common.cancel"), value: "cancel", cls: "ghost" },
+              { label: t("ws.actions.removeAndBackup"), value: "quarantine", cls: "danger" },
             ],
           );
           if (!actionIsCurrent(action)) return;
           if (choice !== "quarantine") return;
         } else {
           const limitations = preview.capabilities?.limitations || [];
-          const description = `${preview.plan.items.length} ausgewählte Einträge, ${preview.plan.entries} Objekte und ${preview.plan.bytes} Byte in ${scope.path}.\n\n`
-            + "Die Einträge werden dauerhaft gelöscht. Es gibt keinen Papierkorb und keine Wiederherstellung durch Doppeldecker.\n\n"
+          const summaryArgs = {
+            items: preview.plan.items.length,
+            entries: preview.plan.entries,
+            bytes: preview.plan.bytes,
+          };
+          const warning = t("ws.actions.deletePermanentWarning");
+          const description = `${t("ws.actions.deletePermanentSummary", { ...summaryArgs, path: scope.path })}\n\n`
+            + `${warning}\n\n`
             + limitations.join("\n\n");
-          const detail = `<p>${preview.plan.items.length} ausgewählte Einträge, ${preview.plan.entries} Objekte und ${preview.plan.bytes} Byte in <code>${escapeHtml(scope.path)}</code>.</p>`
-            + "<p>Die Einträge werden dauerhaft gelöscht. Es gibt keinen Papierkorb und keine Wiederherstellung durch Doppeldecker.</p>"
+          const summaryHtml = escapeHtml(t("ws.actions.deletePermanentSummary", { ...summaryArgs, path: "\u0001" }))
+            .replace("\u0001", `<code>${escapeHtml(scope.path)}</code>`);
+          const detail = `<p>${summaryHtml}</p>`
+            + `<p>${escapeHtml(warning)}</p>`
             + limitations.map(note => `<p>${escapeHtml(note)}</p>`).join("");
           if (preview.confirmation) {
-            confirmation = await promptModal(`Große endgültige Löschung: exakt „${preview.confirmation}“ eingeben`, "", { description });
+            confirmation = await promptModal(t("ws.actions.deleteLargePrompt", { confirmation: preview.confirmation }), "", { description });
             if (!actionIsCurrent(action) || confirmation !== preview.confirmation) return;
           } else {
-            const choice = await choiceModal("Dauerhaft löschen", detail,
-              [{ label: "Abbrechen", value: "cancel", cls: "ghost" }, { label: "Dauerhaft löschen", value: "confirm", cls: "danger" }]);
+            const choice = await choiceModal(t("ws.actions.deletePermanent"), detail,
+              [{ label: t("ws.common.cancel"), value: "cancel", cls: "ghost" }, { label: t("ws.actions.deletePermanent"), value: "confirm", cls: "danger" }]);
             if (!actionIsCurrent(action) || choice !== "confirm") return;
           }
         }
@@ -373,14 +390,14 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         await invoke("enqueue_provider_delete", { request });
         if (!actionIsCurrent(action)) return;
         const label = preview.mode === "quarantine"
-          ? "Entfernen und sichern"
-          : "Dauerhaft löschen";
+          ? t("ws.actions.removeAndBackup")
+          : t("ws.actions.deletePermanent");
         showDock(
-          `<span class="pill delete">${label}</span>${items.length} Eintrag/Einträge sicher in die persistente Queue eingereiht`,
+          `<span class="pill delete">${escapeHtml(label)}</span>${escapeHtml(tn("ws.actions.deleteQueuedBody", items.length, { count: items.length }))}`,
           { closable: true },
         );
       } catch (error) {
-        if (actionIsCurrent(action)) showError("Remote-Löschen", error);
+        if (actionIsCurrent(action)) showError(t("ws.actions.remoteDeleteError"), error);
       }
       return;
     }
@@ -390,27 +407,27 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       // Ein unklarer Ausgang ist weder Erfolg noch Fehlschlag und wird deshalb
       // eigens benannt: `trashed + failed + unclear` ergibt die Gesamtzahl.
       const bilanz = [
-        result.failed ? `${result.failed} fehlgeschlagen` : "",
-        result.unclear ? `${result.unclear} mit unklarem Ausgang` : "",
+        result.failed ? t("ws.actions.trashFailedCount", { count: result.failed }) : "",
+        result.unclear ? t("ws.actions.trashUnclearCount", { count: result.unclear }) : "",
       ].filter(Boolean);
       const detail = result.errors.length
-        ? ` · ${bilanz.length ? bilanz.join(", ") : "Warnung"}: ${escapeHtml(result.errors.join("; "))}`
+        ? ` · ${escapeHtml(bilanz.length ? bilanz.join(", ") : t("ws.common.warning"))}: ${escapeHtml(result.errors.join("; "))}`
         : "";
       showDock(
-        `<span class="pill ok">Papierkorb</span>${result.trashed} Objekt(e) in den Papierkorb gelegt (wiederherstellbar)${detail}`,
+        `<span class="pill ok">${escapeHtml(t("ws.actions.trash"))}</span>${escapeHtml(tn("ws.actions.trashedBody", result.trashed, { count: result.trashed }))}${detail}`,
         { closable: true },
       );
       await refreshMatchingPanes(scope);
     } catch (error) {
       // Der Aufruf kann nach Teilwirkung scheitern. Auch dann bleibt sein Fehler
       // sichtbar und jede noch passende Pane liest den tatsächlichen Bestand neu.
-      showError("Fehler", error);
+      showError(t("ws.common.error"), error);
       await refreshMatchingPanes(scope).catch(() => {});
     }
   }
 
   async function renameCursor() {
-    if (directMutationBlocked("Umbenennen")) return;
+    if (directMutationBlocked(t("ws.actions.rename"))) return;
     const side = activeSide();
     const pane = panes[side];
     const entry = pane.entries[pane.cursor];
@@ -424,7 +441,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     // verlustbehaftete Anzeigename einen fremden Servereintrag umbenennen.
     if (!isEntryNameSafe(entry)) {
       showDock(
-        `<span class="pill delete">Unsicherer Dateiname</span>Umbenennen ist für Namen ohne eindeutige UTF-8-Abbildung gesperrt. Der Eintrag bleibt unverändert.`,
+        `<span class="pill delete">${escapeHtml(t("ws.common.unsafeFilenamePill"))}</span>${escapeHtml(t("ws.actions.unsafeFilenameBody", { action: t("ws.actions.rename") }))}`,
         { closable: true },
       );
       return;
@@ -435,25 +452,25 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       try {
         contract = await invoke("provider_rename_contract", { endpoint: paneEndpoint(scope) });
       } catch (error) {
-        if (actionIsCurrent(action)) showError("Fehler", error);
+        if (actionIsCurrent(action)) showError(t("ws.common.error"), error);
         return;
       }
       if (!actionIsCurrent(action)) return;
       if (contract.kind === "blocked") {
-        showDock(`<span class="pill warn">Umbenennen</span>${escapeHtml((contract.blockers || []).join(" · "))}`, { closable: true });
+        showDock(`<span class="pill warn">${escapeHtml(t("ws.actions.rename"))}</span>${escapeHtml((contract.blockers || []).join(" · "))}`, { closable: true });
         return;
       }
     }
-    const name = await promptModal("Umbenennen", entryName, {
+    const name = await promptModal(t("ws.actions.rename"), entryName, {
       copyableDescription: contract.kind === "confirmed",
       description: contract.kind === "confirmed"
-        ? [contract.execution_class === "best_effort" ? "Best Effort" : "Abgesichert", ...(contract.limitations || [])].join(" · ")
+        ? [contract.execution_class === "best_effort" ? t("ws.common.bestEffort") : t("ws.common.guarded"), ...(contract.limitations || [])].join(" · ")
         : "",
     });
     if (!actionIsCurrent(action)) return;
     if (name == null || name.trim() === "" || name === entryName) return;
     try {
-      const path = joinPath(scope.path, entryName);
+      const path = joinPath(scope.path, entryName, scope.provider);
       let newPath;
       let resultDetail = "";
       if (!actionIsCurrent(action)) return;
@@ -475,12 +492,12 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
           // Dieselbe dreiwertige Auskunft wie im CLI: Ordner, Datei oder (bei
           // einer erst serverseitig erkannten späten Kollision) unbestimmt.
           const existing = report.existingIsDir === true
-            ? "ein vorhandener Ordner"
+            ? t("ws.actions.existingFolder")
             : report.existingIsDir === false
-              ? "eine vorhandene Datei"
-              : "ein vorhandener Eintrag";
+              ? t("ws.actions.existingFile")
+              : t("ws.actions.existingEntry");
           showDock(
-            `<span class="pill warn">Umbenennen</span>„${escapeHtml(name.trim())}“ ist bereits belegt (${existing}) — es wurde nichts verändert`,
+            `<span class="pill warn">${escapeHtml(t("ws.actions.rename"))}</span>${escapeHtml(t("ws.actions.renameCollision", { name: name.trim(), existing }))}`,
             { closable: true },
           );
           return;
@@ -492,22 +509,23 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         // deshalb immer anzeigen; Klasse und Reconnect-Bestätigung stehen nur als
         // zusätzliche Angabe davor. Ein kurzer Hinweis statt einer modalen Warnung.
         const notes = [];
-        if (report.class === "best_effort") notes.push("Best Effort");
+        if (report.class === "best_effort") notes.push(t("ws.common.bestEffort"));
         if (report.verifiedAfterReconnect) {
-          notes.push("Ergebnis nach Verbindungsabbruch per Listing bestätigt");
+          notes.push(t("ws.actions.verifiedAfterReconnect"));
         }
         const limitations = Array.isArray(report.limitations) ? report.limitations : [];
         resultDetail = [...notes, ...limitations].join(" · ");
       }
+      const newName = baseName(newPath, scope.provider);
       showDock(
-        `<span class="pill ok">Umbenannt</span>${escapeHtml(newPath.split("/").pop())}`
+        `<span class="pill ok">${escapeHtml(t("ws.actions.renamedPill"))}</span>${escapeHtml(newName)}`
           + (resultDetail ? ` · ${escapeHtml(resultDetail)}` : ""),
         { closable: true },
       );
-      await refreshMatchingPanes(scope, newPath.split("/").pop());
+      await refreshMatchingPanes(scope, newName);
     } catch (error) {
       const unclear = errCode(error) === "outcome_unclear";
-      showError(unclear ? "Ausgang unklar" : "Fehler", error, { foldDetails: unclear });
+      showError(unclear ? t("ws.common.outcomeUnclear") : t("ws.common.error"), error, { foldDetails: unclear });
       // Auch ein Fehler kann nach bereits vollzogener Wirkung eintreffen. Jede
       // noch passende Pane liest deshalb neu; eine andere Navigation bleibt stehen.
       await refreshMatchingPanes(scope).catch(() => {});
@@ -515,7 +533,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
   }
 
   async function newFolder() {
-    if (directMutationBlocked("Ordner anlegen")) return;
+    if (directMutationBlocked(t("ws.actions.createFolder"))) return;
     const side = activeSide();
     const scope = paneScope(side);
     const action = beginAction([scope]);
@@ -527,7 +545,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     // abbrechen statt still.
     if (!scope.path) {
       showDock(
-        `<span class="pill warn">Ordner anlegen</span>Diese Pane zeigt gerade keinen Ordner an (das letzte Listing schlug fehl). Bitte zuerst einen Pfad öffnen.`,
+        `<span class="pill warn">${escapeHtml(t("ws.actions.createFolder"))}</span>${escapeHtml(t("ws.actions.createFolderNoPath"))}`,
         { closable: true },
       );
       return;
@@ -536,14 +554,14 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     if (scope.provider !== "local") {
       try {
         contract = await invoke("provider_folder_contract", { endpoint: paneEndpoint(scope) });
-      } catch (error) { if (actionIsCurrent(action)) showError("Ordner anlegen", error); return; }
+      } catch (error) { if (actionIsCurrent(action)) showError(t("ws.actions.createFolder"), error); return; }
       if (!actionIsCurrent(action)) return;
       if (!contract.execution_class) {
-        showDock(`<span class="pill warn">Ordner anlegen gesperrt</span>${escapeHtml((contract.blockers || []).join("; "))}`, { closable: true });
+        showDock(`<span class="pill warn">${escapeHtml(t("ws.actions.createFolderBlockedPill"))}</span>${escapeHtml((contract.blockers || []).join("; "))}`, { closable: true });
         return;
       }
     }
-    const name = await promptModal("Neuer Ordner", "Neuer Ordner", {
+    const name = await promptModal(t("ws.actions.newFolder"), t("ws.actions.newFolder"), {
       copyableDescription: Boolean(contract),
       description: (contract?.limitations || []).join(" ") || null,
     });
@@ -563,14 +581,15 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
         : await invoke("create_folder", { parent: scope.path, name });
       const path = typeof report === "string" ? report : report.path;
       const notes = typeof report === "string" ? [] : report.limitations || [];
+      const folderName = baseName(path, scope.provider);
       showDock(
-        `<span class="pill ok">Ordner angelegt</span>${escapeHtml(path.split("/").pop())}${notes.length ? ` · ${escapeHtml(notes.join(" · "))}` : ""}`,
+        `<span class="pill ok">${escapeHtml(t("ws.actions.folderCreatedPill"))}</span>${escapeHtml(folderName)}${notes.length ? ` · ${escapeHtml(notes.join(" · "))}` : ""}`,
         { closable: true },
       );
-      await refreshMatchingPanes(scope, path.split("/").pop());
+      await refreshMatchingPanes(scope, folderName);
     } catch (error) {
       const unclear = errCode(error) === "outcome_unclear";
-      showError(unclear ? "Ausgang unklar" : "Fehler", error, { foldDetails: unclear });
+      showError(unclear ? t("ws.common.outcomeUnclear") : t("ws.common.error"), error, { foldDetails: unclear });
       await refreshMatchingPanes(scope).catch(() => {});
     }
   }

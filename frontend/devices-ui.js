@@ -1,20 +1,14 @@
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
-import { $, escapeHtml, fmtEntrySize } from "./ui-utils.js";
+import { $, escapeHtml, fmtEntrySize, pathWithin } from "./ui-utils.js";
 
 /** @typedef {import("./system-mount-wire.js").SystemMountWire} SystemMountWire */
 
-const KIND_LABELS = {
-  internal: "Intern",
-  external: "Extern",
-  network: "Netzwerk",
-  volume: "Volume",
-};
-
-function pathWithin(path, root) {
-  if (!path || !root) return false;
-  if (path === root) return true;
-  const prefix = root.endsWith("/") ? root : `${root}/`;
-  return path.startsWith(prefix);
+function kindLabel(kind) {
+  if (kind === "internal") return t("ws.devices.kind.internal");
+  if (kind === "external") return t("ws.devices.kind.external");
+  if (kind === "network") return t("ws.devices.kind.network");
+  return t("ws.devices.kind.volume");
 }
 
 /** Seitenleistenansicht der vom Core frisch erkannten Mounts. Die opaque ID ist die
@@ -30,26 +24,28 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
     const list = $(selector);
     if (!list) return;
     if (!visibleMounts.length) {
-      list.innerHTML = `<li class="device-empty">${emptyText}</li>`;
+      list.innerHTML = `<li class="device-empty">${escapeHtml(emptyText)}</li>`;
       return;
     }
     list.innerHTML = visibleMounts.map((mount) => {
-      const pathTitle = mount.path ? ` · ${mount.path}` : " · Pfad nicht darstellbar";
+      const pathTitle = mount.path ? ` · ${mount.path}` : ` · ${t("ws.devices.pathUnavailable")}`;
       const capacity = mount.space_error
-        ? "Speicher nicht abrufbar"
+        ? escapeHtml(t("ws.devices.spaceUnavailable"))
         : mount.total_bytes > 0
-          ? `${fmtEntrySize(mount.available_bytes)} frei von ${fmtEntrySize(mount.total_bytes)}`
-          : "Speichergröße unbekannt";
+          ? escapeHtml(t("ws.devices.capacityFreeOf", { available: "\u0001", total: "\u0002" }))
+            .replace("\u0001", `<span>${escapeHtml(fmtEntrySize(mount.available_bytes))}</span>`)
+            .replace("\u0002", `<span>${escapeHtml(fmtEntrySize(mount.total_bytes))}</span>`)
+          : escapeHtml(t("ws.devices.spaceUnknown"));
       const spaceErrorTitle = mount.space_error ? ` · ${mount.space_error.message}` : "";
       const disabled = mount.path ? "" : " path-unavailable";
       return `<li class="device-item${disabled}" data-mount-id="${escapeHtml(mount.id)}"
-        title="${escapeHtml(`${KIND_LABELS[mount.kind] || "Volume"} · ${mount.filesystem}${pathTitle}${spaceErrorTitle}`)}">
+        title="${escapeHtml(`${kindLabel(mount.kind)} · ${mount.filesystem}${pathTitle}${spaceErrorTitle}`)}">
         <span class="side-icon device-${escapeHtml(mount.kind)}" aria-hidden="true"></span>
         <span class="device-name">${escapeHtml(mount.name)}
-          <small class="device-space">${escapeHtml(capacity)}</small>
+          <small class="device-space">${capacity}</small>
         </span>
         ${mount.ejectable
-          ? `<button class="device-eject icon-btn" type="button" data-eject-mount="${escapeHtml(mount.id)}" aria-label="${escapeHtml(mount.name)} auswerfen" title="Auswerfen">⏏</button>`
+          ? `<button class="device-eject icon-btn" type="button" data-eject-mount="${escapeHtml(mount.id)}" aria-label="${escapeHtml(t("ws.devices.ejectAction", { name: mount.name }))}" title="${escapeHtml(t("ws.devices.ejectTitle"))}">⏏</button>`
           : ""}
       </li>`;
     }).join("");
@@ -59,12 +55,12 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
     renderMountList(
       "#device-list",
       mounts.filter(mount => mount.kind !== "network"),
-      "Keine sichtbaren Volumes.",
+      t("ws.devices.emptyVolumes"),
     );
     renderMountList(
       "#share-list",
       mounts.filter(mount => mount.kind === "network"),
-      "Keine eingehängten Freigaben.",
+      t("ws.devices.emptyShares"),
     );
   }
 
@@ -79,7 +75,7 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
       if (request !== loadGeneration) return;
       mounts = [];
       render();
-      if (!silent) showError("Geräte und Freigaben", error);
+      if (!silent) showError(t("ws.devices.errorTitle"), error);
     }
   }
 
@@ -88,7 +84,7 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
     try {
       mounts = await invoke("eject_system_mount", { id: mount.id });
     } catch (error) {
-      showError(`${mount.name} auswerfen`, error);
+      showError(t("ws.devices.ejectAction", { name: mount.name }), error);
       await load({ silent: true });
       return;
     }
@@ -124,13 +120,13 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
       }));
       render();
       showDock(
-        `<span class="pill ok">Ausgeworfen</span>${escapeHtml(mount.name)} ist nicht mehr eingehängt.`,
+        `<span class="pill ok">${escapeHtml(t("ws.devices.ejectedPill"))}</span>${escapeHtml(t("ws.devices.ejectedText", { name: mount.name }))}`,
         { closable: true },
       );
     } catch (error) {
       render();
       showError(
-        `${mount.name} ausgeworfen, Pane-Rückfall fehlgeschlagen`,
+        t("ws.devices.ejectedFallbackFailed", { name: mount.name }),
         error,
       );
     }

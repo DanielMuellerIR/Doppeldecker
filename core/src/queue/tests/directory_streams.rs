@@ -198,6 +198,7 @@
             .into_iter()
             .enumerate()
             .map(|(index, state)| QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),

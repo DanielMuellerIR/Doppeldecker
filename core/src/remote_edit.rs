@@ -1,11 +1,11 @@
 //! Private, versionsgebundene Arbeitskopien für bewusstes Remote-Bearbeiten.
 //! Die Kopie für einen Queueauftrag bleibt von späteren Editoränderungen getrennt.
 
+use crate::i18n::tr;
 use crate::local_fs::{open_read_beneath, RootHandle};
+use crate::os_io::{file_version_stamp, FileVersionStamp};
 use crate::{coded_error, Cancel, ErrorCode, LocalVfs, Vfs};
-use std::fs::Metadata;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub struct WorkingCopy {
@@ -16,23 +16,23 @@ pub struct WorkingCopy {
 
 #[derive(PartialEq, Eq)]
 struct Version {
-    device: u64,
-    inode: u64,
-    size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
+    stamp: FileVersionStamp,
+    #[cfg(unix)]
     mode: u32,
 }
 impl Version {
-    fn of(meta: &Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.len(),
-            mtime: (meta.mtime(), meta.mtime_nsec()),
-            ctime: (meta.ctime(), meta.ctime_nsec()),
-            mode: meta.mode(),
-        }
+    fn of(file: &std::fs::File) -> io::Result<Self> {
+        let stamp = file_version_stamp(file)?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::MetadataExt;
+            file.metadata()?.mode()
+        };
+        Ok(Self {
+            stamp,
+            #[cfg(unix)]
+            mode,
+        })
     }
 }
 
@@ -40,7 +40,10 @@ fn drift() -> io::Error {
     coded_error(
         io::ErrorKind::InvalidData,
         ErrorCode::PlanDrift,
-        "Arbeitsdatei änderte sich während der Savevorbereitung",
+        tr(
+            "Arbeitsdatei änderte sich während der Savevorbereitung",
+            "Working file changed while preparing to save",
+        ),
     )
 }
 fn not_cancelled(cancel: &Cancel) -> io::Result<()> {
@@ -48,7 +51,7 @@ fn not_cancelled(cancel: &Cancel) -> io::Result<()> {
         Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Remote-Bearbeitung abgebrochen",
+            tr("Remote-Bearbeitung abgebrochen", "Remote edit cancelled"),
         ))
     } else {
         Ok(())
@@ -64,28 +67,28 @@ fn read_version(
     let parent = source.parent().ok_or_else(drift)?;
     let root = RootHandle::open_nofollow(parent)?;
     let mut input = open_read_beneath(&root, source)?;
-    let before = Version::of(&input.metadata()?);
+    let before = Version::of(&input)?;
     let mut hash = blake3::Hasher::new();
     let mut count = 0u64;
     let mut buffer = vec![0; crate::atomic_file::COPY_BUFFER_BYTES];
     loop {
         not_cancelled(cancel)?;
         let bytes = input.read(&mut buffer)?;
-        if !root.is_current()? || Version::of(&input.metadata()?) != before {
+        if !root.is_current()? || Version::of(&input)? != before {
             return Err(drift());
         }
         if bytes == 0 {
             break;
         }
         count = count.checked_add(bytes as u64).ok_or_else(drift)?;
-        if count > before.size {
+        if count > before.stamp.len {
             return Err(drift());
         }
         consume(&buffer[..bytes])?;
         hash.update(&buffer[..bytes]);
     }
     let visible = open_read_beneath(&root, source)?;
-    if count != before.size || Version::of(&visible.metadata()?) != before || !root.is_current()? {
+    if count != before.stamp.len || Version::of(&visible)? != before || !root.is_current()? {
         return Err(drift());
     }
     Ok((count, hash.finalize()))
@@ -121,9 +124,20 @@ pub(crate) fn validate_copy_name(name: &str, cancel: &Cancel) -> io::Result<()> 
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Originalname ist kein einzelner Dateiname",
+            tr(
+                "Originalname ist kein einzelner Dateiname",
+                "Original name is not a single filename",
+            ),
         ));
     }
+    #[cfg(windows)]
+    crate::path::validate_windows_file_name(name).map_err(|error| {
+        coded_error(
+            io::ErrorKind::InvalidInput,
+            ErrorCode::InvalidInput,
+            error.to_string(),
+        )
+    })?;
     Ok(())
 }
 
@@ -143,7 +157,7 @@ pub(crate) fn write_working_copy(
         drop(output);
         vfs.set_mode(&target, mode & 0o777)?;
         vfs.sync_file(&target)?;
-        vfs.sync_dir(directory)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(directory))?;
         Ok(WorkingCopy {
             path: target.clone(),
             bytes,
@@ -187,7 +201,10 @@ pub fn bind_original_replacement(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            "Originaldatei änderte sich vor dem Rückupload; bitte neu öffnen",
+            tr(
+                "Originaldatei änderte sich vor dem Rückupload; bitte neu öffnen",
+                "Original file changed before re-uploading; please reopen it",
+            ),
         ));
     }
     Ok(proofs)

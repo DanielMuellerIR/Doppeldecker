@@ -1,5 +1,6 @@
 // @ts-check
 
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { $, errText, escapeHtml } from "./ui-utils.js";
@@ -29,16 +30,16 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
 
   async function open() {
     try { await refresh(); }
-    catch (error) { showError("Remote-Bearbeitung", error); return; }
+    catch (error) { showError(t("syncui.remoteEdit.title"), error); return; }
     showOwnedModal("remote-edits", /** @param {symbol} token */ (token) => {
-      $("#modal-title").textContent = "Remote-Bearbeitung";
+      $("#modal-title").textContent = t("syncui.remoteEdit.title");
       const body = $("#modal-body");
-      body.innerHTML = '<p class="modal-description">In der externen Anwendung speichern, dann hier zurückspeichern. Zwischenzeitliche Serveränderungen werden als Konflikt gemeldet.</p><div class="remote-edit-list"></div><p role="status" class="modal-description"></p><p class="quarantine-meta">Diese Liste gilt bis zum Fensterende oder App-Neustart. Lokale Arbeitskopien bleiben im privaten Cache.</p>';
+      body.innerHTML = `<p class="modal-description">${escapeHtml(t("syncui.remoteEdit.description"))}</p><div class="remote-edit-list"></div><p role="status" class="modal-description"></p><p class="quarantine-meta">${escapeHtml(t("syncui.remoteEdit.footerNote"))}</p>`;
       const list = body.querySelector(".remote-edit-list");
       const status = body.querySelector('[role="status"]');
       let pending = false;
       const render = () => {
-        list.innerHTML = entries.length ? entries.map((entry, index) => `<section class="remote-edit-entry"><h3>${escapeHtml(entry.name)}</h3><p class="remote-edit-endpoint">${escapeHtml(entry.endpointLabel)}</p><p>${entry.lastOperationId ? "Rückupload in der Queue verzeichnet" : "Noch kein Rückupload"}${entry.dirty ? " · Lokale Änderungen" : ""}</p>${entry.limitations?.length ? `<details class="operation-error-details"><summary>Verbindungsdetails</summary><textarea class="listing-omissions-text" aria-label="Verbindungsdetails" readonly>${escapeHtml(entry.limitations.join("\n"))}</textarea></details>` : ""}${entry.saveBlocker ? `<p>${escapeHtml(entry.saveBlocker)}</p>` : ""}<p>${entry.replaceBestEffort ? "Rückspeichern ersetzt die alte Fassung dauerhaft und ohne Sicherung." : "Rückspeichern ersetzt die Serverdatei nach frischer Konfliktprüfung."}</p><div class="remote-edit-actions"><button class="btn primary" data-save="${index}" ${entry.saveAvailable === false ? "disabled" : ""}>Zurückspeichern</button><button class="btn ghost" data-close="${index}">Bearbeitung beenden</button></div></section>`).join("") : '<p>Keine geöffneten Remote-Bearbeitungen.</p>';
+        list.innerHTML = entries.length ? entries.map((entry, index) => `<section class="remote-edit-entry"><h3>${escapeHtml(entry.name)}</h3><p class="remote-edit-endpoint">${escapeHtml(entry.endpointLabel)}</p><p>${escapeHtml(entry.lastOperationId ? t("syncui.remoteEdit.statusRecorded") : t("syncui.remoteEdit.statusNone"))}${entry.dirty ? escapeHtml(t("syncui.remoteEdit.localChangesSuffix")) : ""}</p>${entry.limitations?.length ? `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.remoteEdit.connectionDetails"))}</summary><textarea class="listing-omissions-text" aria-label="${escapeHtml(t("syncui.remoteEdit.connectionDetails"))}" readonly>${escapeHtml(entry.limitations.join("\n"))}</textarea></details>` : ""}${entry.saveBlocker ? `<p>${escapeHtml(entry.saveBlocker)}</p>` : ""}<p>${escapeHtml(entry.replaceBestEffort ? t("syncui.remoteEdit.replaceBestEffort") : t("syncui.remoteEdit.replaceChecked"))}</p><div class="remote-edit-actions"><button class="btn primary" data-save="${index}" ${entry.saveAvailable === false ? "disabled" : ""}>${escapeHtml(t("syncui.remoteEdit.saveBack"))}</button><button class="btn ghost" data-close="${index}">${escapeHtml(t("syncui.remoteEdit.endEdit"))}</button></div></section>`).join("") : `<p>${escapeHtml(t("syncui.remoteEdit.empty"))}</p>`;
       };
       /** @param {boolean} value */
       const busy = value => {
@@ -56,13 +57,13 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
         const entry = entries[Number(saving ? button.dataset.save : button.dataset.close)];
         if (!entry) return;
         busy(true);
-        status.textContent = saving ? "Serveroriginal wird geprüft und Rückupload vorbereitet …" : "Bearbeitung wird beendet …";
+        status.textContent = saving ? t("syncui.remoteEdit.statusSaving") : t("syncui.remoteEdit.statusClosing");
         try {
           const request = { id: entry.id };
           if (saving) {
             entry.lastOperationId = await invoke("save_remote_edit", { request });
             entry.saveAvailable = false;
-            entry.saveBlocker = "Rückupload eingereiht. Nach seinem Abschluss die Übersicht aktualisieren.";
+            entry.saveBlocker = t("syncui.remoteEdit.saveEnqueuedBlocker");
           } else {
             await invoke("close_remote_edit", { request });
             entries = entries.filter(current => current.id !== entry.id);
@@ -71,11 +72,11 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
           refreshQueue();
           if (!status.isConnected) return;
           render();
-          status.textContent = saving ? "Rückupload in Queue eingereiht. Fortschritt und Ergebnis stehen in der Operations-Queue." : "Bearbeitung beendet. Die lokale Arbeitskopie bleibt im privaten Cache.";
+          status.textContent = saving ? t("syncui.remoteEdit.statusEnqueued") : t("syncui.remoteEdit.statusClosed");
           (list.querySelector("button") || dismiss).focus();
         } catch (error) {
           if (status.isConnected) status.textContent = errText(error);
-          else showError("Remote-Bearbeitung", error);
+          else showError(t("syncui.remoteEdit.title"), error);
         } finally {
           busy(false);
         }
@@ -85,7 +86,7 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
       bar.replaceChildren();
       const reload = document.createElement("button");
       reload.className = "btn ghost";
-      reload.textContent = "Aktualisieren";
+      reload.textContent = t("syncui.common.refresh");
       reload.addEventListener("click", async () => {
         if (pending) return;
         busy(true);
@@ -94,7 +95,7 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
           await refresh();
           if (status.isConnected) {
             render();
-            status.textContent = "Bearbeitungsstand aktualisiert.";
+            status.textContent = t("syncui.remoteEdit.statusRefreshed");
           }
         } catch (error) {
           if (status.isConnected) status.textContent = errText(error);
@@ -105,7 +106,7 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
       });
       const dismiss = document.createElement("button");
       dismiss.className = "btn ghost";
-      dismiss.textContent = "Schließen";
+      dismiss.textContent = t("syncui.common.close");
       dismiss.addEventListener("click", () => hideModal(token));
       bar.append(reload, dismiss);
       return { focusTarget: dismiss, onEscape: () => hideModal(token) };
@@ -116,8 +117,8 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
   async function onOpened(snapshot) {
     if (!snapshot.editId) return;
     try { await refresh(); }
-    catch (error) { showError("Remote-Bearbeitung", error); return; }
-    showDock(`<span class="pill ok">Bearbeitung geöffnet</span>${escapeHtml(snapshot.name)} · Nach dem Speichern in der Anwendung über „Remote-Bearbeitung“ zurückspeichern.`, { closable: true });
+    catch (error) { showError(t("syncui.remoteEdit.title"), error); return; }
+    showDock(`<span class="pill ok">${escapeHtml(t("syncui.remoteEdit.dockOpenedPill"))}</span>${escapeHtml(t("syncui.remoteEdit.dockOpenedDetail", { name: snapshot.name }))}`, { closable: true });
   }
 
   $("#btn-remote-edits").addEventListener("click", open);

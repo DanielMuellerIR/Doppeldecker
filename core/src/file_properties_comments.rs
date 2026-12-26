@@ -1,6 +1,9 @@
 //! Finder-Kommentare: Core bindet das Objekt; die App vermittelt zum nativen Finder.
 use super::{invalid, validate_local_selection};
-use std::{io, os::fd::BorrowedFd, path::Path};
+use crate::i18n::tr;
+#[cfg(target_os = "macos")]
+use std::os::fd::BorrowedFd;
+use std::{io, path::Path};
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_FINDER_COMMENT_BYTES: usize = 16 * 1024;
@@ -34,7 +37,10 @@ pub struct FinderCommentEditRow {
 struct FinderPermissionRequired;
 impl std::fmt::Display for FinderPermissionRequired {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Zum Lesen und Speichern von Kommentaren benötigt Doppeldecker die macOS-Freigabe für Finder.")
+        formatter.write_str(tr(
+            "Zum Lesen und Speichern von Kommentaren benötigt Doppeldecker die macOS-Freigabe für Finder.",
+            "To read and save comments, Doppeldecker needs macOS Automation permission for Finder.",
+        ))
     }
 }
 impl std::error::Error for FinderPermissionRequired {}
@@ -56,10 +62,14 @@ pub enum FinderCommentWriteError {
 /// Erhält ausschließlich einen geliehenen, vom Core geöffneten Objektdeskriptor.
 /// Die macOS-App bildet daraus eine native Dateireferenz; keine Pfadauflösung als
 /// Ersatz und kein serialisierbares Handle. Tests benötigen keinen Finder.
+#[cfg(target_os = "macos")]
 pub trait FinderCommentAccess {
     fn read(&mut self, object: BorrowedFd<'_>) -> io::Result<String>;
     fn write(&mut self, object: BorrowedFd<'_>, text: &str) -> Result<(), FinderCommentWriteError>;
 }
+
+#[cfg(not(target_os = "macos"))]
+pub trait FinderCommentAccess {}
 
 pub fn validate_finder_comment(text: &str) -> io::Result<()> {
     if text.len() > MAX_FINDER_COMMENT_BYTES
@@ -68,7 +78,10 @@ pub fn validate_finder_comment(text: &str) -> io::Result<()> {
             .chars()
             .any(|value| value.is_control() && !matches!(value, '\n' | '\r' | '\t'))
     {
-        return Err(invalid("Kommentare benötigen höchstens 16 KiB UTF-8-Text einschließlich Finder-Normalisierung, ohne Steuerzeichen außer Tab und Zeilenumbruch"));
+        return Err(invalid(tr(
+            "Kommentare benötigen höchstens 16 KiB UTF-8-Text einschließlich Finder-Normalisierung, ohne Steuerzeichen außer Tab und Zeilenumbruch",
+            "Comments require at most 16 KiB of UTF-8 text including Finder normalization, with no control characters other than tab and newline",
+        )));
     }
     Ok(())
 }
@@ -85,16 +98,20 @@ pub fn read_local_finder_comments(
 ) -> io::Result<Vec<FinderCommentReadRow>> {
     validate(root, names, sandbox)?;
     if names.len() > 40 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Kommentaransicht benötigt höchstens 40 Objekte je Seite",
-        ));
+            "Comment view requires at most 40 items per page",
+        )));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (cancel, access);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Finder-Kommentare benötigen macOS",
+            tr(
+                "Finder-Kommentare benötigen macOS",
+                "Finder comments require macOS",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -147,7 +164,10 @@ pub fn change_local_finder_comments(
         let _ = (cancel, access);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Finder-Kommentare benötigen macOS",
+            tr(
+                "Finder-Kommentare benötigen macOS",
+                "Finder comments require macOS",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -163,7 +183,10 @@ pub fn change_local_finder_comments(
                         return Err(crate::coded_error(
                             io::ErrorKind::Interrupted,
                             crate::ErrorCode::Interrupted,
-                            "Nicht begonnen; vorheriger Kommentarabschluss unklar",
+                            tr(
+                                "Nicht begonnen; vorheriger Kommentarabschluss unklar",
+                                "Not started; previous comment outcome unclear",
+                            ),
                         ));
                     }
                     let path = root.join(name);
@@ -179,9 +202,15 @@ pub fn change_local_finder_comments(
                         changed,
                         code: None,
                         message: if changed {
-                            "Finder-Kommentar und Metadaten bestätigt"
+                            tr(
+                                "Finder-Kommentar und Metadaten bestätigt",
+                                "Finder comment and metadata confirmed",
+                            )
                         } else {
-                            "Kommentar bereits passend; unverändert"
+                            tr(
+                                "Kommentar bereits passend; unverändert",
+                                "Comment already matches; unchanged",
+                            )
                         }
                         .into(),
                     },
@@ -207,19 +236,28 @@ pub(crate) fn decode_comment(raw: Option<&[u8]>) -> io::Result<String> {
     if raw.is_some_and(|raw| raw.len() > 64 * 1024) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Kommentar-Attribut überschreitet 64 KiB",
+            tr(
+                "Kommentar-Attribut überschreitet 64 KiB",
+                "Comment attribute exceeds 64 KiB",
+            ),
         ));
     }
     let text: String = match raw {
         None => String::new(),
         Some(raw) => plist::from_reader(std::io::Cursor::new(raw)).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "Ungültiges Kommentar-Attribut")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr("Ungültiges Kommentar-Attribut", "Invalid comment attribute"),
+            )
         })?,
     };
     validate_finder_comment(&text).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Kommentar-Attribut überschreitet seine Textgrenzen",
+            tr(
+                "Kommentar-Attribut überschreitet seine Textgrenzen",
+                "Comment attribute exceeds its text limits",
+            ),
         )
     })?;
     Ok(text)
@@ -229,6 +267,7 @@ pub(crate) fn decode_comment(raw: Option<&[u8]>) -> io::Result<String> {
 mod tests {
     use super::*;
     struct NoNativeAccess;
+    #[cfg(target_os = "macos")]
     impl FinderCommentAccess for NoNativeAccess {
         fn read(&mut self, _object: BorrowedFd<'_>) -> io::Result<String> {
             panic!("Keine native Anfrage bei ungültigen Optionen");
@@ -241,6 +280,8 @@ mod tests {
             panic!("Keine native Änderung bei ungültigen Optionen");
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    impl FinderCommentAccess for NoNativeAccess {}
     #[test]
     fn invalid_comments_and_selections_never_reach_the_native_adapter() {
         let area = tempfile::tempdir().unwrap();

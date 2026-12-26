@@ -8,6 +8,7 @@
 //! statt fragil auf deutsche Fehlertexte zu matchen. Der Text bleibt für die
 //! Anzeige erhalten; die Codes sind stabil und serialisierbar.
 
+use crate::i18n::{is_en, tr};
 use std::fmt;
 use std::io;
 
@@ -196,9 +197,11 @@ pub(crate) fn with_recovery_path(
         error.kind(),
         CodedError {
             code: error_code(&error),
-            message: format!(
-                "{error}; Bereinigung fehlgeschlagen ({cleanup}); Recoverypfad: {path}"
-            ),
+            message: if is_en() {
+                format!("{error}; cleanup failed ({cleanup}); recovery path: {path}")
+            } else {
+                format!("{error}; Bereinigung fehlgeschlagen ({cleanup}); Recoverypfad: {path}")
+            },
             recovery_paths: paths,
             directory_stream_report: report,
             directory_dacl_report: dacl_report,
@@ -228,7 +231,11 @@ pub fn with_recovery_paths(error: io::Error, additional: &[String]) -> io::Error
         error.kind(),
         CodedError {
             code: error_code(&error),
-            message: format!("{error}; Recoverypfade: {}", paths.join("; ")),
+            message: if is_en() {
+                format!("{error}; recovery paths: {}", paths.join("; "))
+            } else {
+                format!("{error}; Recoverypfade: {}", paths.join("; "))
+            },
             recovery_paths: paths,
             directory_stream_report: directory_stream_report(&error),
             directory_dacl_report: directory_dacl_report(&error),
@@ -320,28 +327,61 @@ pub fn directory_stream_report_text(
     let describe = |outcome: &crate::directory_streams::DirectoryStreamOutcome| {
         let action = match &outcome.effect {
             DirectoryStreamEffect::Add { after } => {
-                format!("angelegt ({} Bytes)", after.value.size)
+                if is_en() {
+                    format!("created ({} bytes)", after.value.size)
+                } else {
+                    format!("angelegt ({} Bytes)", after.value.size)
+                }
             }
-            DirectoryStreamEffect::Replace { before, after } => format!(
-                "dauerhaft ersetzt ({} → {} Bytes)",
-                before.value.size, after.value.size
-            ),
+            DirectoryStreamEffect::Replace { before, after } => {
+                if is_en() {
+                    format!(
+                        "permanently replaced ({} → {} bytes)",
+                        before.value.size, after.value.size
+                    )
+                } else {
+                    format!(
+                        "dauerhaft ersetzt ({} → {} Bytes)",
+                        before.value.size, after.value.size
+                    )
+                }
+            }
             DirectoryStreamEffect::Remove { before } => {
-                format!("dauerhaft entfernt ({} Bytes)", before.value.size)
+                if is_en() {
+                    format!("permanently removed ({} bytes)", before.value.size)
+                } else {
+                    format!("dauerhaft entfernt ({} Bytes)", before.value.size)
+                }
             }
         };
-        format!(
-            "{}: Stream {:?} {action}",
-            outcome.directory,
-            String::from_utf8_lossy(outcome.effect.name())
-        )
+        if is_en() {
+            format!(
+                "{}: stream {:?} {action}",
+                outcome.directory,
+                String::from_utf8_lossy(outcome.effect.name())
+            )
+        } else {
+            format!(
+                "{}: Stream {:?} {action}",
+                outcome.directory,
+                String::from_utf8_lossy(outcome.effect.name())
+            )
+        }
     };
     let mut parts = Vec::new();
     for outcome in &report.completed {
-        parts.push(format!("Bestätigt: {}", describe(outcome)));
+        parts.push(format!(
+            "{}: {}",
+            tr("Bestätigt", "Confirmed"),
+            describe(outcome)
+        ));
     }
     for outcome in &report.uncertain {
-        parts.push(format!("Ausgang unklar: {}", describe(outcome)));
+        parts.push(format!(
+            "{}: {}",
+            tr("Ausgang unklar", "Outcome unclear"),
+            describe(outcome)
+        ));
     }
     parts.join("; ")
 }
@@ -383,16 +423,30 @@ pub fn directory_dacl_report_text(report: &crate::directory_dacl::DirectoryDaclR
         .completed
         .iter()
         .map(|outcome| {
-            format!(
-                "Bestätigt: {}: Verzeichnis-DACL dauerhaft gesetzt",
-                outcome.directory
-            )
+            if is_en() {
+                format!(
+                    "Confirmed: {}: directory DACL permanently applied",
+                    outcome.directory
+                )
+            } else {
+                format!(
+                    "Bestätigt: {}: Verzeichnis-DACL dauerhaft gesetzt",
+                    outcome.directory
+                )
+            }
         })
         .chain(report.uncertain.iter().map(|outcome| {
-            format!(
-                "Ausgang unklar: {}: Verzeichnis-DACL; vor weiteren Änderungen prüfen",
-                outcome.directory
-            )
+            if is_en() {
+                format!(
+                    "Outcome unclear: {}: directory DACL; inspect before further changes",
+                    outcome.directory
+                )
+            } else {
+                format!(
+                    "Ausgang unklar: {}: Verzeichnis-DACL; vor weiteren Änderungen prüfen",
+                    outcome.directory
+                )
+            }
         }))
         .collect::<Vec<_>>()
         .join("; ")
@@ -465,18 +519,27 @@ pub fn file_dacl_report(error: &io::Error) -> crate::file_dacl::FileDaclReport {
 }
 pub fn file_dacl_report_text(report: &crate::file_dacl::FileDaclReport) -> String {
     let describe = |outcome: &crate::file_dacl::FileDaclOutcome| {
-        format!("{}: objektweite Datei-DACL ({} ausgewählte Namen; bekannte Namensliste unvollständig, alle bestehenden und neuen Namen auch außerhalb des Scanroots betroffen)",outcome.file,outcome.alias_scope.selected_paths.len())
+        if is_en() {
+            format!(
+                "{}: object-wide file DACL ({} selected names; known name list incomplete, all existing and new names even outside the scan root are affected)",
+                outcome.file,
+                outcome.alias_scope.selected_paths.len()
+            )
+        } else {
+            format!("{}: objektweite Datei-DACL ({} ausgewählte Namen; bekannte Namensliste unvollständig, alle bestehenden und neuen Namen auch außerhalb des Scanroots betroffen)",outcome.file,outcome.alias_scope.selected_paths.len())
+        }
     };
     report
         .completed
         .iter()
-        .map(|outcome| format!("Bestätigt: {}", describe(outcome)))
-        .chain(
-            report
-                .uncertain
-                .iter()
-                .map(|outcome| format!("Ausgang unklar: {}", describe(outcome))),
-        )
+        .map(|outcome| format!("{}: {}", tr("Bestätigt", "Confirmed"), describe(outcome)))
+        .chain(report.uncertain.iter().map(|outcome| {
+            format!(
+                "{}: {}",
+                tr("Ausgang unklar", "Outcome unclear"),
+                describe(outcome)
+            )
+        }))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -516,43 +579,78 @@ pub fn created_directory_dacl_report_text(
     report: &crate::created_directory_dacl::CreatedDirectoryDaclReport,
 ) -> String {
     let describe = |outcome: &crate::created_directory_dacl::CreatedDirectoryDaclOutcome| {
-        format!(
-            "{}: {} (Objekt {})",
-            outcome.directory,
-            if outcome.origin == crate::created_directory_dacl::CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren {
-                "Rechte vor der Kinderarbeit am selbst neu erzeugten Ordner"
-            } else { "Rechte des selbst neu erzeugten leeren Ordners" },
-            outcome.file_id
-        )
+        let origin_label = if outcome.origin
+            == crate::created_directory_dacl::CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren
+        {
+            tr(
+                "Rechte vor der Kinderarbeit am selbst neu erzeugten Ordner",
+                "permissions before child work on the newly created folder",
+            )
+        } else {
+            tr(
+                "Rechte des selbst neu erzeugten leeren Ordners",
+                "permissions of the newly created empty folder",
+            )
+        };
+        if is_en() {
+            format!(
+                "{}: {} (object {})",
+                outcome.directory, origin_label, outcome.file_id
+            )
+        } else {
+            format!(
+                "{}: {} (Objekt {})",
+                outcome.directory, origin_label, outcome.file_id
+            )
+        }
     };
     report
         .created
         .iter()
         .map(|observation| {
-            format!(
-                "{}: {} (Objekt {}; gewöhnliche Metadaten {})",
-                if observation.effect_key.origin == crate::created_directory_dacl::CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren { "Vor Kinderarbeit angelegt" } else { "Angelegt" },
-                observation.effect_key.directory,
-                observation.effect_key.file_id,
-                if observation.ordinary_metadata_applied {
-                    "bestätigt"
-                } else {
-                    "noch nicht bestätigt"
-                }
-            )
+            let prefix = if observation.effect_key.origin
+                == crate::created_directory_dacl::CreatedDirectoryOrigin::ExclusiveMinimalCreateBeforeChildren
+            {
+                tr("Vor Kinderarbeit angelegt", "Created before child work")
+            } else {
+                tr("Angelegt", "Created")
+            };
+            let meta_state = if observation.ordinary_metadata_applied {
+                tr("bestätigt", "confirmed")
+            } else {
+                tr("noch nicht bestätigt", "not yet confirmed")
+            };
+            if is_en() {
+                format!(
+                    "{}: {} (object {}; ordinary metadata {})",
+                    prefix,
+                    observation.effect_key.directory,
+                    observation.effect_key.file_id,
+                    meta_state
+                )
+            } else {
+                format!(
+                    "{}: {} (Objekt {}; gewöhnliche Metadaten {})",
+                    prefix,
+                    observation.effect_key.directory,
+                    observation.effect_key.file_id,
+                    meta_state
+                )
+            }
         })
         .chain(
             report
                 .completed
                 .iter()
-                .map(|outcome| format!("Bestätigt: {}", describe(outcome))),
+                .map(|outcome| format!("{}: {}", tr("Bestätigt", "Confirmed"), describe(outcome))),
         )
-        .chain(
-            report
-                .uncertain
-                .iter()
-                .map(|outcome| format!("Ausgang unklar: {}", describe(outcome))),
-        )
+        .chain(report.uncertain.iter().map(|outcome| {
+            format!(
+                "{}: {}",
+                tr("Ausgang unklar", "Outcome unclear"),
+                describe(outcome)
+            )
+        }))
         .collect::<Vec<_>>()
         .join("; ")
 }

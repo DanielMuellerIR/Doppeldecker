@@ -5,6 +5,7 @@
 //! und stärkere Sync-/Recoverygarantien. Nicht implementierte optionale Wirkungen
 //! bleiben ausdrücklich Unsupported; das Frontend erfindet keine Zusagen.
 
+use crate::i18n::{is_en, tr};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
@@ -54,10 +55,16 @@ impl SparseWrite for std::fs::File {
         {
             use std::os::fd::AsRawFd;
             let offset = i64::try_from(offset).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Sparse-Offset ist zu groß")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Sparse-Offset ist zu groß", "Sparse offset is too large"),
+                )
             })?;
             let length = i64::try_from(length).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Sparse-Länge ist zu groß")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Sparse-Länge ist zu groß", "Sparse length is too large"),
+                )
             })?;
             let mut hole = libc::fpunchhole_t {
                 fp_flags: 0,
@@ -73,10 +80,80 @@ impl SparseWrite for std::fs::File {
             }
             return Ok(());
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::Ioctl::{
+                FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
+            };
+            use windows_sys::Win32::System::IO::DeviceIoControl;
+
+            let end = offset.checked_add(length).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Sparse-Bereich läuft über", "Sparse range overflows"),
+                )
+            })?;
+            let start = i64::try_from(offset).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Sparse-Offset ist zu groß", "Sparse offset is too large"),
+                )
+            })?;
+            let beyond = i64::try_from(end).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr("Sparse-Ende ist zu groß", "Sparse end offset is too large"),
+                )
+            })?;
+            let mut returned = 0u32;
+            // SAFETY: Das Dateihandle bleibt offen; FSCTL_SET_SPARSE markiert
+            // die Datei idempotent als sparse, bevor FSCTL_SET_ZERO_DATA das Loch stanzt.
+            let sparse_ok = unsafe {
+                DeviceIoControl(
+                    self.as_raw_handle() as HANDLE,
+                    FSCTL_SET_SPARSE,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if sparse_ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let zero = FILE_ZERO_DATA_INFORMATION {
+                FileOffset: start,
+                BeyondFinalZero: beyond,
+            };
+            // SAFETY: zero ist initialisiert und bleibt für den synchronen Aufruf gültig.
+            let zero_ok = unsafe {
+                DeviceIoControl(
+                    self.as_raw_handle() as HANDLE,
+                    FSCTL_SET_ZERO_DATA,
+                    (&zero as *const FILE_ZERO_DATA_INFORMATION).cast(),
+                    std::mem::size_of::<FILE_ZERO_DATA_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            if zero_ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(());
+        }
         #[allow(unreachable_code)]
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Plattform unterstützt kein exaktes Sparse-Punching",
+            tr(
+                "Plattform unterstützt kein exaktes Sparse-Punching",
+                "Platform does not support precise sparse hole punching",
+            ),
         ))
     }
 }
@@ -95,8 +172,32 @@ pub struct InteractiveSourceTree {
 
 impl InteractiveSourceTree {
     pub fn limitations(&self) -> Vec<String> {
-        std::iter::once(format!("Beobachteter Quellbaum: {} Datei(en), {} Ordner, {} Byte; {} ausgelassene(r) Eintrag/Teilbaum. Vollständige Belege benötigen Speicher proportional zum Bestand; Abbruch bleibt möglich.", self.files, self.directories, self.bytes, self.omitted.len()))
-            .chain(self.omitted.iter().map(|item| format!("Nicht übertragen: {} — {}", item.path, item.reason)))
+        let summary = if is_en() {
+            format!(
+                "Observed source tree: {} file(s), {} folder(s), {} bytes; {} omitted item(s) or subtree(s). Full verification records require memory proportional to the tree size. You can still cancel.",
+                self.files,
+                self.directories,
+                self.bytes,
+                self.omitted.len()
+            )
+        } else {
+            format!(
+                "Beobachteter Quellbaum: {} Datei(en), {} Ordner, {} Byte; {} ausgelassene(r) Eintrag/Teilbaum. Vollständige Belege benötigen Speicher proportional zum Bestand; Abbruch bleibt möglich.",
+                self.files,
+                self.directories,
+                self.bytes,
+                self.omitted.len()
+            )
+        };
+        std::iter::once(summary)
+            .chain(self.omitted.iter().map(|item| {
+                format!(
+                    "{}: {} — {}",
+                    tr("Nicht übertragen", "Not transferred"),
+                    item.path,
+                    item.display_reason()
+                )
+            }))
             .collect()
     }
 
@@ -118,7 +219,10 @@ impl InteractiveSourceTree {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Ungültiger interaktiver Baumbeleg",
+                tr(
+                    "Ungültiger interaktiver Baumbeleg",
+                    "Invalid interactive tree verification record",
+                ),
             ));
         }
         Ok(())
@@ -129,6 +233,32 @@ impl InteractiveSourceTree {
 pub struct SourceReadOmission {
     pub path: String,
     pub reason: String,
+}
+
+impl SourceReadOmission {
+    /// Die ursprünglichen Gründe sind Teil des serialisierten Baumbelegs.
+    /// Nur die Anzeige übersetzen, damit ein Neustart mit anderer Sprache
+    /// keine Änderung der bereits bestätigten Quelle vortäuscht.
+    pub fn display_reason(&self) -> &str {
+        if !is_en() {
+            return &self.reason;
+        }
+        match self.reason.as_str() {
+            "Nicht bedienbarer Name (Rohbytes als Prozent-Hex); Inhalt nicht übertragen" =>
+                "Unsupported name (raw bytes shown as percent-encoded hex). Content skipped.",
+            "Symlink oder Spezialdatei; Inhalt nicht verfolgt" =>
+                "Symbolic link or special file. Content was not followed.",
+            "Symlink oder Spezialdatei nicht übertragen" =>
+                "Symbolic link or special file skipped.",
+            "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen"
+            | "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen" =>
+                "Case or Unicode differences may be lost at the destination. The entire name group was skipped.",
+            "Am Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte direkte Namensgruppe nicht übertragen"
+            | "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte direkte Namensgruppe nicht übertragen" =>
+                "Case or Unicode differences may be lost at the destination. The entire group of directly selected names was skipped.",
+            other => crate::sftp::display_tree_omission(&self.path, other),
+        }
+    }
 }
 
 /// Kurzlebiger Zeitwert für gewöhnliche Kopien; Listingwerte bleiben in Sekunden.
@@ -142,7 +272,10 @@ impl FileTimestamp {
         if self.nanoseconds >= 1_000_000_000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Ungültige Nanosekunden des Zeitwerts",
+                tr(
+                    "Ungültige Nanosekunden des Zeitwerts",
+                    "Invalid nanoseconds in timestamp",
+                ),
             ));
         }
         Ok(())
@@ -267,7 +400,51 @@ pub struct Entry {
     /// Provider dürfen `None` liefern, wenn sie keine stabilen IDs anbieten.
     pub device: Option<u64>,
     pub inode: Option<u64>,
+    /// Obere 64 Bit einer 128-Bit-NTFS-/ReFS-Datei-ID. Auf Unix bleibt dieses Feld
+    /// `None` und wird nicht serialisiert, sodass bestehende Journale/Digests bytegleich bleiben.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inode_high: Option<u64>,
     pub hard_links: Option<u64>,
+}
+
+/// Vollständige lokale Objektidentität (Volume + 128-Bit-Datei-ID ohne stilles Abschneiden).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LocalObjectId {
+    pub device: u64,
+    pub inode: u64,
+    pub inode_high: u64,
+}
+
+impl LocalObjectId {
+    pub fn from_unix(device: u64, inode: u64) -> Self {
+        Self {
+            device,
+            inode,
+            inode_high: 0,
+        }
+    }
+
+    pub fn from_windows(volume: u64, file_id: u128) -> Self {
+        Self {
+            device: volume,
+            inode: file_id as u64,
+            inode_high: (file_id >> 64) as u64,
+        }
+    }
+
+    pub fn file_id_u128(self) -> u128 {
+        u128::from(self.inode) | (u128::from(self.inode_high) << 64)
+    }
+}
+
+impl Entry {
+    pub fn object_id(&self) -> Option<LocalObjectId> {
+        Some(LocalObjectId {
+            device: self.device?,
+            inode: self.inode?,
+            inode_high: self.inode_high.unwrap_or(0),
+        })
+    }
 }
 
 /// Das Pane-Listing und die Sitzungsgeneration werden gemeinsam gelesen, damit
@@ -313,10 +490,22 @@ pub struct LocalMountIdentity {
 pub struct LocalRootIdentity {
     pub device: u64,
     pub inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inode_high: Option<u64>,
     pub is_directory: bool,
     pub mount: LocalMountIdentity,
     /// Nur für die Anzeige; Sicherheitsvergleiche verwenden die Felder darüber.
     pub display_path: PathBuf,
+}
+
+impl LocalRootIdentity {
+    pub fn object_id(&self) -> LocalObjectId {
+        LocalObjectId {
+            device: self.device,
+            inode: self.inode,
+            inode_high: self.inode_high.unwrap_or(0),
+        }
+    }
 }
 
 /// Ein Eintrag einer nachweislich abgeschlossenen Verzeichnisauflistung. Der rohe Name
@@ -459,6 +648,13 @@ pub enum FileCommitClass {
 }
 
 pub const LOCAL_FILE_COMMIT_LIMITATION: &str = "Neue Dateien laufen auf diesem Volume als Best Effort: Es bietet kein atomar kollisionsfreies Rename. Doppeldecker prüft den vollständigen Zielbestand unmittelbar vor dem Commit und liest den Inhalt danach zurück. Ein gleichzeitig neu angelegtes Ziel kann im kurzen Fenster dazwischen ersetzt werden. Nicht darstellbare POSIX-Rechte werden nicht übertragen. Bei unklarem Ausgang erfolgt kein automatischer Wiederholversuch.";
+
+pub fn local_file_commit_limitation() -> &'static str {
+    tr(
+        LOCAL_FILE_COMMIT_LIMITATION,
+        "New files use best-effort commits on this volume because it has no atomic rename without replacement. Doppeldecker checks all names in the destination folder immediately before committing and reads the contents back afterward. A destination created in the short interval between those steps may be replaced. POSIX permissions the destination cannot represent are omitted. An unclear outcome is never retried automatically.",
+    )
+}
 
 /// Wie eine bereits vollständig geschriebene Temp-Datei eine ausdrücklich
 /// bestätigte vorhandene Zieldatei ersetzt. Die Klasse ist getrennt vom Commit
@@ -659,7 +855,10 @@ pub trait Vfs: Send + Sync {
     fn set_creation_time(&self, _path: &Path, _time: FileCreationTime) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Das Ziel unterstützt keine Erstellungszeitänderung",
+            tr(
+                "Das Ziel unterstützt keine Erstellungszeitänderung",
+                "The destination does not support changing creation times",
+            ),
         ))
     }
 
@@ -872,7 +1071,10 @@ pub trait Vfs: Send + Sync {
     fn open_sparse_read(&self, _path: &Path) -> io::Result<Box<dyn SparseRead>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine Sparse-Leseströme",
+            tr(
+                "Provider unterstützt keine Sparse-Leseströme",
+                "Provider does not support sparse reads",
+            ),
         ))
     }
 
@@ -886,7 +1088,10 @@ pub trait Vfs: Send + Sync {
     fn open_sparse_write_new(&self, _path: &Path) -> io::Result<Box<dyn SparseWrite>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine Sparse-Schreibströme",
+            tr(
+                "Provider unterstützt keine Sparse-Schreibströme",
+                "Provider does not support sparse writes",
+            ),
         ))
     }
 
@@ -924,7 +1129,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Entry> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider bietet keine interaktive Rechteänderung",
+            tr(
+                "Provider bietet keine interaktive Rechteänderung",
+                "Provider does not support changing permissions interactively",
+            ),
         ))
     }
 
@@ -933,7 +1141,10 @@ pub trait Vfs: Send + Sync {
     fn set_metadata_owner(&self, _path: &Path, _owner: crate::metadata::Owner) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine numerischen Eigentümer",
+            tr(
+                "Provider unterstützt keine numerischen Eigentümer",
+                "Provider does not support numeric owner IDs",
+            ),
         ))
     }
 
@@ -942,7 +1153,10 @@ pub trait Vfs: Send + Sync {
     fn set_metadata_normal_mode(&self, _path: &Path, _mode: u32) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine exakten POSIX-Rechte",
+            tr(
+                "Provider unterstützt keine exakten POSIX-Rechte",
+                "Provider does not support exact POSIX permissions",
+            ),
         ))
     }
 
@@ -950,7 +1164,10 @@ pub trait Vfs: Send + Sync {
     fn set_metadata_special_bits(&self, _path: &Path, _bits: u32) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine POSIX-Sonderbits",
+            tr(
+                "Provider unterstützt keine POSIX-Sonderbits",
+                "Provider does not support special POSIX permission bits",
+            ),
         ))
     }
 
@@ -965,7 +1182,10 @@ pub trait Vfs: Send + Sync {
     fn metadata_manifest(&self, _path: &Path) -> io::Result<MetadataManifest> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt noch keine Metadatenmanifeste",
+            tr(
+                "Provider unterstützt noch keine Metadatenmanifeste",
+                "Provider does not yet support metadata manifests",
+            ),
         ))
     }
 
@@ -1001,7 +1221,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<crate::file_dacl::FileDaclRecoveryObservation> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Kein Datei-DACL-Recoveryvertrag",
+            tr(
+                "Kein Datei-DACL-Recoveryvertrag",
+                "No recovery support for file DACLs",
+            ),
         ))
     }
     fn begin_file_dacl_transaction(
@@ -1011,7 +1234,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Box<dyn crate::file_dacl::FileDaclTransaction>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Kein Datei-DACL-Inplace-Vertrag",
+            tr(
+                "Kein Datei-DACL-Inplace-Vertrag",
+                "No in-place support for file DACLs",
+            ),
         ))
     }
 
@@ -1061,7 +1287,7 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Dieser Provider besitzt keinen originalgebundenen Ordnerzeitabschluss",
+            tr("Dieser Provider besitzt keinen originalgebundenen Ordnerzeitabschluss", "Provider does not support finalizing folder timestamps on the verified original folder"),
         ))
     }
     fn created_directory_dacl_recovery_observation(
@@ -1101,7 +1327,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<crate::windows_dacl::DirectoryDaclRecoveryObservation> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keinen gebundenen Verzeichnis-DACL-Readback",
+            tr(
+                "Provider unterstützt keinen gebundenen Verzeichnis-DACL-Readback",
+                "Provider does not support reading back the DACL of a verified directory",
+            ),
         ))
     }
 
@@ -1133,7 +1362,10 @@ pub trait Vfs: Send + Sync {
     fn write_acl_exact(&self, _path: &Path, _acl: Option<&crate::metadata::Acl>) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine typisierten ACLs",
+            tr(
+                "Provider unterstützt keine typisierten ACLs",
+                "Provider does not support typed ACLs",
+            ),
         ))
     }
 
@@ -1142,7 +1374,10 @@ pub trait Vfs: Send + Sync {
     fn read_xattrs(&self, _path: &Path) -> io::Result<Vec<XattrValue>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine Extended Attributes",
+            tr(
+                "Provider unterstützt keine Extended Attributes",
+                "Provider does not support extended attributes",
+            ),
         ))
     }
 
@@ -1151,7 +1386,10 @@ pub trait Vfs: Send + Sync {
     fn write_xattrs_exact(&self, _path: &Path, _xattrs: &[XattrValue]) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine Extended Attributes",
+            tr(
+                "Provider unterstützt keine Extended Attributes",
+                "Provider does not support extended attributes",
+            ),
         ))
     }
 
@@ -1160,7 +1398,10 @@ pub trait Vfs: Send + Sync {
     fn open_fork_read(&self, _path: &Path, _kind: ForkKind) -> io::Result<Box<dyn Read + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine separaten Fork-Inhaltsströme",
+            tr(
+                "Provider unterstützt keine separaten Fork-Inhaltsströme",
+                "Provider does not support separate fork content streams",
+            ),
         ))
     }
 
@@ -1173,7 +1414,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine separaten Fork-Inhaltsströme",
+            tr(
+                "Provider unterstützt keine separaten Fork-Inhaltsströme",
+                "Provider does not support separate fork content streams",
+            ),
         ))
     }
 
@@ -1185,7 +1429,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Box<dyn Read + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine benannten Datenströme",
+            tr(
+                "Provider unterstützt keine benannten Datenströme",
+                "Provider does not support named data streams",
+            ),
         ))
     }
 
@@ -1198,7 +1445,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Box<dyn Write + Send>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine benannten Datenströme",
+            tr(
+                "Provider unterstützt keine benannten Datenströme",
+                "Provider does not support named data streams",
+            ),
         ))
     }
 
@@ -1215,7 +1465,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<Box<dyn crate::directory_streams::DirectoryStreamTransaction>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine gebundenen Verzeichnisstreamupdates",
+            tr(
+                "Provider unterstützt keine gebundenen Verzeichnisstreamupdates",
+                "Provider does not support updating streams on a verified directory",
+            ),
         ))
     }
 
@@ -1231,7 +1484,10 @@ pub trait Vfs: Send + Sync {
     fn remove_dir(&self, _path: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt kein sicheres Entfernen leerer Verzeichnisse",
+            tr(
+                "Provider unterstützt kein sicheres Entfernen leerer Verzeichnisse",
+                "Provider does not support safely removing empty directories",
+            ),
         ))
     }
 
@@ -1248,7 +1504,10 @@ pub trait Vfs: Send + Sync {
     fn remove_if_matches(&self, _path: &Path, _expected: &ProofListEntry) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine identitätsgebundene bedingte Entfernung",
+            tr(
+                "Provider unterstützt keine identitätsgebundene bedingte Entfernung",
+                "Provider does not support conditional removal based on object identity",
+            ),
         ))
     }
 
@@ -1293,7 +1552,10 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt kein identitätsgebundenes exklusives Rename",
+            tr(
+                "Provider unterstützt kein identitätsgebundenes exklusives Rename",
+                "Provider does not support renaming without replacement based on object identity",
+            ),
         ))
     }
 
@@ -1326,7 +1588,7 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt kein exklusives Rename unter einem identitätsgebundenen Elternordner",
+            tr("Provider unterstützt kein exklusives Rename unter einem identitätsgebundenen Elternordner", "Provider does not support renaming without replacement under a verified parent folder"),
         ))
     }
 
@@ -1347,7 +1609,7 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt kein exklusives Rename mit zwei identitätsgebundenen Elternordnern",
+            tr("Provider unterstützt kein exklusives Rename mit zwei identitätsgebundenen Elternordnern", "Provider does not support renaming without replacement with two verified parent folders"),
         ))
     }
 
@@ -1367,7 +1629,10 @@ pub trait Vfs: Send + Sync {
     ) -> Result<(), MutationFailure> {
         Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keinen descriptor-gebundenen Quarantäne-Restore",
+            tr(
+                "Provider unterstützt keinen descriptor-gebundenen Quarantäne-Restore",
+                "Provider does not support quarantine restore bound to file descriptors",
+            ),
         )))
     }
 
@@ -1384,7 +1649,10 @@ pub trait Vfs: Send + Sync {
     ) -> Result<(), MutationFailure> {
         Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt kein descriptor-gebundenes Leeren eines Quarantänelaufs",
+            tr(
+                "Provider unterstützt kein descriptor-gebundenes Leeren eines Quarantänelaufs",
+                "Provider does not support emptying a quarantine run using bound file descriptors",
+            ),
         )))
     }
 
@@ -1400,7 +1668,7 @@ pub trait Vfs: Send + Sync {
     ) -> Result<(), MutationFailure> {
         Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keinen descriptor-gebundenen Quarantäne-Leerheitsbeleg",
+            tr("Provider unterstützt keinen descriptor-gebundenen Quarantäne-Leerheitsbeleg", "Provider does not support verifying an empty quarantine run using bound file descriptors"),
         )))
     }
 
@@ -1416,7 +1684,10 @@ pub trait Vfs: Send + Sync {
     ) -> Result<(), MutationFailure> {
         Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keinen inhaltsgebundenen Dateiaustausch",
+            tr(
+                "Provider unterstützt keinen inhaltsgebundenen Dateiaustausch",
+                "Provider does not support exchanging files based on verified contents",
+            ),
         )))
     }
 
@@ -1512,7 +1783,7 @@ pub trait Vfs: Send + Sync {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine atomar gebundene Move-Quellentfernung",
+            tr("Provider unterstützt keine atomar gebundene Move-Quellentfernung", "Provider does not support atomically checking the source and removing it after a move"),
         ))
     }
 
@@ -1561,7 +1832,10 @@ pub trait Vfs: Send + Sync {
     fn rename_plain_once(&self, _from: &Path, _to: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider bietet kein geprüftes Best-Effort-Rename",
+            tr(
+                "Provider bietet kein geprüftes Best-Effort-Rename",
+                "Provider does not support verified best-effort renaming",
+            ),
         ))
     }
 
@@ -1585,7 +1859,10 @@ pub trait Vfs: Send + Sync {
     fn rename_replace_plain_once(&self, _from: &Path, _to: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider bietet kein geprüftes Best-Effort-Ersetzen",
+            tr(
+                "Provider bietet kein geprüftes Best-Effort-Ersetzen",
+                "Provider does not support verified best-effort replacement",
+            ),
         ))
     }
 
@@ -1596,7 +1873,10 @@ pub trait Vfs: Send + Sync {
     fn rename_exchange(&self, _left: &Path, _right: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keinen atomaren Namensaustausch",
+            tr(
+                "Provider unterstützt keinen atomaren Namensaustausch",
+                "Provider does not support atomically exchanging names",
+            ),
         ))
     }
 
@@ -1605,7 +1885,10 @@ pub trait Vfs: Send + Sync {
     fn create_hard_link_noreplace(&self, _existing: &Path, _new: &Path) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider unterstützt keine Hardlinks",
+            tr(
+                "Provider unterstützt keine Hardlinks",
+                "Provider does not support hard links",
+            ),
         ))
     }
 
@@ -1631,7 +1914,10 @@ pub trait Vfs: Send + Sync {
     fn local_root_identity(&self, _path: &Path) -> io::Result<LocalRootIdentity> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider besitzt keine lokale Root-Identität",
+            tr(
+                "Provider besitzt keine lokale Root-Identität",
+                "Provider has no local root identity",
+            ),
         ))
     }
 
@@ -1648,7 +1934,10 @@ pub trait Vfs: Send + Sync {
     fn available_bytes(&self, _path: &Path) -> io::Result<u64> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Provider meldet keinen verlässlichen freien Speicher",
+            tr(
+                "Provider meldet keinen verlässlichen freien Speicher",
+                "Provider does not report reliable free space",
+            ),
         ))
     }
 }
@@ -1666,7 +1955,7 @@ pub struct LocalVfs {
     staging_owner: Option<crate::local_staging::StagingOwner>,
     sync_binding: Option<std::sync::Arc<LocalSyncVfsBinding>>,
     verified_reads: Option<std::sync::Arc<crate::local_read::VerifiedLocalFiles>>,
-    sync_protected_entries: Vec<PathBuf>,
+    sync_protected_parents: Vec<PathBuf>,
 }
 
 #[derive(Clone, Default)]
@@ -1679,10 +1968,22 @@ struct LocalSyncVfsBinding {
 }
 
 fn unsupported_sync(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Unsupported
-        || error.raw_os_error().is_some_and(|code| {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error().is_some_and(|code| {
             code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::ENOSYS
         })
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+        error.raw_os_error().is_some_and(|code| {
+            code == ERROR_NOT_SUPPORTED as i32 || code == ERROR_INVALID_FUNCTION as i32
+        })
+    }
 }
 
 impl LocalVfs {
@@ -1702,16 +2003,16 @@ impl LocalVfs {
     /// Stat und Mutationen bleiben für Quarantäne/Recovery erreichbar; Scanner und
     /// Planer sehen diesen ausdrücklich ausgeschlossenen direkten Kindpfad nicht.
     pub(crate) fn with_sync_protected_entry(mut self, root: &Path) -> Self {
-        self.sync_protected_entries
-            .push(root.join(".doppeldecker-quarantine"));
+        self.sync_protected_parents.push(root.to_path_buf());
         self
     }
 
     fn sync_entry_visible(&self, parent: &Path, name: &str) -> bool {
-        !self
-            .sync_protected_entries
-            .iter()
-            .any(|protected| parent.join(name) == *protected)
+        !crate::sync::exclude::is_quarantine_dir_name(name)
+            || !self
+                .sync_protected_parents
+                .iter()
+                .any(|root| root == parent)
     }
 
     pub(crate) fn verified_source_binding_digest(&self) -> io::Result<Option<[u8; 32]>> {
@@ -1726,10 +2027,12 @@ impl LocalVfs {
         items: &[PathBuf],
         cancel: &crate::Cancel,
     ) -> io::Result<Self> {
-        let root = self
-            .root
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Uploadquelle benötigt einen gehaltenen Root"))?;
+        let root = self.root.as_ref().ok_or_else(|| {
+            io::Error::other(tr(
+                "Uploadquelle benötigt einen gehaltenen Root",
+                "Upload source requires an open root handle",
+            ))
+        })?;
         self.verified_reads = Some(std::sync::Arc::new(
             crate::local_read::VerifiedLocalFiles::bind(root, items, cancel)?,
         ));
@@ -1747,7 +2050,10 @@ impl LocalVfs {
             .as_mut()
             .and_then(std::sync::Arc::get_mut)
             .ok_or_else(|| {
-                io::Error::other("Erzeugte Quelle benötigt eine eigene gebundene Leseansicht")
+                io::Error::other(tr(
+                    "Erzeugte Quelle benötigt eine eigene gebundene Leseansicht",
+                    "A generated source requires its own bound read view",
+                ))
             })?;
         files.expect_content_hashes(expected)?;
         Ok(self)
@@ -1875,7 +2181,7 @@ impl LocalVfs {
                 None => crate::local_fs::RootHandle::open(&path)?,
             };
             if handle.current_mount_identity()? != mount {
-                return Err(crate::real_mode::plan_drift("Eine lokale Sync-Wirkung liegt auf einem anderen Mount als der bestätigte Zielroot"));
+                return Err(crate::real_mode::plan_drift(tr("Eine lokale Sync-Wirkung liegt auf einem anderen Mount als der bestätigte Zielroot", "A local sync action uses a different mount from the confirmed destination root")));
             }
             Ok(handle)
         }).collect::<io::Result<Vec<_>>>()?;
@@ -1912,10 +2218,13 @@ impl LocalVfs {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() { format!(
+                            "Temporary file created, but preparation could not be confirmed ({error}). Recovery: {}",
+                            path.display()
+                        ) } else { format!(
                             "Temp angelegt, Vorbereitung nicht bestätigt ({error}); Recovery: {}",
                             path.display()
-                        ),
+                        ) },
                     )
                 })?;
         }
@@ -1952,7 +2261,7 @@ impl LocalVfs {
         &self,
         from: &Path,
         to: &Path,
-        flags: Option<rustix::fs::RenameFlags>,
+        mode: crate::local_fs::LocalRenameMode,
     ) -> io::Result<()> {
         if self.staging.is_none() {
             if self.file_commit_root.is_some() {
@@ -1961,44 +2270,64 @@ impl LocalVfs {
                     from,
                     self.root_for(to),
                     to,
-                    flags,
+                    mode,
                 );
             }
-            return match (&self.root, flags) {
-                (Some(root), None) => crate::local_fs::rename_beneath(root, from, to),
-                (None, None) => crate::local_fs::rename(from, to),
-                (Some(root), Some(rustix::fs::RenameFlags::NOREPLACE)) => {
+            return match (&self.root, mode) {
+                (Some(root), crate::local_fs::LocalRenameMode::Replace) => {
+                    crate::local_fs::rename_beneath(root, from, to)
+                }
+                (None, crate::local_fs::LocalRenameMode::Replace) => {
+                    crate::local_fs::rename(from, to)
+                }
+                (Some(root), crate::local_fs::LocalRenameMode::NoReplace) => {
                     crate::local_fs::rename_noreplace_beneath(root, from, to)
                 }
-                (None, Some(rustix::fs::RenameFlags::NOREPLACE)) => {
+                (None, crate::local_fs::LocalRenameMode::NoReplace) => {
                     crate::local_fs::rename_noreplace(from, to)
                 }
-                (Some(root), Some(rustix::fs::RenameFlags::EXCHANGE)) => {
+                (Some(root), crate::local_fs::LocalRenameMode::Exchange) => {
                     crate::local_fs::rename_exchange_beneath(root, from, to)
                 }
-                (None, Some(rustix::fs::RenameFlags::EXCHANGE)) => {
+                (None, crate::local_fs::LocalRenameMode::Exchange) => {
                     crate::local_fs::rename_exchange(from, to)
                 }
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Unbekannte Renameflags",
-                )),
             };
         }
         if let Some(stage) = &self.staging {
             stage.verify_parent()?;
             stage.record("rename_intent", from, Some(to))?;
         }
-        crate::local_fs::rename_between(self.root_for(from), from, self.root_for(to), to, flags)?;
+        crate::local_fs::rename_between(self.root_for(from), from, self.root_for(to), to, mode)?;
         if let Some(stage) = &self.staging {
-            stage.verify_parent().map_err(|error| crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear, format!("Rename wirkte bereits; Ziel-Elternbindung änderte sich ({error}). Recoveryjournal: {}", stage.directory.path().display())))?;
+            stage.verify_parent().map_err(|error| {
+                crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                            "The rename already took effect, but the destination parent binding changed ({error}). Recovery journal: {}",
+                            stage.directory.path().display()
+                        )
+                    } else {
+                        format!(
+                            "Rename wirkte bereits; Ziel-Elternbindung änderte sich ({error}). Recoveryjournal: {}",
+                            stage.directory.path().display()
+                        )
+                    },
+                )
+            })?;
             stage
                 .record("rename_applied", from, Some(to))
                 .map_err(|error| {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("Rename ausgeführt; Journalbestätigung fehlgeschlagen: {error}"),
+                        if is_en() {
+                            format!("Renamed, but could not confirm the journal entry: {error}")
+                        } else {
+                            format!("Rename ausgeführt; Journalbestätigung fehlgeschlagen: {error}")
+                        },
                     )
                 })?;
         }
@@ -2015,13 +2344,13 @@ impl LocalVfs {
             staging_owner: None,
             sync_binding: None,
             verified_reads: None,
-            sync_protected_entries: Vec::new(),
+            sync_protected_parents: Vec::new(),
         })
     }
 }
 
 impl Vfs for LocalVfs {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn entry_is_hidden(&self, path: &Path, entry: &Entry) -> io::Result<bool> {
         crate::local_fs::observed_entry_is_hidden(self.root_for(path), path, entry)
     }
@@ -2113,15 +2442,17 @@ impl Vfs for LocalVfs {
         // Der gehaltene Ziel- und Stagingordner kann unter einer ausgetauschten
         // Pane-Wurzel wieder auftauchen. Auch die äußere Bindung gilt weiter.
         if !self.anchor_is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Kopierwurzel vor dem Sperrabschluss verändert",
-            ));
+                "Copy root changed before locking completed",
+            )));
         }
         let report = target.finish_flags(self.root_for(path), source, path)?;
         if !self.anchor_is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Kopierwurzel nach dem Sperrabschluss verändert",
-            ));
+                "Copy root changed after locking completed",
+            )));
         }
         Ok(report)
     }
@@ -2138,7 +2469,7 @@ impl Vfs for LocalVfs {
         crate::local_fs::set_copy_mtime(self.root_for(path), path, time)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn read_copy_creation_time(
         &self,
         path: &Path,
@@ -2147,7 +2478,7 @@ impl Vfs for LocalVfs {
         crate::local_fs::read_copy_creation_time(self.root_for(path), path, entry)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn set_creation_time(&self, path: &Path, time: FileCreationTime) -> io::Result<()> {
         crate::local_fs::set_copy_creation_time(self.root_for(path), path, time)
     }
@@ -2160,7 +2491,7 @@ impl Vfs for LocalVfs {
             && self.staging.is_none()
             && self.neighbor_staging().is_none()
         {
-            vec!["Keine dauerhafte Temp-Recovery: Ohne privaten Recoveryindex können nach einem Prozessabbruch unvollständige Nachbardateien verbleiben, deren Pfade nicht im Queuejournal gebunden sind.".into()]
+            vec![tr("Keine dauerhafte Temp-Recovery: Ohne privaten Recoveryindex können nach einem Prozessabbruch unvollständige Nachbardateien verbleiben, deren Pfade nicht im Queuejournal gebunden sind.", "Temporary files have no durable recovery. Without a private recovery index, a process interruption can leave incomplete files next to their destinations, and the queue journal does not track those paths.").into()]
         } else {
             Vec::new()
         }
@@ -2206,7 +2537,10 @@ impl Vfs for LocalVfs {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::PlanDrift,
-                "Der gebundene Zielroot wurde während der Übertragung ausgetauscht",
+                tr(
+                    "Der gebundene Zielroot wurde während der Übertragung ausgetauscht",
+                    "The bound destination root was replaced during the transfer",
+                ),
             ));
         }
         let class = crate::local_fs::file_capabilities(self.root_for(parent), parent)?.commit_class;
@@ -2215,7 +2549,7 @@ impl Vfs for LocalVfs {
                 let current = self.local_root_identity(parent)?;
                 if current.mount != root.current_mount_identity()? {
                     return Err(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::PlanDrift,
-                        "Der Zielordner liegt auf einem anderen Mount als der bestätigte Best-Effort-Root"));
+                        tr("Der Zielordner liegt auf einem anderen Mount als der bestätigte Best-Effort-Root", "The destination folder is on a different mount from the confirmed best-effort root")));
                 }
             }
         }
@@ -2293,7 +2627,7 @@ impl Vfs for LocalVfs {
                     .is_some_and(|profile| profile.is_best_effort()))
         {
             return Err(crate::coded_error(io::ErrorKind::PermissionDenied, crate::ErrorCode::PermissionDenied,
-                "Dieser Lauf benötigt für seine Temp-Recovery einen gegen fremde Schreibzugriffe geschützten Queueordner"));
+                tr("Dieser Lauf benötigt für seine Temp-Recovery einen gegen fremde Schreibzugriffe geschützten Queueordner", "This run needs a queue folder protected from other users’ writes to recover temporary files")));
         }
         if stage.is_none() && self.staging.is_none() && neighbor.is_none() {
             return Ok(None);
@@ -2304,7 +2638,7 @@ impl Vfs for LocalVfs {
             staging: stage.map(std::sync::Arc::new),
             staging_owner: self.staging_owner.clone(),
             verified_reads: self.verified_reads.clone(),
-            sync_protected_entries: self.sync_protected_entries.clone(),
+            sync_protected_parents: self.sync_protected_parents.clone(),
             sync_binding: Some(std::sync::Arc::new(LocalSyncVfsBinding {
                 neighbor: neighbor.map(std::sync::Arc::new),
                 ..self.sync_binding.as_deref().cloned().unwrap_or_default()
@@ -2353,13 +2687,17 @@ impl Vfs for LocalVfs {
         let current = crate::local_fs::stat_beneath(&stage.directory, path)?;
         if current.device != proof.entry.device
             || current.inode != proof.entry.inode
+            || current.inode_high != proof.entry.inode_high
             || !current.is_file
             || current.is_symlink
         {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::PlanDrift,
-                "Geparkte Sicherungsidentität änderte sich",
+                tr(
+                    "Geparkte Sicherungsidentität änderte sich",
+                    "The identity of the parked backup changed",
+                ),
             ));
         }
         self.cleanup_owned_temp(path)
@@ -2376,6 +2714,7 @@ impl Vfs for LocalVfs {
         match crate::local_fs::stat_beneath(&stage.directory, path) {
             Ok(current) => Ok(current.device == proof.entry.device
                 && current.inode == proof.entry.inode
+                && current.inode_high == proof.entry.inode_high
                 && current.is_dir == proof.entry.is_dir
                 && current.is_file == proof.entry.is_file
                 && current.is_symlink == proof.entry.is_symlink),
@@ -2397,12 +2736,16 @@ impl Vfs for LocalVfs {
             if !stage.directory.is_private()? {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Staging verlor seine privaten Rechte",
+                    tr(
+                        "Staging verlor seine privaten Rechte",
+                        "The staging area lost its private permissions",
+                    ),
                 ));
             }
             let current = crate::local_fs::stat_beneath(&stage.directory, from)?;
             if current.device != proof.entry.device
                 || current.inode != proof.entry.inode
+                || current.inode_high != proof.entry.inode_high
                 || current.is_dir != proof.entry.is_dir
                 || current.is_file != proof.entry.is_file
                 || current.is_symlink != proof.entry.is_symlink
@@ -2410,7 +2753,10 @@ impl Vfs for LocalVfs {
                 return Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::PlanDrift,
-                    "Sicherungsidentität änderte sich vor dem Rückweg",
+                    tr(
+                        "Sicherungsidentität änderte sich vor dem Rückweg",
+                        "The identity of the backup changed before it could be moved back",
+                    ),
                 ));
             }
             Ok(())
@@ -2444,12 +2790,18 @@ impl Vfs for LocalVfs {
         if !stage.directory.is_private()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Staging ist nicht mehr privat",
+                tr(
+                    "Staging ist nicht mehr privat",
+                    "The staging area is no longer private",
+                ),
             ));
         }
         stage.record("cleanup_intent", path, None)?;
         crate::local_fs::remove_file_beneath(&stage.directory, path)?;
-        crate::local_fs::sync_dir_beneath(&stage.directory, stage.directory.path())?;
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            &stage.directory,
+            stage.directory.path(),
+        ))?;
         stage.record("cleaned", path, None)?;
         Ok(true)
     }
@@ -2534,10 +2886,17 @@ impl Vfs for LocalVfs {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Ordneranlage hatte mögliche Wirkung ({error}); Recovery: {}",
-                            stage.directory.path().display()
-                        ),
+                        if is_en() {
+                            format!(
+                                "Folder creation may have taken effect ({error}). Recovery: {}",
+                                stage.directory.path().display()
+                            )
+                        } else {
+                            format!(
+                                "Ordneranlage hatte mögliche Wirkung ({error}); Recovery: {}",
+                                stage.directory.path().display()
+                            )
+                        },
                     )
                 })?;
         }
@@ -2621,10 +2980,13 @@ impl Vfs for LocalVfs {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() { format!(
+                            "Temporary file created, but preparation could not be confirmed ({error}). Recovery: {}",
+                            path.display()
+                        ) } else { format!(
                             "Temp angelegt, Vorbereitung nicht bestätigt ({error}); Recovery: {}",
                             path.display()
-                        ),
+                        ) },
                     )
                 })?;
         }
@@ -2770,27 +3132,30 @@ impl Vfs for LocalVfs {
         // handle-gebundene Primitive verfügbar ist, bleibt die Sicherung unangetastet.
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Lokales Dateisystem bietet keine atomare bedingte Entfernung nach Inode",
+            tr(
+                "Lokales Dateisystem bietet keine atomare bedingte Entfernung nach Inode",
+                "The local file system does not support atomic conditional removal by inode",
+            ),
         ))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.staged_rename(from, to, None)
+        self.staged_rename(from, to, crate::local_fs::LocalRenameMode::Replace)
     }
 
     fn rename_plain_once(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.staged_rename(from, to, None)?;
+        self.staged_rename(from, to, crate::local_fs::LocalRenameMode::Replace)?;
         crate::atomic_file::sync_rename_parents(self, from, to).map_err(|error| {
             crate::error::with_recovery_context(
                 crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear,
-                    format!("Best-Effort-Rename wirkte bereits, aber der Eltern-Sync scheiterte ({error})")),
+                    if is_en() { format!("The best-effort rename already took effect, but syncing the parent folder failed ({error})") } else { format!("Best-Effort-Rename wirkte bereits, aber der Eltern-Sync scheiterte ({error})") }),
                 &[&error], &[from, to],
             )
         })
     }
 
     fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.staged_rename(from, to, Some(rustix::fs::RenameFlags::NOREPLACE))
+        self.staged_rename(from, to, crate::local_fs::LocalRenameMode::NoReplace)
     }
 
     fn restore_from_bound_quarantine_run(
@@ -2801,7 +3166,10 @@ impl Vfs for LocalVfs {
         else {
             return Err(MutationFailure::Unchanged(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Lokaler Quarantäne-Restore erhielt keine lokale Laufidentität",
+                tr(
+                    "Lokaler Quarantäne-Restore erhielt keine lokale Laufidentität",
+                    "Local quarantine restore received no local run identity",
+                ),
             )));
         };
         crate::local_fs::restore_from_bound_quarantine_run(
@@ -2831,7 +3199,10 @@ impl Vfs for LocalVfs {
         else {
             return Err(MutationFailure::Unchanged(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Lokales Quarantäne-Leeren erhielt keine lokale Laufidentität",
+                tr(
+                    "Lokales Quarantäne-Leeren erhielt keine lokale Laufidentität",
+                    "Emptying the local quarantine received no local run identity",
+                ),
             )));
         };
         crate::local_fs::purge_bound_quarantine_run_contents(
@@ -2856,7 +3227,10 @@ impl Vfs for LocalVfs {
         else {
             return Err(MutationFailure::Unchanged(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Lokaler Quarantäne-Leerheitsbeleg erhielt keine lokale Laufidentität",
+                tr(
+                    "Lokaler Quarantäne-Leerheitsbeleg erhielt keine lokale Laufidentität",
+                    "Verifying that the local quarantine is empty received no local run identity",
+                ),
             )));
         };
         crate::local_fs::verify_bound_quarantine_run_empty(
@@ -2906,7 +3280,7 @@ impl Vfs for LocalVfs {
     }
 
     fn rename_exchange(&self, left: &Path, right: &Path) -> io::Result<()> {
-        self.staged_rename(left, right, Some(rustix::fs::RenameFlags::EXCHANGE))
+        self.staged_rename(left, right, crate::local_fs::LocalRenameMode::Exchange)
     }
 
     fn create_hard_link_noreplace(&self, existing: &Path, new: &Path) -> io::Result<()> {

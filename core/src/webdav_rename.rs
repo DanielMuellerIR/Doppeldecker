@@ -5,6 +5,7 @@ use super::interactive_namespace::{
     check_deadline, directory_chain, drift, read_children, PREPARATION_LIMIT,
 };
 use super::*;
+use crate::i18n::{is_en, tr};
 use crate::remote_rename::{RenameExecutionClass, RenameReport};
 use crate::vfs::CompleteDirectoryListing;
 use std::path::PathBuf;
@@ -12,9 +13,12 @@ use std::time::Instant;
 
 pub(crate) fn validate_request(source: &Path, new_name: &str) -> io::Result<()> {
     interactive_namespace::validate_path(source)?;
-    let parent = source
-        .parent()
-        .ok_or_else(|| drift("Umbenennen benötigt einen Elternordner"))?;
+    let parent = source.parent().ok_or_else(|| {
+        drift(tr(
+            "Umbenennen benötigt einen Elternordner",
+            "Rename requires a parent directory",
+        ))
+    })?;
     interactive_namespace::validate_path(&parent.join(new_name))
 }
 
@@ -41,13 +45,21 @@ impl WebDavVfs {
         validate_request(source, new_name)?;
         let parent = source
             .parent()
-            .ok_or_else(|| drift("Umbenennen benötigt einen Elternordner"))?
+            .ok_or_else(|| {
+                drift(tr(
+                    "Umbenennen benötigt einen Elternordner",
+                    "Rename requires a parent directory",
+                ))
+            })?
             .to_path_buf();
         let components = virtual_components(&parent)?;
         let (binding, remote_parent) = self.bind_mutation(
             &parent,
             |_| true,
-            "WebDAV-Umbenennung benötigt eine gebundene Sitzung",
+            tr(
+                "WebDAV-Umbenennung benötigt eine gebundene Sitzung",
+                "WebDAV rename requires a bound session",
+            ),
         )?;
         let deadline = Instant::now() + PREPARATION_LIMIT;
         let parents = directory_chain(&binding, &components, deadline)?;
@@ -59,7 +71,7 @@ impl WebDavVfs {
             parent,
             remote_parent,
             source: source.to_path_buf(),
-            destination: source.parent().unwrap().join(new_name),
+            destination: crate::path::join_remote_path(source.parent().unwrap(), new_name),
             state: Mutex::new(RenameState {
                 deadline,
                 source_proof: None,
@@ -74,7 +86,10 @@ impl WebDavVfs {
         if let Some((identity, parents, _)) = expected {
             let current = context.batch_refresh()?;
             if &current.identity != identity || &current.parents != parents {
-                return Err(drift("WebDAV-Stapelbindung änderte sich vor MOVE"));
+                return Err(drift(tr(
+                    "WebDAV-Stapelbindung änderte sich vor MOVE",
+                    "The WebDAV batch binding changed before MOVE",
+                )));
             }
         }
         let crate::RenameInteractionContract::Confirmed { limitations, .. } =
@@ -153,9 +168,12 @@ impl InteractiveRename<'_> {
     fn batch_refresh(&self) -> io::Result<crate::remote_batch_rename::RemoteBatchRefresh> {
         self.vfs.ensure_mutation_binding_current(&self.binding)?;
         let parents = lock(&self.parents).clone();
-        let last = parents
-            .last()
-            .ok_or_else(|| drift("WebDAV-Elternbeleg fehlt"))?;
+        let last = parents.last().ok_or_else(|| {
+            drift(tr(
+                "WebDAV-Elternbeleg fehlt",
+                "The WebDAV parent proof is missing",
+            ))
+        })?;
         Ok(crate::remote_batch_rename::RemoteBatchRefresh {
             identity: crate::RootIdentity::WebDav(WebDavRootIdentity {
                 server: self.binding.session.identity.clone(),
@@ -178,13 +196,18 @@ impl InteractiveRename<'_> {
             || fresh[..fresh.len() - 1] != old_parents[..old_parents.len() - 1]
             || fresh.last().unwrap().remote != old_parents.last().unwrap().remote
         {
-            return Err(self.unclear("Vorfahren änderten sich nach MOVE"));
+            return Err(self.unclear(tr(
+                "Vorfahren änderten sich nach MOVE",
+                "Ancestors changed after MOVE",
+            )));
         }
         let entries = read_children(&self.binding, &self.remote_parent, deadline)?;
-        let mut expected = lock(&self.state)
-            .before_children
-            .clone()
-            .ok_or_else(|| self.unclear("Bestand vor MOVE fehlt"))?;
+        let mut expected = lock(&self.state).before_children.clone().ok_or_else(|| {
+            self.unclear(tr(
+                "Bestand vor MOVE fehlt",
+                "The listing from before MOVE is missing",
+            ))
+        })?;
         let old_name = self
             .source
             .file_name()
@@ -198,17 +221,21 @@ impl InteractiveRename<'_> {
         let source = expected
             .iter_mut()
             .find(|entry| entry.entry.name == old_name)
-            .ok_or_else(|| self.unclear("Quellbeleg fehlt"))?;
+            .ok_or_else(|| self.unclear(tr("Quellbeleg fehlt", "The source proof is missing")))?;
         source.entry.name = new_name.to_owned();
         source.entry.extension = crate::vfs::entry_extension(new_name, source.entry.is_file);
         source.raw_name = new_name.as_bytes().to_vec();
         if namespace_digest(&expected)? != namespace_digest(&entries)? {
-            return Err(
-                self.unclear("Readback enthält mehr als die bestätigte eigene Namensänderung")
-            );
+            return Err(self.unclear(tr(
+                "Readback enthält mehr als die bestätigte eigene Namensänderung",
+                "Readback shows changes beyond the confirmed rename",
+            )));
         }
         if directory_chain(&self.binding, &self.components, deadline)? != fresh {
-            return Err(self.unclear("Elternversion änderte sich während des Readbacks"));
+            return Err(self.unclear(tr(
+                "Elternversion änderte sich während des Readbacks",
+                "The parent version changed during readback",
+            )));
         }
         self.vfs.ensure_mutation_binding_current(&self.binding)?;
         if let Some(before) = lock(&self.state).source_children.clone() {
@@ -218,7 +245,10 @@ impl InteractiveRename<'_> {
             )?;
             let after = read_children(&self.binding, &remote, deadline)?;
             if namespace_digest(&before)? != namespace_digest(&after)? {
-                return Err(self.unclear("Collectioninhalt änderte sich während MOVE"));
+                return Err(self.unclear(tr(
+                    "Collectioninhalt änderte sich während MOVE",
+                    "The collection contents changed during MOVE",
+                )));
             }
         }
         // Nur der exakt belegte eigene Namenswechsel erlaubt diese eine neue
@@ -236,21 +266,35 @@ impl InteractiveRename<'_> {
     fn check_binding(&self) -> io::Result<()> {
         self.vfs
             .ensure_mutation_binding_current(&self.binding)
-            .map_err(|_| drift("WebDAV-Sitzung änderte sich während der Umbenennung"))?;
+            .map_err(|_| {
+                drift(tr(
+                    "WebDAV-Sitzung änderte sich während der Umbenennung",
+                    "The WebDAV session changed during rename",
+                ))
+            })?;
         let deadline = lock(&self.state).deadline;
         if directory_chain(&self.binding, &self.components, deadline)? != *lock(&self.parents) {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Elternkette änderte sich während der Umbenennung",
-            ));
+                "The WebDAV parent chain changed during rename",
+            )));
         }
         self.vfs
             .ensure_mutation_binding_current(&self.binding)
-            .map_err(|_| drift("WebDAV-Sitzung änderte sich während der Umbenennung"))
+            .map_err(|_| {
+                drift(tr(
+                    "WebDAV-Sitzung änderte sich während der Umbenennung",
+                    "The WebDAV session changed during rename",
+                ))
+            })
     }
 
     fn proof(&self, path: &Path) -> io::Result<ProofListEntry> {
         if path != self.source && path != self.destination && path != self.parent {
-            return Err(drift("WebDAV-Rename-Sicht verlässt ihre gebundenen Namen"));
+            return Err(drift(tr(
+                "WebDAV-Rename-Sicht verlässt ihre gebundenen Namen",
+                "The WebDAV rename view goes beyond its bound names",
+            )));
         }
         check_deadline(lock(&self.state).deadline)?;
         let remote = map_virtual_path(&self.binding.session.identity.canonical_root, path)?;
@@ -268,36 +312,59 @@ impl InteractiveRename<'_> {
 
     fn unclear(&self, error: impl std::fmt::Display) -> io::Error {
         crate::error::with_recovery_context(
-            coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear, format!("WebDAV-Umbenennung hat einen unklaren Ausgang: {error}. Beide Namen und den Elternordner prüfen; nicht automatisch wiederholen oder entfernen.")),
-            &[], &[&self.source, &self.destination, &self.parent],
+            coded_error(
+                io::ErrorKind::Other,
+                ErrorCode::OutcomeUnclear,
+                if is_en() {
+                    format!("The outcome of the WebDAV rename is unclear: {error}. Check both names and the parent directory. Do not retry or remove anything automatically.")
+                } else {
+                    format!("WebDAV-Umbenennung hat einen unklaren Ausgang: {error}. Beide Namen und den Elternordner prüfen; nicht automatisch wiederholen oder entfernen.")
+                },
+            ),
+            &[],
+            &[&self.source, &self.destination, &self.parent],
         )
     }
 
     fn mutate(&self, from: &Path, to: &Path) -> io::Result<()> {
         if from != self.source || to != self.destination || lock(&self.state).attempted {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Rename-Sicht erlaubt nur ihre eine bestätigte Umbenennung",
-            ));
+                "The WebDAV rename view allows only its one confirmed rename",
+            )));
         }
         self.check_binding()?;
-        let expected = lock(&self.state)
-            .source_proof
-            .clone()
-            .ok_or_else(|| drift("Der frische WebDAV-Quellbeleg fehlt"))?;
+        let expected = lock(&self.state).source_proof.clone().ok_or_else(|| {
+            drift(tr(
+                "Der frische WebDAV-Quellbeleg fehlt",
+                "The fresh WebDAV source proof is missing",
+            ))
+        })?;
         if let Some(digest) = lock(&self.state).expected_source {
             if source_digest(&expected)? != digest {
-                return Err(drift("WebDAV-Stapelquelle änderte sich vor MOVE"));
+                return Err(drift(tr(
+                    "WebDAV-Stapelquelle änderte sich vor MOVE",
+                    "The WebDAV batch source changed before MOVE",
+                )));
             }
         }
         let fresh = self.proof(from)?;
         if !Self::same_version(&expected, &fresh) {
-            return Err(drift("WebDAV-Quelle änderte sich vor der Umbenennung"));
+            return Err(drift(tr(
+                "WebDAV-Quelle änderte sich vor der Umbenennung",
+                "The WebDAV source changed before rename",
+            )));
         }
         let etag = expected
             .provider_token
             .as_ref()
             .and_then(|v| std::str::from_utf8(v).ok())
-            .ok_or_else(|| invalid("WebDAV-Quelle besitzt keine starke ETag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Quelle besitzt keine starke ETag",
+                    "The WebDAV source has no strong ETag",
+                ))
+            })?;
         validate_strong_etag(etag)?;
         self.check_binding()?;
         check_deadline(lock(&self.state).deadline)?;
@@ -309,15 +376,19 @@ impl InteractiveRename<'_> {
             lock(&self.state).source_children = Some(children);
             self.check_binding()?;
             if !Self::same_version(&expected, &self.proof(from)?) {
-                return Err(drift(
+                return Err(drift(tr(
                     "Collection änderte sich während der vollständigen Quellenprüfung",
-                ));
+                    "The collection changed during complete source verification",
+                )));
             }
         }
         {
             let mut state = lock(&self.state);
             if state.attempted {
-                return Err(drift("WebDAV-Rename wurde bereits versucht"));
+                return Err(drift(tr(
+                    "WebDAV-Rename wurde bereits versucht",
+                    "WebDAV rename has already been attempted",
+                )));
             }
             state.attempted = true;
         }
@@ -343,13 +414,25 @@ impl InteractiveRename<'_> {
             StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT | StatusCode::METHOD_NOT_ALLOWED
         ) {
             self.clarify_rejection(&expected)?;
-            return Err(coded_error(io::ErrorKind::Unsupported, ErrorCode::Unsupported, format!("WebDAV-Server lehnte MOVE mit HTTP {} ab; Quelle unverändert, neuer Name nicht vorhanden", response.status().as_u16())));
+            return Err(coded_error(
+                io::ErrorKind::Unsupported,
+                ErrorCode::Unsupported,
+                if is_en() {
+                    format!("The WebDAV server rejected MOVE with HTTP {}. The source is unchanged and the new name is absent", response.status().as_u16())
+                } else {
+                    format!("WebDAV-Server lehnte MOVE mit HTTP {} ab; Quelle unverändert, neuer Name nicht vorhanden", response.status().as_u16())
+                },
+            ));
         }
         if !matches!(
             response.status(),
             StatusCode::CREATED | StatusCode::NO_CONTENT
         ) {
-            return Err(self.unclear(format!("MOVE-Antwort HTTP {}", response.status().as_u16())));
+            return Err(self.unclear(if is_en() {
+                format!("MOVE response HTTP {}", response.status().as_u16())
+            } else {
+                format!("MOVE-Antwort HTTP {}", response.status().as_u16())
+            }));
         }
         lock(&self.state).acknowledged = true;
         Ok(())
@@ -367,9 +450,10 @@ impl InteractiveRename<'_> {
         let source = self.proof(&self.source)?;
         if !Self::same_version(expected, &source) {
             lock(&self.state).definite_no_effect = true;
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Quellbedingung wurde abgelehnt; Quelle neu laden",
-            ));
+                "The WebDAV source condition was rejected. Reload the source",
+            )));
         }
         let children = read_children(
             &self.binding,
@@ -390,7 +474,10 @@ impl InteractiveRename<'_> {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "Späte WebDAV-Namenskollision; vorhandenen Eintrag erhalten",
+                tr(
+                    "Späte WebDAV-Namenskollision; vorhandenen Eintrag erhalten",
+                    "A late WebDAV name collision occurred. The existing entry was kept",
+                ),
             ));
         }
         Ok(())
@@ -408,7 +495,10 @@ impl Vfs for InteractiveRename<'_> {
     }
     fn list_complete(&self, path: &Path) -> io::Result<CompleteDirectoryListing> {
         if path != self.parent {
-            return Err(drift("WebDAV-Rename-Listing verlässt seinen Elternordner"));
+            return Err(drift(tr(
+                "WebDAV-Rename-Listing verlässt seinen Elternordner",
+                "The WebDAV rename listing goes outside its parent directory",
+            )));
         }
         if lock(&self.state).acknowledged {
             return self.read_after_own_move();
@@ -428,16 +518,18 @@ impl Vfs for InteractiveRename<'_> {
             .and_then(|v| v.to_str())
             .unwrap();
         if state.attempted {
-            let expected = state
-                .source_proof
-                .as_ref()
-                .ok_or_else(|| self.unclear("Quellbeleg fehlt nach MOVE"))?;
+            let expected = state.source_proof.as_ref().ok_or_else(|| {
+                self.unclear(tr(
+                    "Quellbeleg fehlt nach MOVE",
+                    "Source proof is missing after MOVE",
+                ))
+            })?;
             let target = entries.iter().find(|e| e.entry.name == new_name);
             if entries.iter().any(|e| e.entry.name == old_name)
                 || target.is_none_or(|e| !Self::same_version(expected, e))
             {
                 return Err(self
-                    .unclear("Readback bestätigt Quellabwesenheit und exakte Zielversion nicht"));
+                    .unclear(tr("Readback bestätigt Quellabwesenheit und exakte Zielversion nicht", "Readback does not confirm both source absence and the exact destination version")));
             }
         } else {
             WebDavVfs::validate_batch_rename_listing(&entries)?;
@@ -508,10 +600,18 @@ fn source_digest(proof: &ProofListEntry) -> io::Result<[u8; 32]> {
         .provider_token
         .as_deref()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .ok_or_else(|| invalid("WebDAV-Namespacebeleg braucht eine starke ETag"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-Namespacebeleg braucht eine starke ETag",
+                "The WebDAV namespace proof requires a strong ETag",
+            ))
+        })?;
     validate_strong_etag(token)?;
     if !proof.safely_decoded || proof.raw_name != proof.entry.name.as_bytes() {
-        return Err(invalid("WebDAV-Namensbeleg ist nicht eindeutig"));
+        return Err(invalid(tr(
+            "WebDAV-Namensbeleg ist nicht eindeutig",
+            "The WebDAV name proof is not unique",
+        )));
     }
     Ok(*blake3::hash(
         &serde_json::to_vec(&(&proof.raw_name, &proof.entry, &proof.provider_token))
@@ -526,7 +626,10 @@ fn namespace_digest(entries: &[ProofListEntry]) -> io::Result<Vec<(String, [u8; 
             .insert(entry.entry.name.clone(), source_digest(entry)?)
             .is_some()
         {
-            return Err(invalid("WebDAV-Readback enthält doppelte Namen"));
+            return Err(invalid(tr(
+                "WebDAV-Readback enthält doppelte Namen",
+                "WebDAV readback contains duplicate names",
+            )));
         }
     }
     Ok(result.into_iter().collect())
@@ -537,7 +640,7 @@ fn parent_proof(
     Ok(crate::remote_batch_rename::ParentProof {
         root: parents
             .last()
-            .ok_or_else(|| invalid("WebDAV-Eltern fehlen"))?
+            .ok_or_else(|| invalid(tr("WebDAV-Eltern fehlen", "The WebDAV parents are missing")))?
             .remote
             .clone(),
         entries: parents
@@ -555,7 +658,7 @@ fn parent_proof(
 impl WebDavVfs {
     pub(crate) fn validate_batch_rename_listing(entries: &[ProofListEntry]) -> io::Result<()> {
         namespace_digest(entries).map(|_| ()).map_err(|error| coded_error(io::ErrorKind::Unsupported, ErrorCode::Unsupported,
-            format!("WebDAV-Umbenennung benötigt für den Nachbeleg einen vollständig und stark belegten unmittelbaren Ordnerbestand; diese Auswahl kann nicht beginnen: {error}")))
+            if is_en() { format!("WebDAV rename requires a complete listing with strong proofs for the immediate parent to verify the result. This selection cannot proceed: {error}") } else { format!("WebDAV-Umbenennung benötigt für den Nachbeleg einen vollständig und stark belegten unmittelbaren Ordnerbestand; diese Auswahl kann nicht beginnen: {error}") }))
     }
     pub(crate) fn batch_rename_source(
         &self,
@@ -566,7 +669,7 @@ impl WebDavVfs {
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "WebDAV-Stapel abgebrochen",
+                tr("WebDAV-Stapel abgebrochen", "WebDAV batch canceled"),
             ));
         }
         interactive_namespace::validate_path(path)?;
@@ -583,11 +686,18 @@ impl WebDavVfs {
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "WebDAV-Stapel abgebrochen",
+                tr("WebDAV-Stapel abgebrochen", "WebDAV batch canceled"),
             ));
         }
         interactive_namespace::validate_path(root)?;
-        let (binding, _) = self.bind_mutation(root, |_| true, "WebDAV-Stapelbindung fehlt")?;
+        let (binding, _) = self.bind_mutation(
+            root,
+            |_| true,
+            tr(
+                "WebDAV-Stapelbindung fehlt",
+                "The WebDAV batch binding is missing",
+            ),
+        )?;
         let parents = directory_chain(
             &binding,
             &virtual_components(root)?,

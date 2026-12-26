@@ -10,7 +10,7 @@ const PANE_MENU_ACTIONS = new Set([
   "open", "toggle_hidden", "refresh", "sort_name", "sort_size", "sort_date",
   "swap_panes", "back", "forward", "up", "home", "goto", "saved_connections", "quarantine",
   "duplicate", "archive_pack", "archive_extract", "sync_mode", "new_folder", "copy_over", "resumable_copy", "move_over", "rename", "trash",
-  "information", "view_options",
+  "information", "view_options", "inspector", "quick_filter",
   "compare_files", "file_preview", "archive_read", "batch_rename",
   "paste_move",
   "files_copy", "files_cut", "files_paste", "files_move",
@@ -21,7 +21,7 @@ const PANE_MENU_ACTIONS = new Set([
 export function createInputController(actions) {
   function onKeyDown(event) {
     if (event.defaultPrevented || !$("#modal").hidden) return;
-    const modifier = event.metaKey || event.ctrlKey;
+    const modifier = isMac ? (event.metaKey || event.ctrlKey) : event.ctrlKey;
     // Ein neues Fenster besitzt seine eigene Queue und darf daher auch entstehen,
     // während dieses Fenster gerade arbeitet oder den Sync-Modus zeigt.
     if (modifier && !event.shiftKey && event.code === "KeyN") {
@@ -58,9 +58,17 @@ export function createInputController(actions) {
       return;
     }
 
-    if ((isMac ? event.metaKey : event.ctrlKey) && !event.altKey && !event.shiftKey
+    if (modifier && !event.altKey && !event.shiftKey
       && !event.isComposing && event.code === "KeyK" && !isTextTarget(event.target)) {
       actions.focusConnections();
+      return event.preventDefault();
+    }
+    if (modifier && event.shiftKey && !event.altKey && !event.isComposing && event.code === "KeyP") {
+      actions.toggleInspector();
+      return event.preventDefault();
+    }
+    if (modifier && !event.shiftKey && !event.altKey && !event.isComposing && event.code === "KeyF") {
+      actions.focusFilter(actions.activeSide());
       return event.preventDefault();
     }
     if (modifier && event.shiftKey && !event.altKey && event.code === "KeyF") {
@@ -94,6 +102,14 @@ export function createInputController(actions) {
       return event.preventDefault();
     }
 
+    if (!modifier && (event.metaKey || event.ctrlKey)) return;
+    const plainAlt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    if (!isMac && !event.metaKey && !event.shiftKey && !event.isComposing
+      && ((modifier && !event.altKey && event.code === "KeyL") || (plainAlt && event.code === "KeyD"))) {
+      actions.focusPath(actions.activeSide());
+      return event.preventDefault();
+    }
+
     // Informationen und Darstellungsoptionen sind echte globale Menüaktionen.
     // Sie bleiben deshalb auch erreichbar, wenn die Pfadleiste oder ein Pane-Knopf
     // den Fokus hält. Ohne Modifier behalten diese Bedienelemente ihre normale
@@ -114,7 +130,7 @@ export function createInputController(actions) {
     // Pfeiltasten. Andernfalls würde die globale Pane-Steuerung etwa einen
     // fokussierten Seitenleisten-Button als „Datei öffnen“ fehlinterpretieren und
     // zugleich dessen regulären Klick verhindern.
-    if (event.target.closest?.("input, textarea, select, button, summary, a[href], [contenteditable=\"true\"]")) {
+    if (event.target.closest?.("#inspector, input, textarea, select, button, summary, a[href], [contenteditable=\"true\"]")) {
       return;
     }
 
@@ -125,6 +141,29 @@ export function createInputController(actions) {
 
     const side = actions.activeSide();
     const pane = actions.panes[side];
+
+    if (!isMac && plainAlt && !event.isComposing) {
+      switch (event.key) {
+        case "ArrowLeft":
+          actions.back(side);
+          return event.preventDefault();
+        case "ArrowRight":
+          actions.forward(side);
+          return event.preventDefault();
+        case "ArrowUp":
+          actions.goUp(side);
+          return event.preventDefault();
+        case "Enter":
+          actions.showInformation(side);
+          return event.preventDefault();
+      }
+    }
+
+    if (!isMac && event.key === "Delete" && !modifier && !event.altKey
+      && !event.metaKey && !event.shiftKey && !event.isComposing && event.target.closest?.(".listing")) {
+      actions.trashSelection();
+      return event.preventDefault();
+    }
 
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       const row = document.getElementById(actions.optionId(side, pane.cursor));
@@ -280,6 +319,8 @@ export function createInputController(actions) {
       case "theme_dark": return actions.setTheme("dark");
       case "units_decimal": return actions.setByteUnits("decimal");
       case "units_binary": return actions.setByteUnits("binary");
+      case "inspector": return actions.toggleInspector();
+      case "quick_filter": return actions.focusFilter(side);
       case "view_options": return actions.showViewOptions(side);
       case "toggle_hidden": return actions.toggleHidden(side);
       case "refresh": return actions.refresh(side);

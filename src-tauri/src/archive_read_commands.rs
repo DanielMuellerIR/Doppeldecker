@@ -20,20 +20,38 @@ const TOMBSTONES: usize = 128;
 fn interrupted() -> AppError {
     AppError::new(
         "interrupted",
-        "Archivansicht wurde geschlossen oder abgebrochen",
+        doppeldecker_core::i18n::tr(
+            "Archivansicht wurde geschlossen oder abgebrochen",
+            "Archive view was closed or cancelled",
+        ),
     )
 }
 fn unknown() -> AppError {
-    AppError::new("expired", "Die Archivansicht ist abgelaufen oder gehört zu einem anderen Fenster. Bitte erneut öffnen.")
+    AppError::new(
+        "expired",
+        doppeldecker_core::i18n::tr(
+            "Die Archivansicht ist abgelaufen oder gehört zu einem anderen Fenster. Bitte erneut öffnen.",
+            "The archive view has expired or belongs to another window. Please open it again.",
+        ),
+    )
 }
 fn busy() -> AppError {
-    AppError::new("busy", "Der vorherige Archiv-Lesevorgang endet noch.")
+    AppError::new(
+        "busy",
+        doppeldecker_core::i18n::tr(
+            "Der vorherige Archiv-Lesevorgang endet noch.",
+            "The previous archive read is still finishing.",
+        ),
+    )
 }
 fn valid_request(id: &str) -> Result<(), AppError> {
     if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
         Err(AppError::new(
             "invalid_input",
-            "Ungültige Archiv-Anfrage-ID",
+            doppeldecker_core::i18n::tr(
+                "Ungültige Archiv-Anfrage-ID",
+                "Invalid archive request ID",
+            ),
         ))
     } else {
         Ok(())
@@ -141,19 +159,47 @@ fn issue(value: ArchiveEntryIssue) -> Issue {
         .unwrap()
         .to_string();
     let message = match value {
-        ArchiveEntryIssue::InvalidUtf8 => {
-            "Name enthält ungültige UTF-8-Bytes; keine Aktion verfügbar"
+        ArchiveEntryIssue::InvalidUtf8 => doppeldecker_core::i18n::tr(
+            "Name enthält ungültige UTF-8-Bytes; keine Aktion verfügbar",
+            "Name contains invalid UTF-8 bytes; no action available",
+        ),
+        ArchiveEntryIssue::UnsafePath => doppeldecker_core::i18n::tr(
+            "Unsicherer Archivpfad; keine Aktion verfügbar",
+            "Unsafe archive path; no action available",
+        ),
+        ArchiveEntryIssue::NameTooLong => doppeldecker_core::i18n::tr(
+            "Name überschreitet das Katalog-Namensbudget",
+            "Name exceeds the catalog name budget",
+        ),
+        ArchiveEntryIssue::PathTooDeep => doppeldecker_core::i18n::tr(
+            "Pfad überschreitet das Katalog-Tiefenbudget",
+            "Path exceeds the catalog depth budget",
+        ),
+        ArchiveEntryIssue::Encrypted => doppeldecker_core::i18n::tr(
+            "Verschlüsselter Eintrag wird nicht gelesen",
+            "Encrypted entry will not be read",
+        ),
+        ArchiveEntryIssue::UnsupportedType => doppeldecker_core::i18n::tr(
+            "Symlink oder anderer nicht unterstützter Dateityp",
+            "Symlink or other unsupported file type",
+        ),
+        ArchiveEntryIssue::UnsupportedCompression => doppeldecker_core::i18n::tr(
+            "Kompressionsverfahren wird nicht unterstützt",
+            "Compression method is not supported",
+        ),
+        ArchiveEntryIssue::InvalidHeader => {
+            doppeldecker_core::i18n::tr("Ungültiger ZIP-Header", "Invalid ZIP header")
         }
-        ArchiveEntryIssue::UnsafePath => "Unsicherer Archivpfad; keine Aktion verfügbar",
-        ArchiveEntryIssue::NameTooLong => "Name überschreitet das Katalog-Namensbudget",
-        ArchiveEntryIssue::PathTooDeep => "Pfad überschreitet das Katalog-Tiefenbudget",
-        ArchiveEntryIssue::Encrypted => "Verschlüsselter Eintrag wird nicht gelesen",
-        ArchiveEntryIssue::UnsupportedType => "Symlink oder anderer nicht unterstützter Dateityp",
-        ArchiveEntryIssue::UnsupportedCompression => "Kompressionsverfahren wird nicht unterstützt",
-        ArchiveEntryIssue::InvalidHeader => "Ungültiger ZIP-Header",
-        ArchiveEntryIssue::HeaderMismatch => "Lokaler und zentraler ZIP-Header widersprechen sich",
-        ArchiveEntryIssue::InvalidRange => "Ungültiger Inhaltsbereich",
-        ArchiveEntryIssue::OverlappingRange => "Überlappender Inhaltsbereich",
+        ArchiveEntryIssue::HeaderMismatch => doppeldecker_core::i18n::tr(
+            "Lokaler und zentraler ZIP-Header widersprechen sich",
+            "Local and central ZIP headers do not match",
+        ),
+        ArchiveEntryIssue::InvalidRange => {
+            doppeldecker_core::i18n::tr("Ungültiger Inhaltsbereich", "Invalid content range")
+        }
+        ArchiveEntryIssue::OverlappingRange => {
+            doppeldecker_core::i18n::tr("Überlappender Inhaltsbereich", "Overlapping content range")
+        }
     }
     .into();
     Issue { code, message }
@@ -201,7 +247,11 @@ fn metadata_bounded(
         root_id.clone(),
         Directory {
             parent: None,
-            label: format!("{}-Inhalt", archive.format().name()),
+            label: if doppeldecker_core::i18n::is_en() {
+                format!("{} contents", archive.format().name())
+            } else {
+                format!("{}-Inhalt", archive.format().name())
+            },
             rows: Vec::new(),
         },
     )]);
@@ -241,15 +291,17 @@ fn metadata_bounded(
         } else if let Some(name) = name {
             name.to_string()
         } else {
-            format!(
-                "[ungültiges UTF-8: {}]",
-                entry
-                    .raw_name
-                    .iter()
-                    .map(|b| format!("{b:02X}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
+            let raw_hex = entry
+                .raw_name
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if doppeldecker_core::i18n::is_en() {
+                format!("[invalid UTF-8: {raw_hex}]")
+            } else {
+                format!("[ungültiges UTF-8: {raw_hex}]")
+            }
         };
         let charge = 1024usize
             .saturating_add(display_name.len().saturating_mul(2))
@@ -348,7 +400,34 @@ fn metadata_bounded(
     }
     let view_partial = mapped != archive.entries().len();
     let stop_reason = if view_partial {
-        Some(Issue { code: "resource_limit".into(), message: format!("Teilansicht: {mapped} von {} katalogisierten Einträgen abgebildet, {} nicht dargestellt. Das zusätzliche Budget für virtuelle Ordner oder Ansichtsmetadaten wurde erreicht.{}", archive.entries().len(), archive.entries().len() - mapped, archive.stop_reason().map(|s| format!(" Der Archivkatalog ist ebenfalls unvollständig: {}", s.message)).unwrap_or_default()) })
+        let total = archive.entries().len();
+        let omitted = total - mapped;
+        let message = if doppeldecker_core::i18n::is_en() {
+            let extra = archive
+                .stop_reason()
+                .map(|s| format!(" The archive catalog is also incomplete: {}", s.message))
+                .unwrap_or_default();
+            format!(
+                "Partial view: {mapped} of {total} cataloged entries shown, {omitted} omitted. The additional budget for virtual folders or view metadata was reached.{extra}"
+            )
+        } else {
+            let extra = archive
+                .stop_reason()
+                .map(|s| {
+                    format!(
+                        " Der Archivkatalog ist ebenfalls unvollständig: {}",
+                        s.message
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "Teilansicht: {mapped} von {total} katalogisierten Einträgen abgebildet, {omitted} nicht dargestellt. Das zusätzliche Budget für virtuelle Ordner oder Ansichtsmetadaten wurde erreicht.{extra}"
+            )
+        };
+        Some(Issue {
+            code: "resource_limit".into(),
+            message,
+        })
     } else {
         archive.stop_reason().map(|s| Issue {
             code: s.code.as_str().into(),
@@ -383,7 +462,10 @@ fn listing(
     let dir = meta.directories.get(directory).ok_or_else(unknown)?;
     let start = (page as usize).checked_mul(PAGE_SIZE).ok_or_else(unknown)?;
     if start > dir.rows.len() || (start == dir.rows.len() && page != 0) {
-        return Err(AppError::new("invalid_input", "Unbekannte Archivseite"));
+        return Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Unbekannte Archivseite", "Unknown archive page"),
+        ));
     }
     let mut breadcrumbs = Vec::new();
     let mut current = Some(directory);
@@ -712,7 +794,10 @@ impl ArchiveReadState {
         {
             return Err(AppError::new(
                 "invalid_input",
-                "Vorschau benötigt eine eigene Anfrage-ID",
+                doppeldecker_core::i18n::tr(
+                    "Vorschau benötigt eine eigene Anfrage-ID",
+                    "Preview requires its own request ID",
+                ),
             ));
         }
         let session = slot
@@ -728,11 +813,20 @@ impl ArchiveReadState {
             .ok_or_else(|| {
                 AppError::new(
                     "unsupported",
-                    "Dieser Archiveintrag hat keine Inhaltsvorschau",
+                    doppeldecker_core::i18n::tr(
+                        "Dieser Archiveintrag hat keine Inhaltsvorschau",
+                        "This archive entry does not support content preview",
+                    ),
                 )
             })?;
         if entry.bytes > PREVIEW_MAX_BYTES {
-            return Err(AppError::new("unsupported", "Der Eintrag überschreitet die Vorschaugrenze von 8 MiB; sein Inhalt wurde nicht gelesen."));
+            return Err(AppError::new(
+                "unsupported",
+                doppeldecker_core::i18n::tr(
+                    "Der Eintrag überschreitet die Vorschaugrenze von 8 MiB; sein Inhalt wurde nicht gelesen.",
+                    "The entry exceeds the 8 MiB preview limit; its content was not read.",
+                ),
+            ));
         }
         let core_id = entry.core_id;
         let reader = session.reader.take().ok_or_else(busy)?;
@@ -799,7 +893,10 @@ impl ArchiveReadState {
                 _ => {
                     return Err(AppError::new(
                         "invalid_input",
-                        "Genau eine Datei oder ein geöffneter Ordner muss gewählt sein",
+                        doppeldecker_core::i18n::tr(
+                            "Genau eine Datei oder ein geöffneter Ordner muss gewählt sein",
+                            "Exactly one file or one open folder must be selected",
+                        ),
                     ))
                 }
             };
@@ -850,7 +947,10 @@ impl ArchiveReadState {
         .unwrap_or_else(|_| {
             Err(AppError::new(
                 "io",
-                "Archivauswahlworker wurde unerwartet beendet",
+                doppeldecker_core::i18n::tr(
+                    "Archivauswahlworker wurde unerwartet beendet",
+                    "Archive selection worker terminated unexpectedly",
+                ),
             ))
         });
         self.finish_access(window, session_id, request, generation, reader, result)
@@ -949,10 +1049,15 @@ fn open_source(
         doppeldecker_core::ProviderKind::Local => unreachable!(),
     };
     let store = doppeldecker_core::remote_snapshot::SnapshotStore::open(&cache)?;
-    let profile = bindings
-        .first()
-        .cloned()
-        .ok_or_else(|| AppError::new("invalid_input", "Archivmomentaufnahme ohne Profilbindung"))?;
+    let profile = bindings.first().cloned().ok_or_else(|| {
+        AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr(
+                "Archivmomentaufnahme ohne Profilbindung",
+                "Archive snapshot without profile binding",
+            ),
+        )
+    })?;
     let source = open_snapshot_source(
         &snapshot,
         &store,
@@ -999,14 +1104,20 @@ fn open_local_source(
     let normalized =
         doppeldecker_core::validate_file_operation_root(Path::new(root)).map_err(AppError::from)?;
     if normalized != Path::new(root) {
-        return Err(AppError::new("invalid_input", "Ungültiger Pane-Root"));
+        return Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Ungültiger Pane-Root", "Invalid pane root"),
+        ));
     }
     doppeldecker_core::fileops::guard(sandbox, &normalized).map_err(AppError::from)?;
     doppeldecker_core::fileops::guard(sandbox, Path::new(path)).map_err(AppError::from)?;
     let relative = Path::new(path).strip_prefix(&normalized).map_err(|_| {
         AppError::new(
             "invalid_input",
-            "Archivquelle liegt außerhalb des Pane-Roots",
+            doppeldecker_core::i18n::tr(
+                "Archivquelle liegt außerhalb des Pane-Roots",
+                "Archive source lies outside the pane root",
+            ),
         )
     })?;
     ArchiveRead::open_as(
@@ -1072,11 +1183,27 @@ pub(crate) async fn open_archive_read(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             open_source(&app, &request, &cancel)
         }))
-        .unwrap_or_else(|_| Err(AppError::new("io", "Archivworker wurde unerwartet beendet")));
+        .unwrap_or_else(|_| {
+            Err(AppError::new(
+                "io",
+                doppeldecker_core::i18n::tr(
+                    "Archivworker wurde unerwartet beendet",
+                    "Archive worker terminated unexpectedly",
+                ),
+            ))
+        });
         runtime.finish_open(&label, &request_id, generation, id, result)
     })
     .await
-    .map_err(|_| AppError::new("io", "Archivworker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            doppeldecker_core::i18n::tr(
+                "Archivworker wurde unterbrochen",
+                "Archive worker was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn list_archive_directory(
@@ -1107,7 +1234,10 @@ pub(crate) async fn preview_archive_entry(
         .unwrap_or_else(|_| {
             Err(AppError::new(
                 "io",
-                "Vorschauworker wurde unerwartet beendet",
+                doppeldecker_core::i18n::tr(
+                    "Vorschauworker wurde unerwartet beendet",
+                    "Preview worker terminated unexpectedly",
+                ),
             ))
         });
         runtime
@@ -1120,7 +1250,15 @@ pub(crate) async fn preview_archive_entry(
             })
     })
     .await
-    .map_err(|_| AppError::new("io", "Vorschauworker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            doppeldecker_core::i18n::tr(
+                "Vorschauworker wurde unterbrochen",
+                "Preview worker was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn cancel_archive_read(

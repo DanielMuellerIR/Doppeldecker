@@ -1,23 +1,31 @@
+import { t } from "./i18n.js";
 import { escapeHtml } from "./ui-utils.js";
+
+function streamEffectLabel(kind) {
+  if (kind === "add") return t("syncui.dirStream.kind.add");
+  if (kind === "replace") return t("syncui.dirStream.kind.replace");
+  if (kind === "remove") return t("syncui.dirStream.kind.remove");
+  return kind;
+}
 
 function streamEffectHtml({ directory, effect }) {
   const before = effect.before;
   const after = effect.after;
   const name = new TextDecoder("utf-8").decode(new Uint8Array((after || before)?.name || []));
-  const label = { add: "Hinzufügen", replace: "Dauerhaft ersetzen", remove: "Dauerhaft entfernen" }[effect.kind] || effect.kind;
+  const label = streamEffectLabel(effect.kind);
   const bytes = effect.kind === "replace"
-    ? `${before.value.size} → ${after.value.size} Bytes`
-    : `${(after || before).value.size} Bytes`;
-  return `<li>${escapeHtml(label)}: Ordner <code>${escapeHtml(directory || "(gewählter Wurzelordner)")}</code> · Stream <code>${escapeHtml(name || "(leerer Name)")}</code> · ${escapeHtml(bytes)}</li>`;
+    ? t("syncui.dirStream.bytesReplace", { before: before.value.size, after: after.value.size })
+    : t("syncui.dirStream.bytesSingle", { size: (after || before).value.size });
+  return `<li>${escapeHtml(label)}: ${escapeHtml(t("syncui.common.folder"))} <code>${escapeHtml(directory || t("syncui.dirStream.selectedRoot"))}</code> · ${escapeHtml(t("syncui.dirStream.streamLabel"))} <code>${escapeHtml(name || t("syncui.dirStream.emptyName"))}</code> · ${escapeHtml(bytes)}</li>`;
 }
 
 export function directoryStreamEffectsHtml(effects = []) {
   if (!effects.length) return "";
   const permanent = effects.some(({ effect }) => ["replace", "remove"].includes(effect.kind));
-  return `<div class="real-card"><strong>Benannte Verzeichnisströme · ${effects.length} Einzelwirkung(en)</strong>` +
-    (permanent ? `<p class="real-warning">Ersetzungen und Entfernungen sind dauerhaft. Doppeldecker sichert die bisherigen Daten nicht.</p>` : "") +
-    (effects.some(({ effect }) => effect.kind === "replace") ? `<p>Ersetzen erfolgt als Best Effort: frische Prüfung des vollständigen Streambestands, eine Umbenennung und anschließende Ergebnisprüfung. Es gibt keinen atomaren Versionsvergleich gegen parallele Änderungen.</p>` : "") +
-    `<details class="operation-error-details"><summary>Alle Streamwirkungen anzeigen (${effects.length})</summary><ul>${effects.map(streamEffectHtml).join("")}</ul></details></div>`;
+  return `<div class="real-card"><strong>${escapeHtml(t("syncui.dirStream.title", { count: effects.length }))}</strong>` +
+    (permanent ? `<p class="real-warning">${escapeHtml(t("syncui.dirStream.permanentWarning"))}</p>` : "") +
+    (effects.some(({ effect }) => effect.kind === "replace") ? `<p>${escapeHtml(t("syncui.dirStream.replaceNote"))}</p>` : "") +
+    `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.dirStream.showAll", { count: effects.length }))}</summary><ul>${effects.map(streamEffectHtml).join("")}</ul></details></div>`;
 }
 
 export function directoryStreamReportHtml(...reports) {
@@ -30,8 +38,8 @@ export function directoryStreamReportHtml(...reports) {
   }
   for (const key of completed.keys()) uncertain.delete(key);
   if (!completed.size && !uncertain.size) return "";
-  const group = (items, label) => items.size ? `<details class="operation-error-details"><summary>${label}: ${items.size} Streamwirkung(en)</summary><ul>${[...items.values()].map(streamEffectHtml).join("")}</ul></details>` : "";
-  return `<div class="directory-stream-report quarantine-meta"><strong>Verzeichnisströme: ${completed.size} bestätigt · ${uncertain.size} Ausgang unklar</strong>` +
-    `<p>Bestätigte Einzelwirkungen bleiben auch bei Fehler oder Abbruch bestehen. Unklare Versuche vor einem erneuten Lauf prüfen. Doppeldecker kann Ersetzungen und Entfernungen nicht rückgängig machen.</p>` +
-    group(completed, "Bestätigte Einzelwirkungen") + group(uncertain, "Ungeklärte Einzelversuche") + `</div>`;
+  const group = (items, label) => items.size ? `<details class="operation-error-details"><summary>${escapeHtml(t("syncui.dirStream.groupSummary", { label, count: items.size }))}</summary><ul>${[...items.values()].map(streamEffectHtml).join("")}</ul></details>` : "";
+  return `<div class="directory-stream-report quarantine-meta"><strong>${escapeHtml(t("syncui.dirStream.reportStatus", { completed: completed.size, uncertain: uncertain.size }))}</strong>` +
+    `<p>${escapeHtml(t("syncui.dirStream.reportBody"))}</p>` +
+    group(completed, t("syncui.dirStream.confirmed")) + group(uncertain, t("syncui.dirStream.uncertain")) + `</div>`;
 }

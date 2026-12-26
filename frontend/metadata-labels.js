@@ -1,12 +1,14 @@
+import { t } from "./i18n.js";
+
 export const metadataClassLabels = {
-  Mtime: "Dateizeit",
-  Owner: "Eigentümer/Gruppe",
-  Acl: "ACL",
-  NormalMode: "normale Rechte",
-  SpecialModeBits: "Sonderbits",
-  Xattrs: "Extended Attributes",
-  ResourceFork: "Ressourcen-Fork",
-  NamedStreams: "Benannte Datenströme",
-  SparseExtents: "Sparse-Struktur",
-  Hardlinks: "Hardlinks",
+  get Mtime() { return t("tools.metadata.mtime"); },
+  get Owner() { return t("tools.metadata.owner"); },
+  get Acl() { return t("tools.metadata.acl"); },
+  get NormalMode() { return t("tools.metadata.normalMode"); },
+  get SpecialModeBits() { return t("tools.metadata.specialModeBits"); },
+  get Xattrs() { return t("tools.metadata.xattrs"); },
+  get ResourceFork() { return t("tools.metadata.resourceFork"); },
+  get NamedStreams() { return t("tools.metadata.namedStreams"); },
+  get SparseExtents() { return t("tools.metadata.sparseExtents"); },
+  get Hardlinks() { return t("tools.metadata.hardlinks"); },
 };

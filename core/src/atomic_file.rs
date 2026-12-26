@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::i18n::{is_en, tr};
 use crate::progress::Cancel;
 use crate::vfs::{MutationFailure, Vfs};
 
@@ -42,7 +43,10 @@ pub(crate) fn finish_staging_scope<T>(
                 let error = crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Ziel-Elternbindung beim Staging-Abschluss nicht mehr bewiesen",
+                    tr(
+                        "Ziel-Elternbindung beim Staging-Abschluss nicht mehr bewiesen",
+                        "Target parent binding is no longer proven when finishing staging",
+                    ),
                 );
                 return Err(crate::error::with_recovery_path(error, path, &cleanup));
             }
@@ -67,13 +71,19 @@ pub(crate) fn sibling_candidate(target: &Path, role: &str) -> io::Result<PathBuf
     if role.is_empty() || role.contains('/') || role.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Temporäre Dateirolle ist ungültig",
+            tr(
+                "Temporäre Dateirolle ist ungültig",
+                "Temporary file role is invalid",
+            ),
         ));
     }
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Zieldatei hat keinen Elternordner",
+            tr(
+                "Zieldatei hat keinen Elternordner",
+                "Target file has no parent folder",
+            ),
         )
     })?;
     let name = target
@@ -138,7 +148,10 @@ pub(crate) fn create_neighbor_temp(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein freier temporärer Dateiname gefunden",
+        tr(
+            "Kein freier temporärer Dateiname gefunden",
+            "No free temporary file name found",
+        ),
     ))
 }
 
@@ -235,21 +248,27 @@ pub(crate) fn rename_noreplace_with_phase(
 pub(crate) fn sync_rename_parents(vfs: &dyn Vfs, from: &Path, to: &Path) -> io::Result<()> {
     let from_parent = from.parent().ok_or_else(|| invalid_path(from))?;
     let to_parent = to.parent().ok_or_else(|| invalid_path(to))?;
-    vfs.sync_dir(from_parent)?;
+    crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(from_parent))?;
     if to_parent != from_parent {
-        vfs.sync_dir(to_parent)?;
+        crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(to_parent))?;
     }
     Ok(())
 }
 
 pub(crate) fn sync_parent(vfs: &dyn Vfs, path: &Path) -> io::Result<()> {
-    vfs.sync_dir(path.parent().ok_or_else(|| invalid_path(path))?)
+    crate::local_fs::accept_windows_dir_sync_gap(
+        vfs.sync_dir(path.parent().ok_or_else(|| invalid_path(path))?),
+    )
 }
 
 fn invalid_path(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("Dateipfad besitzt keinen Elternordner: {}", path.display()),
+        if is_en() {
+            format!("File path has no parent folder: {}", path.display())
+        } else {
+            format!("Dateipfad besitzt keinen Elternordner: {}", path.display())
+        },
     )
 }
 

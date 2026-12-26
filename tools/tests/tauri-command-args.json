@@ -264,6 +264,10 @@
   "discover_webdav_certificate": {
     "origin": "String"
   },
+  "dismiss_queue_failures": {
+    "operationIds": "Vec<String>",
+    "revision": "u64"
+  },
   "eject_system_mount": {
     "id": "String"
   },
@@ -313,6 +317,9 @@
   },
   "execute_batch_rename": {
     "planId": "String"
+  },
+  "file_type_icons": {
+    "keys": "Vec<String>"
   },
   "finish_bidirectional_completion_recovery": {
     "operationId": "String"
@@ -406,6 +413,9 @@
   },
   "list_system_mounts": {},
   "list_webdav_profiles": {},
+  "local_file_icons": {
+    "paths": "Vec<String>"
+  },
   "local_sync_queue_preview": {
     "operationId": "String"
   },
@@ -552,6 +562,9 @@
     "profileRevision": "Option<u64>",
     "runId": "String",
     "target": "String"
+  },
+  "quarantine_purge_phrase": {
+    "runId": "String"
   },
   "read_file_clipboard": {},
   "record_app_error": {

@@ -15,13 +15,20 @@ const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RESULT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn helper_path() -> Result<PathBuf, AppError> {
-    let executable = std::env::current_exe()
-        .map_err(|_| AppError::new("unsupported", "App-Pfad nicht verfügbar"))?;
+    let executable = std::env::current_exe().map_err(|_| {
+        AppError::new(
+            "unsupported",
+            tr("App-Pfad nicht verfügbar", "App path is not available"),
+        )
+    })?;
     let helper = executable.with_file_name("doppeldecker-metadata-helper");
     if !helper.is_file() {
         return Err(AppError::new(
             "unsupported",
-            "Mitgelieferter Metadatenhelfer fehlt",
+            tr(
+                "Mitgelieferter Metadatenhelfer fehlt",
+                "Bundled metadata helper is missing",
+            ),
         ));
     }
     Ok(helper)
@@ -34,11 +41,21 @@ pub(super) fn perform(
     if cancel.is_cancelled() {
         return Err(AppError::new(
             "interrupted",
-            "Administratoränderung abgebrochen",
+            tr(
+                "Administratoränderung abgebrochen",
+                "Administrator edit cancelled",
+            ),
         ));
     }
-    let bytes = serde_json::to_vec(request)
-        .map_err(|_| AppError::new("invalid_input", "Administratorauftrag nicht darstellbar"))?;
+    let bytes = serde_json::to_vec(request).map_err(|_| {
+        AppError::new(
+            "invalid_input",
+            tr(
+                "Administratorauftrag nicht darstellbar",
+                "Administrator request cannot be serialized",
+            ),
+        )
+    })?;
     // Root kann ein benutzereigenes AppImage-FUSE-Mount nicht zuverlässig
     // betreten. Der eine Helfer läuft deshalb aus einer exklusiven, kurzlebigen
     // Kopie; der TempDir bleibt bis zum vollständigen Prozessergebnis gehalten.
@@ -62,7 +79,15 @@ fn stage_helper(source: &std::path::Path) -> Result<tempfile::TempDir, AppError>
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o500))?;
         Ok(directory)
     };
-    prepare().map_err(|_| AppError::new("io", "Metadatenhelfer konnte nicht bereitgestellt werden"))
+    prepare().map_err(|_| {
+        AppError::new(
+            "io",
+            tr(
+                "Metadatenhelfer konnte nicht bereitgestellt werden",
+                "Metadata helper could not be staged",
+            ),
+        )
+    })
 }
 
 fn exchange(
@@ -73,7 +98,10 @@ fn exchange(
     if bytes.is_empty() || bytes.len() > MAX_REQUEST_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Administratorauftrag zu groß oder leer",
+            tr(
+                "Administratorauftrag zu groß oder leer",
+                "Administrator request is too large or empty",
+            ),
         ));
     }
     let mut child = command
@@ -81,7 +109,15 @@ fn exchange(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| AppError::new("unsupported", "Polkit konnte nicht gestartet werden"))?;
+        .map_err(|_| {
+            AppError::new(
+                "unsupported",
+                tr(
+                    "Polkit konnte nicht gestartet werden",
+                    "Polkit could not be started",
+                ),
+            )
+        })?;
     let mut input = child.stdin.take().expect("Private Eingabepipe");
     let output = child.stdout.take().expect("Private Ergebnispipe");
     let finished = AtomicBool::new(false);
@@ -146,12 +182,13 @@ fn exchange(
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(_) => {
-                    break Err(AppError::new(
-                        "outcome_unclear",
+                Err(_) => break Err(AppError::new(
+                    "outcome_unclear",
+                    tr(
                         "Administratorprozess nicht mehr beobachtbar; Teilwirkungen prüfen",
-                    ))
-                }
+                        "Administrator process is no longer observable; check for partial effects",
+                    ),
+                )),
             }
         };
         finished.store(true, Ordering::Release);
@@ -161,11 +198,20 @@ fn exchange(
         let executed = started.load(Ordering::Acquire);
         if !executed {
             return Err(if cancel.is_cancelled() || status.code() == Some(126) {
-                AppError::new("interrupted", "Administratorfreigabe abgebrochen")
+                AppError::new(
+                    "interrupted",
+                    tr(
+                        "Administratorfreigabe abgebrochen",
+                        "Administrator authorization cancelled",
+                    ),
+                )
             } else {
                 AppError::new(
                     "permission_denied",
-                    "Administratorfreigabe nicht erteilt oder Polkit nicht verfügbar",
+                    tr(
+                        "Administratorfreigabe nicht erteilt oder Polkit nicht verfügbar",
+                        "Administrator authorization denied or Polkit is unavailable",
+                    ),
                 )
             });
         }
@@ -177,7 +223,10 @@ fn exchange(
         if !status.success() || !matches!(write_result, Ok(Ok(()))) || result.is_none() {
             return Err(AppError::new(
                 "outcome_unclear",
-                "Administratorergebnis fehlt oder ist beschädigt; Teilwirkungen prüfen",
+                tr(
+                    "Administratorergebnis fehlt oder ist beschädigt; Teilwirkungen prüfen",
+                    "Administrator result is missing or corrupted; check for partial effects",
+                ),
             ));
         }
         Ok(result.expect("Geprüftes Administratorergebnis"))

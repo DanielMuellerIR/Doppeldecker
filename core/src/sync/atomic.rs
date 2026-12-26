@@ -7,6 +7,7 @@ use crate::atomic_file::{
     copy_stream, create_neighbor_temp, hash_vfs_file, rename_noreplace_with_phase, sync_parent,
     sync_rename_parents, StreamCopyProgress, SyncedRenameFailure, COPY_BUFFER_BYTES,
 };
+use crate::i18n::{is_en, tr};
 use crate::path::checked_join;
 use crate::progress::{Cancel, Progress};
 use crate::quarantine::{record_quarantine_intent, QuarantineReason};
@@ -60,10 +61,17 @@ pub(super) fn verify_sync_quarantine_run(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der Quarantänelauf wurde während der Ausführung ausgetauscht ({error}). Kein weiterer Ziel-Rename wurde versucht. Recoverypfad: {}",
-                    run_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The quarantine run was replaced during execution ({error}). No further target rename was attempted. Recovery path: {}",
+                        run_root.display()
+                    )
+                } else {
+                    format!(
+                        "Der Quarantänelauf wurde während der Ausführung ausgetauscht ({error}). Kein weiterer Ziel-Rename wurde versucht. Recoverypfad: {}",
+                        run_root.display()
+                    )
+                },
             ),
             &[&error],
             &[run_root],
@@ -77,14 +85,25 @@ pub(super) fn start_sync_quarantine_run(
     target_root: &Path,
     safety: &Safety,
 ) -> io::Result<SyncQuarantineRun> {
-    guard_path(safety.sandbox(), run_root, "Quarantänelauf")?;
+    guard_path(
+        safety.sandbox(),
+        run_root,
+        tr("Quarantänelauf", "Quarantine run"),
+    )?;
     if optional_stat(vfs, run_root)?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!(
-                "Reservierter Quarantänelauf existiert bereits: {}",
-                run_root.display()
-            ),
+            if is_en() {
+                format!(
+                    "Reserved quarantine run already exists: {}",
+                    run_root.display()
+                )
+            } else {
+                format!(
+                    "Reservierter Quarantänelauf existiert bereits: {}",
+                    run_root.display()
+                )
+            },
         ));
     }
     // Das Manifest entsteht vor dem ersten sichtbaren Laufnamen. Scheitert dessen
@@ -98,14 +117,21 @@ pub(super) fn start_sync_quarantine_run(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Das Anlegen des manifestierten Quarantänelaufs meldete einen Fehler nach möglicher Wirkung ({error}). Recoverypfad: {}",
-                        run_root.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Creating the manifested quarantine run reported an error after a possible effect ({error}). Recovery path: {}",
+                            run_root.display()
+                        )
+                    } else {
+                        format!(
+                            "Das Anlegen des manifestierten Quarantänelaufs meldete einen Fehler nach möglicher Wirkung ({error}). Recoverypfad: {}",
+                            run_root.display()
+                        )
+                    },
                 ),
                 &[&error],
-                &[run_root]),
-            )
+                &[run_root],
+            ))
         }
     };
     sync_parent(vfs, run_root).map_err(|error| {
@@ -113,10 +139,17 @@ pub(super) fn start_sync_quarantine_run(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der manifestierte Quarantänelauf wurde sichtbar angelegt, aber sein Elternordner konnte nicht synchronisiert werden ({error}). Recoverypfad: {}",
-                    run_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The manifested quarantine run was visibly created, but its parent folder could not be synced ({error}). Recovery path: {}",
+                        run_root.display()
+                    )
+                } else {
+                    format!(
+                        "Der manifestierte Quarantänelauf wurde sichtbar angelegt, aber sein Elternordner konnte nicht synchronisiert werden ({error}). Recoverypfad: {}",
+                        run_root.display()
+                    )
+                },
             ),
             &[&error],
             &[run_root],
@@ -128,10 +161,17 @@ pub(super) fn start_sync_quarantine_run(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Der sichtbar angelegte Quarantänelauf konnte nicht an seine Identität gebunden werden ({error}). Recoverypfad: {}",
-                        run_root.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "The visibly created quarantine run could not be bound to its identity ({error}). Recovery path: {}",
+                            run_root.display()
+                        )
+                    } else {
+                        format!(
+                            "Der sichtbar angelegte Quarantänelauf konnte nicht an seine Identität gebunden werden ({error}). Recoverypfad: {}",
+                            run_root.display()
+                        )
+                    },
                 ),
                 &[&error],
                 &[run_root],
@@ -143,10 +183,17 @@ pub(super) fn start_sync_quarantine_run(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Der Provider lieferte keinen gültigen atomaren Beleg für den sichtbar angelegten Quarantänelauf ({error}). Recoverypfad: {}",
-                        run_root.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "The provider returned no valid atomic proof for the visibly created quarantine run ({error}). Recovery path: {}",
+                            run_root.display()
+                        )
+                    } else {
+                        format!(
+                            "Der Provider lieferte keinen gültigen atomaren Beleg für den sichtbar angelegten Quarantänelauf ({error}). Recoverypfad: {}",
+                            run_root.display()
+                        )
+                    },
                 ),
                 &[&error],
                 &[run_root],
@@ -157,14 +204,21 @@ pub(super) fn start_sync_quarantine_run(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Der Quarantänelauf wurde zwischen atomarer Anlage und Readback ausgetauscht. Recoverypfad: {}",
-                        run_root.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "The quarantine run was replaced between atomic creation and readback. Recovery path: {}",
+                            run_root.display()
+                        )
+                    } else {
+                        format!(
+                            "Der Quarantänelauf wurde zwischen atomarer Anlage und Readback ausgetauscht. Recoverypfad: {}",
+                            run_root.display()
+                        )
+                    },
                 ),
                 &[],
-                &[run_root]),
-            );
+                &[run_root],
+            ));
         }
         created
     } else {
@@ -177,10 +231,17 @@ pub(super) fn start_sync_quarantine_run(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Der sichtbar angelegte Quarantänelauf konnte nicht an seinen Readback gebunden werden ({error}). Recoverypfad: {}",
-                        run_root.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "The visibly created quarantine run could not be bound to its readback ({error}). Recovery path: {}",
+                            run_root.display()
+                        )
+                    } else {
+                        format!(
+                            "Der sichtbar angelegte Quarantänelauf konnte nicht an seinen Readback gebunden werden ({error}). Recoverypfad: {}",
+                            run_root.display()
+                        )
+                    },
                 ),
                 &[&error],
                 &[run_root],
@@ -192,24 +253,38 @@ pub(super) fn start_sync_quarantine_run(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der neu angelegte Quarantänelauf ließ sich nicht als echter Ordner binden. Recoverypfad: {}",
-                    run_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The newly created quarantine run could not be bound as a real folder. Recovery path: {}",
+                        run_root.display()
+                    )
+                } else {
+                    format!(
+                        "Der neu angelegte Quarantänelauf ließ sich nicht als echter Ordner binden. Recoverypfad: {}",
+                        run_root.display()
+                    )
+                },
             ),
             &[],
-            &[run_root]),
-        );
+            &[run_root],
+        ));
     }
     crate::quarantine::bind_quarantine_run_identity(vfs, run_root).map_err(|error| {
         crate::error::with_recovery_context(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der angelegte Quarantänelauf konnte vor dem ersten Ziel-Claim nicht dauerhaft an sein Manifest gebunden werden ({error}). Recoverypfad: {}",
-                    run_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The created quarantine run could not be durably bound to its manifest before the first target claim ({error}). Recovery path: {}",
+                        run_root.display()
+                    )
+                } else {
+                    format!(
+                        "Der angelegte Quarantänelauf konnte vor dem ersten Ziel-Claim nicht dauerhaft an sein Manifest gebunden werden ({error}). Recoverypfad: {}",
+                        run_root.display()
+                    )
+                },
             ),
             &[&error],
             &[run_root],
@@ -270,7 +345,10 @@ pub(super) fn copy_one(
     if source_before != (expected_size, expected_source_mtime, expected_source_mode) {
         return Err(plan_changed(
             &relative_path.to_string_lossy(),
-            "Quelldatei wurde seit der Vorschau geändert",
+            tr(
+                "Quelldatei wurde seit der Vorschau geändert",
+                "Source file changed since the preview",
+            ),
         ));
     }
 
@@ -278,7 +356,10 @@ pub(super) fn copy_one(
     if target_before != expected_target {
         return Err(plan_changed(
             &relative_path.to_string_lossy(),
-            "Zieldatei wurde seit der Vorschau geändert",
+            tr(
+                "Zieldatei wurde seit der Vorschau geändert",
+                "Target file changed since the preview",
+            ),
         ));
     }
     verify_target_proof(dst, dst_path, expected_target_proof)?;
@@ -287,14 +368,21 @@ pub(super) fn copy_one(
         if target_before.is_none() || hash_file_hex(dst, dst_path)? != expected_hash {
             return Err(plan_changed(
                 &relative_path.to_string_lossy(),
-                "Zieldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                tr(
+                    "Zieldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                    "Target file content changed since the hash preview",
+                ),
             ));
         }
     }
 
-    guard_path(safety.sandbox(), dst_path, "Schreibziel")?;
+    guard_path(
+        safety.sandbox(),
+        dst_path,
+        tr("Schreibziel", "Write target"),
+    )?;
     if let Some(parent) = dst_path.parent() {
-        guard_path(safety.sandbox(), parent, "Zielordner")?;
+        guard_path(safety.sandbox(), parent, tr("Zielordner", "Target folder"))?;
         dst.create_dir_all(parent)?;
     }
 
@@ -336,7 +424,10 @@ pub(super) fn copy_one(
             if bytes_written != expected_size {
                 return Err(plan_changed(
                     &relative_path.to_string_lossy(),
-                    "Quellgröße änderte sich während des Kopierens",
+                    tr(
+                        "Quellgröße änderte sich während des Kopierens",
+                        "Source size changed during copy",
+                    ),
                 ));
             }
 
@@ -344,13 +435,19 @@ pub(super) fn copy_one(
             if source_after != source_before {
                 return Err(plan_changed(
                     &relative_path.to_string_lossy(),
-                    "Quelle änderte sich während des Kopierens",
+                    tr(
+                        "Quelle änderte sich während des Kopierens",
+                        "Source changed during copy",
+                    ),
                 ));
             }
             if current_optional_copy_snapshot(dst, dst_path)? != target_before {
                 return Err(plan_changed(
                     &relative_path.to_string_lossy(),
-                    "Ziel änderte sich während des Kopierens",
+                    tr(
+                        "Ziel änderte sich während des Kopierens",
+                        "Target changed during copy",
+                    ),
                 ));
             }
             verify_target_proof(dst, dst_path, expected_target_proof)?;
@@ -359,7 +456,10 @@ pub(super) fn copy_one(
                 if hash_file_hex(dst, dst_path)? != expected_hash {
                     return Err(plan_changed(
                         &relative_path.to_string_lossy(),
-                        "Zieldatei-Inhalt änderte sich während des Kopierens",
+                        tr(
+                            "Zieldatei-Inhalt änderte sich während des Kopierens",
+                            "Target file content changed during copy",
+                        ),
                     ));
                 }
             }
@@ -370,7 +470,10 @@ pub(super) fn copy_one(
                 if transferred_hash.to_hex().as_str() != expected_hash {
                     return Err(plan_changed(
                         &relative_path.to_string_lossy(),
-                        "Quelldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                        tr(
+                            "Quelldatei-Inhalt änderte sich seit der Hash-Vorschau",
+                            "Source file content changed since the hash preview",
+                        ),
                     ));
                 }
             }
@@ -379,16 +482,26 @@ pub(super) fn copy_one(
             if !temp.is_file || temp.is_symlink || temp.size != expected_size {
                 return Err(plan_changed(
                     &relative_path.to_string_lossy(),
-                    "Schreibziel meldet keine reguläre Temp-Datei mit der erwarteten Größe",
+                    tr(
+                        "Schreibziel meldet keine reguläre Temp-Datei mit der erwarteten Größe",
+                        "Write target did not report a regular temp file with the expected size",
+                    ),
                 ));
             }
             if verify_content && hash_vfs_file(dst, &temp_path)? != transferred_hash {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!(
-                        "Kopierprüfung fehlgeschlagen: {} stimmt nicht mit der Quelle überein",
-                        relative_path.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "Copy verification failed: {} does not match the source",
+                            relative_path.display()
+                        )
+                    } else {
+                        format!(
+                            "Kopierprüfung fehlgeschlagen: {} stimmt nicht mit der Quelle überein",
+                            relative_path.display()
+                        )
+                    },
                 ));
             }
             if !transfer_planned_metadata(
@@ -421,11 +534,9 @@ pub(super) fn copy_one(
                     }
                 }
             } else if expected_metadata.is_none()
-                && dst.supports_mode_write_at(
-                    dst_path
-                        .parent()
-                        .ok_or_else(|| io::Error::other("Datei ohne Elternordner"))?,
-                )?
+                && dst.supports_mode_write_at(dst_path.parent().ok_or_else(|| {
+                    io::Error::other(tr("Datei ohne Elternordner", "File without parent folder"))
+                })?)?
             {
                 if let Some(mode) = expected_source_mode {
                     if let Err(error) = dst.set_mode(&temp_path, mode) {
@@ -589,7 +700,10 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
     if !metadata.hardlinks || metadata.source.hardlink_group.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "CreateHardlink benötigt eine gebundene Hardlink-Gruppe",
+            tr(
+                "CreateHardlink benötigt eine gebundene Hardlink-Gruppe",
+                "CreateHardlink requires a bound hardlink group",
+            ),
         ));
     }
 
@@ -599,17 +713,28 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
     let anchor_source = src.stat(&source_anchor)?;
     if regular_copy_snapshot(src, &source_path)? != expected_source
         || source.device.is_none()
-        || (source.device, source.inode) != (anchor_source.device, anchor_source.inode)
+        || (source.device, source.inode, source.inode_high)
+            != (
+                anchor_source.device,
+                anchor_source.inode,
+                anchor_source.inode_high,
+            )
     {
         return Err(plan_changed(
             path,
-            "Quell-Hardlink-Gruppe änderte sich seit der Vorschau",
+            tr(
+                "Quell-Hardlink-Gruppe änderte sich seit der Vorschau",
+                "Source hardlink group changed since the preview",
+            ),
         ));
     }
     if hash_file_hex(src, &source_path)? != source_hash {
         return Err(plan_changed(
             path,
-            "Hardlink-Quellinhalt änderte sich seit der Vorschau",
+            tr(
+                "Hardlink-Quellinhalt änderte sich seit der Vorschau",
+                "Hardlink source content changed since the preview",
+            ),
         ));
     }
 
@@ -621,7 +746,10 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
         if current_optional_copy_snapshot(dst, &target_path)? != expected_target {
             return Err(plan_changed(
                 path,
-                "Hardlink-Ziel änderte sich seit der Vorschau",
+                tr(
+                    "Hardlink-Ziel änderte sich seit der Vorschau",
+                    "Hardlink target changed since the preview",
+                ),
             ));
         }
         verify_target_proof(dst, &target_path, expected_target_proof)?;
@@ -630,7 +758,10 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
             if hash_file_hex(dst, &target_path)? != expected_hash {
                 return Err(plan_changed(
                     path,
-                    "Hardlink-Zielinhalt änderte sich seit der Vorschau",
+                    tr(
+                        "Hardlink-Zielinhalt änderte sich seit der Vorschau",
+                        "Hardlink target content changed since the preview",
+                    ),
                 ));
             }
         }
@@ -642,29 +773,49 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
         {
             return Err(plan_changed(
                 link_to,
-                "Materialisiertes Hardlink-Ziel ist nicht planidentisch",
+                tr(
+                    "Materialisiertes Hardlink-Ziel ist nicht planidentisch",
+                    "Materialized hardlink target does not match the plan",
+                ),
             ));
         }
         if metadata.named_streams {
             super::verify_selected_metadata(dst, &target_anchor, metadata)?;
         }
         if let Ok(current) = dst.stat(&target_path) {
-            if (current.device, current.inode) == (anchor.device, anchor.inode) {
+            if (current.device, current.inode, current.inode_high)
+                == (anchor.device, anchor.inode, anchor.inode_high)
+            {
                 return Ok((false, Vec::new()));
             }
         }
 
-        guard_path(safety.sandbox(), &target_path, "Hardlink-Ziel")?;
-        guard_path(safety.sandbox(), &target_anchor, "Hardlink-Quelle")?;
+        guard_path(
+            safety.sandbox(),
+            &target_path,
+            tr("Hardlink-Ziel", "Hardlink target"),
+        )?;
+        guard_path(
+            safety.sandbox(),
+            &target_anchor,
+            tr("Hardlink-Quelle", "Hardlink source"),
+        )?;
         let parent = target_path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Hardlink-Ziel ohne Elternordner",
+                tr(
+                    "Hardlink-Ziel ohne Elternordner",
+                    "Hardlink target has no parent folder",
+                ),
             )
         })?;
         let temp_path = loop {
             let candidate = dst.staging_candidate(&target_path, "link")?;
-            guard_path(safety.sandbox(), &candidate, "Hardlink-Temporärname")?;
+            guard_path(
+                safety.sandbox(),
+                &candidate,
+                tr("Hardlink-Temporärname", "Hardlink temporary name"),
+            )?;
             match dst.create_hard_link_noreplace(&target_anchor, &candidate) {
                 Ok(()) => break candidate,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -680,15 +831,28 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
             let anchor_after = dst.stat(&target_anchor)?;
             if linked.is_symlink
                 || !linked.is_file
-                || (linked.device, linked.inode) != (anchor_after.device, anchor_after.inode)
-                || (anchor.device, anchor.inode) != (anchor_after.device, anchor_after.inode)
+                || (linked.device, linked.inode, linked.inode_high)
+                    != (
+                        anchor_after.device,
+                        anchor_after.inode,
+                        anchor_after.inode_high,
+                    )
+                || (anchor.device, anchor.inode, anchor.inode_high)
+                    != (
+                        anchor_after.device,
+                        anchor_after.inode,
+                        anchor_after.inode_high,
+                    )
             {
                 return Err(plan_changed(
                     path,
-                    "Hardlink-Anker änderte sich während der Anlage",
+                    tr(
+                        "Hardlink-Anker änderte sich während der Anlage",
+                        "Hardlink anchor changed during creation",
+                    ),
                 ));
             }
-            dst.sync_dir(parent)?;
+            crate::local_fs::accept_windows_dir_sync_gap(dst.sync_dir(parent))?;
             if metadata.named_streams {
                 verify_planned_metadata(src, &source_path, dst, &target_path, Some(metadata))?;
                 verify_temp_metadata(dst, &temp_path, Some(metadata))?;
@@ -709,7 +873,10 @@ pub(super) fn create_hardlink_one(request: HardlinkRequest<'_>) -> io::Result<(b
                 transferred_hash: Some(
                     *blake3::Hash::from_hex(source_hash)
                         .map_err(|_| {
-                            io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Quellhash")
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                tr("Ungültiger Quellhash", "Invalid source hash"),
+                            )
                         })?
                         .as_bytes(),
                 ),
@@ -765,9 +932,15 @@ fn postcommit_metadata_error(
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!(
-                "Die Zieldatei wurde bereits übernommen, aber ihr Metadatenabschluss ist nicht bestätigt ({error}). Ziel und vorhandene Quarantäne prüfen"
-            ),
+            if is_en() {
+                format!(
+                    "The target file has already been committed, but its metadata completion is not confirmed ({error}). Check the target and any quarantine"
+                )
+            } else {
+                format!(
+                    "Die Zieldatei wurde bereits übernommen, aber ihr Metadatenabschluss ist nicht bestätigt ({error}). Ziel und vorhandene Quarantäne prüfen"
+                )
+            },
         ),
         &[&error],
         &paths,
@@ -822,10 +995,17 @@ fn cleanup_unreleased_temp(dst: &dyn Vfs, path: &Path) -> io::Result<()> {
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Temp blieb ohne privaten Namensraum erhalten. Recoverypfad: {}",
-                    path.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Temp file remained without a private namespace. Recovery path: {}",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "Temp blieb ohne privaten Namensraum erhalten. Recoverypfad: {}",
+                        path.display()
+                    )
+                },
             ),
             &[],
             &[path],
@@ -844,9 +1024,10 @@ fn cleanup_bound_temp(
             return dst.remove_if_matches(temp_path, proof);
         }
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "Temp-Identität für Bereinigung nicht bewiesen",
-    ))
+        "Temp identity for cleanup not proven",
+    )))
 }
 
 /// Räumt einen Temp-Eintrag nur nach einem geklärten Fehlerausgang auf.
@@ -905,7 +1086,10 @@ fn transfer_file_data(
         let parent = dst_path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Sparse-Ziel besitzt keinen Elternordner",
+                tr(
+                    "Sparse-Ziel besitzt keinen Elternordner",
+                    "Sparse target has no parent folder",
+                ),
             )
         })?;
         let unit = if super::sparse::has_holes(extents, expected_size) {
@@ -915,9 +1099,10 @@ fn transfer_file_data(
         };
         if let Some(unit) = unit {
             if !super::sparse::aligned(extents, expected_size, unit)? {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Sparse-Zielgeometrie passt nicht mehr zum bestätigten Transfer",
-                ));
+                    "Sparse target geometry no longer matches the confirmed transfer",
+                )));
             }
         }
         let mut reader = src.open_sparse_read(src_path)?;
@@ -928,12 +1113,18 @@ fn transfer_file_data(
             let mut buffer = vec![0u8; COPY_BUFFER_BYTES];
             for extent in extents {
                 let end = extent.offset.checked_add(extent.length).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "Sparse-Extent läuft über")
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        tr("Sparse-Extent läuft über", "Sparse extent overflows"),
+                    )
                 })?;
                 if extent.offset < logical_offset || end > expected_size {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Sparse-Extent liegt außerhalb der bestätigten Dateigröße",
+                        tr(
+                            "Sparse-Extent liegt außerhalb der bestätigten Dateigröße",
+                            "Sparse extent lies outside the confirmed file size",
+                        ),
                     ));
                 }
                 if !hash_sparse_hole(
@@ -957,7 +1148,10 @@ fn transfer_file_data(
                     if read == 0 {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
-                            "Sparse-Datenbereich endete vor der manifestierten Länge",
+                            tr(
+                                "Sparse-Datenbereich endete vor der manifestierten Länge",
+                                "Sparse data extent ended before the manifested length",
+                            ),
                         ));
                     }
                     writer.write_all(&buffer[..read])?;
@@ -997,7 +1191,10 @@ fn transfer_file_data(
                         .ok_or_else(|| {
                             io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "Sparse-EOF-Blockgrenze läuft über",
+                                tr(
+                                    "Sparse-EOF-Blockgrenze läuft über",
+                                    "Sparse EOF block boundary overflows",
+                                ),
                             )
                         })?,
                     None => length,
@@ -1037,7 +1234,10 @@ fn transfer_file_data(
         if result.complete && (result.bytes != expected_size || reader.read(&mut [0u8; 1])? != 0) {
             return Err(plan_changed(
                 &src_path.to_string_lossy(),
-                "Quellstream hat eine andere Länge",
+                tr(
+                    "Quellstream hat eine andere Länge",
+                    "Source stream has a different length",
+                ),
             ));
         }
         Ok(result)
@@ -1082,7 +1282,7 @@ fn create_temp(
     sandbox: Option<&Path>,
 ) -> io::Result<(PathBuf, Box<dyn Write + Send>)> {
     create_neighbor_temp(dst, dst_path, "tmp", &mut |candidate| {
-        guard_path(sandbox, candidate, "Temporärdatei")
+        guard_path(sandbox, candidate, tr("Temporärdatei", "Temporary file"))
     })
 }
 
@@ -1095,7 +1295,11 @@ fn create_sparse_temp(
 ) -> io::Result<(PathBuf, Box<dyn crate::vfs::SparseWrite>)> {
     for _ in 0..100 {
         let candidate = dst.staging_candidate(dst_path, "tmp")?;
-        guard_path(sandbox, &candidate, "Sparse-Temporärdatei")?;
+        guard_path(
+            sandbox,
+            &candidate,
+            tr("Sparse-Temporärdatei", "Sparse temporary file"),
+        )?;
         match dst.open_sparse_write_new(&candidate) {
             Ok(writer) => return Ok((candidate, writer)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1104,7 +1308,10 @@ fn create_sparse_temp(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein freier temporärer Sparse-Dateiname gefunden",
+        tr(
+            "Kein freier temporärer Sparse-Dateiname gefunden",
+            "No free temporary sparse filename found",
+        ),
     ))
 }
 
@@ -1136,11 +1343,19 @@ impl TempRenameFailure {
                 crate::error::coded_error(
                     io::ErrorKind::Other,
                     crate::error::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({error}). Ein altes Ziel für einen Rückweg gab es nicht. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
-                        temp_path.display(),
-                        dst_path.display(),
-                    ),
+                    if is_en() {
+                        format!(
+                            "The commit rename reported an error after a possible effect ({error}). There was no previous target to roll back to. Recovery paths: possible temp file: {}; possible target: {}",
+                            temp_path.display(),
+                            dst_path.display(),
+                        )
+                    } else {
+                        format!(
+                            "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({error}). Ein altes Ziel für einen Rückweg gab es nicht. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
+                            temp_path.display(),
+                            dst_path.display(),
+                        )
+                    },
                 ),
                 &[&error],
                 &[temp_path, dst_path],
@@ -1149,12 +1364,21 @@ impl TempRenameFailure {
                 crate::error::coded_error(
                     io::ErrorKind::Other,
                     crate::error::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Die neue Datei wurde nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error}). Recoverypfade: sichtbare neue Datei: {}; der frühere Temp-Pfad ist jetzt frei: {}",
-                        dst_path.display(),
-                        dst_path.display(),
-                        temp_path.display(),
-                    ),
+                    if is_en() {
+                        format!(
+                            "The new file was renamed to {}, but the directory sync failed ({error}). Recovery paths: visible new file: {}; the former temp path is now free: {}",
+                            dst_path.display(),
+                            dst_path.display(),
+                            temp_path.display(),
+                        )
+                    } else {
+                        format!(
+                            "Die neue Datei wurde nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error}). Recoverypfade: sichtbare neue Datei: {}; der frühere Temp-Pfad ist jetzt frei: {}",
+                            dst_path.display(),
+                            dst_path.display(),
+                            temp_path.display(),
+                        )
+                    },
                 ),
                 &[&error],
                 &[temp_path, dst_path],
@@ -1196,32 +1420,50 @@ fn rename_noreplace_recovery_aware(vfs: &dyn Vfs, from: &Path, to: &Path) -> io:
     match rename_noreplace_with_phase(vfs, from, to) {
         Ok(()) => Ok(()),
         Err(SyncedRenameFailure::RenameUnchanged(error)) => Err(error),
-        Err(SyncedRenameFailure::RenameOutcomeUnclear(error)) => Err(crate::error::with_recovery_context(
-            crate::coded_error(
-                io::ErrorKind::Other,
-                crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Rename-Ausgang ist unklar ({error}); mögliche Recoverypfade: {} und {}",
-                    from.display(),
-                    to.display()
+        Err(SyncedRenameFailure::RenameOutcomeUnclear(error)) => {
+            Err(crate::error::with_recovery_context(
+                crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                        "Rename outcome is unclear ({error}); possible recovery paths: {} and {}",
+                        from.display(),
+                        to.display()
+                    )
+                    } else {
+                        format!(
+                        "Rename-Ausgang ist unklar ({error}); mögliche Recoverypfade: {} und {}",
+                        from.display(),
+                        to.display()
+                    )
+                    },
                 ),
-            ),
-            &[&error],
-            &[from, to]),
-        ),
+                &[&error],
+                &[from, to],
+            ))
+        }
         Err(SyncedRenameFailure::Sync(error)) => Err(crate::error::with_recovery_context(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Eintrag wurde von {} nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error})",
-                    from.display(),
-                    to.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Entry was renamed from {} to {}, but the directory sync failed ({error})",
+                        from.display(),
+                        to.display()
+                    )
+                } else {
+                    format!(
+                        "Eintrag wurde von {} nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error})",
+                        from.display(),
+                        to.display()
+                    )
+                },
             ),
             &[&error],
-            &[from, to]),
-        ),
+            &[from, to],
+        )),
     }
 }
 
@@ -1280,8 +1522,16 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
         transferred_size,
         transferred_hash,
     } = request;
-    guard_path(safety.sandbox(), temp_path, "Temporärdatei")?;
-    guard_path(safety.sandbox(), dst_path, "Schreibziel")?;
+    guard_path(
+        safety.sandbox(),
+        temp_path,
+        tr("Temporärdatei", "Temporary file"),
+    )?;
+    guard_path(
+        safety.sandbox(),
+        dst_path,
+        tr("Schreibziel", "Write target"),
+    )?;
 
     if safety.content_sync_permit().is_some() || safety.local_execution().is_some() {
         // Der Sync behält seinen bestätigten Quellhash und Zielvorzustand. Nur
@@ -1292,20 +1542,29 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                 let proof = expected_target_proof.ok_or_else(|| {
                     plan_changed(
                         &relative_path.to_string_lossy(),
-                        "Ersetzung ohne bestätigten Zielbeleg",
+                        tr(
+                            "Ersetzung ohne bestätigten Zielbeleg",
+                            "Replacement without confirmed target proof",
+                        ),
                     )
                 })?;
                 if safety.verify_copy_content() && expected_target_hash.is_none() {
                     return Err(plan_changed(
                         &relative_path.to_string_lossy(),
-                        "Ersetzung ohne bestätigten Zielhash",
+                        tr(
+                            "Ersetzung ohne bestätigten Zielhash",
+                            "Replacement without confirmed target hash",
+                        ),
                     ));
                 }
                 let hash = expected_target_hash
                     .map(blake3::Hash::from_hex)
                     .transpose()
                     .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "Ungültiger Zielhash")
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            tr("Ungültiger Zielhash", "Invalid target hash"),
+                        )
                     })?;
                 Some(crate::fileops::FileConflictProof::from_listed(
                     dst_path,
@@ -1333,7 +1592,10 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
         if optional_stat(dst, dst_path)?.is_some() {
             return Err(plan_changed(
                 &relative_path.to_string_lossy(),
-                "Ziel entstand während des Kopierens",
+                tr(
+                    "Ziel entstand während des Kopierens",
+                    "Target appeared during copy",
+                ),
             ));
         }
         rename_temp_into_place(dst, temp_path, dst_path, false, temp_released)?;
@@ -1342,11 +1604,19 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
 
     if let Some(root) = &safety.quarantine {
         let backup = checked_join(root, relative_path)?;
-        guard_path(safety.sandbox(), &backup, "Quarantänepfad")?;
+        guard_path(
+            safety.sandbox(),
+            &backup,
+            tr("Quarantänepfad", "Quarantine path"),
+        )?;
         if optional_stat(dst, &backup)?.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("Quarantänepfad existiert bereits: {}", backup.display()),
+                if is_en() {
+                    format!("Quarantine path already exists: {}", backup.display())
+                } else {
+                    format!("Quarantänepfad existiert bereits: {}", backup.display())
+                },
             ));
         }
         if let Some(parent) = backup.parent() {
@@ -1355,7 +1625,10 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
         let parked_parent = backup.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantänepfad besitzt keinen Elternordner",
+                tr(
+                    "Quarantänepfad besitzt keinen Elternordner",
+                    "Quarantine path has no parent folder",
+                ),
             )
         })?;
         let parked_parent_proof =
@@ -1363,7 +1636,10 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
         let quarantine_run_proof = quarantine_run_proof.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantäne-Commit besitzt keinen gebundenen Laufordner",
+                tr(
+                    "Quarantäne-Commit besitzt keinen gebundenen Laufordner",
+                    "Quarantine commit has no bound run folder",
+                ),
             )
         })?;
         record_quarantine_intent(dst, root, relative_path, false, QuarantineReason::Replaced)?;
@@ -1403,15 +1679,23 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                     crate::error::coded_error(
                         io::ErrorKind::Other,
                         crate::error::ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Die neue Datei ist nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}); das alte Ziel bleibt in {}",
-                            dst_path.display(),
-                            backup.display()
-                        ),
+                        if is_en() {
+                            format!(
+                                "The new file was renamed to {}, but the directory sync failed ({sync_error}); the old target remains in {}",
+                                dst_path.display(),
+                                backup.display()
+                            )
+                        } else {
+                            format!(
+                                "Die neue Datei ist nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}); das alte Ziel bleibt in {}",
+                                dst_path.display(),
+                                backup.display()
+                            )
+                        },
                     ),
                     &[sync_error],
-                    &[temp_path, dst_path, &backup]),
-                );
+                    &[temp_path, dst_path, &backup],
+                ));
             }
             let commit_error = match commit_failure {
                 TempRenameFailure::Unchanged(error) => error,
@@ -1424,16 +1708,25 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         crate::error::coded_error(
                             io::ErrorKind::Other,
                             crate::error::ErrorCode::OutcomeUnclear,
-                            format!(
-                                "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({error}); mögliche Recoverypfade: {} und {}; das alte Ziel bleibt in {}",
-                                temp_path.display(),
-                                dst_path.display(),
-                                backup.display()
-                            ),
+                            if is_en() {
+                                format!(
+                                    "The commit rename reported an error after a possible effect ({error}); possible recovery paths: {} and {}; the old target remains in {}",
+                                    temp_path.display(),
+                                    dst_path.display(),
+                                    backup.display()
+                                )
+                            } else {
+                                format!(
+                                    "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({error}); mögliche Recoverypfade: {} und {}; das alte Ziel bleibt in {}",
+                                    temp_path.display(),
+                                    dst_path.display(),
+                                    backup.display()
+                                )
+                            },
                         ),
                         &[&error],
-                        &[temp_path, dst_path, &backup]),
-                    );
+                        &[temp_path, dst_path, &backup],
+                    ));
                 }
                 TempRenameFailure::Sync(_) => unreachable!("oben behandelt"),
             };
@@ -1443,15 +1736,23 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         crate::error::coded_error(
                             io::ErrorKind::Other,
                             crate::error::ErrorCode::OutcomeUnclear,
-                            format!(
-                                "Der Commit-Ausgang ist unklar ({commit_error}); der Temp-Name ist frei und das mögliche neue Ziel liegt bei {}; das alte Ziel bleibt in {}",
-                                dst_path.display(),
-                                backup.display()
-                            ),
+                            if is_en() {
+                                format!(
+                                    "Commit outcome is unclear ({commit_error}); the temp name is free and the possible new target is at {}; the old target remains in {}",
+                                    dst_path.display(),
+                                    backup.display()
+                                )
+                            } else {
+                                format!(
+                                    "Der Commit-Ausgang ist unklar ({commit_error}); der Temp-Name ist frei und das mögliche neue Ziel liegt bei {}; das alte Ziel bleibt in {}",
+                                    dst_path.display(),
+                                    backup.display()
+                                )
+                            },
                         ),
                         &[&commit_error],
-                        &[temp_path, dst_path, &backup]),
-                    )
+                        &[temp_path, dst_path, &backup],
+                    ))
                 }
                 Ok(Some(_)) => {}
                 Err(state_error) => {
@@ -1459,14 +1760,21 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         crate::error::coded_error(
                             io::ErrorKind::Other,
                             crate::error::ErrorCode::OutcomeUnclear,
-                            format!(
-                            "Commit scheiterte ({commit_error}); der Temp-Zustand konnte nicht geklärt werden ({state_error}); altes Ziel bleibt in {}",
-                            backup.display()
-                        ),
+                            if is_en() {
+                                format!(
+                                    "Commit failed ({commit_error}); temp state could not be determined ({state_error}); old target remains in {}",
+                                    backup.display()
+                                )
+                            } else {
+                                format!(
+                                    "Commit scheiterte ({commit_error}); der Temp-Zustand konnte nicht geklärt werden ({state_error}); altes Ziel bleibt in {}",
+                                    backup.display()
+                                )
+                            },
                         ),
                         &[&commit_error, &state_error],
-                        &[temp_path, dst_path, &backup]),
-                    )
+                        &[temp_path, dst_path, &backup],
+                    ))
                 }
             }
             // Bestmöglicher Rollback: das alte Ziel sofort zurück an seinen Platz.
@@ -1479,16 +1787,25 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         crate::error::coded_error(
                             commit_error.kind(),
                             code,
-                            format!(
-                                "Commit fehlgeschlagen ({commit_error}); das alte Ziel wurde erfolgreich aus {} zurück nach {} verschoben. Der eigene Tempbestand bei {} bleibt zur Prüfung erhalten",
-                                backup.display(),
-                                dst_path.display(),
-                                temp_path.display()
-                            ),
+                            if is_en() {
+                                format!(
+                                    "Commit failed ({commit_error}); the old target was successfully moved back from {} to {}. Your own temp file at {} remains for inspection",
+                                    backup.display(),
+                                    dst_path.display(),
+                                    temp_path.display()
+                                )
+                            } else {
+                                format!(
+                                    "Commit fehlgeschlagen ({commit_error}); das alte Ziel wurde erfolgreich aus {} zurück nach {} verschoben. Der eigene Tempbestand bei {} bleibt zur Prüfung erhalten",
+                                    backup.display(),
+                                    dst_path.display(),
+                                    temp_path.display()
+                                )
+                            },
                         ),
                         &[&commit_error],
-                        &[temp_path, dst_path]),
-                    )
+                        &[temp_path, dst_path],
+                    ))
                 }
                 Err(restore_error) => {
                     // Ein unklarer Rückweg ist selbst dann nicht wiederholbar, wenn
@@ -1505,14 +1822,21 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                         crate::error::coded_error(
                             io::ErrorKind::Other,
                             code,
-                            format!(
-                            "Commit fehlgeschlagen ({commit_error}); altes Ziel liegt in {} und konnte nicht zurückverschoben werden ({restore_error})",
-                            backup.display()
-                        ),
+                            if is_en() {
+                                format!(
+                                    "Commit failed ({commit_error}); old target is in {} and could not be moved back ({restore_error})",
+                                    backup.display()
+                                )
+                            } else {
+                                format!(
+                                    "Commit fehlgeschlagen ({commit_error}); altes Ziel liegt in {} und konnte nicht zurückverschoben werden ({restore_error})",
+                                    backup.display()
+                                )
+                            },
                         ),
                         &[&commit_error, &restore_error],
-                        &[temp_path, dst_path, &backup]),
-                    )
+                        &[temp_path, dst_path, &backup],
+                    ))
                 }
             };
         }
@@ -1551,14 +1875,22 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
         quarantine_run_proof,
         safety,
     } = request;
-    guard_path(safety.sandbox(), target, "Löschziel")?;
+    guard_path(safety.sandbox(), target, tr("Löschziel", "Deletion target"))?;
     if let Some(root) = &safety.quarantine {
         let backup = checked_join(root, relative_path)?;
-        guard_path(safety.sandbox(), &backup, "Quarantänepfad")?;
+        guard_path(
+            safety.sandbox(),
+            &backup,
+            tr("Quarantänepfad", "Quarantine path"),
+        )?;
         if optional_stat(dst, &backup)?.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("Quarantänepfad existiert bereits: {}", backup.display()),
+                if is_en() {
+                    format!("Quarantine path already exists: {}", backup.display())
+                } else {
+                    format!("Quarantänepfad existiert bereits: {}", backup.display())
+                },
             ));
         }
         if let Some(parent) = backup.parent() {
@@ -1567,7 +1899,10 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
         let parked_parent = backup.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantänepfad besitzt keinen Elternordner",
+                tr(
+                    "Quarantänepfad besitzt keinen Elternordner",
+                    "Quarantine path has no parent folder",
+                ),
             )
         })?;
         let parked_parent_proof =
@@ -1575,7 +1910,10 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
         let quarantine_run_proof = quarantine_run_proof.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Mirror-Quarantäne besitzt keinen gebundenen Laufordner",
+                tr(
+                    "Mirror-Quarantäne besitzt keinen gebundenen Laufordner",
+                    "Mirror quarantine has no bound run folder",
+                ),
             )
         })?;
         record_quarantine_intent(
@@ -1631,7 +1969,10 @@ fn claim_target_into_quarantine(
     let parked_parent = parked.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Quarantänepfad besitzt keinen Elternordner",
+            tr(
+                "Quarantänepfad besitzt keinen Elternordner",
+                "Quarantine path has no parent folder",
+            ),
         )
     })?;
     verify_directory_proof(vfs, quarantine_root, quarantine_root_proof)?;
@@ -1650,7 +1991,10 @@ fn claim_target_into_quarantine(
     let expected = expected.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Bedingter Quarantäne-Claim besitzt keinen Zielbeleg",
+            tr(
+                "Bedingter Quarantäne-Claim besitzt keinen Zielbeleg",
+                "Conditional quarantine claim has no target proof",
+            ),
         )
     })?;
     let target_proof = expected.as_listed_for_path(target)?;
@@ -1667,9 +2011,15 @@ fn claim_target_into_quarantine(
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::PlanDrift,
-                format!(
-                    "Der bedingte Quarantäne-Claim lehnte den bestätigten Ziel- oder Elternbeleg ab ({error}); kein Eintrag wurde durch diesen Claim verändert. Bitte neue Vorschau erstellen"
-                ),
+                if is_en() {
+                    format!(
+                        "The conditional quarantine claim rejected the confirmed target or parent proof ({error}); no entry was modified by this claim. Please create a new preview"
+                    )
+                } else {
+                    format!(
+                        "Der bedingte Quarantäne-Claim lehnte den bestätigten Ziel- oder Elternbeleg ab ({error}); kein Eintrag wurde durch diesen Claim verändert. Bitte neue Vorschau erstellen"
+                    )
+                },
             ),
             &[&error],
             &[],
@@ -1680,11 +2030,19 @@ fn claim_target_into_quarantine(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der bestätigte Zieleintrag wurde von {} nach {} geclaimt, aber der Verzeichnis-Sync scheiterte ({error})",
-                    target.display(),
-                    parked.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The confirmed target entry was claimed from {} to {}, but the directory sync failed ({error})",
+                        target.display(),
+                        parked.display()
+                    )
+                } else {
+                    format!(
+                        "Der bestätigte Zieleintrag wurde von {} nach {} geclaimt, aber der Verzeichnis-Sync scheiterte ({error})",
+                        target.display(),
+                        parked.display()
+                    )
+                },
             ),
             &[&error],
             &[target, parked],
@@ -1719,12 +2077,21 @@ fn verify_park_parent_bindings_after_claim(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der Zielbestand wurde geclaimt, aber Quarantänelauf oder Park-Elternordner wurde ausgetauscht ({error}). Kein weiterer Rename wurde versucht. Recoverypfade: früherer Zielname: {}; geparkter Bestand: {}; erwarteter Quarantänelauf: {}",
-                    original.display(),
-                    parked.display(),
-                    quarantine_root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The target was claimed, but the quarantine run or staging parent folder was replaced ({error}). No further rename was attempted. Recovery paths: former target name: {}; parked item: {}; expected quarantine run: {}",
+                        original.display(),
+                        parked.display(),
+                        quarantine_root.display()
+                    )
+                } else {
+                    format!(
+                        "Der Zielbestand wurde geclaimt, aber Quarantänelauf oder Park-Elternordner wurde ausgetauscht ({error}). Kein weiterer Rename wurde versucht. Recoverypfade: früherer Zielname: {}; geparkter Bestand: {}; erwarteter Quarantänelauf: {}",
+                        original.display(),
+                        parked.display(),
+                        quarantine_root.display()
+                    )
+                },
             ),
             &[&error],
             &[original, parked, quarantine_root],
@@ -1747,7 +2114,10 @@ pub(super) fn verify_target_proof(
     if !expected.matches_entry(path, &current) {
         return Err(plan_changed(
             &path.to_string_lossy(),
-            "Zielidentität wurde seit der Vorschau ausgetauscht",
+            tr(
+                "Zielidentität wurde seit der Vorschau ausgetauscht",
+                "Target identity was replaced since the preview",
+            ),
         ));
     }
     if expected.provider_token.is_some() {
@@ -1755,7 +2125,10 @@ pub(super) fn verify_target_proof(
         if !expected.matches_listed_at(path, &listed) {
             return Err(plan_changed(
                 &path.to_string_lossy(),
-                "Provider-Version des Ziels wurde seit der Vorschau ausgetauscht",
+                tr(
+                    "Provider-Version des Ziels wurde seit der Vorschau ausgetauscht",
+                    "Target provider version was replaced since the preview",
+                ),
             ));
         }
     }
@@ -1773,7 +2146,10 @@ fn verify_directory_proof(
     } else {
         Err(plan_changed(
             &path.to_string_lossy(),
-            "Verzeichnisidentität wurde seit ihrer Bindung ausgetauscht",
+            tr(
+                "Verzeichnisidentität wurde seit ihrer Bindung ausgetauscht",
+                "Directory identity was replaced since it was bound",
+            ),
         ))
     }
 }
@@ -1797,14 +2173,20 @@ fn verify_parked_target(
         let expected = expected.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quarantäne-Claim besitzt keinen bestätigten Zielbeleg",
+                tr(
+                    "Quarantäne-Claim besitzt keinen bestätigten Zielbeleg",
+                    "Quarantine claim has no confirmed target proof",
+                ),
             )
         })?;
         let current = vfs.stat(parked)?;
         if !expected.matches_identity(&current) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "Identität am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                tr(
+                    "Identität am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                    "Identity at the quarantine path does not match the confirmed target",
+                ),
             ));
         }
         if expected.provider_token.is_some() {
@@ -1812,7 +2194,10 @@ fn verify_parked_target(
             if !expected.matches_moved_listed(&listed) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Provider-Version am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                    tr(
+                        "Provider-Version am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                        "Provider version at the quarantine path does not match the confirmed target",
+                    ),
                 ));
             }
         }
@@ -1825,7 +2210,10 @@ fn verify_parked_target(
             if actual != expected_hash {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Inhalt am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                    tr(
+                        "Inhalt am Quarantänenamen stimmt nicht mit dem bestätigten Ziel überein",
+                        "Content at the quarantine path does not match the confirmed target",
+                    ),
                 ));
             }
         }
@@ -1833,7 +2221,10 @@ fn verify_parked_target(
             if tree_metadata_digest(vfs, parked)? != expected {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Baum unter dem Quarantänenamen stimmt nicht mit dem bestätigten Bestand überein",
+                    tr(
+                        "Baum unter dem Quarantänenamen stimmt nicht mit dem bestätigten Bestand überein",
+                        "Tree under the quarantine path does not match the confirmed inventory",
+                    ),
                 ));
             }
         }
@@ -1844,12 +2235,21 @@ fn verify_parked_target(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
-                    "Der Zielname wurde nach {} geclaimt, der Identitäts-Readback scheiterte jedoch ({error}). Kein weiterer Rename wurde versucht. Recoverypfade: früherer Zielname: {}; geclaimter Bestand: {}",
-                    parked.display(),
-                    original.display(),
-                    parked.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The target path was claimed to {}, but the identity readback failed ({error}). No further rename was attempted. Recovery paths: former target name: {}; claimed item: {}",
+                        parked.display(),
+                        original.display(),
+                        parked.display()
+                    )
+                } else {
+                    format!(
+                        "Der Zielname wurde nach {} geclaimt, der Identitäts-Readback scheiterte jedoch ({error}). Kein weiterer Rename wurde versucht. Recoverypfade: früherer Zielname: {}; geclaimter Bestand: {}",
+                        parked.display(),
+                        original.display(),
+                        parked.display()
+                    )
+                },
             ),
             &[&error],
             &[original, parked],
@@ -1861,10 +2261,14 @@ fn listed_entry(vfs: &dyn Vfs, path: &Path) -> io::Result<ProofListEntry> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "Eintragsbeleg besitzt keinen Elternordner: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!("Entry proof has no parent folder: {}", path.display())
+            } else {
+                format!(
+                    "Eintragsbeleg besitzt keinen Elternordner: {}",
+                    path.display()
+                )
+            },
         )
     })?;
     let name = path
@@ -1873,10 +2277,14 @@ fn listed_entry(vfs: &dyn Vfs, path: &Path) -> io::Result<ProofListEntry> {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Eintragsbeleg besitzt keinen sicheren Namen: {}",
-                    path.display()
-                ),
+                if is_en() {
+                    format!("Entry proof has no safe name: {}", path.display())
+                } else {
+                    format!(
+                        "Eintragsbeleg besitzt keinen sicheren Namen: {}",
+                        path.display()
+                    )
+                },
             )
         })?;
     let mut matches = complete_listing(vfs, parent)?
@@ -1885,19 +2293,33 @@ fn listed_entry(vfs: &dyn Vfs, path: &Path) -> io::Result<ProofListEntry> {
     let found = matches.next().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            format!(
-                "Eintrag fehlt im vollständigen Elternlisting: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Entry is missing from the complete parent listing: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Eintrag fehlt im vollständigen Elternlisting: {}",
+                    path.display()
+                )
+            },
         )
     })?;
     if matches.next().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Eintrag ist im Elternlisting nicht eindeutig: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Entry is not unique in the parent listing: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Eintrag ist im Elternlisting nicht eindeutig: {}",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(found)
@@ -1925,7 +2347,11 @@ fn snapshot_from_entry(path: &Path, entry: &crate::vfs::Entry) -> io::Result<Fil
     if entry.is_symlink || !entry.is_file {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Keine reguläre, unverlinkte Datei: {}", path.display()),
+            if is_en() {
+                format!("Not a regular, unlinked file: {}", path.display())
+            } else {
+                format!("Keine reguläre, unverlinkte Datei: {}", path.display())
+            },
         ));
     }
     Ok((entry.size, entry.mtime, entry.mode))
@@ -1989,7 +2415,10 @@ fn scan_tree_digest(
                 if read == 0 {
                     return Err(plan_changed(
                         &path.to_string_lossy(),
-                        "Quellstream endete vor der gebundenen Größe",
+                        tr(
+                            "Quellstream endete vor der gebundenen Größe",
+                            "Source stream ended before the bound size",
+                        ),
                     ));
                 }
                 hasher.update(&buffer[..read]);
@@ -1998,7 +2427,10 @@ fn scan_tree_digest(
             if reader.read(&mut [0u8; 1])? != 0 {
                 return Err(plan_changed(
                     &path.to_string_lossy(),
-                    "Quellstream überschreitet die gebundene Größe",
+                    tr(
+                        "Quellstream überschreitet die gebundene Größe",
+                        "Source stream exceeds the bound size",
+                    ),
                 ));
             }
             *bytes = bytes.saturating_add(entry.size);
@@ -2009,13 +2441,19 @@ fn scan_tree_digest(
                 if !child.safely_decoded {
                     return Err(plan_changed(
                         &path.to_string_lossy(),
-                        "ein Name im Löschbaum kann nicht eindeutig gelesen werden",
+                        tr(
+                            "ein Name im Löschbaum kann nicht eindeutig gelesen werden",
+                            "a name in the deletion tree cannot be read unambiguously",
+                        ),
                     ));
                 }
                 if crate::resumable_copy::is_stage_name(&child.entry.name) {
                     return Err(plan_changed(
                         &path.to_string_lossy(),
-                        "ein Arbeitsordner einer fortsetzbaren Kopie liegt im Löschbaum",
+                        tr(
+                            "ein Arbeitsordner einer fortsetzbaren Kopie liegt im Löschbaum",
+                            "a working folder of a resumable copy lies inside the deletion tree",
+                        ),
                     ));
                 }
                 visit(
@@ -2053,9 +2491,15 @@ pub(super) fn plan_changed(path: &str, reason: &str) -> io::Error {
     crate::error::coded_error(
         io::ErrorKind::Interrupted,
         crate::error::ErrorCode::PlanDrift,
-        format!(
-            "Plan ist nicht mehr aktuell bei „{path}“: {reason}. Bitte neue Vorschau erstellen."
-        ),
+        if is_en() {
+            format!(
+                "Plan is no longer current at \"{path}\": {reason}. Please create a new preview."
+            )
+        } else {
+            format!(
+                "Plan ist nicht mehr aktuell bei „{path}“: {reason}. Bitte neue Vorschau erstellen."
+            )
+        },
     )
 }
 
@@ -2313,6 +2757,7 @@ mod tests {
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: b".ziel.link-temp".to_vec(),

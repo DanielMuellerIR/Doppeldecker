@@ -14,6 +14,7 @@ export const BUILTIN_DEFAULTS = Object.freeze({
   foldersAlphabetical: true,
   boldFolders: true,
   zebraRows: false,
+  iconPreviews: true,
   relativeDates: false,
   showHidden: false,
   density: "compact",
@@ -45,6 +46,7 @@ export function sanitizeViewOptions(value, fallback = BUILTIN_DEFAULTS) {
     foldersAlphabetical: bool(source.foldersAlphabetical, fallback.foldersAlphabetical),
     boldFolders: bool(source.boldFolders, fallback.boldFolders),
     zebraRows: bool(source.zebraRows, fallback.zebraRows),
+    iconPreviews: bool(source.iconPreviews, fallback.iconPreviews),
     relativeDates: bool(source.relativeDates, fallback.relativeDates),
     showHidden: bool(source.showHidden, fallback.showHidden),
     density: ["compact", "normal"].includes(source.density)

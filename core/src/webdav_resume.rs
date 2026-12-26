@@ -1,5 +1,6 @@
 //! Bedingtes Lesen exakt begrenzter WebDAV-Bytebereiche.
 use super::*;
+use crate::i18n::tr;
 use crate::Cancel;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 
@@ -22,15 +23,21 @@ impl WebDavVfs {
         interactive_namespace::validate_path(path)?;
         let proof = self.stat_proof(path)?;
         if !proof.entry.is_file || proof.entry.is_symlink {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Ein fortsetzbarer WebDAV-Download benötigt eine reguläre Datei",
-            ));
+                "A resumable WebDAV download requires a regular file",
+            )));
         }
         let version = WebDavFileVersion {
             etag: proof
                 .provider_token
                 .and_then(|value| String::from_utf8(value).ok())
-                .ok_or_else(|| invalid("WebDAV-Datei besitzt keine starke ETag"))?,
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "WebDAV-Datei besitzt keine starke ETag",
+                        "The WebDAV file has no strong ETag",
+                    ))
+                })?,
             size: proof.entry.size,
             mtime: proof.entry.mtime,
         };
@@ -51,10 +58,18 @@ impl WebDavVfs {
         let end = offset
             .checked_add(buffer.len() as u64)
             .filter(|end| *end <= version.size)
-            .ok_or_else(|| invalid("WebDAV-Lesebereich verlässt die gebundene Datei"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Lesebereich verlässt die gebundene Datei",
+                    "The WebDAV read range goes beyond the bound file",
+                ))
+            })?;
         let empty = buffer.is_empty();
         if empty && (offset != 0 || version.size != 0) {
-            return Err(invalid("Leerer Bereich einer nicht leeren WebDAV-Datei"));
+            return Err(invalid(tr(
+                "Leerer Bereich einer nicht leeren WebDAV-Datei",
+                "An empty range was requested for a non-empty WebDAV file",
+            )));
         }
         let (session, generation) = {
             let state = lock(&self.state);
@@ -75,25 +90,30 @@ impl WebDavVfs {
             check_cancel(cancel)?;
             response.read_exact(part).map_err(|error| io::Error::new(
                 error.kind(),
-                "WebDAV-Teilantwort konnte nicht vollständig gelesen werden. Der gesicherte Abschnitt bleibt erhalten.",
+                tr("WebDAV-Teilantwort konnte nicht vollständig gelesen werden. Der gesicherte Abschnitt bleibt erhalten.", "The WebDAV partial response could not be read in full. The saved part will be kept."),
             ))?;
         }
         check_cancel(cancel)?;
         let remaining = response.read(&mut [0]).map_err(|error| {
             io::Error::new(
                 error.kind(),
-                "Das Ende der WebDAV-Teilantwort konnte nicht bestätigt werden.",
+                tr(
+                    "Das Ende der WebDAV-Teilantwort konnte nicht bestätigt werden.",
+                    "The end of the WebDAV partial response could not be confirmed.",
+                ),
             )
         })?;
         if remaining != 0 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Teilantwort liefert mehr Bytes als angekündigt",
-            ));
+                "The WebDAV partial response contains more bytes than advertised",
+            )));
         }
         if self.session_generation() != generation {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "WebDAV-Sitzung wechselte während des Lesens",
-            ));
+                "The WebDAV session changed during the read",
+            )));
         }
         Ok(())
     }
@@ -104,7 +124,10 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "WebDAV-Bytebereich wurde abgebrochen",
+            tr(
+                "WebDAV-Bytebereich wurde abgebrochen",
+                "The WebDAV byte range read was canceled",
+            ),
         ));
     }
     Ok(())
@@ -121,9 +144,10 @@ fn verify_range_reply(
         status,
         StatusCode::PRECONDITION_FAILED | StatusCode::RANGE_NOT_SATISFIABLE
     ) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "WebDAV-Dateiversion oder Dateigröße änderte sich seit der Vorbereitung.",
-        ));
+            "The WebDAV file version or size changed after preparation.",
+        )));
     }
     let expected = if end == start {
         StatusCode::OK
@@ -134,7 +158,7 @@ fn verify_range_reply(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Der WebDAV-Server liefert keinen bedingten Bytebereich. Gewöhnliches Kopieren bleibt verfügbar.",
+            tr("Der WebDAV-Server liefert keinen bedingten Bytebereich. Gewöhnliches Kopieren bleibt verfügbar.", "The WebDAV server does not provide a conditional byte range. Regular copying is still available."),
         ));
     }
     require_status(status, &[expected], "WebDAV-Download")?;
@@ -143,23 +167,26 @@ fn verify_range_reply(
         && !required_header(headers, CONTENT_ENCODING, "Content-Encoding")?
             .eq_ignore_ascii_case("identity")
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Teilantwort verwendet eine andere Inhaltskodierung",
-        ));
+            "The WebDAV partial response uses a different content encoding",
+        )));
     }
     if end != start {
         let expected_range = format!("bytes {start}-{}/{}", end - 1, version.size);
         if !required_header(headers, CONTENT_RANGE, "Content-Range")?
             .eq_ignore_ascii_case(&expected_range)
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Teilantwort stimmt nicht mit dem angeforderten Bytebereich überein",
-            ));
+                "The WebDAV partial response does not match the requested byte range",
+            )));
         }
     } else if headers.contains_key(CONTENT_RANGE) {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV lieferte bei leerer Datei eine unerwartete Bereichsangabe",
-        ));
+            "WebDAV returned an unexpected range for an empty file",
+        )));
     }
     if headers.contains_key(CONTENT_LENGTH)
         && required_header(headers, CONTENT_LENGTH, "Content-Length")?
@@ -167,7 +194,10 @@ fn verify_range_reply(
             .ok()
             != Some(end - start)
     {
-        return Err(invalid("WebDAV-Teilantwort besitzt eine abweichende Länge"));
+        return Err(invalid(tr(
+            "WebDAV-Teilantwort besitzt eine abweichende Länge",
+            "The WebDAV partial response has a different length",
+        )));
     }
     Ok(())
 }

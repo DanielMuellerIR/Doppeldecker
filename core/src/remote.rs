@@ -5,6 +5,7 @@
 //! lösen [`SecretReference`] deshalb erst unmittelbar vor dem Verbindungsaufbau über
 //! einen kurzlebigen Resolver auf.
 
+use crate::i18n::{is_en, tr};
 use std::io;
 use url::Url;
 
@@ -39,9 +40,15 @@ pub fn combine_probe_outcome<T>(
         (Ok(_), Err(cleanup_error)) => Err(crate::error::with_recovery_paths(
             carry_error_code(
                 &cleanup_error,
-                format!(
-                    "{provider}-Probe-Cleanup scheiterte; Recoverypfad {recovery_path}: {cleanup_error}"
-                ),
+                if is_en() {
+                    format!(
+                        "{provider} probe cleanup failed; recovery path {recovery_path}: {cleanup_error}"
+                    )
+                } else {
+                    format!(
+                        "{provider}-Probe-Cleanup scheiterte; Recoverypfad {recovery_path}: {cleanup_error}"
+                    )
+                },
             ),
             &[recovery_path.to_owned()],
         )),
@@ -55,9 +62,15 @@ pub fn combine_probe_outcome<T>(
             };
             let combined = carry_error_code(
                 leading,
-                format!(
-                    "{provider}-Probe scheiterte: {error}; Cleanup scheiterte ebenfalls; Recoverypfad {recovery_path}: {cleanup_error}"
-                ),
+                if is_en() {
+                    format!(
+                        "{provider} probe failed: {error}; cleanup also failed; recovery path {recovery_path}: {cleanup_error}"
+                    )
+                } else {
+                    format!(
+                        "{provider}-Probe scheiterte: {error}; Cleanup scheiterte ebenfalls; Recoverypfad {recovery_path}: {cleanup_error}"
+                    )
+                },
             );
             let mut paths = crate::error::recovery_paths(&error);
             paths.extend(crate::error::recovery_paths(&cleanup_error));
@@ -140,7 +153,7 @@ pub struct FtpsCertificatePin {
 
 impl FtpsCertificatePin {
     pub fn validate(&self) -> io::Result<()> {
-        require_digest("FTPS-Zertifikat", &self.sha256)
+        require_digest(tr("FTPS-Zertifikat", "FTPS certificate"), &self.sha256)
     }
 }
 
@@ -210,39 +223,49 @@ impl FtpsConnectionConfig {
         validate_host(&self.host)?;
         validate_alternate_hosts(&self.host, &self.alternate_hosts)?;
         if self.port == 0 {
-            return Err(invalid("FTP-Port 0 ist ungültig"));
+            return Err(invalid(tr(
+                "FTP-Port 0 ist ungültig",
+                "FTP port 0 is invalid",
+            )));
         }
-        validate_reference_part("FTP-Nutzername", &self.username)?;
+        validate_reference_part(tr("FTP-Nutzername", "FTP username"), &self.username)?;
         if self.requested_root.is_empty()
             || self.requested_root.len() > 4096
             || !self.requested_root.starts_with('/')
             || self.requested_root.chars().any(char::is_control)
             || self.requested_root.split('/').any(|part| part == "..")
         {
-            return Err(invalid("FTP-Root ist ungültig"));
+            return Err(invalid(tr("FTP-Root ist ungültig", "FTP root is invalid")));
         }
         match self.transport_security {
             FtpTransportSecurity::Plaintext => {
                 if self.certificate.is_some() || self.certificate_policy.is_some() {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "Klartext-FTP darf keine TLS-Zertifikatsbindung vortäuschen",
-                    ));
+                        "Plaintext FTP must not claim a TLS certificate binding",
+                    )));
                 }
             }
             FtpTransportSecurity::ExplicitTls => {
-                let policy = self
-                    .certificate_policy
-                    .ok_or_else(|| invalid("FTPS-Zertifikatsrichtlinie fehlt"))?;
+                let policy = self.certificate_policy.ok_or_else(|| {
+                    invalid(tr(
+                        "FTPS-Zertifikatsrichtlinie fehlt",
+                        "FTPS certificate policy is missing",
+                    ))
+                })?;
                 if policy == FtpsCertificatePolicy::WebPki {
                     if self.certificate.is_some() {
-                        return Err(invalid(
+                        return Err(invalid(tr(
                             "Öffentliche FTPS-Prüfung verwendet keinen dauerhaften Zertifikat-Pin",
-                        ));
+                            "Public FTPS verification does not use a persistent certificate pin",
+                        )));
                     }
                 } else {
                     self.certificate
                         .as_ref()
-                        .ok_or_else(|| invalid("FTPS-Zertifikat fehlt"))?
+                        .ok_or_else(|| {
+                            invalid(tr("FTPS-Zertifikat fehlt", "FTPS certificate is missing"))
+                        })?
                         .validate()?;
                 }
             }
@@ -316,18 +339,27 @@ impl FtpsServerIdentity {
     pub fn validate(&self) -> io::Result<()> {
         validate_host(&self.host)?;
         if self.port == 0 {
-            return Err(invalid("FTP-Identität enthält Port 0"));
+            return Err(invalid(tr(
+                "FTP-Identität enthält Port 0",
+                "FTP identity contains port 0",
+            )));
         }
         match self.transport_security {
             FtpTransportSecurity::Plaintext if self.certificate.is_some() => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Klartext-FTP-Identität darf kein TLS-Zertifikat enthalten",
-                ));
+                    "Plaintext FTP identity must not contain a TLS certificate",
+                )));
             }
             FtpTransportSecurity::ExplicitTls => self
                 .certificate
                 .as_ref()
-                .ok_or_else(|| invalid("FTPS-Identität enthält kein Zertifikat"))?
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "FTPS-Identität enthält kein Zertifikat",
+                        "FTPS identity does not contain a certificate",
+                    ))
+                })?
                 .validate()?,
             FtpTransportSecurity::Plaintext => {}
         }
@@ -336,10 +368,19 @@ impl FtpsServerIdentity {
             || self.canonical_root.chars().any(char::is_control)
             || self.canonical_root.split('/').any(|part| part == "..")
         {
-            return Err(invalid("FTP-Identität enthält keinen absoluten Root"));
+            return Err(invalid(tr(
+                "FTP-Identität enthält keinen absoluten Root",
+                "FTP identity does not contain an absolute root",
+            )));
         }
-        require_digest("FTP-Fähigkeiten", &self.features_digest)?;
-        require_digest("FTP-Willkommenstext", &self.welcome_digest)
+        require_digest(
+            tr("FTP-Fähigkeiten", "FTP capabilities"),
+            &self.features_digest,
+        )?;
+        require_digest(
+            tr("FTP-Willkommenstext", "FTP welcome banner"),
+            &self.welcome_digest,
+        )
     }
 }
 
@@ -358,7 +399,10 @@ impl FtpsRootIdentity {
             || self.virtual_root.split('/').any(|part| part == "..")
             || self.session_generation == 0
         {
-            return Err(invalid("FTP-Root-Identität ist ungültig"));
+            return Err(invalid(tr(
+                "FTP-Root-Identität ist ungültig",
+                "FTP root identity is invalid",
+            )));
         }
         Ok(())
     }
@@ -382,21 +426,24 @@ pub struct WebDavConnectionConfig {
 impl WebDavConnectionConfig {
     pub fn validate(&self) -> io::Result<()> {
         validate_webdav_origin(&self.origin)?;
-        validate_reference_part("WebDAV-Nutzername", &self.username)?;
+        validate_reference_part(tr("WebDAV-Nutzername", "WebDAV username"), &self.username)?;
         if self.certificate_policy == FtpsCertificatePolicy::UnverifiedCertificate {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV unterstützt keine ungeprüfte Zertifikatsidentität",
-            ));
+                "WebDAV does not support unverified certificate identity",
+            )));
         }
         if self.certificate_policy == FtpsCertificatePolicy::WebPki {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV benötigt weiterhin eine ausdrückliche Zertifikatsbindung",
-            ));
+                "WebDAV still requires an explicit certificate pin",
+            )));
         }
         if self.username.contains(':') {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Nutzername darf für Basic-Authentifizierung keinen Doppelpunkt enthalten",
-            ));
+                "WebDAV username must not contain a colon for Basic authentication",
+            )));
         }
         validate_collection_root(&self.requested_root)?;
         self.certificate.validate()?;
@@ -441,16 +488,28 @@ impl Eq for WebDavServerIdentity {}
 impl WebDavServerIdentity {
     pub fn validate(&self) -> io::Result<()> {
         if normalized_origin(validate_webdav_origin(&self.origin)?)? != self.origin {
-            return Err(invalid("WebDAV-Identität enthält keine kanonische Origin"));
+            return Err(invalid(tr(
+                "WebDAV-Identität enthält keine kanonische Origin",
+                "WebDAV identity does not contain a canonical origin",
+            )));
         }
         self.certificate.validate()?;
         validate_collection_root(&self.canonical_root)?;
         if self.canonical_root != "/" && self.canonical_root.ends_with('/') {
-            return Err(invalid("WebDAV-Identität enthält keinen kanonischen Root"));
+            return Err(invalid(tr(
+                "WebDAV-Identität enthält keinen kanonischen Root",
+                "WebDAV identity does not contain a canonical root",
+            )));
         }
-        require_digest("WebDAV-Konto", &self.account_digest)?;
-        require_digest("WebDAV-DAV-Header", &self.dav_header_digest)?;
-        require_digest("WebDAV-Server-Header", &self.server_header_digest)
+        require_digest(tr("WebDAV-Konto", "WebDAV account"), &self.account_digest)?;
+        require_digest(
+            tr("WebDAV-DAV-Header", "WebDAV DAV header"),
+            &self.dav_header_digest,
+        )?;
+        require_digest(
+            tr("WebDAV-Server-Header", "WebDAV Server header"),
+            &self.server_header_digest,
+        )
     }
 }
 
@@ -488,18 +547,27 @@ impl SmbConnectionConfig {
     pub fn validate(&self) -> io::Result<()> {
         validate_host(&self.host)?;
         if self.port == 0 {
-            return Err(invalid("SMB-Port 0 ist ungültig"));
+            return Err(invalid(tr(
+                "SMB-Port 0 ist ungültig",
+                "SMB port 0 is invalid",
+            )));
         }
         if self.server_guid == [0; 16] {
-            return Err(invalid("SMB-Server-GUID darf nicht leer sein"));
+            return Err(invalid(tr(
+                "SMB-Server-GUID darf nicht leer sein",
+                "SMB server GUID must not be empty",
+            )));
         }
-        validate_reference_part("SMB-Freigabe", &self.share)?;
+        validate_reference_part(tr("SMB-Freigabe", "SMB share"), &self.share)?;
         if self.share.contains(['/', '\\']) {
-            return Err(invalid("SMB-Freigabe darf keinen Pfad enthalten"));
+            return Err(invalid(tr(
+                "SMB-Freigabe darf keinen Pfad enthalten",
+                "SMB share must not contain a path",
+            )));
         }
-        validate_reference_part("SMB-Nutzername", &self.username)?;
+        validate_reference_part(tr("SMB-Nutzername", "SMB username"), &self.username)?;
         if !self.domain.is_empty() {
-            validate_reference_part("SMB-Domäne", &self.domain)?;
+            validate_reference_part(tr("SMB-Domäne", "SMB domain"), &self.domain)?;
         }
         validate_smb_root(&self.requested_root)?;
         self.password_reference.validate()
@@ -536,13 +604,22 @@ impl SmbServerIdentity {
             || !self.signing_active
             || !self.encryption_active
         {
-            return Err(invalid("SMB3-Serveridentität ist unvollständig"));
+            return Err(invalid(tr(
+                "SMB3-Serveridentität ist unvollständig",
+                "SMB3 server identity is incomplete",
+            )));
         }
-        validate_reference_part("SMB-Freigabe", &self.share)?;
+        validate_reference_part(tr("SMB-Freigabe", "SMB share"), &self.share)?;
         validate_smb_root(&self.canonical_root)?;
-        require_digest("SMB-Konto", &self.account_digest)?;
-        validate_reference_part("SMB-Signing-Algorithmus", &self.signing_algorithm)?;
-        validate_reference_part("SMB-Verschlüsselung", &self.encryption_cipher)
+        require_digest(tr("SMB-Konto", "SMB account"), &self.account_digest)?;
+        validate_reference_part(
+            tr("SMB-Signing-Algorithmus", "SMB signing algorithm"),
+            &self.signing_algorithm,
+        )?;
+        validate_reference_part(
+            tr("SMB-Verschlüsselung", "SMB encryption"),
+            &self.encryption_cipher,
+        )
     }
 }
 
@@ -560,7 +637,10 @@ impl SmbRootIdentity {
         self.server.validate()?;
         validate_smb_root(&self.virtual_root)?;
         if self.root_file_id == 0 || self.tree_id == 0 || self.session_generation == 0 {
-            return Err(invalid("SMB-Root-Identität ist ungültig"));
+            return Err(invalid(tr(
+                "SMB-Root-Identität ist ungültig",
+                "SMB root identity is invalid",
+            )));
         }
         Ok(())
     }
@@ -583,7 +663,10 @@ impl WebDavRootIdentity {
             || invalid_etag
             || self.session_generation == 0
         {
-            return Err(invalid("WebDAV-Root-Identität ist ungültig"));
+            return Err(invalid(tr(
+                "WebDAV-Root-Identität ist ungültig",
+                "WebDAV root identity is invalid",
+            )));
         }
         Ok(())
     }
@@ -607,14 +690,23 @@ impl KeychainSecretReference {
             service: service.into(),
             account: account.into(),
         };
-        validate_reference_part("Schlüsselbund-Dienst", &reference.service)?;
-        validate_reference_part("Schlüsselbund-Konto", &reference.account)?;
+        validate_reference_part(
+            tr("Schlüsselbund-Dienst", "Keychain service"),
+            &reference.service,
+        )?;
+        validate_reference_part(
+            tr("Schlüsselbund-Konto", "Keychain account"),
+            &reference.account,
+        )?;
         Ok(reference)
     }
 
     pub fn validate(&self) -> io::Result<()> {
-        validate_reference_part("Schlüsselbund-Dienst", &self.service)?;
-        validate_reference_part("Schlüsselbund-Konto", &self.account)
+        validate_reference_part(
+            tr("Schlüsselbund-Dienst", "Keychain service"),
+            &self.service,
+        )?;
+        validate_reference_part(tr("Schlüsselbund-Konto", "Keychain account"), &self.account)
     }
 }
 
@@ -650,17 +742,24 @@ impl SftpAuthenticationReference {
                 public_key_sha256,
             } => {
                 if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
-                    return Err(invalid("Privater Schlüsselpfad ist ungültig"));
+                    return Err(invalid(tr(
+                        "Privater Schlüsselpfad ist ungültig",
+                        "Private key path is invalid",
+                    )));
                 }
-                require_digest("Öffentlicher Schlüssel", public_key_sha256)?;
+                require_digest(
+                    tr("Öffentlicher Schlüssel", "Public key"),
+                    public_key_sha256,
+                )?;
                 if let Some(reference) = passphrase {
                     reference.validate()?;
                 }
                 Ok(())
             }
-            Self::SshAgent { public_key_sha256 } => {
-                require_digest("SSH-Agent-Schlüssel", public_key_sha256)
-            }
+            Self::SshAgent { public_key_sha256 } => require_digest(
+                tr("SSH-Agent-Schlüssel", "SSH agent key"),
+                public_key_sha256,
+            ),
         }
     }
 }
@@ -675,8 +774,11 @@ pub struct SftpHostKeyPin {
 
 impl SftpHostKeyPin {
     pub fn validate(&self) -> io::Result<()> {
-        validate_reference_part("Hostkey-Algorithmus", &self.algorithm)?;
-        require_digest("Hostkey", &self.sha256)
+        validate_reference_part(
+            tr("Hostkey-Algorithmus", "Host key algorithm"),
+            &self.algorithm,
+        )?;
+        require_digest(tr("Hostkey", "Host key"), &self.sha256)
     }
 }
 
@@ -702,14 +804,20 @@ impl SftpConnectionConfig {
         validate_host(&self.host)?;
         validate_alternate_hosts(&self.host, &self.alternate_hosts)?;
         if self.port == 0 {
-            return Err(invalid("SFTP-Port 0 ist ungültig"));
+            return Err(invalid(tr(
+                "SFTP-Port 0 ist ungültig",
+                "SFTP port 0 is invalid",
+            )));
         }
-        validate_reference_part("SFTP-Nutzername", &self.username)?;
+        validate_reference_part(tr("SFTP-Nutzername", "SFTP username"), &self.username)?;
         if self.requested_root.is_empty()
             || self.requested_root.len() > 4096
             || self.requested_root.contains('\0')
         {
-            return Err(invalid("SFTP-Root ist ungültig"));
+            return Err(invalid(tr(
+                "SFTP-Root ist ungültig",
+                "SFTP root is invalid",
+            )));
         }
         self.host_key.validate()?;
         self.authentication.validate()
@@ -757,7 +865,10 @@ impl SftpRootIdentity {
             || self.virtual_root.contains("/../")
             || self.session_generation == 0
         {
-            return Err(invalid("SFTP-Root-Identität ist ungültig"));
+            return Err(invalid(tr(
+                "SFTP-Root-Identität ist ungültig",
+                "SFTP root identity is invalid",
+            )));
         }
         Ok(())
     }
@@ -767,21 +878,31 @@ impl SftpServerIdentity {
     pub fn validate(&self) -> io::Result<()> {
         validate_host(&self.host)?;
         if self.port == 0 {
-            return Err(invalid("SFTP-Identität enthält Port 0"));
+            return Err(invalid(tr(
+                "SFTP-Identität enthält Port 0",
+                "SFTP identity contains port 0",
+            )));
         }
         self.host_key.validate()?;
         if !self.canonical_root.starts_with('/')
             || self.canonical_root.contains('\0')
             || self.canonical_root.len() > 4096
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-Identität enthält keinen absoluten kanonischen Root",
-            ));
+                "SFTP identity does not contain an absolute canonical root",
+            )));
         }
         if self.sftp_version == 0 {
-            return Err(invalid("SFTP-Protokollversion 0 ist ungültig"));
+            return Err(invalid(tr(
+                "SFTP-Protokollversion 0 ist ungültig",
+                "SFTP protocol version 0 is invalid",
+            )));
         }
-        require_digest("SFTP-Erweiterungen", &self.extensions_digest)
+        require_digest(
+            tr("SFTP-Erweiterungen", "SFTP extensions"),
+            &self.extensions_digest,
+        )
     }
 }
 
@@ -893,16 +1014,20 @@ pub(crate) fn validate_host(host: &str) -> io::Result<()> {
             .chars()
             .any(|value| value.is_control() || value.is_whitespace())
     {
-        return Err(invalid("Remote-Hostname ist ungültig"));
+        return Err(invalid(tr(
+            "Remote-Hostname ist ungültig",
+            "Remote hostname is invalid",
+        )));
     }
     Ok(())
 }
 
 fn validate_alternate_hosts(primary: &str, alternates: &[String]) -> io::Result<()> {
     if alternates.len() > 8 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Remote-Endpunkt besitzt zu viele Alternativadressen",
-        ));
+            "Remote endpoint has too many alternate addresses",
+        )));
     }
     let primary = primary.trim_end_matches('.').to_ascii_lowercase();
     let mut seen = std::collections::BTreeSet::new();
@@ -911,16 +1036,18 @@ fn validate_alternate_hosts(primary: &str, alternates: &[String]) -> io::Result<
         validate_host(host)?;
         let normalized = host.trim_end_matches('.').to_ascii_lowercase();
         if !seen.insert(normalized) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Remote-Endpunkt enthält eine doppelte Alternativadresse",
-            ));
+                "Remote endpoint contains a duplicate alternate address",
+            )));
         }
     }
     Ok(())
 }
 
 pub(crate) fn validate_webdav_origin(raw: &str) -> io::Result<Url> {
-    let url = Url::parse(raw).map_err(|_| invalid("WebDAV-Origin ist ungültig"))?;
+    let url = Url::parse(raw)
+        .map_err(|_| invalid(tr("WebDAV-Origin ist ungültig", "WebDAV origin is invalid")))?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -929,9 +1056,10 @@ pub(crate) fn validate_webdav_origin(raw: &str) -> io::Result<Url> {
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Origin muss ausschließlich aus HTTPS-Schema, Host und Port bestehen",
-        ));
+            "WebDAV origin must consist only of the HTTPS scheme, host, and port",
+        )));
     }
     Ok(url)
 }
@@ -939,14 +1067,27 @@ pub(crate) fn validate_webdav_origin(raw: &str) -> io::Result<Url> {
 fn normalized_origin(mut url: Url) -> io::Result<String> {
     let host = url
         .host_str()
-        .ok_or_else(|| invalid("WebDAV-Origin enthält keinen Host"))?
+        .ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-Origin enthält keinen Host",
+                "WebDAV origin does not contain a host",
+            ))
+        })?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    url.set_host(Some(&host))
-        .map_err(|_| invalid("WebDAV-Host lässt sich nicht normalisieren"))?;
+    url.set_host(Some(&host)).map_err(|_| {
+        invalid(tr(
+            "WebDAV-Host lässt sich nicht normalisieren",
+            "WebDAV host cannot be normalized",
+        ))
+    })?;
     if url.port_or_known_default() == Some(443) {
-        url.set_port(None)
-            .map_err(|_| invalid("WebDAV-Origin-Port ist ungültig"))?;
+        url.set_port(None).map_err(|_| {
+            invalid(tr(
+                "WebDAV-Origin-Port ist ungültig",
+                "WebDAV origin port is invalid",
+            ))
+        })?;
     }
     Ok(url.to_string().trim_end_matches('/').to_owned())
 }
@@ -964,10 +1105,18 @@ fn validate_root_components(label: &str, root: &str) -> io::Result<()> {
             if index + 1 == parts.len() {
                 continue;
             }
-            return Err(invalid(format!("{label} enthält eine leere Komponente")));
+            return Err(invalid(if is_en() {
+                format!("{label} contains an empty component")
+            } else {
+                format!("{label} enthält eine leere Komponente")
+            }));
         }
         if matches!(*part, "." | "..") {
-            return Err(invalid(format!("{label} enthält Traversal")));
+            return Err(invalid(if is_en() {
+                format!("{label} contains path traversal")
+            } else {
+                format!("{label} enthält Traversal")
+            }));
         }
     }
     Ok(())
@@ -983,9 +1132,12 @@ fn validate_collection_root(root: &str) -> io::Result<()> {
         || root.contains('?')
         || root.contains('#')
     {
-        return Err(invalid("WebDAV-Collection-Root ist ungültig"));
+        return Err(invalid(tr(
+            "WebDAV-Collection-Root ist ungültig",
+            "WebDAV collection root is invalid",
+        )));
     }
-    validate_root_components("WebDAV-Collection-Root", root)
+    validate_root_components(tr("WebDAV-Collection-Root", "WebDAV collection root"), root)
 }
 
 fn validate_smb_root(root: &str) -> io::Result<()> {
@@ -997,14 +1149,18 @@ fn validate_smb_root(root: &str) -> io::Result<()> {
         || root.contains('\\')
         || root.chars().any(char::is_control)
     {
-        return Err(invalid("SMB-Root ist ungültig"));
+        return Err(invalid(tr("SMB-Root ist ungültig", "SMB root is invalid")));
     }
-    validate_root_components("SMB-Root", root)
+    validate_root_components(tr("SMB-Root", "SMB root"), root)
 }
 
 fn validate_reference_part(label: &str, value: &str) -> io::Result<()> {
     if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
-        return Err(invalid(format!("{label} ist ungültig")));
+        return Err(invalid(if is_en() {
+            format!("{label} is invalid")
+        } else {
+            format!("{label} ist ungültig")
+        }));
     }
     Ok(())
 }
@@ -1021,12 +1177,18 @@ fn empty_payload_digest() -> [u8; 32] {
 
 fn require_digest(label: &str, digest: &[u8; 32]) -> io::Result<()> {
     if digest.iter().all(|byte| *byte == 0) {
-        return Err(invalid(format!("{label}-Digest darf nicht leer sein")));
+        return Err(invalid(if is_en() {
+            format!("{label} digest must not be empty")
+        } else {
+            format!("{label}-Digest darf nicht leer sein")
+        }));
     }
     if *digest == empty_payload_digest() {
-        return Err(invalid(format!(
-            "{label}-Digest wurde über eine leere Eingabe gebildet und bindet nichts"
-        )));
+        return Err(invalid(if is_en() {
+            format!("{label} digest was computed over empty input and binds nothing")
+        } else {
+            format!("{label}-Digest wurde über eine leere Eingabe gebildet und bindet nichts")
+        }));
     }
     Ok(())
 }

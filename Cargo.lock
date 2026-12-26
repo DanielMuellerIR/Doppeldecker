@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "doppeldecker"
-version = "1.0.5"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -1502,6 +1502,7 @@ dependencies = [
  "objc2-core-services",
  "objc2-foundation",
  "plist",
+ "png 0.17.16",
  "quote",
  "reqwest",
  "rustls",
@@ -1515,12 +1516,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "webview2-com",
+ "windows 0.61.3",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 
 [[package]]
 name = "doppeldecker-cli"
-version = "1.0.5"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "cc",
@@ -1535,12 +1539,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "url",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 
 [[package]]
 name = "doppeldecker-core"
-version = "1.0.5"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "filetime",
@@ -1578,6 +1583,8 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webpki-roots",
+ "windows 0.61.3",
+ "windows-sys 0.59.0",
  "zeroize",
  "zip",
 ]

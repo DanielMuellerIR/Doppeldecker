@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{Favorite, FavoriteProvider};
 use tauri::async_runtime::Mutex;
 
@@ -27,7 +28,15 @@ async fn run_favorites_io<T: Send + 'static>(
         action()
     })
     .await
-    .map_err(|_| AppError::new("app", "Worker für die Favoriten wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Worker für die Favoriten wurde unterbrochen",
+                "Favorites worker was interrupted",
+            ),
+        )
+    })?
 }
 
 async fn update_favorites(
@@ -39,15 +48,35 @@ async fn update_favorites(
         doppeldecker_core::favorites::update(&store, update).map_err(AppError::from)
     })
     .await
+    .map(display_favorites)
+}
+
+fn display_favorites(favorites: Vec<Favorite>) -> Vec<Favorite> {
+    #[cfg(target_os = "macos")]
+    let favorites = favorites
+        .into_iter()
+        .map(|mut favorite| {
+            let path = std::path::Path::new(&favorite.path);
+            if favorite.provider == FavoriteProvider::Local
+                && path.file_name().and_then(|name| name.to_str()) == Some(favorite.name.as_str())
+            {
+                if let Some(name) = crate::file_icons::folder_name(path) {
+                    favorite.name = name;
+                }
+            }
+            favorite
+        })
+        .collect();
+    favorites
 }
 
 /// Beim ersten Start den Benutzerordner und vorhandene Standardordner anbieten.
 fn seed_favorites() -> Vec<Favorite> {
     let mut favorites = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = doppeldecker_core::path::home_dir_from_env() {
         let home = PathBuf::from(home);
         favorites.push(Favorite::local(
-            "Benutzerordner",
+            tr("Benutzerordner", "Home"),
             home.to_string_lossy().into_owned(),
         ));
         for subdirectory in ["Desktop", "Documents", "Downloads"] {
@@ -68,6 +97,7 @@ pub(crate) async fn list_favorites(app: tauri::AppHandle) -> Result<Vec<Favorite
     run_favorites_io(move || {
         let store = favorites_store(&app)?;
         doppeldecker_core::favorites::load_or_initialize(&store, &seed_favorites())
+            .map(display_favorites)
             .map_err(AppError::from)
     })
     .await
@@ -96,7 +126,10 @@ pub(crate) async fn add_remote_favorite(
     if provider == FavoriteProvider::Local {
         return Err(AppError::new(
             "invalid_input",
-            "Remote-Favorit benötigt einen Remote-Provider",
+            tr(
+                "Remote-Favorit benötigt einen Remote-Provider",
+                "Remote favorite requires a remote provider",
+            ),
         ));
     }
     update_favorites(app, move |favorites| {
@@ -170,11 +203,14 @@ fn finder_favorites_file_at_home(home: &std::path::Path) -> Result<PathBuf, AppE
     }
     Err(AppError::new(
         "app",
-        "Die Finder-Favoritendatei wurde nicht gefunden.",
+        tr(
+            "Die Finder-Favoritendatei wurde nicht gefunden.",
+            "The Finder favorites file was not found.",
+        ),
     ))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn read_finder_favorites_file(file: &std::path::Path) -> Result<Vec<u8>, AppError> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
@@ -197,9 +233,14 @@ fn read_finder_favorites_file(file: &std::path::Path) -> Result<Vec<u8>, AppErro
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             return Err(AppError::new(
                 "app",
-                "macOS verweigert den Zugriff auf die Finder-Konfiguration. \
-                 Bitte Doppeldecker unter Systemeinstellungen → Datenschutz & \
-                 Sicherheit → Festplattenvollzugriff erlauben und erneut versuchen.",
+                tr(
+                    "macOS verweigert den Zugriff auf die Finder-Konfiguration. \
+                     Bitte Doppeldecker unter Systemeinstellungen → Datenschutz & \
+                     Sicherheit → Festplattenvollzugriff erlauben und erneut versuchen.",
+                    "macOS denied access to the Finder configuration. \
+                     Please grant Doppeldecker Full Disk Access under System Settings → \
+                     Privacy & Security → Full Disk Access and try again.",
+                ),
             ));
         }
         Err(error) => return Err(AppError::from(error)),
@@ -208,7 +249,10 @@ fn read_finder_favorites_file(file: &std::path::Path) -> Result<Vec<u8>, AppErro
     if !metadata.is_file() || metadata.len() > MAX_FINDER_FILE_BYTES {
         return Err(AppError::new(
             "app",
-            "Die Finder-Favoritendatei ist keine reguläre Datei oder unplausibel groß.",
+            tr(
+                "Die Finder-Favoritendatei ist keine reguläre Datei oder unplausibel groß.",
+                "The Finder favorites file is not a regular file or is unexpectedly large.",
+            ),
         ));
     }
     // Höchstens Grenze + 1 Byte lesen: Wächst die Datei nach der Prüfung
@@ -221,7 +265,10 @@ fn read_finder_favorites_file(file: &std::path::Path) -> Result<Vec<u8>, AppErro
     if bytes.len() as u64 > MAX_FINDER_FILE_BYTES {
         return Err(AppError::new(
             "app",
-            "Die Finder-Favoritendatei ist keine reguläre Datei oder unplausibel groß.",
+            tr(
+                "Die Finder-Favoritendatei ist keine reguläre Datei oder unplausibel groß.",
+                "The Finder favorites file is not a regular file or is unexpectedly large.",
+            ),
         ));
     }
     Ok(bytes)
@@ -246,7 +293,10 @@ fn import_finder_favorites_blocking(
         let _ = app;
         Err(AppError::new(
             "app",
-            "Finder-Favoriten gibt es nur auf macOS.",
+            tr(
+                "Finder-Favoriten gibt es nur auf macOS.",
+                "Finder favorites are only available on macOS.",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -295,7 +345,7 @@ fn import_finder_favorites_blocking(
         .map_err(AppError::from)?;
 
         Ok(FinderImportSummary {
-            favorites,
+            favorites: display_favorites(favorites),
             added,
             skipped_existing,
             skipped_missing,

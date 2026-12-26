@@ -935,6 +935,7 @@
             paused: false,
             stop_on_error: false,
             entries: vec![QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),

@@ -1,5 +1,6 @@
 //! Begrenzte, rein lesende DAV-Sicherheitsbeobachtung; kein ACL-Ausführungsvertrag.
 use super::*;
+use crate::i18n::tr;
 use crate::webdav_security::{WebDavPropertyObservation, WebDavSecurityObservation};
 use quick_xml::events::BytesStart;
 
@@ -36,17 +37,19 @@ impl Node {
                 .iter()
                 .any(|c| matches!(c, Child::Text(t) if !t.trim().is_empty()))
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Sicherheitsantwort hat ungültige Strukturwerte",
-            ));
+                "The WebDAV security response has invalid structural values",
+            )));
         }
         Ok(())
     }
     fn scalar(&self) -> io::Result<String> {
         if !self.attributes.is_empty() || self.elements().next().is_some() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "WebDAV-Sicherheitsskalar enthält Elemente oder Attribute",
-            ));
+                "The WebDAV security scalar contains elements or attributes",
+            )));
         }
         Ok(self
             .children
@@ -66,23 +69,27 @@ fn validate_response_description(node: &Node) -> io::Result<()> {
             namespace != "http://www.w3.org/XML/1998/namespace" || local != "lang"
         })
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "DAV-Antwortbeschreibung enthält ungültige Elemente oder Attribute",
-        ));
+            "The DAV response description contains invalid elements or attributes",
+        )));
     }
     Ok(())
 }
 
 fn valid_xml_text(value: &str) -> io::Result<()> {
     if value.chars().any(|c| !matches!(c, '\u{9}' | '\u{a}' | '\u{d}' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')) {
-        return Err(invalid("Ungültiges XML-Zeichen in DAV-Sicherheitsantwort"));
+        return Err(invalid(tr("Ungültiges XML-Zeichen in DAV-Sicherheitsantwort", "Invalid XML character in the DAV security response")));
     }
     Ok(())
 }
 fn valid_qname(raw: &[u8]) -> io::Result<()> {
     let parts = raw.split(|byte| *byte == b':').collect::<Vec<_>>();
     if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
-        return Err(invalid("XML-QName hat leere oder mehrere Präfixteile"));
+        return Err(invalid(tr(
+            "XML-QName hat leere oder mehrere Präfixteile",
+            "The XML QName has an empty or multiple prefix components",
+        )));
     }
     Ok(())
 }
@@ -100,17 +107,22 @@ fn expanded(
                 value: std::borrow::Cow::Borrowed(ns.as_ref()),
             }
             .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
-            .map_err(|_| invalid("Ungültiger XML-Namespace"))?
+            .map_err(|_| invalid(tr("Ungültiger XML-Namespace", "Invalid XML namespace")))?
             .into_owned()
         }
         ResolveResult::Unbound => String::new(),
-        ResolveResult::Unknown(_) => return Err(invalid("Ungebundener XML-Namespacepräfix")),
+        ResolveResult::Unknown(_) => {
+            return Err(invalid(tr(
+                "Ungebundener XML-Namespacepräfix",
+                "Unbound XML namespace prefix",
+            )))
+        }
     };
     valid_xml_text(&ns)?;
     Ok(Name(
         ns,
         std::str::from_utf8(local)
-            .map_err(|_| invalid("Ungültiger XML-Name"))?
+            .map_err(|_| invalid(tr("Ungültiger XML-Name", "Invalid XML name")))?
             .to_owned(),
     ))
 }
@@ -120,12 +132,22 @@ fn node(reader: &NsReader<&[u8]>, event: &BytesStart<'_>) -> io::Result<Node> {
     let name = expanded(ns, local.as_ref(), reader.decoder())?;
     let mut attributes = BTreeMap::new();
     for attr in event.attributes() {
-        let attr = attr.map_err(|_| invalid("Ungültiges oder doppeltes XML-Attribut"))?;
+        let attr = attr.map_err(|_| {
+            invalid(tr(
+                "Ungültiges oder doppeltes XML-Attribut",
+                "Invalid or duplicate XML attribute",
+            ))
+        })?;
         valid_qname(attr.key.as_ref())?;
         if attr.key.as_ref() == b"xmlns" || attr.key.as_ref().starts_with(b"xmlns:") {
             let value = attr
                 .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
-                .map_err(|_| invalid("Ungültige XML-Namespace-Deklaration"))?;
+                .map_err(|_| {
+                    invalid(tr(
+                        "Ungültige XML-Namespace-Deklaration",
+                        "Invalid XML namespace declaration",
+                    ))
+                })?;
             valid_xml_text(&value)?;
             continue;
         }
@@ -133,11 +155,19 @@ fn node(reader: &NsReader<&[u8]>, event: &BytesStart<'_>) -> io::Result<Node> {
         let name = expanded(ns, local.as_ref(), reader.decoder())?;
         let value = attr
             .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
-            .map_err(|_| invalid("Ungültiger XML-Attributwert"))?
+            .map_err(|_| {
+                invalid(tr(
+                    "Ungültiger XML-Attributwert",
+                    "Invalid XML attribute value",
+                ))
+            })?
             .into_owned();
         valid_xml_text(&value)?;
         if attributes.insert((name.0, name.1), value).is_some() {
-            return Err(invalid("Doppeltes expandiertes XML-Attribut"));
+            return Err(invalid(tr(
+                "Doppeltes expandiertes XML-Attribut",
+                "Duplicate expanded XML attribute",
+            )));
         }
     }
     Ok(Node {
@@ -150,13 +180,19 @@ fn append(stack: &mut [Node], root: &mut Option<Node>, node: Node) -> io::Result
     if let Some(parent) = stack.last_mut() {
         parent.children.push(Child::Element(node));
     } else if root.replace(node).is_some() {
-        return Err(invalid("Mehrere XML-Wurzelelemente"));
+        return Err(invalid(tr(
+            "Mehrere XML-Wurzelelemente",
+            "Multiple XML root elements",
+        )));
     }
     Ok(())
 }
 fn tree(bytes: &[u8]) -> io::Result<Node> {
     if bytes.len() > LIMIT {
-        return Err(invalid("WebDAV-Sicherheitsantwort überschreitet 1 MiB"));
+        return Err(invalid(tr(
+            "WebDAV-Sicherheitsantwort überschreitet 1 MiB",
+            "The WebDAV security response exceeds 1 MiB",
+        )));
     }
     let mut reader = NsReader::from_reader(bytes);
     reader.config_mut().trim_text(false);
@@ -164,73 +200,109 @@ fn tree(bytes: &[u8]) -> io::Result<Node> {
     let mut root = None;
     let mut declaration_seen = false;
     loop {
-        match reader
-            .read_event()
-            .map_err(|_| invalid("Ungültiges WebDAV-Sicherheits-XML"))?
-        {
+        match reader.read_event().map_err(|_| {
+            invalid(tr(
+                "Ungültiges WebDAV-Sicherheits-XML",
+                "Invalid WebDAV security XML",
+            ))
+        })? {
             Event::Start(e) => {
                 if stack.len() >= 128 {
-                    return Err(invalid("WebDAV-Sicherheits-XML ist zu tief"));
+                    return Err(invalid(tr(
+                        "WebDAV-Sicherheits-XML ist zu tief",
+                        "The WebDAV security XML is nested too deeply",
+                    )));
                 }
                 stack.push(node(&reader, &e)?);
             }
             Event::Empty(e) => append(&mut stack, &mut root, node(&reader, &e)?)?,
             Event::End(e) => {
-                let n = stack.pop().ok_or_else(|| invalid("XML-Ende ohne Anfang"))?;
+                let n = stack.pop().ok_or_else(|| {
+                    invalid(tr(
+                        "XML-Ende ohne Anfang",
+                        "XML element ended without a matching start",
+                    ))
+                })?;
                 let (ns, local) = reader.resolver().resolve_element(e.name());
                 valid_qname(e.name().as_ref())?;
                 let closing = expanded(ns, local.as_ref(), reader.decoder())?;
                 if n.name.0 != closing.0 || n.name.1 != closing.1 {
-                    return Err(invalid("Widersprüchliches XML-Ende"));
+                    return Err(invalid(tr(
+                        "Widersprüchliches XML-Ende",
+                        "Mismatched XML end tag",
+                    )));
                 }
                 append(&mut stack, &mut root, n)?;
             }
             Event::Text(e) => {
                 let text = e
                     .xml_content(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|_| invalid("Ungültiger XML-Text"))?;
+                    .map_err(|_| invalid(tr("Ungültiger XML-Text", "Invalid XML text")))?;
                 let text = quick_xml::escape::unescape(&text)
-                    .map_err(|_| invalid("Ungültige XML-Entität"))?
+                    .map_err(|_| invalid(tr("Ungültige XML-Entität", "Invalid XML entity")))?
                     .into_owned();
                 append_text(&mut stack, &text)?;
             }
             Event::CData(e) => append_text(
                 &mut stack,
                 &e.xml_content(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|_| invalid("Ungültiger XML-CDATA-Text"))?,
+                    .map_err(|_| {
+                        invalid(tr("Ungültiger XML-CDATA-Text", "Invalid XML CDATA text"))
+                    })?,
             )?,
             Event::GeneralRef(e) => {
-                let value = e.decode().map_err(|_| invalid("Ungültige XML-Referenz"))?;
+                let value = e
+                    .decode()
+                    .map_err(|_| invalid(tr("Ungültige XML-Referenz", "Invalid XML reference")))?;
                 let escaped = format!("&{value};");
                 let value = quick_xml::escape::unescape(&escaped)
-                    .map_err(|_| invalid("Unbekannte XML-Entität"))?;
+                    .map_err(|_| invalid(tr("Unbekannte XML-Entität", "Unknown XML entity")))?;
                 append_text(&mut stack, &value)?;
             }
             Event::DocType(_) | Event::PI(_) => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "DTD und Verarbeitungsanweisungen sind in DAV-Sicherheitsantworten unzulässig",
-                ))
+                    "DTDs and processing instructions are disallowed in DAV security responses",
+                )))
             }
             Event::Decl(declaration) if !declaration_seen && root.is_none() && stack.is_empty() => {
                 declaration_seen = true;
                 if declaration
                     .version()
-                    .map_err(|_| invalid("Ungültige XML-Deklaration"))?
+                    .map_err(|_| {
+                        invalid(tr("Ungültige XML-Deklaration", "Invalid XML declaration"))
+                    })?
                     .as_ref()
                     != b"1.0"
                 {
-                    return Err(invalid("WebDAV-Sicherheitsantwort benötigt XML 1.0"));
+                    return Err(invalid(tr(
+                        "WebDAV-Sicherheitsantwort benötigt XML 1.0",
+                        "The WebDAV security response requires XML 1.0",
+                    )));
                 }
             }
-            Event::Decl(_) => return Err(invalid("XML-Deklaration an ungültiger Position")),
+            Event::Decl(_) => {
+                return Err(invalid(tr(
+                    "XML-Deklaration an ungültiger Position",
+                    "XML declaration in an invalid location",
+                )))
+            }
             Event::Comment(_) => {}
             Event::Eof => break,
         }
     }
     if !stack.is_empty() {
-        return Err(invalid("Unvollständiges WebDAV-Sicherheits-XML"));
+        return Err(invalid(tr(
+            "Unvollständiges WebDAV-Sicherheits-XML",
+            "Incomplete WebDAV security XML",
+        )));
     }
-    root.ok_or_else(|| invalid("Leere WebDAV-Sicherheitsantwort"))
+    root.ok_or_else(|| {
+        invalid(tr(
+            "Leere WebDAV-Sicherheitsantwort",
+            "Empty WebDAV security response",
+        ))
+    })
 }
 fn append_text(stack: &mut [Node], value: &str) -> io::Result<()> {
     valid_xml_text(value)?;
@@ -241,7 +313,10 @@ fn append_text(stack: &mut [Node], value: &str) -> io::Result<()> {
             n.children.push(Child::Text(value.to_owned()));
         }
     } else if !value.trim().is_empty() {
-        return Err(invalid("XML-Text außerhalb der Wurzel"));
+        return Err(invalid(tr(
+            "XML-Text außerhalb der Wurzel",
+            "XML text outside the root element",
+        )));
     }
     Ok(())
 }
@@ -253,7 +328,10 @@ fn code(node: &Node) -> io::Result<u16> {
         || !number.bytes().all(|b| b.is_ascii_digit())
         || !(100..=599).contains(&code)
     {
-        return Err(invalid("Ungültiger HTTP-Status in DAV-Sicherheitsantwort"));
+        return Err(invalid(tr(
+            "Ungültiger HTTP-Status in DAV-Sicherheitsantwort",
+            "Invalid HTTP status in the DAV security response",
+        )));
     }
     Ok(code)
 }
@@ -272,13 +350,17 @@ fn observation(property: &Node, status: u16) -> io::Result<WebDavPropertyObserva
     } else if (100..=599).contains(&status) {
         property.structure()?;
         if property.elements().next().is_some() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Nicht verfügbare DAV-Eigenschaft enthält einen Wert",
-            ));
+                "An unavailable DAV property contains a value",
+            )));
         }
         Ok(WebDavPropertyObservation::Unavailable { status })
     } else {
-        Err(invalid("Unerwarteter DAV-Sicherheits-Propertystatus"))
+        Err(invalid(tr(
+            "Unerwarteter DAV-Sicherheits-Propertystatus",
+            "Unexpected DAV security property status",
+        )))
     }
 }
 fn parse(
@@ -289,7 +371,10 @@ fn parse(
 ) -> io::Result<WebDavSecurityObservation> {
     let root = tree(bytes)?;
     if !root.dav("multistatus") {
-        return Err(invalid("DAV:multistatus fehlt"));
+        return Err(invalid(tr(
+            "DAV:multistatus fehlt",
+            "DAV:multistatus is missing",
+        )));
     }
     root.structure()?;
     let mut responses = Vec::new();
@@ -299,20 +384,25 @@ fn parse(
             responses.push(child);
         } else if child.dav("responsedescription") {
             if description_seen {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Doppelte DAV:responsedescription unter multistatus",
-                ));
+                    "Duplicate DAV:responsedescription under multistatus",
+                )));
             }
             validate_response_description(child)?;
             description_seen = true;
         } else {
-            return Err(invalid("Ungültiges multistatus-Kind"));
+            return Err(invalid(tr(
+                "Ungültiges multistatus-Kind",
+                "Invalid multistatus child",
+            )));
         }
     }
     if responses.len() != 1 {
-        return Err(invalid(
+        return Err(invalid(tr(
             "DAV-Sicherheits-Depth-0 benötigt genau eine response",
-        ));
+            "DAV security Depth: 0 requires exactly one response",
+        )));
     }
     let response = responses[0];
     response.structure()?;
@@ -326,11 +416,17 @@ fn parse(
     for child in response.elements() {
         if child.dav("href") {
             if href.replace(child.scalar()?).is_some() {
-                return Err(invalid("Doppelter Ressourcen-href"));
+                return Err(invalid(tr(
+                    "Doppelter Ressourcen-href",
+                    "Duplicate resource href",
+                )));
             }
         } else if child.dav("status") {
             if resource_status.replace(code(child)?).is_some() {
-                return Err(invalid("Doppelter Ressourcenstatus"));
+                return Err(invalid(tr(
+                    "Doppelter Ressourcenstatus",
+                    "Duplicate resource status",
+                )));
             }
         } else if child.dav("propstat") {
             propstat_count += 1;
@@ -341,31 +437,48 @@ fn parse(
             for element in child.elements() {
                 if element.dav("prop") {
                     if prop.replace(element).is_some() {
-                        return Err(invalid("Doppeltes DAV:prop"));
+                        return Err(invalid(tr("Doppeltes DAV:prop", "Duplicate DAV:prop")));
                     }
                 } else if element.dav("status") {
                     if status.replace(code(element)?).is_some() {
-                        return Err(invalid("Doppelter propstat-Status"));
+                        return Err(invalid(tr(
+                            "Doppelter propstat-Status",
+                            "Duplicate propstat status",
+                        )));
                     }
                 } else if element.dav("error") {
                     // RFC 4918: optionale Fehlerdetails ändern den Property-Status
                     // nicht. Darin enthaltene hrefs sind keine Ressourcenadresse.
                 } else if !element.dav("responsedescription") {
-                    return Err(invalid("Ungültiges propstat-Kind"));
+                    return Err(invalid(tr(
+                        "Ungültiges propstat-Kind",
+                        "Invalid propstat child",
+                    )));
                 } else {
                     if propstat_description_seen {
-                        return Err(invalid("Doppelte DAV:responsedescription unter propstat"));
+                        return Err(invalid(tr(
+                            "Doppelte DAV:responsedescription unter propstat",
+                            "Duplicate DAV:responsedescription under propstat",
+                        )));
                     }
                     validate_response_description(element)?;
                     propstat_description_seen = true;
                 }
             }
-            let prop = prop.ok_or_else(|| invalid("DAV:prop fehlt"))?;
+            let prop = prop.ok_or_else(|| invalid(tr("DAV:prop fehlt", "DAV:prop is missing")))?;
             prop.structure()?;
-            let status = status.ok_or_else(|| invalid("DAV:propstat-Status fehlt"))?;
+            let status = status.ok_or_else(|| {
+                invalid(tr(
+                    "DAV:propstat-Status fehlt",
+                    "DAV:propstat status is missing",
+                ))
+            })?;
             for property in prop.elements() {
                 if !property_names.insert((property.name.0.clone(), property.name.1.clone())) {
-                    return Err(invalid("Doppelte DAV-Eigenschaft"));
+                    return Err(invalid(tr(
+                        "Doppelte DAV-Eigenschaft",
+                        "Duplicate DAV property",
+                    )));
                 }
                 let slot = if property.dav("acl") {
                     Some(&mut acl)
@@ -376,33 +489,50 @@ fn parse(
                 };
                 if let Some(slot) = slot {
                     if slot.replace(observation(property, status)?).is_some() {
-                        return Err(invalid("DAV-Eigenschaft in mehreren propstat-Blöcken"));
+                        return Err(invalid(tr(
+                            "DAV-Eigenschaft in mehreren propstat-Blöcken",
+                            "DAV property appears in multiple propstat blocks",
+                        )));
                     }
                 }
             }
         } else if child.dav("responsedescription") {
             if response_description_seen {
-                return Err(invalid("Doppelte DAV:responsedescription unter response"));
+                return Err(invalid(tr(
+                    "Doppelte DAV:responsedescription unter response",
+                    "Duplicate DAV:responsedescription under response",
+                )));
             }
             validate_response_description(child)?;
             response_description_seen = true;
         } else if child.dav("error") || child.dav("location") {
             // Diagnose und Umleitungsziel bleiben opak; niemals verfolgen.
         } else {
-            return Err(invalid("Ungültiges response-Kind"));
+            return Err(invalid(tr(
+                "Ungültiges response-Kind",
+                "Invalid response child",
+            )));
         }
     }
-    let href = href.ok_or_else(|| invalid("Ressourcen-href fehlt"))?;
+    let href =
+        href.ok_or_else(|| invalid(tr("Ressourcen-href fehlt", "The resource href is missing")))?;
     if href_path(origin, &href)?.trim_end_matches('/') != remote.trim_end_matches('/') {
-        return Err(invalid(
+        return Err(invalid(tr(
             "DAV-Sicherheitsantwort gehört zu einer anderen Ressource",
-        ));
+            "The DAV security response refers to a different resource",
+        )));
     }
     if resource_status.is_some() && propstat_count > 0 {
-        return Err(invalid("DAV-response vermischt status und propstat"));
+        return Err(invalid(tr(
+            "DAV-response vermischt status und propstat",
+            "DAV response mixes status and propstat",
+        )));
     }
     if resource_status.is_none() && propstat_count == 0 {
-        return Err(invalid("DAV-response enthält keinen Status"));
+        return Err(invalid(tr(
+            "DAV-response enthält keinen Status",
+            "DAV response has no status",
+        )));
     }
     Ok(WebDavSecurityObservation {
         namespace,
@@ -443,7 +573,7 @@ fn read(session: &WebDavSession, remote: &str) -> io::Result<WebDavSecurityObser
         require_status(
             status,
             &[StatusCode::MULTI_STATUS],
-            "WebDAV-Sicherheits-PROPFIND",
+            tr("WebDAV-Sicherheits-PROPFIND", "WebDAV security PROPFIND"),
         )?;
     }
     let mut bytes = Vec::new();
@@ -451,7 +581,10 @@ fn read(session: &WebDavSession, remote: &str) -> io::Result<WebDavSecurityObser
         .take((LIMIT + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > LIMIT {
-        return Err(invalid("WebDAV-Sicherheitsantwort überschreitet 1 MiB"));
+        return Err(invalid(tr(
+            "WebDAV-Sicherheitsantwort überschreitet 1 MiB",
+            "The WebDAV security response exceeds 1 MiB",
+        )));
     }
     // Auch Absagen werden vollständig und begrenzt gelesen: Ein abgeschnittener
     // HTTP-Body bleibt ein Transportfehler. Der umgebende Leser belegt separat,
@@ -485,7 +618,10 @@ pub(super) fn manifest(
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "WebDAV-Ressource änderte sich während der Sicherheitsbeobachtung",
+            tr(
+                "WebDAV-Ressource änderte sich während der Sicherheitsbeobachtung",
+                "The WebDAV resource changed during the security observation",
+            ),
         ));
     }
     crate::metadata::MetadataManifest::new(

@@ -1,17 +1,21 @@
+import { t } from "./i18n.js";
+import { baseName } from "./ui-utils.js";
+
 export function createPaneTabsView({ side, paneEl, select, close, add, locked, profileName }) {
   const bar = paneEl.querySelector(".pane-tabs");
   const panel = paneEl.querySelector(".pane-content");
   const tabId = id => `pane-tab-${side}-${id}`;
   const label = tab => {
     const path = tab.location.path;
-    const name = path.split("/").filter(Boolean).at(-1) || "/";
-    return tab.location.provider === "local" ? name
+    const name = baseName(path, tab.location.provider) || "/";
+    return tab.location.provider === "local" ? tab.runtime?.displayName || name
       : `${profileName(tab.location) || tab.location.provider.toUpperCase()} · ${name}`;
   };
+  const plus = paneEl.querySelector(".pane-tab-add");
+  plus.addEventListener("click", add);
   function focus(id) { document.getElementById(tabId(id))?.focus(); }
   function render(model) {
     const focused = bar.contains(document.activeElement);
-    const wasAdd = document.activeElement?.classList.contains("pane-tab-add");
     bar.replaceChildren();
     for (const tab of model.tabs) {
       const selected = tab.id === model.active.id;
@@ -28,7 +32,7 @@ export function createPaneTabsView({ side, paneEl, select, close, add, locked, p
       button.setAttribute("aria-controls", panel.id);
       button.tabIndex = selected ? 0 : -1;
       button.title = tab.location.path;
-      if (tab.runtime.status === "failed") button.title += " · Laden fehlgeschlagen";
+      if (tab.runtime.status === "failed") button.title += ` · ${t("ws.tabs.loadFailed")}`;
       button.setAttribute("aria-busy", String(tab.runtime.status === "loading"));
       button.textContent = label(tab);
       button.disabled = locked();
@@ -50,8 +54,8 @@ export function createPaneTabsView({ side, paneEl, select, close, add, locked, p
       remove.type = "button";
       remove.className = "pane-tab-close";
       remove.textContent = "×";
-      remove.setAttribute("aria-label", `Tab ${label(tab)} schließen`);
-      remove.title = "Tab schließen (⌘⇧W / Ctrl+Shift+W)";
+      remove.setAttribute("aria-label", t("ws.tabs.closeAria", { label: label(tab) }));
+      remove.title = t("ws.tabs.closeTitle");
       remove.disabled = locked() || model.tabs.length === 1;
       remove.dataset.tabUnavailable = String(model.tabs.length === 1);
       remove.addEventListener("click", () => close(tab.id));
@@ -59,18 +63,11 @@ export function createPaneTabsView({ side, paneEl, select, close, add, locked, p
       bar.append(group);
       if (selected) panel.setAttribute("aria-labelledby", button.id);
     }
-    const plus = document.createElement("button");
-    plus.type = "button";
-    plus.className = "pane-tab-add";
-    plus.textContent = "+";
-    plus.setAttribute("aria-label", "Neuer Tab");
-    plus.title = "Neuer Tab (⌘T / Ctrl+T)";
     plus.disabled = locked() || model.tabs.length === 32;
     plus.dataset.tabUnavailable = String(model.tabs.length === 32);
-    plus.addEventListener("click", add);
-    bar.append(plus);
+
     if (focused) {
-      if (wasAdd) plus.focus();
+      if (!bar.getClientRects().length) paneEl.querySelector(".listing").focus();
       else focus(model.active.id);
     }
     bar.querySelector(".pane-tab.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });

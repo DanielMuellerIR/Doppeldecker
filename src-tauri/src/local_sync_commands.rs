@@ -42,11 +42,19 @@ fn require_sandbox_child(root: &Path, path: &Path, role: &str) -> Result<(), App
     if path == root || !path.starts_with(root) {
         return Err(AppError::new(
             "sandbox_violation",
-            format!(
-                "{role} „{}“ muss ein Unterordner der Test-Sandbox „{}“ sein",
-                path.display(),
-                root.display()
-            ),
+            if doppeldecker_core::i18n::is_en() {
+                format!(
+                    "{role} \"{}\" must be a subfolder of the test sandbox \"{}\"",
+                    path.display(),
+                    root.display()
+                )
+            } else {
+                format!(
+                    "{role} „{}“ muss ein Unterordner der Test-Sandbox „{}“ sein",
+                    path.display(),
+                    root.display()
+                )
+            },
         ));
     }
     Ok(())
@@ -59,8 +67,12 @@ pub(crate) fn local_sync_vfs(
 ) -> Result<LocalVfs, AppError> {
     match sandbox {
         Some(root) => {
-            require_sandbox_child(root, source, "Quelle")?;
-            require_sandbox_child(root, target, "Ziel")?;
+            require_sandbox_child(
+                root,
+                source,
+                doppeldecker_core::i18n::tr("Quelle", "Source"),
+            )?;
+            require_sandbox_child(root, target, doppeldecker_core::i18n::tr("Ziel", "Target"))?;
             let vfs = LocalVfs::rooted(root).map_err(AppError::from)?;
             let target = LocalVfs::rooted(target).map_err(AppError::from)?;
             Ok(vfs.with_file_commit_root(&target))
@@ -93,7 +105,10 @@ pub(crate) async fn run_sync(
         if current != expected_plan {
             return Err(AppError::new(
                 "plan_drift",
-                "Quelle oder Ziel hat sich seit der Vorschau geändert; bitte neu bestätigen",
+                doppeldecker_core::i18n::tr(
+                    "Quelle oder Ziel hat sich seit der Vorschau geändert; bitte neu bestätigen",
+                    "Source or target has changed since the preview; please confirm again",
+                ),
             ));
         }
         let label = window.label();
@@ -199,7 +214,10 @@ pub(crate) async fn prepare_real_sync(
             }) {
                 return Err(AppError::new(
                     "busy",
-                    "Realmodus verlangt eine abgearbeitete Queue; offene Einträge zuerst behandeln",
+                    doppeldecker_core::i18n::tr(
+                        "Realmodus verlangt eine abgearbeitete Queue; offene Einträge zuerst behandeln",
+                        "Real mode requires an empty queue; handle open entries first",
+                    ),
                 ));
             }
             {
@@ -207,7 +225,10 @@ pub(crate) async fn prepare_real_sync(
                 if window_state.real_sync_generation.load(Ordering::Acquire) != generation {
                     return Err(AppError::new(
                         "plan_drift",
-                        "Die Realmodus-Vorbereitung wurde inzwischen verworfen",
+                        doppeldecker_core::i18n::tr(
+                            "Die Realmodus-Vorbereitung wurde inzwischen verworfen",
+                            "The real-mode preparation has since been discarded",
+                        ),
                     ));
                 }
                 pending.take();
@@ -225,7 +246,10 @@ pub(crate) async fn prepare_real_sync(
             if window_state.real_sync_generation.load(Ordering::Acquire) != generation {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Die Realmodus-Vorbereitung wurde inzwischen verworfen",
+                    doppeldecker_core::i18n::tr(
+                        "Die Realmodus-Vorbereitung wurde inzwischen verworfen",
+                        "The real-mode preparation has since been discarded",
+                    ),
                 ));
             }
             *pending = Some(prepared);
@@ -276,12 +300,18 @@ pub(crate) fn run_real_sync(
         &state,
         &window_state,
         &window_state.pending_real,
-        "Keine backend-gehaltene Realmodus-Vorbereitung vorhanden",
+        doppeldecker_core::i18n::tr(
+            "Keine backend-gehaltene Realmodus-Vorbereitung vorhanden",
+            "No backend-held real-mode preparation available",
+        ),
         |_prepared| {
             if !effects_confirmed {
                 return Err(AppError::new(
                     "confirmation_mismatch",
-                    "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+                    doppeldecker_core::i18n::tr(
+                        "Die angezeigte Sync-Wirkung wurde nicht bestätigt",
+                        "The displayed sync effects were not confirmed",
+                    ),
                 ));
             }
             Ok(())

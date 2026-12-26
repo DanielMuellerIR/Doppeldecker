@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{coded_error, error_code, ErrorCode};
 use crate::fileops;
+use crate::i18n::{is_en, tr};
 use crate::remote_real_mode::ProviderKind;
 use crate::vfs::{CompleteDirectoryListing, ProofListEntry, Vfs};
 
@@ -61,6 +62,11 @@ fn entry_type(entry: &crate::vfs::Entry) -> EntryType {
 /// vorher selbst gelesenen ETag. Deshalb wird die Einschränkung ausgewiesen statt
 /// scheinbar behoben (Entscheidung 2026-08-03).
 pub const SOURCE_PATH_BINDING_LIMITATION: &str = "Der umzubenennende Eintrag ist über seinen Pfad gebunden: Zwischen dem frischen Elternlisting und der Umbenennung könnte ein gleichnamiger Eintrag ausgetauscht worden sein.";
+
+pub(crate) fn source_path_binding_limitation() -> &'static str {
+    crate::i18n::tr(SOURCE_PATH_BINDING_LIMITATION,
+        "The item to rename is identified by its path. An item with the same name could be substituted between the final parent directory listing and the rename.")
+}
 
 /// Ausführungsklasse einer konkreten, frisch geprüften Umbenennung.
 ///
@@ -168,7 +174,10 @@ pub(crate) fn rename_with_class(
         coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Umbenennen benötigt einen Elternordner",
+            tr(
+                "Umbenennen benötigt einen Elternordner",
+                "Renaming requires a parent folder",
+            ),
         )
     })?;
     let old_name = old_abs
@@ -178,7 +187,10 @@ pub(crate) fn rename_with_class(
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Der bisherige Name ist nicht sicher dekodierbar",
+                tr(
+                    "Der bisherige Name ist nicht sicher dekodierbar",
+                    "The existing name cannot be safely decoded",
+                ),
             )
         })?
         .to_string();
@@ -186,10 +198,21 @@ pub(crate) fn rename_with_class(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Der neue Name ist mit dem bisherigen identisch",
+            tr(
+                "Der neue Name ist mit dem bisherigen identisch",
+                "The new name is identical to the existing name",
+            ),
         ));
     }
-    let new_abs = parent.join(&new_name);
+    #[cfg(windows)]
+    if vfs.is_local() {
+        crate::path::validate_windows_file_name(&new_name)?;
+    }
+    let new_abs = if vfs.is_local() {
+        parent.join(&new_name)
+    } else {
+        crate::path::join_remote_path(parent, &new_name)
+    };
     fileops::guard_vfs(vfs, sandbox, old_abs)?;
     fileops::guard_vfs(vfs, sandbox, &new_abs)?;
 
@@ -203,13 +226,19 @@ pub(crate) fn rename_with_class(
         // kann dem Zielnamen serverseitig gleichen, ohne dass wir das erkennen —
         // dann ist die Kollisionsprüfung nicht ehrlich belegbar.
         if let Some(unsafe_entry) = listing.entries.iter().find(|item| !item.safely_decoded) {
+            let lossy = String::from_utf8_lossy(&unsafe_entry.raw_name);
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!(
-                    "Der Zielordner enthält einen nicht sicher dekodierbaren Namen ({:?}); die Kollisionsprüfung kann nicht ehrlich belegt werden",
-                    String::from_utf8_lossy(&unsafe_entry.raw_name)
-                ),
+                if is_en() {
+                    format!(
+                        "Target folder contains a name that cannot be safely decoded ({lossy:?}); collision checking cannot be reliably verified"
+                    )
+                } else {
+                    format!(
+                        "Der Zielordner enthält einen nicht sicher dekodierbaren Namen ({lossy:?}); die Kollisionsprüfung kann nicht ehrlich belegt werden"
+                    )
+                },
             ));
         }
     }
@@ -228,7 +257,11 @@ pub(crate) fn rename_with_class(
             coded_error(
                 io::ErrorKind::NotFound,
                 ErrorCode::NotFound,
-                format!("„{old_name}“ steht nicht im frischen Elternlisting"),
+                if is_en() {
+                    format!("\"{old_name}\" is not present in the fresh parent listing")
+                } else {
+                    format!("„{old_name}“ steht nicht im frischen Elternlisting")
+                },
             )
         })?;
     // Schritt 2: sichtbare Kollision — keine Mutation, der Aufrufer entscheidet.
@@ -302,9 +335,15 @@ pub(crate) fn rename_with_class(
                     coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Der Server bestätigte die Umbenennung, der Rücklese-Beleg verlor aber die Verbindung und es ist keine Zustandsklärung verfügbar: {error}"
-                        ),
+                        if is_en() {
+                            format!(
+                                "The server confirmed the rename, but the readback check lost the connection and no state verification is available: {error}"
+                            )
+                        } else {
+                            format!(
+                                "Der Server bestätigte die Umbenennung, der Rücklese-Beleg verlor aber die Verbindung und es ist keine Zustandsklärung verfügbar: {error}"
+                            )
+                        },
                     ),
                     &[&error],
                     &[],
@@ -315,9 +354,15 @@ pub(crate) fn rename_with_class(
                     coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Der Server bestätigte die Umbenennung, die Zustandsklärung nach dem abgebrochenen Readback scheiterte aber: {reconnect_error}"
-                        ),
+                        if is_en() {
+                            format!(
+                                "The server confirmed the rename, but state verification after the dropped readback failed: {reconnect_error}"
+                            )
+                        } else {
+                            format!(
+                                "Der Server bestätigte die Umbenennung, die Zustandsklärung nach dem abgebrochenen Readback scheiterte aber: {reconnect_error}"
+                            )
+                        },
                     ),
                     &[&error, &reconnect_error],
                     &[],
@@ -328,9 +373,15 @@ pub(crate) fn rename_with_class(
                     coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
-                            "Der Server bestätigte die Umbenennung, auch der klärende Rücklese-Beleg scheiterte aber: {readback_error}"
-                        ),
+                        if is_en() {
+                            format!(
+                                "The server confirmed the rename, but the clarifying readback check also failed: {readback_error}"
+                            )
+                        } else {
+                            format!(
+                                "Der Server bestätigte die Umbenennung, auch der klärende Rücklese-Beleg scheiterte aber: {readback_error}"
+                            )
+                        },
                     ),
                     &[&error, &readback_error],
                     &[],
@@ -347,9 +398,15 @@ pub(crate) fn rename_with_class(
                 coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Der Server bestätigte die Umbenennung, der Rücklese-Beleg scheiterte aber: {error}"
-                    ),
+                    if is_en() {
+                        format!(
+                            "The server confirmed the rename, but the readback check failed: {error}"
+                        )
+                    } else {
+                        format!(
+                            "Der Server bestätigte die Umbenennung, der Rücklese-Beleg scheiterte aber: {error}"
+                        )
+                    },
                 ),
                 &[&error],
                 &[],
@@ -414,7 +471,10 @@ fn complete_parent_listing(vfs: &dyn Vfs, parent: &Path) -> io::Result<CompleteD
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Das Elternlisting ist nicht nachweislich vollständig; Umbenennen benötigt den vollständigen Bestand",
+            tr(
+                "Das Elternlisting ist nicht nachweislich vollständig; Umbenennen benötigt den vollständigen Bestand",
+                "Parent listing is not provably complete; renaming requires a complete listing",
+            ),
         ));
     }
     Ok(listing)
@@ -449,22 +509,34 @@ fn classify_readback(
         (false, Some(_)) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Der neue Name existiert, hat aber einen anderen Typ als der umbenannte Eintrag",
+            tr(
+                "Der neue Name existiert, hat aber einen anderen Typ als der umbenannte Eintrag",
+                "The new name exists, but has a different type than the renamed entry",
+            ),
         )),
         (true, None) => Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Das frische Listing zeigt den unveränderten Bestand — die Umbenennung wurde nicht ausgeführt",
+            tr(
+                "Das frische Listing zeigt den unveränderten Bestand — die Umbenennung wurde nicht ausgeführt",
+                "The fresh listing shows the unchanged contents — the rename was not executed",
+            ),
         )),
         (true, Some(_)) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Alter und neuer Name existieren gleichzeitig; der Bestand muss geprüft werden",
+            tr(
+                "Alter und neuer Name existieren gleichzeitig; der Bestand muss geprüft werden",
+                "Both old and new names exist simultaneously; the folder contents must be inspected",
+            ),
         )),
         (false, None) => Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Weder alter noch neuer Name stehen im frischen Listing; der Bestand muss geprüft werden",
+            tr(
+                "Weder alter noch neuer Name stehen im frischen Listing; der Bestand muss geprüft werden",
+                "Neither old nor new name appears in the fresh listing; the folder contents must be inspected",
+            ),
         )),
     }
 }
@@ -492,9 +564,15 @@ fn classify_after_connection_loss(
                 coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Verbindung brach während der Umbenennung ab ({lost}); die Zustandsklärung scheiterte: {reconnect_error}"
-                    ),
+                    if is_en() {
+                        format!(
+                            "Connection dropped during rename ({lost}); state verification failed: {reconnect_error}"
+                        )
+                    } else {
+                        format!(
+                            "Verbindung brach während der Umbenennung ab ({lost}); die Zustandsklärung scheiterte: {reconnect_error}"
+                        )
+                    },
                 ),
                 &[&lost, &reconnect_error],
                 &[],
@@ -508,9 +586,15 @@ fn classify_after_connection_loss(
                 coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Verbindung brach während der Umbenennung ab ({lost}); das klärende Listing scheiterte: {listing_error}"
-                    ),
+                    if is_en() {
+                        format!(
+                            "Connection dropped during rename ({lost}); clarifying listing failed: {listing_error}"
+                        )
+                    } else {
+                        format!(
+                            "Verbindung brach während der Umbenennung ab ({lost}); das klärende Listing scheiterte: {listing_error}"
+                        )
+                    },
                 ),
                 &[&lost, &listing_error],
                 &[],
@@ -529,9 +613,15 @@ fn classify_after_connection_loss(
             coded_error(
                 io::ErrorKind::ConnectionAborted,
                 ErrorCode::ConnectionLost,
-                format!(
-                    "Verbindung brach ab, bevor die Umbenennung wirkte; das frische Listing bestätigt den unveränderten Bestand ({lost})"
-                ),
+                if is_en() {
+                    format!(
+                        "Connection dropped before the rename took effect; the fresh listing confirms the unchanged contents ({lost})"
+                    )
+                } else {
+                    format!(
+                        "Verbindung brach ab, bevor die Umbenennung wirkte; das frische Listing bestätigt den unveränderten Bestand ({lost})"
+                    )
+                },
             ),
             &[&lost],
             &[],
@@ -573,6 +663,7 @@ mod tests {
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: name.as_bytes().to_vec(),

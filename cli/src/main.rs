@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use connection_import::{ImportProtocol, ResolvedConnection};
+use doppeldecker_core::i18n::{is_en, set_active_language, tr, UiLang};
 use doppeldecker_core::{
     capture_file_conflict_proofs, discover_ftps_certificate, discover_sftp_host_key,
     execute_provider_delete_queue_entry, expand_home_path, find_recursive_conflicts,
@@ -47,6 +48,17 @@ const NO_DEFAULT_USER_PATHS_ENV: &str = "DOPPELDECKER_NO_DEFAULT_USER_PATHS";
 /// Stellen, und jede spätere Prüfung sieht nur einen Teil der echten Läufe.
 const APPLICATION_IDENTIFIER: &str = "com.doppeldecker.desktop";
 
+/// Umgebungsvariable zur expliziten Wahl der CLI-Ausgabesprache (`auto`, `de`, `en`).
+const LANG_ENV: &str = "DOPPELDECKER_LANG";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum LangArg {
+    #[default]
+    Auto,
+    De,
+    En,
+}
+
 #[derive(Parser)]
 #[command(
     name = "doppeldecker-cli",
@@ -57,6 +69,9 @@ struct Cli {
     /// JSON-Lines für Maschinensteuerung ausgeben. Prompts bleiben auf stderr.
     #[arg(long, global = true)]
     json: bool,
+    /// Ausgabesprache (`auto`, `de`, `en`); überschreibt `DOPPELDECKER_LANG` und System-Locale.
+    #[arg(long, global = true, value_enum, default_value_t = LangArg::Auto)]
+    lang: LangArg,
     /// Konfigurationsordner der Desktop-App. Ohne Angabe wird der plattformübliche
     /// Ordner für `com.doppeldecker.desktop` verwendet — außer die Umgebungsvariable
     /// `DOPPELDECKER_NO_DEFAULT_USER_PATHS` verbietet diesen Rückfall.
@@ -473,11 +488,11 @@ impl Output {
     fn error(&mut self, error: &io::Error) {
         // Der stabile Maschinencode (plan_drift, sandbox_violation, mirror_blocked,
         // confirmation_mismatch, io) macht Fehler für Agenten auswertbar, ohne auf
-        // deutsche Texte zu matchen.
+        // lokalisierten Text zu matchen.
         if self.json {
             let _ = self.event(cli_error_event(error));
         } else {
-            eprintln!("Fehler: {error}");
+            eprintln!("{}: {error}", tr("Fehler", "Error"));
         }
     }
 
@@ -498,29 +513,60 @@ impl Output {
                 journal_errors,
             ));
         } else {
-            eprintln!("Ausführungsfehler: {execution_error}");
-            for journal_error in journal_errors {
-                eprintln!("Maßgeblicher Queue-Journalfehler: {journal_error}");
-            }
             eprintln!(
-                "Teilbilanz: {} Dateien, {} Bytes; bekannte Best-Effort-Wirkungen: neu={:?}, ersetzen={:?}, Quelle entfernen={:?}",
-                progress.files_done,
-                progress.bytes_done,
-                actuals.target_copy_new_best_effort,
-                actuals.target_replace_best_effort,
-                actuals.source_removal_best_effort,
+                "{}: {execution_error}",
+                tr("Ausführungsfehler", "Execution error")
             );
+            for journal_error in journal_errors {
+                eprintln!(
+                    "{}: {journal_error}",
+                    tr(
+                        "Maßgeblicher Queue-Journalfehler",
+                        "Authoritative queue journal error",
+                    )
+                );
+            }
+            if is_en() {
+                eprintln!(
+                    "Partial summary: {} files, {} bytes; known best-effort effects: new={:?}, replace={:?}, remove source={:?}",
+                    progress.files_done,
+                    progress.bytes_done,
+                    actuals.target_copy_new_best_effort,
+                    actuals.target_replace_best_effort,
+                    actuals.source_removal_best_effort,
+                );
+            } else {
+                eprintln!(
+                    "Teilbilanz: {} Dateien, {} Bytes; bekannte Best-Effort-Wirkungen: neu={:?}, ersetzen={:?}, Quelle entfernen={:?}",
+                    progress.files_done,
+                    progress.bytes_done,
+                    actuals.target_copy_new_best_effort,
+                    actuals.target_replace_best_effort,
+                    actuals.source_removal_best_effort,
+                );
+            }
             if !actuals.temp_recovery_paths.is_empty() {
                 eprintln!(
-                    "Temp-Recoverypfade zur manuellen Prüfung: {}",
+                    "{}: {}",
+                    tr(
+                        "Temp-Recoverypfade zur manuellen Prüfung",
+                        "Temp recovery paths for manual inspection",
+                    ),
                     actuals.temp_recovery_paths.join(", ")
                 );
             }
             if let Some(recovery) = recovery {
-                eprintln!(
-                    "Recovery: {} ({} geparkte Einträge)",
-                    recovery.quarantine_run, recovery.parked_entries
-                );
+                if is_en() {
+                    eprintln!(
+                        "Recovery: {} ({} parked entries)",
+                        recovery.quarantine_run, recovery.parked_entries
+                    );
+                } else {
+                    eprintln!(
+                        "Recovery: {} ({} geparkte Einträge)",
+                        recovery.quarantine_run, recovery.parked_entries
+                    );
+                }
             }
         }
     }
@@ -632,8 +678,554 @@ fn provider_file_error_event(
     event
 }
 
+fn parse_lang_choice(raw: &str) -> Option<LangArg> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        Some(LangArg::Auto)
+    } else if trimmed.eq_ignore_ascii_case("de") {
+        Some(LangArg::De)
+    } else if trimmed.eq_ignore_ascii_case("en") {
+        Some(LangArg::En)
+    } else {
+        None
+    }
+}
+
+fn parse_env_lang(raw: &str) -> Option<LangArg> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Some(LangArg::Auto);
+    }
+    if trimmed.eq_ignore_ascii_case("de")
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("de-") || p.eq_ignore_ascii_case("de_"))
+    {
+        return Some(LangArg::De);
+    }
+    if trimmed.eq_ignore_ascii_case("en")
+        || trimmed
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("en-") || p.eq_ignore_ascii_case("en_"))
+    {
+        return Some(LangArg::En);
+    }
+    None
+}
+
+fn prescan_lang_arg<I, S>(args: I) -> Option<LangArg>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut iter = args.into_iter();
+    let mut found = None;
+    while let Some(arg) = iter.next() {
+        let raw = arg.as_ref().to_string_lossy();
+        if raw == "--" {
+            break;
+        }
+        if raw == "--lang" {
+            if let Some(value) = iter.next() {
+                if let Some(parsed) = parse_lang_choice(&value.as_ref().to_string_lossy()) {
+                    found = Some(parsed);
+                }
+            }
+        } else if let Some(value) = raw.strip_prefix("--lang=") {
+            if let Some(parsed) = parse_lang_choice(value) {
+                found = Some(parsed);
+            }
+        }
+    }
+    found
+}
+
+fn resolve_locale_tag(locale: Option<&str>) -> UiLang {
+    let Some(raw) = locale else {
+        return UiLang::En;
+    };
+    let base = raw
+        .trim()
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace('_', "-");
+    let is_german = base.eq_ignore_ascii_case("de")
+        || base
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("de-"));
+    if is_german {
+        UiLang::De
+    } else {
+        UiLang::En
+    }
+}
+
+fn resolve_language(
+    cli_choice: Option<LangArg>,
+    env_choice: Option<&str>,
+    system_locale: Option<&str>,
+) -> UiLang {
+    match cli_choice {
+        Some(LangArg::De) => return UiLang::De,
+        Some(LangArg::En) => return UiLang::En,
+        Some(LangArg::Auto) => return resolve_locale_tag(system_locale),
+        None => {}
+    }
+    if let Some(raw) = env_choice {
+        match parse_env_lang(raw) {
+            Some(LangArg::De) => return UiLang::De,
+            Some(LangArg::En) => return UiLang::En,
+            Some(LangArg::Auto) | None => {}
+        }
+    }
+    resolve_locale_tag(system_locale)
+}
+
+fn detect_posix_locale() -> Option<String> {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            // In POSIX überschreibt `LC_ALL` (auch als `C`/`POSIX`) die nachrangigen
+            // Variablen; bei `LANGUAGE` zählt der erste nicht leere Eintrag.
+            if let Some(first) = value
+                .trim()
+                .split(':')
+                .map(str::trim)
+                .find(|part| !part.is_empty())
+            {
+                return Some(first.to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_locale() -> Option<String> {
+    if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(text) = String::from_utf8(output.stdout) {
+                for line in text.lines() {
+                    let trimmed = line.trim().trim_end_matches(',').trim().trim_matches('"');
+                    if !trimmed.is_empty() && trimmed != "(" && trimmed != ")" {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let output = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8(output.stdout).ok()?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_locale() -> Option<String> {
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserPreferredUILanguages(
+            dw_flags: u32,
+            pul_num_languages: *mut u32,
+            pwsz_languages_buffer: *mut u16,
+            pcch_languages_buffer: *mut u32,
+        ) -> i32;
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+    let mut num_languages: u32 = 0;
+    let mut buf_len: u32 = 0;
+    // SAFETY: Null-Zeiger fragt gemäß Win32-Vertrag die benötigte Puffergröße in UTF-16-Codeunits ab.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            std::ptr::null_mut(),
+            &mut buf_len,
+        )
+    };
+    if ok != 0 && buf_len > 0 {
+        let mut buffer = vec![0u16; buf_len as usize];
+        // SAFETY: `buffer` besitzt genau `buf_len` UTF-16-Codeunits für die Doppel-NUL-Sprachliste.
+        let ok = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut num_languages,
+                buffer.as_mut_ptr(),
+                &mut buf_len,
+            )
+        };
+        if ok != 0 && buf_len > 0 {
+            let used = &buffer[..(buf_len as usize).min(buffer.len())];
+            for entry in used.split(|&unit| unit == 0) {
+                if entry.is_empty() {
+                    break;
+                }
+                if let Ok(text) = String::from_utf16(entry) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let mut buffer = [0u16; 85];
+    // SAFETY: `buffer` bietet Platz für LOCALE_NAME_MAX_LENGTH (85) UTF-16-Codeunits.
+    let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 1 {
+        return None;
+    }
+    let slice = &buffer[..(len as usize - 1)];
+    let text = String::from_utf16(slice).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn detect_system_locale() -> Option<String> {
+    if let Some(posix) = detect_posix_locale() {
+        return Some(posix);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(macos) = detect_macos_locale() {
+        return Some(macos);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(windows) = detect_windows_locale() {
+        return Some(windows);
+    }
+    None
+}
+
+fn initialize_cli_language() {
+    let cli_choice = prescan_lang_arg(std::env::args_os().skip(1));
+    let env_choice = std::env::var(LANG_ENV).ok();
+    let system_locale = detect_system_locale();
+    let lang = resolve_language(cli_choice, env_choice.as_deref(), system_locale.as_deref());
+    set_active_language(lang);
+}
+
+fn set_arg_help(command: clap::Command, id: &str, help: &'static str) -> clap::Command {
+    command.mut_arg(id, |arg| arg.help(help).long_help(None))
+}
+
+fn localize_clap_arg_help(command: clap::Command, path: &[&str]) -> clap::Command {
+    let mut command = command;
+    match path {
+        [] => {
+            command = command
+                .about("Safe headless planning as well as local and remote synchronization")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "json",
+                "Emit JSON Lines for machine control. Prompts remain on stderr.",
+            );
+            command = set_arg_help(
+                command,
+                "lang",
+                "Output language (`auto`, `de`, `en`); overrides `DOPPELDECKER_LANG` and the system locale.",
+            );
+            command = set_arg_help(
+                command,
+                "config_dir",
+                "Desktop app configuration directory. Defaults to the platform directory for `com.doppeldecker.desktop` unless `DOPPELDECKER_NO_DEFAULT_USER_PATHS` forbids this fallback.",
+            );
+        }
+        ["plan"] => {
+            command = command
+                .about("Compute a pure dry-run plan; modifies nothing.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "exclude",
+                "Exclude relative entries; repeat for multiple patterns.",
+            );
+        }
+        ["real"] => {
+            command = command
+                .about("Prepare, confirm, and execute local real mode within the same process.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "exclude",
+                "Exclude relative entries; repeat for multiple patterns.",
+            );
+            command = set_arg_help(
+                command,
+                "audit",
+                "Append-only audit file. Defaults to the local app/state directory.",
+            );
+        }
+        ["mkdir"] => {
+            command = command
+                .about("Create a directory headlessly (pure AddOnly mutation, same core function as the interactive GUI \"New Folder\" action).")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "parent",
+                "Existing parent directory in which to create the new directory.",
+            );
+            command = set_arg_help(
+                command,
+                "name",
+                "Name of the new directory; must not contain path separators.",
+            );
+            command = set_arg_help(
+                command,
+                "provider",
+                "Endpoint type. Remote endpoints exclusively resolve a saved profile.",
+            );
+            command = set_arg_help(
+                command,
+                "profile",
+                "ID of a saved remote profile. Not allowed for `local`.",
+            );
+        }
+        ["list"] => {
+            command = command
+                .about("List a local or remote directory without mutation. SFTP v3 visibly provides only a path-based best-effort listing.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "root",
+                "Local root or virtual sub-root of the saved profile.",
+            );
+        }
+        ["sync"] => {
+            command = command
+                .about("Prepare, confirm, and execute an ordinary one-way sync between local or saved remote endpoints in the same process.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "exclude",
+                "Exclude relative entries; repeat for multiple patterns.",
+            );
+            command = set_arg_help(
+                command,
+                "audit",
+                "Append-only audit file. Defaults to the selected app configuration directory.",
+            );
+        }
+        ["copy"] | ["move"] => {
+            let about = if path == ["copy"] {
+                "Copy selected files or folders between local and remote endpoints."
+            } else {
+                "Safely move selected files or folders."
+            };
+            command = command.about(about).long_about(None);
+            command = set_arg_help(
+                command,
+                "items",
+                "Exact selected path; repeat for multiple entries.",
+            );
+            command = set_arg_help(
+                command,
+                "skip_conflicts",
+                "Skip existing targets. Replacement is not silently enabled.",
+            );
+            command = set_arg_help(
+                command,
+                "replace",
+                "Replace explicitly confirmed conflicts. Strong providers park old versions in quarantine; FTPS/WebDAV may permanently replace after a visible warning.",
+            );
+        }
+        ["rename"] => {
+            command = command
+                .about("Rename an entry within a bound endpoint without replacing.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "root",
+                "Local root or virtual sub-root of the saved profile.",
+            );
+        }
+        ["trash"] => {
+            command = command
+                .about("Remove local files or folders via the safe native system trash.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "items",
+                "Exact local path; repeat for multiple entries.",
+            );
+        }
+        ["delete"] => {
+            command = command
+                .about("Quarantine or permanently delete remote entries after a bound full scan.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "root",
+                "Local root or virtual sub-root of the saved profile.",
+            );
+        }
+        ["capabilities"] => {
+            command = command
+                .about("Output behavior-tested capabilities of a concrete connection.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "root",
+                "Local root or virtual sub-root of the saved profile.",
+            );
+        }
+        ["quarantine"] => {
+            command = command
+                .about("List, restore, or purge manifested quarantine runs.")
+                .long_about(None);
+        }
+        ["quarantine", "list"] => {
+            command = command
+                .about("Show runs for exactly one target root.")
+                .long_about(None);
+        }
+        ["quarantine", "entries"] => {
+            command = command.about("Show entries of a run.").long_about(None);
+        }
+        ["quarantine", "restore"] => {
+            command = command
+                .about("Restore an entry without overwriting; requires stdin phrase.")
+                .long_about(None);
+        }
+        ["quarantine", "purge"] => {
+            command = command
+                .about("Permanently purge an entire run; requires stdin phrase.")
+                .long_about(None);
+        }
+        ["bidirectional"] => {
+            command = command
+                .about("Execute a local bidirectional plan, run, resume, or rollback.")
+                .long_about(None);
+        }
+        ["bidirectional", "plan"] | ["bidirectional", "run"] => {
+            let about = if path == ["bidirectional", "plan"] {
+                "Compute a complete plan and discard the mutation-free journal afterwards."
+            } else {
+                "Plan, confirm, and execute within the same process."
+            };
+            command = command.about(about).long_about(None);
+            command = set_arg_help(
+                command,
+                "pair_id",
+                "Persistent 128-bit pair ID as 32 hex characters.",
+            );
+            command = set_arg_help(
+                command,
+                "baseline",
+                "Persistent baseline file outside both data roots.",
+            );
+            command = set_arg_help(
+                command,
+                "resolutions",
+                "Optional JSON array of `ConflictResolution` objects.",
+            );
+        }
+        ["bidirectional", "resume"] => {
+            command = command
+                .about("Resume an open run with fresh handles and confirmed effects.")
+                .long_about(None);
+        }
+        ["bidirectional", "rollback"] => {
+            command = command
+                .about("Roll back an open partial commit in reverse order.")
+                .long_about(None);
+        }
+        ["connections"] => {
+            command = command
+                .about("Manage saved connections without GUI.")
+                .long_about(None);
+        }
+        ["connections", "import"] => {
+            command = command
+                .about("Validate and securely import multi-line connection details from stdin.")
+                .long_about(None);
+            command = set_arg_help(
+                command,
+                "sftp_fingerprint",
+                "Independently verified public SHA256:... fingerprint. SFTP only.",
+            );
+        }
+        ["acknowledge-directory-dacl"]
+        | ["acknowledge-file-dacl"]
+        | ["acknowledge-created-directory-dacl"] => {
+            let about = match path {
+                ["acknowledge-directory-dacl"] => {
+                    "Freshly inspect and close an open directory DACL without re-applying."
+                }
+                ["acknowledge-file-dacl"] => {
+                    "Freshly inspect and close an object-wide file DACL without re-applying."
+                }
+                _ => "Close permissions of newly created directories read-only.",
+            };
+            command = command.about(about).long_about(None);
+            command = set_arg_help(
+                command,
+                "operation_id",
+                "Operation ID of the saved content sync.",
+            );
+            command = set_arg_help(
+                command,
+                "reviewed",
+                "Confirms conscious review of the possible permissions state.",
+            );
+        }
+        _ => {}
+    }
+    let names: Vec<String> = command
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_owned())
+        .collect();
+    for name in names {
+        let mut child_path = path.to_vec();
+        child_path.push(&name);
+        command = command.mut_subcommand(&name, |sub| localize_clap_arg_help(sub, &child_path));
+    }
+    command
+}
+
+fn localize_clap_command(command: clap::Command) -> clap::Command {
+    if is_en() {
+        localize_clap_arg_help(command, &[])
+    } else {
+        command
+    }
+}
+
+fn is_yes_confirmation(input: &str) -> bool {
+    if is_en() {
+        input.eq_ignore_ascii_case("yes")
+    } else {
+        input.eq_ignore_ascii_case("ja")
+    }
+}
+
 fn main() {
-    let cli = Cli::parse();
+    initialize_cli_language();
+    let matches = localize_clap_command(Cli::command()).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    match cli.lang {
+        LangArg::De => set_active_language(UiLang::De),
+        LangArg::En => set_active_language(UiLang::En),
+        LangArg::Auto => {}
+    }
     let json = cli.json;
     let mut output = Output { json };
     // Der Konfigurationsordner wird vor jedem Befehl aufgelöst, auch vor denen, die ihn
@@ -692,7 +1284,10 @@ fn acknowledge_directory_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::ConfirmationMismatch,
-            "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+            tr(
+                "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+                "The possible permissions state must be explicitly confirmed with --reviewed",
+            ),
         ));
     }
     let queue = open_cli_queue(config_dir)?;
@@ -701,7 +1296,12 @@ fn acknowledge_directory_dacl_command(
         .entries
         .into_iter()
         .find(|entry| entry.operation_id == args.operation_id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Queueeintrag fehlt", "Queue entry missing"),
+            )
+        })?;
     if !matches!(
         entry.state,
         doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -710,21 +1310,30 @@ fn acknowledge_directory_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Der Queueeintrag besitzt keine offene Verzeichnis-DACL-Recovery",
+            tr(
+                "Der Queueeintrag besitzt keine offene Verzeichnis-DACL-Recovery",
+                "The queue entry has no open directory DACL recovery",
+            ),
         ));
     }
     let QueueOperation::ContentSync { target, .. } = &entry.operation else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Verzeichnis-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+            tr(
+                "Verzeichnis-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                "Directory DACL recovery requires the original content sync",
+            ),
         ));
     };
     let BidirectionalQueueEndpoint::Smb { connection, .. } = target.as_ref() else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::PlanDrift,
-            "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+            tr(
+                "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                "The stored permissions target is not an SMB endpoint",
+            ),
         ));
     };
     // GUI-erzeugte Queueeinträge behalten auch beim Headless-Abschluss ihre
@@ -745,7 +1354,10 @@ fn acknowledge_directory_dacl_command(
             return Err(doppeldecker_core::coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::PlanDrift,
-                "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                tr(
+                    "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                    "The stored SMB target profile or its revision changed",
+                ),
             ));
         }
     }
@@ -768,9 +1380,10 @@ fn acknowledge_directory_dacl_command(
             &entry.directory_dacl_report,
         ));
     }
-    output.text(
+    output.text(tr(
         "Aktueller Rechtezustand geprüft und Queueeintrag ohne erneutes Setzen abgeschlossen.",
-    );
+        "Current permissions state inspected and queue entry closed without re-applying.",
+    ));
     Ok(0)
 }
 
@@ -783,7 +1396,10 @@ fn acknowledge_file_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::ConfirmationMismatch,
-            "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+            tr(
+                "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+                "The possible permissions state must be explicitly confirmed with --reviewed",
+            ),
         ));
     }
     let queue = open_cli_queue(config_dir)?;
@@ -792,7 +1408,12 @@ fn acknowledge_file_dacl_command(
         .entries
         .into_iter()
         .find(|entry| entry.operation_id == args.operation_id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Queueeintrag fehlt", "Queue entry missing"),
+            )
+        })?;
     if !matches!(
         entry.state,
         doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -801,21 +1422,30 @@ fn acknowledge_file_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Der Queueeintrag besitzt keine offene Datei-DACL-Recovery",
+            tr(
+                "Der Queueeintrag besitzt keine offene Datei-DACL-Recovery",
+                "The queue entry has no open file DACL recovery",
+            ),
         ));
     }
     let QueueOperation::ContentSync { target, .. } = &entry.operation else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Datei-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+            tr(
+                "Datei-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                "File DACL recovery requires the original content sync",
+            ),
         ));
     };
     let BidirectionalQueueEndpoint::Smb { connection, .. } = target.as_ref() else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::PlanDrift,
-            "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+            tr(
+                "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                "The stored permissions target is not an SMB endpoint",
+            ),
         ));
     };
     // GUI-erzeugte Queueeinträge behalten auch beim Headless-Abschluss ihre
@@ -836,7 +1466,10 @@ fn acknowledge_file_dacl_command(
             return Err(doppeldecker_core::coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::PlanDrift,
-                "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                tr(
+                    "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                    "The stored SMB target profile or its revision changed",
+                ),
             ));
         }
     }
@@ -859,9 +1492,10 @@ fn acknowledge_file_dacl_command(
             &entry.file_dacl_report,
         ));
     }
-    output.text(
+    output.text(tr(
         "Aktueller Rechtezustand geprüft und Queueeintrag ohne erneutes Setzen abgeschlossen.",
-    );
+        "Current permissions state inspected and queue entry closed without re-applying.",
+    ));
     Ok(0)
 }
 
@@ -874,7 +1508,10 @@ fn acknowledge_created_directory_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::ConfirmationMismatch,
-            "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+            tr(
+                "Der mögliche Rechtezustand muss mit --reviewed bewusst bestätigt werden",
+                "The possible permissions state must be explicitly confirmed with --reviewed",
+            ),
         ));
     }
     let queue = open_cli_queue(config_dir)?;
@@ -883,7 +1520,12 @@ fn acknowledge_created_directory_dacl_command(
         .entries
         .into_iter()
         .find(|entry| entry.operation_id == args.operation_id)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Queueeintrag fehlt", "Queue entry missing"),
+            )
+        })?;
     if !matches!(
         entry.state,
         doppeldecker_core::QueueState::Failed | doppeldecker_core::QueueState::Interrupted
@@ -892,21 +1534,30 @@ fn acknowledge_created_directory_dacl_command(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Der Queueeintrag besitzt keine offene Neuordner-DACL-Recovery",
+            tr(
+                "Der Queueeintrag besitzt keine offene Neuordner-DACL-Recovery",
+                "The queue entry has no open created-directory DACL recovery",
+            ),
         ));
     }
     let QueueOperation::ContentSync { target, .. } = &entry.operation else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::ReplanRequired,
-            "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+            tr(
+                "Neuordner-DACL-Recovery benötigt den ursprünglichen Inhaltssync",
+                "Created-directory DACL recovery requires the original content sync",
+            ),
         ));
     };
     let BidirectionalQueueEndpoint::Smb { connection, .. } = target.as_ref() else {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::PlanDrift,
-            "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+            tr(
+                "Das gespeicherte Rechteziel ist kein SMB-Endpunkt",
+                "The stored permissions target is not an SMB endpoint",
+            ),
         ));
     };
     // GUI-erzeugte Queueeinträge behalten auch beim Headless-Abschluss ihre
@@ -927,7 +1578,10 @@ fn acknowledge_created_directory_dacl_command(
             return Err(doppeldecker_core::coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::PlanDrift,
-                "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                tr(
+                    "Das gespeicherte SMB-Zielprofil oder seine Revision änderte sich",
+                    "The stored SMB target profile or its revision changed",
+                ),
             ));
         }
     }
@@ -952,9 +1606,10 @@ fn acknowledge_created_directory_dacl_command(
             ),
         );
     }
-    output.text(
+    output.text(tr(
         "Aktueller Rechtezustand geprüft und Queueeintrag ohne erneutes Setzen abgeschlossen.",
-    );
+        "Current permissions state inspected and queue entry closed without re-applying.",
+    ));
     Ok(0)
 }
 
@@ -973,14 +1628,25 @@ fn plan_command(args: SyncArgs, output: &mut Output) -> io::Result<i32> {
         "options": options,
         "plan": plan,
     }))?;
-    output.text(format!(
-        "Plan: {} kopieren, {} aktualisieren, {} Metadaten, {} quarantänisieren, {} Bytes übertragen",
-        plan.copy_count,
-        plan.update_count,
-        plan.metadata_count,
-        plan.delete_count,
-        plan.bytes_to_transfer
-    ));
+    output.text(if is_en() {
+        format!(
+            "Plan: {} copy, {} update, {} metadata, {} quarantine, {} bytes to transfer",
+            plan.copy_count,
+            plan.update_count,
+            plan.metadata_count,
+            plan.delete_count,
+            plan.bytes_to_transfer
+        )
+    } else {
+        format!(
+            "Plan: {} kopieren, {} aktualisieren, {} Metadaten, {} quarantänisieren, {} Bytes übertragen",
+            plan.copy_count,
+            plan.update_count,
+            plan.metadata_count,
+            plan.delete_count,
+            plan.bytes_to_transfer
+        )
+    });
     Ok(0)
 }
 
@@ -1031,7 +1697,11 @@ fn mkdir_command(args: MkdirArgs, config_dir: &Path, output: &mut Output) -> io:
         "execution_class": report.execution_class,
         "limitations": report.limitations,
     }))?;
-    output.text(format!("Ordner angelegt: {}", report.path.display()));
+    output.text(format!(
+        "{}: {}",
+        tr("Ordner angelegt", "Directory created"),
+        report.path.display()
+    ));
     Ok(0)
 }
 
@@ -1046,30 +1716,41 @@ fn list_command(args: EndpointArgs, config_dir: &Path, output: &mut Output) -> i
     let listing = resolved.endpoint.list_interactive()?;
     let complete = listing.complete;
     let security = listing.security;
-    output.text(format!(
-        "{} Einträge unter {}",
-        listing.entries.len(),
-        root.display()
-    ));
+    output.text(if is_en() {
+        format!("{} entries under {}", listing.entries.len(), root.display())
+    } else {
+        format!(
+            "{} Einträge unter {}",
+            listing.entries.len(),
+            root.display()
+        )
+    });
     output.text(interactive_listing_status(complete, security));
     for listed in &listing.entries {
         let entry = &listed.entry;
         let kind = if entry.is_symlink {
             "Symlink"
         } else if entry.is_dir {
-            "Ordner"
+            tr("Ordner", "Directory")
         } else if entry.is_file {
-            "Datei"
+            tr("Datei", "File")
         } else {
-            "Spezialdatei"
+            tr("Spezialdatei", "Special file")
         };
         let decoding = if listed.safely_decoded {
             ""
         } else {
-            " · Name nicht sicher dekodierbar"
+            tr(
+                " · Name nicht sicher dekodierbar",
+                " · name cannot be decoded safely",
+            )
         };
         let size = if listed.size_known {
-            format!("{} Byte", entry.size)
+            if is_en() {
+                format!("{} bytes", entry.size)
+            } else {
+                format!("{} Byte", entry.size)
+            }
         } else {
             "—".into()
         };
@@ -1080,8 +1761,10 @@ fn list_command(args: EndpointArgs, config_dir: &Path, output: &mut Output) -> i
     }
     for omitted in &listing.omitted {
         output.text(format!(
-            "Ausgelassen\t{}\t{}",
-            omitted.display_name, omitted.reason
+            "{}\t{}\t{}",
+            tr("Ausgelassen", "Omitted"),
+            omitted.display_name,
+            omitted.reason
         ));
     }
     let entries = listing
@@ -1108,15 +1791,30 @@ fn list_command(args: EndpointArgs, config_dir: &Path, output: &mut Output) -> i
 }
 
 fn interactive_listing_status(complete: bool, security: Option<SftpReadSecurity>) -> String {
+    let complete_word = if complete {
+        tr("ja", "yes")
+    } else {
+        tr("nein", "no")
+    };
     match security {
-        Some(SftpReadSecurity::SftpPathBestEffort) => format!(
-            "Ausführungsklasse: Best Effort · Listing vollständig: {} · SFTP-Sicherheitsstatus: Pfadnamespace ist zwischen LSTAT, REALPATH und READDIR nicht atomar an ein Verzeichnishandle gebunden",
-            if complete { "ja" } else { "nein" }
-        ),
-        None => format!(
-            "Ausführungsklasse: abgesichert · Listing vollständig: {}",
-            if complete { "ja" } else { "nein" }
-        ),
+        Some(SftpReadSecurity::SftpPathBestEffort) => {
+            if is_en() {
+                format!(
+                    "Execution class: Best Effort · Listing complete: {complete_word} · SFTP security status: path namespace is not atomically bound to a directory handle between LSTAT, REALPATH, and READDIR"
+                )
+            } else {
+                format!(
+                    "Ausführungsklasse: Best Effort · Listing vollständig: {complete_word} · SFTP-Sicherheitsstatus: Pfadnamespace ist zwischen LSTAT, REALPATH und READDIR nicht atomar an ein Verzeichnishandle gebunden"
+                )
+            }
+        }
+        None => {
+            if is_en() {
+                format!("Execution class: assured · Listing complete: {complete_word}")
+            } else {
+                format!("Ausführungsklasse: abgesichert · Listing vollständig: {complete_word}")
+            }
+        }
     }
 }
 
@@ -1169,7 +1867,7 @@ fn provider_sync_command(
     // Prozessbesitz bleibt vor Verbindung, Proben und Lauf bestehen. Ein wartendes
     // oder pausiertes Journal darf nicht von einem direkten Sync überholt werden.
     let queue_lock = open_cli_queue(config_dir)?;
-    require_cli_queue_idle(&queue_lock, "Provider-Sync")?;
+    require_cli_queue_idle(&queue_lock, tr("Provider-Sync", "Provider sync"))?;
     let source = connect_resolved_endpoint(&source_spec, source_endpoint)?;
     let target = connect_resolved_endpoint(&target_spec, target_endpoint)?;
     let bound_source_root =
@@ -1179,7 +1877,10 @@ fn provider_sync_command(
     if bound_source_root != source_root || bound_target_root != target_root {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Provider-Sync-Roots stimmen nicht mit den frisch gebundenen Endpunkten überein",
+            tr(
+                "Provider-Sync-Roots stimmen nicht mit den frisch gebundenen Endpunkten überein",
+                "Provider sync roots do not match the freshly bound endpoints",
+            ),
         ));
     }
     if args.source_provider != ProviderArg::Local || args.target_provider != ProviderArg::Local {
@@ -1187,7 +1888,13 @@ fn provider_sync_command(
     }
     output.event(serde_json::json!({ "event": "provider_sync_preparing" }))?;
     if !output.json {
-        eprintln!("Provider-Sync-Vorprüfung: Identitäten, Listings, Fähigkeiten, Plan und Platz …");
+        eprintln!(
+            "{}",
+            tr(
+                "Provider-Sync-Vorprüfung: Identitäten, Listings, Fähigkeiten, Plan und Platz …",
+                "Provider sync precheck: identities, listings, capabilities, plan, and space ...",
+            )
+        );
     }
     let prepared = doppeldecker_core::prepare_provider_transfer_for_queue(
         &queue_lock,
@@ -1197,13 +1904,23 @@ fn provider_sync_command(
     )?;
     let preview = prepared.preview();
     output.event(serde_json::json!({ "event": "provider_sync_preview", "preview": preview }))?;
-    output.text(format!(
-        "Provider-Sync vorbereitet: {} neu, {} Ersetzungen, {} Quarantäne-Einträge; {} Bytes",
-        preview.impact.new_files,
-        preview.impact.replacements,
-        preview.impact.quarantine_entries,
-        preview.impact.required_available_bytes
-    ));
+    output.text(if is_en() {
+        format!(
+            "Provider sync prepared: {} new, {} replacements, {} quarantine entries; {} bytes",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.quarantine_entries,
+            preview.impact.required_available_bytes
+        )
+    } else {
+        format!(
+            "Provider-Sync vorbereitet: {} neu, {} Ersetzungen, {} Quarantäne-Einträge; {} Bytes",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.quarantine_entries,
+            preview.impact.required_available_bytes
+        )
+    });
 
     let effects_confirmed = read_run_confirmation(preview)?;
     let run = prepared.confirm_effects(effects_confirmed)?;
@@ -1229,29 +1946,44 @@ fn content_sync_command(
     )?;
     let prepared = doppeldecker_core::prepare_content_sync_for_queue(
         queue,
-        queue.bind_provider_preparation_with_cancel(&source.endpoint, &cancel)?,
-        queue.bind_provider_preparation_with_cancel(&target.endpoint, &cancel)?,
+        source.endpoint,
+        target.endpoint,
         options.clone(),
         &cancel,
     )?;
     let preview = prepared.preview();
     output.event(serde_json::json!({ "event": "provider_sync_preview", "execution_class": "best_effort", "preview": preview }))?;
-    output.text(format!(
-        "Dateisync: {} neu, {} aktualisieren, {} entfernen; davon {} Ersetzungen und {} Entfernungen dauerhaft; {} Bytes übertragen",
-        preview.plan.copy_count,
-        preview.plan.update_count,
-        preview.plan.delete_count,
-        preview.irreversible_replacements,
-        preview.irreversible_removals,
-        preview.plan.bytes_to_transfer,
-    ));
+    output.text(if is_en() {
+        format!(
+            "File sync: {} new, {} update, {} remove; of which {} replacements and {} removals are permanent; {} bytes to transfer",
+            preview.plan.copy_count,
+            preview.plan.update_count,
+            preview.plan.delete_count,
+            preview.irreversible_replacements,
+            preview.irreversible_removals,
+            preview.plan.bytes_to_transfer,
+        )
+    } else {
+        format!(
+            "Dateisync: {} neu, {} aktualisieren, {} entfernen; davon {} Ersetzungen und {} Entfernungen dauerhaft; {} Bytes übertragen",
+            preview.plan.copy_count,
+            preview.plan.update_count,
+            preview.plan.delete_count,
+            preview.irreversible_replacements,
+            preview.irreversible_removals,
+            preview.plan.bytes_to_transfer,
+        )
+    });
     let planned_skips = preview.plan.skip_count;
     let (confirmed, removal_phrase) = read_content_sync_confirmation(preview)?;
     if !confirmed {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::ConfirmationMismatch,
-            "Die angezeigte Dateisync-Wirkung wurde nicht bestätigt",
+            tr(
+                "Die angezeigte Dateisync-Wirkung wurde nicht bestätigt",
+                "The displayed file sync effects were not confirmed",
+            ),
         ));
     }
     let operation = QueueOperation::ContentSync {
@@ -1260,7 +1992,7 @@ fn content_sync_command(
         options,
         expected_plan: Box::new(preview.plan.clone()),
         binding_digest: preview.digest,
-        skip_local_backup: false,
+        skip_local_backup: preview.skip_local_backup,
     };
     let entry = queue.enqueue_claimed(operation)?;
     let mut last = Instant::now() - Duration::from_secs(1);
@@ -1297,7 +2029,11 @@ fn content_sync_command(
                 if let Err(journal_error) =
                     queue.fail_coded(&entry.operation_id, latest_progress, &error)
                 {
-                    return Err(queue_commit_error(&error, &journal_error, "Queueabschluss"));
+                    return Err(queue_commit_error(
+                        &error,
+                        &journal_error,
+                        tr("Queueabschluss", "queue completion"),
+                    ));
                 }
             }
             return Err(error);
@@ -1306,7 +2042,10 @@ fn content_sync_command(
     let QueueExecutionResult::Sync(stats) = result else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Dateisync lieferte einen fremden Queue-Ergebnistyp",
+            tr(
+                "Dateisync lieferte einen fremden Queue-Ergebnistyp",
+                "File sync returned an unexpected queue result type",
+            ),
         ));
     };
     output.event(serde_json::json!({ "event": "provider_sync_result", "execution_class": "best_effort", "operation_id": entry.operation_id, "stats": stats, "planned_skips": planned_skips, "audit": audit }))?;
@@ -1332,15 +2071,39 @@ fn content_sync_command(
             &stats.directory_dacl_report,
         ));
     }
-    output.text(format!("{}: {} Dateien übertragen, {} Metadatenänderungen, {} dauerhaft ersetzt, {} Zieleinträge entfernt, {} Bytes",
-        if stats.cancelled { "Abgebrochen" } else { "Fertig" }, stats.files_copied,
-        stats.metadata_updated, stats.irreversible_replacements, stats.files_deleted, stats.bytes_copied));
-    output.text(format!(
-        "{planned_skips} Einträge laut bestätigtem Plan ausgelassen."
-    ));
+    output.text(if is_en() {
+        format!(
+            "{}: {} files transferred, {} metadata changes, {} permanently replaced, {} target entries removed, {} bytes",
+            if stats.cancelled { "Cancelled" } else { "Done" },
+            stats.files_copied,
+            stats.metadata_updated,
+            stats.irreversible_replacements,
+            stats.files_deleted,
+            stats.bytes_copied
+        )
+    } else {
+        format!(
+            "{}: {} Dateien übertragen, {} Metadatenänderungen, {} dauerhaft ersetzt, {} Zieleinträge entfernt, {} Bytes",
+            if stats.cancelled { "Abgebrochen" } else { "Fertig" },
+            stats.files_copied,
+            stats.metadata_updated,
+            stats.irreversible_replacements,
+            stats.files_deleted,
+            stats.bytes_copied
+        )
+    });
+    output.text(if is_en() {
+        format!("{planned_skips} entries skipped according to the confirmed plan.")
+    } else {
+        format!("{planned_skips} Einträge laut bestätigtem Plan ausgelassen.")
+    });
     for path in &stats.temp_recovery_paths {
         output.text(format!(
-            "Möglicher Temp-Recoverypfad (nicht automatisch löschen): {path}"
+            "{}: {path}",
+            tr(
+                "Möglicher Temp-Recoverypfad (nicht automatisch löschen)",
+                "Possible temp recovery path (do not delete automatically)",
+            )
         ));
     }
     Ok(if stats.cancelled { 130 } else { 0 })
@@ -1352,16 +2115,30 @@ fn content_sync_omission_text(plan: &doppeldecker_core::SyncPlan) -> Vec<String>
         .iter()
         .filter_map(|action| {
             let (path, reason) = match action {
-                Action::SkipSymlink { path } => (path, "Symlink wird nicht verfolgt"),
-                Action::SkipConflict { path } => {
-                    (path, "Typ oder Änderungsvorrang nicht eindeutig")
-                }
-                Action::SkipUnsupported { path } => {
-                    (path, "kein unterstützter regulärer Datei- oder Ordnertyp")
-                }
+                Action::SkipSymlink { path } => (
+                    path,
+                    tr("Symlink wird nicht verfolgt", "symlink is not followed"),
+                ),
+                Action::SkipConflict { path } => (
+                    path,
+                    tr(
+                        "Typ oder Änderungsvorrang nicht eindeutig",
+                        "type or modification precedence is ambiguous",
+                    ),
+                ),
+                Action::SkipUnsupported { path } => (
+                    path,
+                    tr(
+                        "kein unterstützter regulärer Datei- oder Ordnertyp",
+                        "unsupported non-regular file or directory type",
+                    ),
+                ),
                 _ => return None,
             };
-            Some(format!("Ausgelassen: {path} · {reason}"))
+            Some(format!(
+                "{}: {path} · {reason}",
+                tr("Ausgelassen", "Skipped")
+            ))
         })
         .collect()
 }
@@ -1370,53 +2147,108 @@ fn read_content_sync_confirmation(
     preview: &doppeldecker_core::ContentSyncPreview,
 ) -> io::Result<(bool, Option<String>)> {
     eprintln!(
-        "Quelle: {} → Ziel: {}",
+        "{}: {} → {}: {}",
+        tr("Quelle", "Source"),
         sync_root_label(&preview.source_identity),
+        tr("Ziel", "Target"),
         sync_root_label(&preview.target_identity)
     );
     for limitation in &preview.limitations {
-        eprintln!("Hinweis: {limitation}");
+        eprintln!("{}: {limitation}", tr("Hinweis", "Note"));
     }
     for issue in &preview.plan.metadata_report.issues {
         eprintln!(
-            "Metadaten ausgelassen: {} · {:?} · {}",
-            issue.path, issue.class, issue.reason
+            "{}: {} · {:?} · {}",
+            tr("Metadaten ausgelassen", "Metadata skipped"),
+            issue.path,
+            issue.class,
+            issue.reason
         );
     }
     for line in content_sync_omission_text(&preview.plan) {
         eprintln!("{line}");
     }
-    eprintln!(
-        "{} Einträge werden laut Plan ausgelassen.",
-        preview.plan.skip_count
-    );
-    if preview.blocked_removals > 0 {
+    if is_en() {
         eprintln!(
-            "{} geplante Entfernungen bleiben wegen ausgelassener Einträge gesperrt.",
-            preview.blocked_removals
+            "{} entries will be skipped according to the plan.",
+            preview.plan.skip_count
+        );
+    } else {
+        eprintln!(
+            "{} Einträge werden laut Plan ausgelassen.",
+            preview.plan.skip_count
         );
     }
-    eprintln!("{} neue Dateien, {} Aktualisierungen und {} Entfernungen; davon {} Ersetzungen und {} Entfernungen dauerhaft. Angezeigte Wirkung ausführen? [ja/Nein]",
-        preview.plan.copy_count, preview.plan.update_count, preview.plan.delete_count,
-        preview.irreversible_replacements, preview.irreversible_removals);
-    if !read_stdin_line()?.eq_ignore_ascii_case("ja") {
+    if preview.blocked_removals > 0 {
+        if is_en() {
+            eprintln!(
+                "{} planned removals remain blocked because entries were skipped.",
+                preview.blocked_removals
+            );
+        } else {
+            eprintln!(
+                "{} geplante Entfernungen bleiben wegen ausgelassener Einträge gesperrt.",
+                preview.blocked_removals
+            );
+        }
+    }
+    if is_en() {
+        eprintln!(
+            "{} new files, {} updates, and {} removals; of which {} replacements and {} removals are permanent. Execute the displayed effects? [yes/No]",
+            preview.plan.copy_count,
+            preview.plan.update_count,
+            preview.plan.delete_count,
+            preview.irreversible_replacements,
+            preview.irreversible_removals
+        );
+    } else {
+        eprintln!(
+            "{} neue Dateien, {} Aktualisierungen und {} Entfernungen; davon {} Ersetzungen und {} Entfernungen dauerhaft. Angezeigte Wirkung ausführen? [ja/Nein]",
+            preview.plan.copy_count,
+            preview.plan.update_count,
+            preview.plan.delete_count,
+            preview.irreversible_replacements,
+            preview.irreversible_removals
+        );
+    }
+    if !is_yes_confirmation(&read_stdin_line()?) {
         return Ok((false, None));
     }
     if !preview.created_directory_before_children_effects.is_empty() {
-        eprintln!("Dauerhafte Quellrechte VOR den Kindern auf {} tatsächlich neue nichtleere Ordner übernehmen? Bestätigte Rechte bleiben bei späteren Kind- oder Metadatenfehlern bestehen. Keine automatische Wiederherstellung. [ja/Nein]", preview.created_directory_before_children_effects.len());
+        if is_en() {
+            eprintln!(
+                "Apply permanent source permissions BEFORE children to {} genuinely new non-empty directories? Confirmed permissions remain if later child or metadata errors occur. No automatic recovery. [yes/No]",
+                preview.created_directory_before_children_effects.len()
+            );
+        } else {
+            eprintln!(
+                "Dauerhafte Quellrechte VOR den Kindern auf {} tatsächlich neue nichtleere Ordner übernehmen? Bestätigte Rechte bleiben bei späteren Kind- oder Metadatenfehlern bestehen. Keine automatische Wiederherstellung. [ja/Nein]",
+                preview.created_directory_before_children_effects.len()
+            );
+        }
         for effect in &preview.created_directory_before_children_effects {
             eprintln!("  {}", effect.directory);
         }
-        if !read_stdin_line()?.eq_ignore_ascii_case("ja") {
+        if !is_yes_confirmation(&read_stdin_line()?) {
             return Ok((false, None));
         }
     }
     if !preview.created_directory_dacl_effects.is_empty() {
-        eprintln!("Dauerhafte Quellrechte auf {} tatsächlich neu angelegte leere Ordner übernehmen? Keine automatische Wiederherstellung. Fehlende Zusatzrechte lassen die normale Anlage weiterlaufen. [ja/Nein]",preview.created_directory_dacl_effects.len());
+        if is_en() {
+            eprintln!(
+                "Apply permanent source permissions to {} genuinely newly created empty directories? No automatic recovery. Missing extra permissions allow normal creation to continue. [yes/No]",
+                preview.created_directory_dacl_effects.len()
+            );
+        } else {
+            eprintln!(
+                "Dauerhafte Quellrechte auf {} tatsächlich neu angelegte leere Ordner übernehmen? Keine automatische Wiederherstellung. Fehlende Zusatzrechte lassen die normale Anlage weiterlaufen. [ja/Nein]",
+                preview.created_directory_dacl_effects.len()
+            );
+        }
         for effect in &preview.created_directory_dacl_effects {
             eprintln!("  {}", effect.directory);
         }
-        if !read_stdin_line()?.eq_ignore_ascii_case("ja") {
+        if !is_yes_confirmation(&read_stdin_line()?) {
             return Ok((false, None));
         }
     }
@@ -1426,21 +2258,47 @@ fn read_content_sync_confirmation(
             .iter()
             .map(|effect| effect.alias_scope.selected_paths.len())
             .sum();
-        eprintln!("{} Dateiobjekt(e), {} ausgewählte Namen: dauerhafte objektweite DACL für ALLE bestehenden und neuen Namen einschließlich außerhalb des gescannten Roots bestätigen? Bekannte Namensliste unvollständig; Linkzahl begrenzt die Wirkung nicht. [ja/Nein]",preview.file_dacl_effects.len(),aliases);
-        for effect in &preview.file_dacl_effects {
+        if is_en() {
             eprintln!(
-                "Dateiobjekt {} · bekannte ausgewählte Namen: {:?} · beobachtete Linkzahl: {:?}",
-                effect.file,
-                effect.alias_scope.selected_paths,
-                effect.alias_scope.observed_link_count
+                "{} file object(s), {} selected names: confirm permanent object-wide DACL for ALL existing and new names including outside the scanned root? Known name list is incomplete; link count does not limit the effect. [yes/No]",
+                preview.file_dacl_effects.len(),
+                aliases
             );
+            for effect in &preview.file_dacl_effects {
+                eprintln!(
+                    "File object {} · known selected names: {:?} · observed link count: {:?}",
+                    effect.file,
+                    effect.alias_scope.selected_paths,
+                    effect.alias_scope.observed_link_count
+                );
+            }
+        } else {
+            eprintln!(
+                "{} Dateiobjekt(e), {} ausgewählte Namen: dauerhafte objektweite DACL für ALLE bestehenden und neuen Namen einschließlich außerhalb des gescannten Roots bestätigen? Bekannte Namensliste unvollständig; Linkzahl begrenzt die Wirkung nicht. [ja/Nein]",
+                preview.file_dacl_effects.len(),
+                aliases
+            );
+            for effect in &preview.file_dacl_effects {
+                eprintln!(
+                    "Dateiobjekt {} · bekannte ausgewählte Namen: {:?} · beobachtete Linkzahl: {:?}",
+                    effect.file,
+                    effect.alias_scope.selected_paths,
+                    effect.alias_scope.observed_link_count
+                );
+            }
         }
-        if !read_stdin_line()?.eq_ignore_ascii_case("ja") {
+        if !is_yes_confirmation(&read_stdin_line()?) {
             return Ok((false, None));
         }
     }
     let phrase = if let Some(required) = &preview.removal_confirmation {
-        eprintln!("Große dauerhafte Entfernung. Zum Bestätigen exakt eingeben: {required}");
+        eprintln!(
+            "{}: {required}",
+            tr(
+                "Große dauerhafte Entfernung. Zum Bestätigen exakt eingeben",
+                "Large permanent removal. Type exactly to confirm",
+            )
+        );
         Some(read_stdin_line()?)
     } else {
         None
@@ -1461,7 +2319,10 @@ fn validate_provider_sync_root(provider: ProviderArg, root: &Path) -> io::Result
     if normalized != lexical {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Provider-Sync-Root muss lexikalisch normalisiert sein",
+            tr(
+                "Provider-Sync-Root muss lexikalisch normalisiert sein",
+                "Provider sync root must be lexically normalized",
+            ),
         ));
     }
     if provider == ProviderArg::Local {
@@ -1491,17 +2352,28 @@ struct KeyringResolver;
 impl SecretResolver for KeyringResolver {
     fn resolve(&self, reference: &KeychainSecretReference) -> io::Result<SecretString> {
         reference.validate()?;
-        let entry = keyring::Entry::new(&reference.service, &reference.account)
-            .map_err(|_| io::Error::other("Schlüsselbundzugriff nicht verfügbar"))?;
+        let entry = keyring::Entry::new(&reference.service, &reference.account).map_err(|_| {
+            io::Error::other(tr(
+                "Schlüsselbundzugriff nicht verfügbar",
+                "Keychain access is unavailable",
+            ))
+        })?;
         let value = entry.get_password().map_err(|error| match error {
-            keyring::Error::NoEntry => {
-                io::Error::new(io::ErrorKind::NotFound, "Schlüsselbund-Eintrag fehlt")
-            }
+            keyring::Error::NoEntry => io::Error::new(
+                io::ErrorKind::NotFound,
+                tr("Schlüsselbund-Eintrag fehlt", "Keychain entry is missing"),
+            ),
             keyring::Error::NoStorageAccess(_) => io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                tr(
+                    "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                    "Access to the system keychain was denied",
+                ),
             ),
-            _ => io::Error::other("Schlüsselbundwert konnte nicht gelesen werden"),
+            _ => io::Error::other(tr(
+                "Schlüsselbundwert konnte nicht gelesen werden",
+                "Could not read keychain value",
+            )),
         })?;
         SecretString::new(value)
     }
@@ -1518,7 +2390,10 @@ impl SecretResolver for ImportSecretResolver {
         if *reference != self.expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Importprobe verlangte eine unerwartete Schlüsselbundreferenz",
+                tr(
+                    "Importprobe verlangte eine unerwartete Schlüsselbundreferenz",
+                    "Import probe requested an unexpected keychain reference",
+                ),
             ));
         }
         SecretString::new(self.secret.to_string())
@@ -1559,21 +2434,53 @@ impl ProbeStage {
     /// landen, weil sie Serverantworten oder Eingabewerte enthalten könnte.
     fn message(self) -> &'static str {
         match self {
-            Self::SftpUnavailable => "SFTP: Dienst nicht erreichbar",
-            Self::SftpHostKeyUnknown => "SFTP: Hostkey fehlt in OpenSSH-known_hosts",
-            Self::SftpLogin => "SFTP: Anmeldung abgelehnt",
-            Self::SftpListing => "SFTP: Root-Listing fehlgeschlagen",
-            Self::FtpUnavailable => "FTP: Dienst nicht erreichbar",
-            Self::FtpLogin => "FTP: Anmeldung abgelehnt",
-            Self::FtpCapabilities => "FTP: MLSD- oder UTF-8-Unterstützung fehlt",
-            Self::FtpRoot => "FTP: angegebener Remote-Root nicht verfügbar",
-            Self::FtpListing => "FTP: vollständiges Root-Listing fehlgeschlagen",
-            Self::FtpsUnavailable => "FTPS: explizites TLS nicht erreichbar",
-            Self::FtpsLogin => "FTPS: Anmeldung abgelehnt",
-            Self::FtpsCapabilities => "FTPS: MLSD- oder UTF-8-Unterstützung fehlt",
-            Self::FtpsRoot => "FTPS: angegebener Remote-Root nicht verfügbar",
-            Self::FtpsSession => "FTPS: TLS- oder Sitzungsaufbau fehlgeschlagen",
-            Self::FtpsListing => "FTPS: vollständiges Root-Listing fehlgeschlagen",
+            Self::SftpUnavailable => {
+                tr("SFTP: Dienst nicht erreichbar", "SFTP: service unreachable")
+            }
+            Self::SftpHostKeyUnknown => tr(
+                "SFTP: Hostkey fehlt in OpenSSH-known_hosts",
+                "SFTP: host key missing from OpenSSH known_hosts",
+            ),
+            Self::SftpLogin => tr("SFTP: Anmeldung abgelehnt", "SFTP: login rejected"),
+            Self::SftpListing => tr(
+                "SFTP: Root-Listing fehlgeschlagen",
+                "SFTP: root listing failed",
+            ),
+            Self::FtpUnavailable => tr("FTP: Dienst nicht erreichbar", "FTP: service unreachable"),
+            Self::FtpLogin => tr("FTP: Anmeldung abgelehnt", "FTP: login rejected"),
+            Self::FtpCapabilities => tr(
+                "FTP: MLSD- oder UTF-8-Unterstützung fehlt",
+                "FTP: MLSD or UTF-8 support missing",
+            ),
+            Self::FtpRoot => tr(
+                "FTP: angegebener Remote-Root nicht verfügbar",
+                "FTP: requested remote root unavailable",
+            ),
+            Self::FtpListing => tr(
+                "FTP: vollständiges Root-Listing fehlgeschlagen",
+                "FTP: complete root listing failed",
+            ),
+            Self::FtpsUnavailable => tr(
+                "FTPS: explizites TLS nicht erreichbar",
+                "FTPS: explicit TLS unreachable",
+            ),
+            Self::FtpsLogin => tr("FTPS: Anmeldung abgelehnt", "FTPS: login rejected"),
+            Self::FtpsCapabilities => tr(
+                "FTPS: MLSD- oder UTF-8-Unterstützung fehlt",
+                "FTPS: MLSD or UTF-8 support missing",
+            ),
+            Self::FtpsRoot => tr(
+                "FTPS: angegebener Remote-Root nicht verfügbar",
+                "FTPS: requested remote root unavailable",
+            ),
+            Self::FtpsSession => tr(
+                "FTPS: TLS- oder Sitzungsaufbau fehlgeschlagen",
+                "FTPS: TLS or session setup failed",
+            ),
+            Self::FtpsListing => tr(
+                "FTPS: vollständiges Root-Listing fehlgeschlagen",
+                "FTPS: complete root listing failed",
+            ),
         }
     }
 }
@@ -1649,21 +2556,49 @@ fn import_connection(
         }))?;
         let protocol_label = protocol.label().to_ascii_uppercase();
         let message = match security {
-            "plaintext" => format!(
-                "{protocol_label}-Verbindung geprüft und importiert. Achtung: Zugangsdaten und Dateien werden unverschlüsselt übertragen."
-            ),
-            "tls_identity_unverified" => format!(
-                "{protocol_label}-Verbindung geprüft und importiert. Achtung: TLS verschlüsselt, die Serveridentität ist nicht durch das Zertifikat bestätigt."
-            ),
-            _ => format!("{protocol_label}-Verbindung geprüft und importiert."),
+            "plaintext" => {
+                if is_en() {
+                    format!(
+                        "{protocol_label} connection verified and imported. Warning: credentials and files are transferred unencrypted."
+                    )
+                } else {
+                    format!(
+                        "{protocol_label}-Verbindung geprüft und importiert. Achtung: Zugangsdaten und Dateien werden unverschlüsselt übertragen."
+                    )
+                }
+            }
+            "tls_identity_unverified" => {
+                if is_en() {
+                    format!(
+                        "{protocol_label} connection verified and imported. Warning: TLS encrypts traffic, but the server identity is not verified by the certificate."
+                    )
+                } else {
+                    format!(
+                        "{protocol_label}-Verbindung geprüft und importiert. Achtung: TLS verschlüsselt, die Serveridentität ist nicht durch das Zertifikat bestätigt."
+                    )
+                }
+            }
+            _ => {
+                if is_en() {
+                    format!("{protocol_label} connection verified and imported.")
+                } else {
+                    format!("{protocol_label}-Verbindung geprüft und importiert.")
+                }
+            }
         };
         output.text(message);
         return Ok(0);
     }
     let message = if attempted.len() == 1 {
-        "Die angegebene Verbindung konnte nicht vollständig geprüft werden"
+        tr(
+            "Die angegebene Verbindung konnte nicht vollständig geprüft werden",
+            "The specified connection could not be fully verified",
+        )
     } else {
-        "Weder SFTP noch FTPS konnte vollständig und vertrauenswürdig geprüft werden"
+        tr(
+            "Weder SFTP noch FTPS konnte vollständig und vertrauenswürdig geprüft werden",
+            "Neither SFTP nor FTPS could be fully and reliably verified",
+        )
     };
     let details = unavailable
         .into_iter()
@@ -1698,9 +2633,10 @@ fn probe_sftp_import(
         .find_map(|host| discover_sftp_host_key(host, resolved.port).ok())
         .ok_or(ProbeFailure::Unavailable(ProbeStage::SftpUnavailable))?;
     if expected.is_some_and(|digest| digest != pin.sha256) {
-        return Err(ProbeFailure::Security(
+        return Err(ProbeFailure::Security(tr(
             "SFTP-Hostkey widerspricht dem angegebenen Fingerabdruck",
-        ));
+            "SFTP host key does not match the specified fingerprint",
+        )));
     }
     // Ein expliziter Fingerabdruck ersetzt nur einen fehlenden Eintrag.
     // Bei Widerspruch zu known_hosts weiterhin vor der Anmeldung abbrechen.
@@ -1712,9 +2648,10 @@ fn probe_sftp_import(
             Ok(true) => known = true,
             Ok(false) => {}
             Err(_) => {
-                return Err(ProbeFailure::Security(
+                return Err(ProbeFailure::Security(tr(
                     "SFTP-Hostkey widerspricht OpenSSH-known_hosts oder konnte nicht sicher geprüft werden",
-                ));
+                    "SFTP host key conflicts with OpenSSH known_hosts or could not be safely verified",
+                )));
             }
         }
     }
@@ -1723,7 +2660,10 @@ fn probe_sftp_import(
     }
     let alternate_hosts = bound_sftp_alternates(resolved, &pin);
     let reference = import_secret_reference(&resolved.id).map_err(|_| {
-        ProbeFailure::Security("SFTP-Schlüsselbundreferenz konnte nicht sicher erzeugt werden")
+        ProbeFailure::Security(tr(
+            "SFTP-Schlüsselbundreferenz konnte nicht sicher erzeugt werden",
+            "Could not safely create SFTP keychain reference",
+        ))
     })?;
     let profile = SftpProfile {
         id: resolved.id.clone(),
@@ -1779,7 +2719,10 @@ fn bound_sftp_alternates(
 
 fn probe_ftp_import(resolved: &ResolvedConnection) -> Result<ImportProfile, ProbeFailure> {
     let reference = import_secret_reference(&resolved.id).map_err(|_| {
-        ProbeFailure::Security("FTP-Schlüsselbundreferenz konnte nicht erzeugt werden")
+        ProbeFailure::Security(tr(
+            "FTP-Schlüsselbundreferenz konnte nicht erzeugt werden",
+            "Could not create FTP keychain reference",
+        ))
     })?;
     let profile = FtpsProfile {
         id: resolved.id.clone(),
@@ -1824,7 +2767,10 @@ fn probe_ftps_import(resolved: &ResolvedConnection) -> Result<ImportProfile, Pro
         .ok_or(ProbeFailure::Unavailable(ProbeStage::FtpsUnavailable))?;
     let alternate_hosts = bound_ftps_alternates(resolved, &certificate);
     let reference = import_secret_reference(&resolved.id).map_err(|_| {
-        ProbeFailure::Security("FTPS-Schlüsselbundreferenz konnte nicht sicher erzeugt werden")
+        ProbeFailure::Security(tr(
+            "FTPS-Schlüsselbundreferenz konnte nicht sicher erzeugt werden",
+            "Could not safely create FTPS keychain reference",
+        ))
     })?;
     let mut profile = FtpsProfile {
         id: resolved.id.clone(),
@@ -1911,33 +2857,45 @@ fn persist_import(
         ImportProfile::Sftp(profile) => match &profile.connection.authentication {
             SftpAuthenticationReference::Password { secret } => secret,
             _ => {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Importprofil enthält keine Passwortreferenz",
-                ));
+                    "Import profile does not contain a password reference",
+                )));
             }
         },
         ImportProfile::Ftps(profile) => &profile.connection.password_reference,
     };
-    let entry = keyring::Entry::new(&reference.service, &reference.account)
-        .map_err(|_| io::Error::other("Schlüsselbundzugriff nicht verfügbar"))?;
+    let entry = keyring::Entry::new(&reference.service, &reference.account).map_err(|_| {
+        io::Error::other(tr(
+            "Schlüsselbundzugriff nicht verfügbar",
+            "Keychain access is unavailable",
+        ))
+    })?;
     let old_password = match entry.get_password() {
         Ok(value) => Some(Zeroizing::new(value)),
         Err(keyring::Error::NoEntry) => None,
         Err(keyring::Error::NoStorageAccess(_)) => {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                tr(
+                    "Zugriff auf den System-Schlüsselbund wurde abgelehnt",
+                    "Access to the system keychain was denied",
+                ),
             ));
         }
         Err(_) => {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Vorhandener Schlüsselbundwert konnte nicht sicher gelesen werden",
-            ));
+                "Could not safely read existing keychain value",
+            )));
         }
     };
-    entry
-        .set_password(password.as_str())
-        .map_err(|_| io::Error::other("Schlüsselbundwert konnte nicht gespeichert werden"))?;
+    entry.set_password(password.as_str()).map_err(|_| {
+        io::Error::other(tr(
+            "Schlüsselbundwert konnte nicht gespeichert werden",
+            "Could not save keychain value",
+        ))
+    })?;
 
     let saved = match profile {
         ImportProfile::Sftp(profile) => {
@@ -1956,13 +2914,15 @@ fn persist_import(
         None => entry.delete_credential(),
     };
     if rollback.is_err() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Profil konnte nicht gespeichert werden; Schlüsselbund-Rollback blieb unvollständig",
-        ));
+            "Could not save profile; keychain rollback remained incomplete",
+        )));
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "Verbindungsprofil konnte nicht gespeichert werden",
-    ))
+        "Could not save connection profile",
+    )))
 }
 
 fn resolve_queue_endpoint(
@@ -1978,7 +2938,10 @@ fn resolve_queue_endpoint(
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Endpunkt-Root ist nicht eindeutig als UTF-8 darstellbar",
+                tr(
+                    "Endpunkt-Root ist nicht eindeutig als UTF-8 darstellbar",
+                    "Endpoint root cannot be unambiguously represented as UTF-8",
+                ),
             )
         })?
         .to_owned();
@@ -2056,7 +3019,10 @@ fn validate_endpoint_spec(spec: &EndpointSpec) -> io::Result<PathBuf> {
         (ProviderArg::Local, Some(_)) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Lokale Endpunkte besitzen kein Remote-Profil",
+                tr(
+                    "Lokale Endpunkte besitzen kein Remote-Profil",
+                    "Local endpoints do not have a remote profile",
+                ),
             ));
         }
         (ProviderArg::Local, None) => {}
@@ -2064,7 +3030,10 @@ fn validate_endpoint_spec(spec: &EndpointSpec) -> io::Result<PathBuf> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Remote-Endpunkte benötigen eine nicht leere Profil-ID",
+                tr(
+                    "Remote-Endpunkte benötigen eine nicht leere Profil-ID",
+                    "Remote endpoints require a non-empty profile ID",
+                ),
             ));
         }
     }
@@ -2074,7 +3043,11 @@ fn validate_endpoint_spec(spec: &EndpointSpec) -> io::Result<PathBuf> {
 fn missing_profile(provider: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        format!("{provider}-Profil-ID fehlt oder wurde nicht gefunden"),
+        if is_en() {
+            format!("{provider} profile ID is missing or was not found")
+        } else {
+            format!("{provider}-Profil-ID fehlt oder wurde nicht gefunden")
+        },
     )
 }
 
@@ -2269,7 +3242,10 @@ fn bind_provider_file_scope(
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Dateipfade stimmen nicht mit den frisch gebundenen Pane-Roots überein",
+            tr(
+                "Dateipfade stimmen nicht mit den frisch gebundenen Pane-Roots überein",
+                "File paths do not match the freshly bound pane roots",
+            ),
         ));
     }
     source.endpoint.validate_interactive_file_transfer(
@@ -2362,7 +3338,13 @@ fn run_bound_provider_file_operation(
         output.event(
             serde_json::json!({"event":"conflicts", "conflicts":conflicts, "requires_choice":true}),
         )?;
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Zielkonflikte vorhanden; mit --skip-conflicts überspringen oder Ersetzen ausdrücklich wählen; Fähigkeiten werden erst für die gewählte Wirkung geprüft"));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            tr(
+                "Zielkonflikte vorhanden; mit --skip-conflicts überspringen oder Ersetzen ausdrücklich wählen; Fähigkeiten werden erst für die gewählte Wirkung geprüft",
+                "Target conflicts exist; skip with --skip-conflicts or explicitly choose replace; capabilities are checked only for the chosen effect",
+            ),
+        ));
     }
     let skip_only = prepared_target.skip_only;
     let source_removal_required = prepared_target.source_removal_required;
@@ -2377,7 +3359,10 @@ fn run_bound_provider_file_operation(
         }))?;
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Zielkonflikte vorhanden; mit --skip-conflicts ausschließlich neue Namen kopieren",
+            tr(
+                "Zielkonflikte vorhanden; mit --skip-conflicts ausschließlich neue Namen kopieren",
+                "Target conflicts exist; use --skip-conflicts to copy only new names",
+            ),
         ));
     }
     // Der konkrete CLI-Aufruf mit --replace beziehungsweise move ist bereits
@@ -2398,7 +3383,17 @@ fn run_bound_provider_file_operation(
         None
     };
     if best_effort_replace && !output.json {
-        eprintln!("Best Effort: Die {} bestätigte(n) Altdatei(en) werden ohne Quarantäne dauerhaft ersetzt; unklare Wirkungen werden nicht wiederholt.", conflicts.len());
+        if is_en() {
+            eprintln!(
+                "Best Effort: The {} confirmed existing file(s) will be permanently replaced without quarantine; unclear effects will not be retried.",
+                conflicts.len()
+            );
+        } else {
+            eprintln!(
+                "Best Effort: Die {} bestätigte(n) Altdatei(en) werden ohne Quarantäne dauerhaft ersetzt; unklare Wirkungen werden nicht wiederholt.",
+                conflicts.len()
+            );
+        }
     }
     output.event(serde_json::json!({
         "event": "file_preview",
@@ -2457,7 +3452,10 @@ fn provider_file_targets_missing(
         let name = source_path.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Auswahl enthält einen Eintrag ohne sicheren Namen",
+                tr(
+                    "Auswahl enthält einen Eintrag ohne sicheren Namen",
+                    "Selection contains an entry without a safe name",
+                ),
             )
         })?;
         match target_vfs.stat(&target_root.join(name)) {
@@ -2507,7 +3505,10 @@ fn check_provider_file_capabilities(
     }) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Zielkopie wäre möglich, aber die Quellentfernung ist weder provideratomar noch als begrenzter Best-Effort-Pfad verfügbar",
+            tr(
+                "Zielkopie wäre möglich, aber die Quellentfernung ist weder provideratomar noch als begrenzter Best-Effort-Pfad verfügbar",
+                "Target copy would be possible, but source removal is available neither provider-atomically nor as a bounded best-effort path",
+            ),
         ));
     }
     if let Some(capabilities) = source_capabilities.as_ref().filter(|capabilities| {
@@ -2526,7 +3527,10 @@ fn check_provider_file_capabilities(
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden",
+            tr(
+                "Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden",
+                "Replace is bound for this target connection neither with quarantine nor as confirmed best effort",
+            ),
         ));
     }
     Ok(source_capabilities)
@@ -2720,11 +3724,14 @@ fn rename_command(args: RenameArgs, config_dir: &Path, output: &mut Output) -> i
     if !path.starts_with(resolved.endpoint.root()) || path == resolved.endpoint.root() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Rename-Pfad verlässt den gebundenen Root",
+            tr(
+                "Rename-Pfad verlässt den gebundenen Root",
+                "Rename path leaves the bound root",
+            ),
         ));
     }
     if let doppeldecker_core::RenameInteractionContract::Confirmed { limitations, .. } = contract {
-        eprintln!("Umbenennen · Best Effort");
+        eprintln!("{}", tr("Umbenennen · Best Effort", "Rename · Best Effort"));
         for limitation in limitations {
             eprintln!("{limitation}");
         }
@@ -2738,22 +3745,31 @@ fn rename_command(args: RenameArgs, config_dir: &Path, output: &mut Output) -> i
     match report.outcome {
         doppeldecker_core::RenameOutcome::Collision => {
             let existing = match report.existing_is_dir {
-                Some(true) => "ein vorhandener Ordner",
-                Some(false) => "eine vorhandene Datei",
-                None => "ein vorhandener Eintrag",
+                Some(true) => tr("ein vorhandener Ordner", "an existing directory"),
+                Some(false) => tr("eine vorhandene Datei", "an existing file"),
+                None => tr("ein vorhandener Eintrag", "an existing entry"),
             };
             Err(doppeldecker_core::coded_error(
                 io::ErrorKind::AlreadyExists,
                 doppeldecker_core::ErrorCode::AlreadyExists,
-                format!(
-                    "„{}“ ist bereits belegt ({existing}); es wurde nichts verändert",
-                    new_name
-                ),
+                if is_en() {
+                    format!("\"{new_name}\" is already taken ({existing}); nothing was changed")
+                } else {
+                    format!(
+                        "„{new_name}“ ist bereits belegt ({existing}); es wurde nichts verändert"
+                    )
+                },
             ))
         }
         doppeldecker_core::RenameOutcome::Renamed => {
             let renamed = report.new_path.clone().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "Rename-Report ohne neuen Pfad")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    tr(
+                        "Rename-Report ohne neuen Pfad",
+                        "Rename report missing new path",
+                    ),
+                )
             })?;
             output.event(serde_json::json!({
                 "event": "rename_result",
@@ -2769,7 +3785,11 @@ fn rename_command(args: RenameArgs, config_dir: &Path, output: &mut Output) -> i
                     format!(" (Best Effort: {})", report.limitations.join("; "))
                 }
             };
-            output.text(format!("Umbenannt: {}{class_note}", renamed.display()));
+            output.text(format!(
+                "{}: {}{class_note}",
+                tr("Umbenannt", "Renamed"),
+                renamed.display()
+            ));
             Ok(0)
         }
     }
@@ -2787,7 +3807,10 @@ fn bind_delete_preview_around_probe<T>(
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::Other,
             doppeldecker_core::ErrorCode::PlanDrift,
-            "Provider-Löschroot oder Auswahl änderten sich während der Capability-Probe",
+            tr(
+                "Provider-Löschroot oder Auswahl änderten sich während der Capability-Probe",
+                "Provider delete root or selection changed during capability probe",
+            ),
         ));
     }
     Ok((plan, result))
@@ -2815,7 +3838,10 @@ fn delete_command(args: DeleteArgs, config_dir: &Path, output: &mut Output) -> i
         doppeldecker_core::fileops::bind_local_file_operation_scope(&root_input, &item_paths)?;
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Lokale Einträge verwenden ausschließlich den Systempapierkorb",
+            tr(
+                "Lokale Einträge verwenden ausschließlich den Systempapierkorb",
+                "Local entries use the system trash exclusively",
+            ),
         ));
     }
     // Prozessbesitz vor Verbindung und mutierender Löschprobe (siehe
@@ -2829,7 +3855,10 @@ fn delete_command(args: DeleteArgs, config_dir: &Path, output: &mut Output) -> i
     if bound_root != root_input || bound_items != item_paths {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Löschpfade stimmen nicht mit dem frisch gebundenen Pane-Root überein",
+            tr(
+                "Löschpfade stimmen nicht mit dem frisch gebundenen Pane-Root überein",
+                "Delete paths do not match the freshly bound pane root",
+            ),
         ));
     }
     // Rootidentität und Löschplan werden rein lesend gebunden, bevor eine
@@ -2848,7 +3877,11 @@ fn delete_command(args: DeleteArgs, config_dir: &Path, output: &mut Output) -> i
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
-                    "Doppeldecker-Quarantäne ist nicht verfügbar; kein stiller Fallback: {}",
+                    "{}: {}",
+                    tr(
+                        "Doppeldecker-Quarantäne ist nicht verfügbar; kein stiller Fallback",
+                        "Doppeldecker quarantine is not available; no silent fallback",
+                    ),
                     capabilities.blockers.join("; ")
                 ),
             ))
@@ -2861,9 +3894,9 @@ fn delete_command(args: DeleteArgs, config_dir: &Path, output: &mut Output) -> i
         }
     };
     let effect = if mode == RemoteDeleteMode::Quarantine {
-        "QUARANTÄNISIEREN"
+        tr("QUARANTÄNISIEREN", "QUARANTINE")
     } else {
-        "DAUERHAFT LÖSCHEN"
+        tr("DAUERHAFT LÖSCHEN", "PERMANENTLY DELETE")
     };
     let phrase =
         needs_large_permanent_delete_confirmation(mode, plan.entries, plan.bytes).then(|| {
@@ -2938,7 +3971,11 @@ fn trash_command(args: TrashArgs, config_dir: &Path, output: &mut Output) -> io:
     let recovery = recover_trash_journals(&journal_dir)?;
     if !recovery.is_clean() {
         return Err(io::Error::other(format!(
-            "Papierkorb-Recovery ist noch ungeklärt: {}{}",
+            "{}: {}{}",
+            tr(
+                "Papierkorb-Recovery ist noch ungeklärt",
+                "Trash recovery is still unresolved",
+            ),
             recovery.recovery_paths.join(", "),
             recovery.errors.join("; ")
         )));
@@ -2956,10 +3993,17 @@ fn trash_command(args: TrashArgs, config_dir: &Path, output: &mut Output) -> io:
     }))?;
     // Die drei Zahlen ergeben zusammen die Gesamtzahl der Eintraege; ein unklarer
     // Ausgang bleibt sichtbar, statt in einer der beiden anderen Zahlen zu verschwinden.
-    output.text(format!(
-        "In den Papierkorb verschoben: {}; fehlgeschlagen: {}; Ausgang unklar: {}",
-        stats.trashed, stats.failed, stats.unclear
-    ));
+    output.text(if is_en() {
+        format!(
+            "Moved to trash: {}; failed: {}; outcome unclear: {}",
+            stats.trashed, stats.failed, stats.unclear
+        )
+    } else {
+        format!(
+            "In den Papierkorb verschoben: {}; fehlgeschlagen: {}; Ausgang unklar: {}",
+            stats.trashed, stats.failed, stats.unclear
+        )
+    });
     Ok(if complete { 0 } else { 2 })
 }
 
@@ -3023,11 +4067,19 @@ fn capabilities_command(
     if let Some(error) = probe_blocker {
         return Err(error);
     }
-    output.text(format!(
-        "Fähigkeiten für {} {} geprüft",
-        resolved.provider_label,
-        resolved.profile_id.as_deref().unwrap_or("-")
-    ));
+    output.text(if is_en() {
+        format!(
+            "Capabilities checked for {} {}",
+            resolved.provider_label,
+            resolved.profile_id.as_deref().unwrap_or("-")
+        )
+    } else {
+        format!(
+            "Fähigkeiten für {} {} geprüft",
+            resolved.provider_label,
+            resolved.profile_id.as_deref().unwrap_or("-")
+        )
+    });
     Ok(0)
 }
 
@@ -3043,7 +4095,13 @@ fn run_capability_probe<T>(
             coded_error(
                 previous.kind(),
                 error_code(previous),
-                format!("Nicht geprüft: Vorherige Fähigkeitsprobe blieb unklar oder verlor ihre Verbindung: {previous}"),
+                format!(
+                    "{}: {previous}",
+                    tr(
+                        "Nicht geprüft: Vorherige Fähigkeitsprobe blieb unklar oder verlor ihre Verbindung",
+                        "Not checked: previous capability probe remained unclear or lost its connection",
+                    )
+                ),
             ),
             &recovery_paths(previous),
         ));
@@ -3076,26 +4134,25 @@ fn capability_result<T: serde::Serialize>(result: io::Result<T>) -> serde_json::
 }
 
 fn require_stdin_confirmation(phrase: &str) -> io::Result<()> {
-    eprintln!("Exakt über stdin bestätigen: {phrase}");
+    eprintln!(
+        "{}: {phrase}",
+        tr("Exakt über stdin bestätigen", "Confirm exactly via stdin",)
+    );
     if read_stdin_line()? != phrase {
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             doppeldecker_core::ErrorCode::ConfirmationMismatch,
-            "Bestätigung stimmt nicht exakt überein",
+            tr(
+                "Bestätigung stimmt nicht exakt überein",
+                "Confirmation does not match exactly",
+            ),
         ));
     }
     Ok(())
 }
 
 fn open_cli_queue(config_dir: &Path) -> io::Result<OperationQueue> {
-    use std::os::unix::fs::DirBuilderExt;
-    // Neu erzeugte Konfiguration enthält auch private Recovery-Belege. Die
-    // Anlage mit 0700 verhindert fremde Schreibrechte auch bei großzügiger
-    // Umask; bestehende Verzeichnisse und ihre ACLs bleiben unverändert.
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(config_dir)?;
+    doppeldecker_core::os_io::create_dir_all_private(config_dir)?;
     OperationQueue::open(config_dir.join("operations-queue.json"))
 }
 
@@ -3112,7 +4169,11 @@ fn require_cli_queue_idle(queue: &OperationQueue, wirkung: &str) -> io::Result<(
     if snapshot.paused {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            format!("{wirkung} ist gesperrt, solange die Operations-Queue pausiert ist"),
+            if is_en() {
+                format!("{wirkung} is blocked while the operations queue is paused")
+            } else {
+                format!("{wirkung} ist gesperrt, solange die Operations-Queue pausiert ist")
+            },
         ));
     }
     let open = snapshot
@@ -3132,25 +4193,43 @@ fn require_cli_queue_idle(queue: &OperationQueue, wirkung: &str) -> io::Result<(
     }
     Err(io::Error::new(
         io::ErrorKind::WouldBlock,
-        format!(
-            "{wirkung} ist gesperrt, solange die Operations-Queue {open} offene oder zu prüfende Einträge enthält"
-        ),
+        if is_en() {
+            format!(
+                "{wirkung} is blocked while the operations queue contains {open} open or pending-review entries"
+            )
+        } else {
+            format!(
+                "{wirkung} ist gesperrt, solange die Operations-Queue {open} offene oder zu prüfende Einträge enthält"
+            )
+        },
     ))
 }
 
 fn file_best_effort_summary(stats: &doppeldecker_core::OpStats) -> Option<String> {
     let mut effects = Vec::new();
     if !stats.source_read_limitations.is_empty() {
-        effects.push("Quellinhalte geprüft; ausgewiesene Lesegrenzen bleiben");
+        effects.push(tr(
+            "Quellinhalte geprüft; ausgewiesene Lesegrenzen bleiben",
+            "source contents checked; stated read limitations remain",
+        ));
     }
     if stats.target_copy_new_best_effort {
-        effects.push("Zielinhalt neu angelegt");
+        effects.push(tr(
+            "Zielinhalt neu angelegt",
+            "target content newly created",
+        ));
     }
     if stats.target_replace_best_effort {
-        effects.push("Zieldatei dauerhaft ersetzt");
+        effects.push(tr(
+            "Zieldatei dauerhaft ersetzt",
+            "target file permanently replaced",
+        ));
     }
     if stats.source_removal_best_effort {
-        effects.push("Quelle nach vollständigem Readback begrenzt entfernt");
+        effects.push(tr(
+            "Quelle nach vollständigem Readback begrenzt entfernt",
+            "source bounded-removed after full readback",
+        ));
     }
     (!effects.is_empty()).then(|| format!(" — Best Effort: {}", effects.join("; ")))
 }
@@ -3162,43 +4241,70 @@ fn file_result_text(stats: &doppeldecker_core::OpStats) -> Vec<String> {
     // Exitcode 0, obwohl nichts verschoben wurde; die GUI weist beide Zahlen aus.
     let mut skipped = Vec::new();
     if stats.skipped > 0 {
-        skipped.push(format!("{} übersprungen", stats.skipped));
+        skipped.push(if is_en() {
+            format!("{} skipped", stats.skipped)
+        } else {
+            format!("{} übersprungen", stats.skipped)
+        });
     }
     if stats.symlinks_skipped > 0 {
-        skipped.push(format!("{} Symlink(s) ausgelassen", stats.symlinks_skipped));
+        skipped.push(if is_en() {
+            format!("{} symlink(s) skipped", stats.symlinks_skipped)
+        } else {
+            format!("{} Symlink(s) ausgelassen", stats.symlinks_skipped)
+        });
     }
     let skipped = if skipped.is_empty() {
         String::new()
     } else {
         format!(", {}", skipped.join(", "))
     };
-    let mut lines = vec![format!(
-        "{}: {} Dateien, {} Bytes{}{}",
-        if stats.cancelled {
-            "Abgebrochen"
-        } else if stats.incomplete_resource_forks > 0 || !stats.retained_source_paths.is_empty() {
-            "Mit Auslassungen"
-        } else {
-            "Fertig"
-        },
-        stats.files,
-        stats.bytes,
-        skipped,
-        assurance,
-    )];
-    lines.extend(
-        stats
-            .retained_source_paths
-            .iter()
-            .map(|path| format!("Verschieben unvollständig; Quelle erhalten: {path}")),
-    );
+    let status = if stats.cancelled {
+        tr("Abgebrochen", "Cancelled")
+    } else if stats.incomplete_resource_forks > 0 || !stats.retained_source_paths.is_empty() {
+        tr("Mit Auslassungen", "Completed with omissions")
+    } else {
+        tr("Fertig", "Done")
+    };
+    let mut lines = vec![if is_en() {
+        format!(
+            "{status}: {} files, {} bytes{skipped}{assurance}",
+            stats.files, stats.bytes,
+        )
+    } else {
+        format!(
+            "{status}: {} Dateien, {} Bytes{skipped}{assurance}",
+            stats.files, stats.bytes,
+        )
+    }];
+    lines.extend(stats.retained_source_paths.iter().map(|path| {
+        format!(
+            "{}: {path}",
+            tr(
+                "Verschieben unvollständig; Quelle erhalten",
+                "Move incomplete; source preserved",
+            )
+        )
+    }));
     lines.extend(stats.source_read_limitations.iter().cloned());
     lines.extend(stats.target_write_limitations.iter().cloned());
     lines.extend(stats.temp_recovery_paths.iter().map(|path| {
         if stats.retained_backup_paths.contains(path) {
-            format!("Übertragung abgeschlossen; Sicherung erhalten: {path}")
+            format!(
+                "{}: {path}",
+                tr(
+                    "Übertragung abgeschlossen; Sicherung erhalten",
+                    "Transfer completed; backup preserved",
+                )
+            )
         } else {
-            format!("Möglicher Temp-Recoverypfad (nicht automatisch löschen): {path}")
+            format!(
+                "{}: {path}",
+                tr(
+                    "Möglicher Temp-Recoverypfad (nicht automatisch löschen)",
+                    "Possible temp recovery path (do not delete automatically)",
+                )
+            )
         }
     }));
     lines
@@ -3230,12 +4336,21 @@ fn emit_queue_result(
         }
         QueueExecutionResult::AwaitingConfirmation { reason, .. } => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("Queue wartet auf manuelle Klärung: {reason}"),
+            format!(
+                "{}: {reason}",
+                tr(
+                    "Queue wartet auf manuelle Klärung",
+                    "Queue is awaiting manual review",
+                )
+            ),
         )),
         QueueExecutionResult::Sync(_) | QueueExecutionResult::Bidirectional(_) => {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Dateikommando erhielt einen fremden Queue-Ergebnistyp",
+                tr(
+                    "Dateikommando erhielt einen fremden Queue-Ergebnistyp",
+                    "File command received an unexpected queue result type",
+                ),
             ))
         }
     }
@@ -3252,27 +4367,44 @@ fn real_command(args: RealArgs, config_dir: &Path, output: &mut Output) -> io::R
     // nicht durch einen direkten Realmoduslauf überholt werden: Seine gebundenen Roots
     // und Quarantänezustände könnten sonst vor dem späteren Claim verändert werden.
     let queue = open_cli_queue(config_dir)?;
-    require_cli_queue_idle(&queue, "Lokaler Realmodus")?;
+    require_cli_queue_idle(&queue, tr("Lokaler Realmodus", "Local real mode"))?;
     let source = expand_and_canonicalize(&args.sync.source)?;
     let target = expand_and_canonicalize(&args.sync.target)?;
     reject_audit_inside_roots(&audit, &[&source, &target])?;
     output.event(serde_json::json!({ "event": "preparing" }))?;
     if !output.json {
-        eprintln!("Realmodus-Vorprüfung: Mounts, Listings, Plan, Platz und Restore-Probe …");
+        eprintln!(
+            "{}",
+            tr(
+                "Realmodus-Vorprüfung: Mounts, Listings, Plan, Platz und Restore-Probe …",
+                "Real-mode precheck: mounts, listings, plan, space, and restore probe ...",
+            )
+        );
     }
     let prepared = doppeldecker_core::prepare_local_real_run_for_queue(
         &queue, &source, &target, options, None,
     )?;
     let preview = prepared.preview();
     output.event(serde_json::json!({ "event": "real_preview", "preview": preview }))?;
-    output.text(format!(
-        "REAL vorbereitet: {} neu, {} Ersetzungen, {} Quarantäne-Einträge; {} / {} Bytes benötigt/verfügbar",
-        preview.impact.new_files,
-        preview.impact.replacements,
-        preview.impact.quarantine_entries,
-        preview.impact.required_available_bytes,
-        preview.impact.available_bytes
-    ));
+    output.text(if is_en() {
+        format!(
+            "REAL prepared: {} new, {} replacements, {} quarantine entries; {} / {} bytes required/available",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.quarantine_entries,
+            preview.impact.required_available_bytes,
+            preview.impact.available_bytes
+        )
+    } else {
+        format!(
+            "REAL vorbereitet: {} neu, {} Ersetzungen, {} Quarantäne-Einträge; {} / {} Bytes benötigt/verfügbar",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.quarantine_entries,
+            preview.impact.required_available_bytes,
+            preview.impact.available_bytes
+        )
+    });
 
     let effects_confirmed = read_run_confirmation(preview)?;
     let cancel = install_cancel_handler()?;
@@ -3308,22 +4440,35 @@ fn sync_root_label(identity: &doppeldecker_core::RootIdentity) -> String {
 
 fn read_run_confirmation(preview: &RealRunPreview) -> io::Result<bool> {
     eprintln!(
-        "Quelle: {} → Ziel: {}",
+        "{}: {} → {}: {}",
+        tr("Quelle", "Source"),
         sync_root_label(&preview.source_identity),
+        tr("Ziel", "Target"),
         sync_root_label(&preview.target_identity)
     );
     for warning in &preview.scope_warnings {
-        eprintln!("Hinweis: {warning}");
+        eprintln!("{}: {warning}", tr("Hinweis", "Note"));
     }
-    eprintln!(
-        "{} neue Dateien, {} Ersetzungen, {} Metadatenänderungen und {} Quarantäne-Einträge.",
-        preview.impact.new_files,
-        preview.impact.replacements,
-        preview.impact.metadata_changes,
-        preview.impact.quarantine_entries
-    );
-    eprintln!("Angezeigte Sync-Wirkung ausführen? [ja/Nein]");
-    Ok(read_stdin_line()?.eq_ignore_ascii_case("ja"))
+    if is_en() {
+        eprintln!(
+            "{} new files, {} replacements, {} metadata changes, and {} quarantine entries.",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.metadata_changes,
+            preview.impact.quarantine_entries
+        );
+        eprintln!("Execute the displayed sync effects? [yes/No]");
+    } else {
+        eprintln!(
+            "{} neue Dateien, {} Ersetzungen, {} Metadatenänderungen und {} Quarantäne-Einträge.",
+            preview.impact.new_files,
+            preview.impact.replacements,
+            preview.impact.metadata_changes,
+            preview.impact.quarantine_entries
+        );
+        eprintln!("Angezeigte Sync-Wirkung ausführen? [ja/Nein]");
+    }
+    Ok(is_yes_confirmation(&read_stdin_line()?))
 }
 
 fn emit_throttled_progress(output: &mut Output, last: &mut Instant, progress: &Progress) {
@@ -3341,18 +4486,29 @@ fn emit_sync_result(
     audit: &Path,
 ) -> io::Result<i32> {
     output.event(serde_json::json!({ "event": event, "stats": stats, "audit": audit }))?;
-    output.text(format!(
-        "{}: {} kopiert, {} Metadaten, {} quarantänisiert, {} Bytes",
-        if stats.cancelled {
-            "Abgebrochen"
-        } else {
-            "Fertig"
-        },
-        stats.files_copied,
-        stats.metadata_updated,
-        stats.files_deleted,
-        stats.bytes_copied
-    ));
+    output.text(if is_en() {
+        format!(
+            "{}: {} copied, {} metadata, {} quarantined, {} bytes",
+            if stats.cancelled { "Cancelled" } else { "Done" },
+            stats.files_copied,
+            stats.metadata_updated,
+            stats.files_deleted,
+            stats.bytes_copied
+        )
+    } else {
+        format!(
+            "{}: {} kopiert, {} Metadaten, {} quarantänisiert, {} Bytes",
+            if stats.cancelled {
+                "Abgebrochen"
+            } else {
+                "Fertig"
+            },
+            stats.files_copied,
+            stats.metadata_updated,
+            stats.files_deleted,
+            stats.bytes_copied
+        )
+    });
     if !stats.directory_stream_report.is_empty() {
         output.text(doppeldecker_core::error::directory_stream_report_text(
             &stats.directory_stream_report,
@@ -3377,7 +4533,11 @@ fn emit_sync_result(
     }
     for path in &stats.temp_recovery_paths {
         output.text(format!(
-            "Möglicher Temp-Recoverypfad (nicht automatisch löschen): {path}"
+            "{}: {path}",
+            tr(
+                "Möglicher Temp-Recoverypfad (nicht automatisch löschen)",
+                "Possible temp recovery path (do not delete automatically)",
+            )
         ));
     }
     Ok(if stats.cancelled { 130 } else { 0 })
@@ -3387,19 +4547,30 @@ fn emit_progress(output: &mut Output, progress: &Progress) {
     if output.json {
         let _ = output.event(serde_json::json!({ "event": "progress", "progress": progress }));
     } else {
-        eprintln!(
-            "{}: {}/{} Dateien, {}/{} Bytes{}",
-            progress.phase,
-            progress.files_done,
-            progress.files_total,
-            progress.bytes_done,
-            progress.bytes_total,
-            if progress.current.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", progress.current)
-            }
-        );
+        let current = if progress.current.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", progress.current)
+        };
+        if is_en() {
+            eprintln!(
+                "{}: {}/{} files, {}/{} bytes{current}",
+                progress.phase,
+                progress.files_done,
+                progress.files_total,
+                progress.bytes_done,
+                progress.bytes_total,
+            );
+        } else {
+            eprintln!(
+                "{}: {}/{} Dateien, {}/{} Bytes{current}",
+                progress.phase,
+                progress.files_done,
+                progress.files_total,
+                progress.bytes_done,
+                progress.bytes_total,
+            );
+        }
     }
 }
 
@@ -3423,7 +4594,11 @@ fn queue_commit_error(
         doppeldecker_core::coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!("{execution_error}; auch der {context} scheiterte: {journal_error}"),
+            if is_en() {
+                format!("{execution_error}; {context} also failed: {journal_error}")
+            } else {
+                format!("{execution_error}; auch der {context} scheiterte: {journal_error}")
+            },
         ),
         &paths,
     );
@@ -3438,7 +4613,11 @@ fn preserve_bidirectional_interruption_error(
     interrupted_commit: io::Result<()>,
 ) -> io::Result<()> {
     interrupted_commit.map_err(|journal_error| {
-        queue_commit_error(execution_error, &journal_error, "Queue-Fehlercommit")
+        queue_commit_error(
+            execution_error,
+            &journal_error,
+            tr("Queue-Fehlercommit", "queue error commit"),
+        )
     })
 }
 
@@ -3468,11 +4647,19 @@ fn bidirectional_command(
                 "pair_id": pair_id,
                 "preview": prepared.preview(),
             }))?;
-            output.text(format!(
-                "Bidirektionaler Plan: {} Aktionen, {} offene Konflikte",
-                prepared.preview().plan.actions.len(),
-                prepared.preview().plan.conflicts
-            ));
+            output.text(if is_en() {
+                format!(
+                    "Bidirectional plan: {} actions, {} open conflicts",
+                    prepared.preview().plan.actions.len(),
+                    prepared.preview().plan.conflicts
+                )
+            } else {
+                format!(
+                    "Bidirektionaler Plan: {} Aktionen, {} offene Konflikte",
+                    prepared.preview().plan.actions.len(),
+                    prepared.preview().plan.conflicts
+                )
+            });
             print_bidirectional_effects(prepared.preview());
             prepared.discard()?;
             Ok(0)
@@ -3482,7 +4669,7 @@ fn bidirectional_command(
                 prepare_bidirectional_arguments(&args)?;
             // Prozessbesitz vor Realmodus-Proben und Laufjournal halten.
             let queue = open_cli_queue(config_dir)?;
-            require_cli_queue_idle(&queue, "Bidirektionaler Lauf")?;
+            require_cli_queue_idle(&queue, tr("Bidirektionaler Lauf", "Bidirectional run"))?;
             let prepared = doppeldecker_core::bidirectional::prepare_local_bidirectional_with_decisions_bound_for_queue(
                 &queue,
                 pair_id,
@@ -3535,7 +4722,10 @@ fn bidirectional_command(
                     &queue, operation_id, &args.pair_name, &left, &right, &baseline,
                 )?
             } else {
-                require_cli_queue_idle(&queue, "Bidirektionales Resume")?;
+                require_cli_queue_idle(
+                    &queue,
+                    tr("Bidirektionales Resume", "Bidirectional resume"),
+                )?;
                 doppeldecker_core::prepare_resume_local_bidirectional_for_queue(
                     &queue,
                     &args.pair_name,
@@ -3574,7 +4764,10 @@ fn bidirectional_command(
                     &queue, operation_id, &args.pair_name, &left, &right, &baseline,
                 )?
             } else {
-                require_cli_queue_idle(&queue, "Bidirektionales Rollback")?;
+                require_cli_queue_idle(
+                    &queue,
+                    tr("Bidirektionales Rollback", "Bidirectional rollback"),
+                )?;
                 doppeldecker_core::prepare_local_bidirectional_rollback_for_queue(
                     &queue,
                     &args.pair_name,
@@ -3587,11 +4780,18 @@ fn bidirectional_command(
                 "event": "bidirectional_rollback_preview",
                 "preview": prepared.preview(),
             }))?;
-            eprintln!(
-                "{} Teilprojektion(en) rückwärts wiederherstellen? [ja/Nein]",
-                prepared.preview().committed_projections
-            );
-            let run = prepared.confirm_effects(read_stdin_line()?.eq_ignore_ascii_case("ja"))?;
+            if is_en() {
+                eprintln!(
+                    "Roll back {} partial projection(s) in reverse? [yes/No]",
+                    prepared.preview().committed_projections
+                );
+            } else {
+                eprintln!(
+                    "{} Teilprojektion(en) rückwärts wiederherstellen? [ja/Nein]",
+                    prepared.preview().committed_projections
+                );
+            }
+            let run = prepared.confirm_effects(is_yes_confirmation(&read_stdin_line()?))?;
             let cancel = install_cancel_handler()?;
             let stats = match run.execute(&cancel) {
                 Ok(stats) => stats,
@@ -3644,10 +4844,17 @@ fn bidirectional_command(
                 "recovery_paths": recovery_paths,
                 "stats": stats,
             }))?;
-            output.text(format!(
-                "Rollback abgeschlossen: {} Projektionen",
-                stats.projections_rolled_back
-            ));
+            output.text(if is_en() {
+                format!(
+                    "Rollback completed: {} projections",
+                    stats.projections_rolled_back
+                )
+            } else {
+                format!(
+                    "Rollback abgeschlossen: {} Projektionen",
+                    stats.projections_rolled_back
+                )
+            });
             Ok(0)
         }
     }
@@ -3672,14 +4879,23 @@ fn execute_bidirectional_prepared(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, blocker));
     }
     print_bidirectional_effects(prepared.preview());
-    eprintln!("Bidirektionale Wirkung der gebundenen Vorschau ausführen? [ja/Nein]");
-    let confirmed = read_stdin_line()?.eq_ignore_ascii_case("ja");
+    eprintln!(
+        "{}",
+        tr(
+            "Bidirektionale Wirkung der gebundenen Vorschau ausführen? [ja/Nein]",
+            "Execute the bidirectional effects of the bound preview? [yes/No]",
+        )
+    );
+    let confirmed = is_yes_confirmation(&read_stdin_line()?);
     if !confirmed && new_operation.is_some() {
         prepared.discard()?;
         return Err(doppeldecker_core::coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::ConfirmationMismatch,
-            "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+            tr(
+                "Die angezeigte bidirektionale Wirkung wurde nicht bestätigt",
+                "The displayed bidirectional effects were not confirmed",
+            ),
         ));
     }
     let cancel = install_cancel_handler()?;
@@ -3756,14 +4972,15 @@ fn execute_bidirectional_prepared(
                     Err(execution_error) => queue_commit_error(
                         execution_error,
                         &journal_error,
-                        "Queue-Fortschrittscommit",
+                        tr("Queue-Fortschrittscommit", "queue progress commit"),
                     ),
                     Ok(_) => queue_commit_error(
-                        &io::Error::other(
+                        &io::Error::other(tr(
                             "Bidirektionale Ausführung meldete Erfolg oder kontrollierten Abbruch",
-                        ),
+                            "Bidirectional execution reported success or controlled cancellation",
+                        )),
                         &journal_error,
-                        "Queue-Fortschrittscommit",
+                        tr("Queue-Fortschrittscommit", "queue progress commit"),
                     ),
                 },
                 None => result.unwrap_err(),
@@ -3808,10 +5025,17 @@ fn execute_bidirectional_prepared(
         "recovery_paths": recovery_paths,
         "stats": stats,
     }))?;
-    output.text(format!(
-        "Bidirektionaler Lauf abgeschlossen: Baseline-Generation {}",
-        stats.baseline_generation
-    ));
+    output.text(if is_en() {
+        format!(
+            "Bidirectional run completed: baseline generation {}",
+            stats.baseline_generation
+        )
+    } else {
+        format!(
+            "Bidirektionaler Lauf abgeschlossen: Baseline-Generation {}",
+            stats.baseline_generation
+        )
+    });
     Ok(0)
 }
 
@@ -3864,7 +5088,10 @@ fn bidirectional_recovery_operation(
         if matched.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Mehrere Strict-Queueeinträge beanspruchen denselben Recoverylauf",
+                tr(
+                    "Mehrere Strict-Queueeinträge beanspruchen denselben Recoverylauf",
+                    "Multiple strict queue entries claim the same recovery run",
+                ),
             ));
         }
         // Der Core prüft anschließend weiterhin den exakten gespeicherten
@@ -3896,7 +5123,10 @@ fn finish_bidirectional_cli_completion(
         "operation_id": operation_id,
         "recovery_paths": recovery_paths,
     }))?;
-    output.text("Bidirektionaler Queueabschluss bestätigt; Abschlussjournal bereinigt");
+    output.text(tr(
+        "Bidirektionaler Queueabschluss bestätigt; Abschlussjournal bereinigt",
+        "Bidirectional queue completion confirmed; completion journal cleaned up",
+    ));
     Ok(true)
 }
 
@@ -3912,20 +5142,31 @@ fn bidirectional_queue_recovery_paths(queue: &OperationQueue, operation_id: &str
 
 fn print_bidirectional_recovery_paths(paths: &[String]) {
     for path in paths {
-        eprintln!("Erhaltener Recoverybestand: {path}");
+        eprintln!(
+            "{}: {path}",
+            tr("Erhaltener Recoverybestand", "Preserved recovery data")
+        );
     }
 }
 
 fn print_bidirectional_effects(preview: &doppeldecker_core::LocalBidirectionalPreview) {
     use doppeldecker_core::bidirectional::{BidirectionalAction, SyncDirection};
     eprintln!(
-        "Links: {} ↔ Rechts: {}",
+        "{}: {} ↔ {}: {}",
+        tr("Links", "Left"),
         sync_root_label(&preview.plan.left_root_identity),
+        tr("Rechts", "Right"),
         sync_root_label(&preview.plan.right_root_identity)
     );
-    eprintln!("Gebundener Gesamtplan; Resume führt ausschließlich offene Projektionen aus:");
+    eprintln!(
+        "{}",
+        tr(
+            "Gebundener Gesamtplan; Resume führt ausschließlich offene Projektionen aus:",
+            "Bound overall plan; resume executes only open projections:",
+        )
+    );
     for warning in &preview.scope_warnings {
-        eprintln!("Hinweis: {warning}");
+        eprintln!("{}: {warning}", tr("Hinweis", "Note"));
     }
     for action in &preview.plan.actions {
         match action {
@@ -3936,15 +5177,15 @@ fn print_bidirectional_effects(preview: &doppeldecker_core::LocalBidirectionalPr
                 ..
             } => {
                 let label = if expected_target.is_some() {
-                    "Ersetzen"
+                    tr("Ersetzen", "Replace")
                 } else {
-                    "Kopieren"
+                    tr("Kopieren", "Copy")
                 };
                 eprintln!(
                     "{label} {}: {:?}",
                     match direction {
-                        SyncDirection::LeftToRight => "Links → Rechts",
-                        SyncDirection::RightToLeft => "Rechts → Links",
+                        SyncDirection::LeftToRight => tr("Links → Rechts", "Left → Right"),
+                        SyncDirection::RightToLeft => tr("Rechts → Links", "Right → Left"),
                     },
                     path.display_lossy()
                 );
@@ -3956,15 +5197,18 @@ fn print_bidirectional_effects(preview: &doppeldecker_core::LocalBidirectionalPr
                 path, direction, ..
             } => {
                 let label = if matches!(action, BidirectionalAction::Delete { .. }) {
-                    "In Quarantäne entfernen"
+                    tr("In Quarantäne entfernen", "Move to quarantine")
                 } else {
-                    "Typ ersetzen (Altversion in Quarantäne)"
+                    tr(
+                        "Typ ersetzen (Altversion in Quarantäne)",
+                        "Replace type (old version in quarantine)",
+                    )
                 };
                 eprintln!(
                     "{label} {}: {:?}",
                     match direction {
-                        SyncDirection::LeftToRight => "rechts",
-                        SyncDirection::RightToLeft => "links",
+                        SyncDirection::LeftToRight => tr("rechts", "right"),
+                        SyncDirection::RightToLeft => tr("links", "left"),
                     },
                     path.display_lossy()
                 );
@@ -3977,7 +5221,8 @@ fn print_bidirectional_effects(preview: &doppeldecker_core::LocalBidirectionalPr
                 ..
             } => {
                 eprintln!(
-                    "Konfliktkopie {source_side:?} {:?} → {target_side:?} {:?}",
+                    "{} {source_side:?} {:?} → {target_side:?} {:?}",
+                    tr("Konfliktkopie", "Conflict copy"),
                     source_path.display_lossy(),
                     target_path.display_lossy()
                 );
@@ -3985,7 +5230,13 @@ fn print_bidirectional_effects(preview: &doppeldecker_core::LocalBidirectionalPr
             _ => {}
         }
     }
-    eprintln!("Bestehende Fassungen und entfernte Einträge werden in Quarantäne gesichert.");
+    eprintln!(
+        "{}",
+        tr(
+            "Bestehende Fassungen und entfernte Einträge werden in Quarantäne gesichert.",
+            "Existing versions and removed entries are backed up in quarantine.",
+        )
+    );
 }
 
 /// Bindet beide Roots und die Baseline eines bidirektionalen Laufs.
@@ -4003,7 +5254,10 @@ fn bidirectional_roots_and_baseline(
     if baseline.starts_with(&left) || baseline.starts_with(&right) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Baseline-Datei darf nicht innerhalb eines synchronisierten Roots liegen",
+            tr(
+                "Baseline-Datei darf nicht innerhalb eines synchronisierten Roots liegen",
+                "Baseline file must not be located inside a synchronized root",
+            ),
         ));
     }
     Ok((left, right, baseline))
@@ -4027,11 +5281,19 @@ fn reject_audit_inside_roots(audit: &Path, roots: &[&Path]) -> io::Result<()> {
         if audit.starts_with(root) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "Auditdatei darf nicht innerhalb eines synchronisierten Roots liegen: {} unter {}",
-                    audit.display(),
-                    root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "Audit file must not be located inside a synchronized root: {} under {}",
+                        audit.display(),
+                        root.display()
+                    )
+                } else {
+                    format!(
+                        "Auditdatei darf nicht innerhalb eines synchronisierten Roots liegen: {} unter {}",
+                        audit.display(),
+                        root.display()
+                    )
+                },
             ));
         }
     }
@@ -4078,7 +5340,10 @@ fn canonicalize_existing_prefix(path: &Path) -> io::Result<PathBuf> {
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Pfad besitzt keinen auflösbaren Vorfahren",
+                    tr(
+                        "Pfad besitzt keinen auflösbaren Vorfahren",
+                        "Path has no resolvable ancestor",
+                    ),
                 ))
             }
         }
@@ -4108,18 +5373,28 @@ fn parse_pair_id(value: &str) -> io::Result<PairId> {
     if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Paar-ID muss aus genau 32 Hexzeichen bestehen",
+            tr(
+                "Paar-ID muss aus genau 32 Hexzeichen bestehen",
+                "Pair ID must consist of exactly 32 hex characters",
+            ),
         ));
     }
     let mut bytes = [0_u8; 16];
     for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Paar-ID ist ungültig"))?;
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr("Paar-ID ist ungültig", "Pair ID is invalid"),
+            )
+        })?;
     }
     if bytes == [0; 16] {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Paar-ID darf nicht Null sein",
+            tr(
+                "Paar-ID darf nicht Null sein",
+                "Pair ID must not be all zeros",
+            ),
         ));
     }
     Ok(PairId(bytes))
@@ -4136,43 +5411,38 @@ fn read_resolutions(path: &Path) -> io::Result<Vec<ConflictResolution>> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Entscheidungsdatei ist keine kleine reguläre Datei",
+            tr(
+                "Entscheidungsdatei ist keine kleine reguläre Datei",
+                "Resolutions file is not a small regular file",
+            ),
         ));
     }
     let data = read_resolution_contents(&path)?;
     serde_json::from_slice(&data).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Entscheidungsdatei ist ungültig: {error}"),
+            format!(
+                "{}: {error}",
+                tr(
+                    "Entscheidungsdatei ist ungültig",
+                    "Resolutions file is invalid"
+                )
+            ),
         )
     })
 }
 
 fn read_resolution_contents(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    // Zwischen Pfadprüfung und Öffnen kann der letzte Name ausgetauscht werden.
-    // NOFOLLOW verhindert den Symlinkzugriff; NONBLOCK lässt einen neuen FIFO
-    // ohne Schreiber bis zur Prüfung des tatsächlich geöffneten Handles gelangen.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| {
-            if error.raw_os_error() == Some(libc::ELOOP) {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Entscheidungsdatei ist ein Symlink",
-                )
-            } else {
-                error
-            }
-        })?;
+    let file = doppeldecker_core::os_io::open_regular_read_nofollow(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_RESOLUTION_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Entscheidungsdatei ist keine kleine reguläre Datei",
+            tr(
+                "Entscheidungsdatei ist keine kleine reguläre Datei",
+                "Resolutions file is not a small regular file",
+            ),
         ));
     }
     // Das Limit gilt auch bei Wachstum nach der Handleprüfung. Ein Zusatzbyte
@@ -4182,7 +5452,10 @@ fn read_resolution_contents(path: &Path) -> io::Result<Vec<u8>> {
     if data.len() as u64 > MAX_RESOLUTION_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Entscheidungsdatei überschreitet 16 MiB",
+            tr(
+                "Entscheidungsdatei überschreitet 16 MiB",
+                "Resolutions file exceeds 16 MiB",
+            ),
         ));
     }
     Ok(data)
@@ -4198,7 +5471,10 @@ fn absolute_state_path(path: &Path) -> io::Result<PathBuf> {
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Baseline-Pfad darf keine Punkt- oder Elternkomponente enthalten",
+            tr(
+                "Baseline-Pfad darf keine Punkt- oder Elternkomponente enthalten",
+                "Baseline path must not contain current or parent directory components",
+            ),
         ));
     }
     let path = if path.is_absolute() {
@@ -4250,11 +5526,17 @@ fn quarantine_command(
             let scope = QuarantineScope::for_target(&args.target)?;
             scope.require_run(&args.run)?;
             let expected = format!("RESTORE {} {}", args.run, args.path);
-            eprintln!("Exakt über stdin bestätigen: {expected}");
+            eprintln!(
+                "{}: {expected}",
+                tr("Exakt über stdin bestätigen", "Confirm exactly via stdin")
+            );
             if read_stdin_line()? != expected {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Restore-Bestätigung stimmt nicht überein",
+                    tr(
+                        "Restore-Bestätigung stimmt nicht überein",
+                        "Restore confirmation does not match",
+                    ),
                 ));
             }
             let restored = scope.restore(&args.run, &args.path)?;
@@ -4264,11 +5546,17 @@ fn quarantine_command(
                 "outcome": restored.outcome,
             }))?;
             match restored.outcome {
-                doppeldecker_core::QuarantineRestoreOutcome::Restored => {
-                    output.text(format!("Wiederhergestellt: {}", restored.path.display()))
-                }
+                doppeldecker_core::QuarantineRestoreOutcome::Restored => output.text(format!(
+                    "{}: {}",
+                    tr("Wiederhergestellt", "Restored"),
+                    restored.path.display()
+                )),
                 doppeldecker_core::QuarantineRestoreOutcome::Reconciled => output.text(format!(
-                    "Restore-Abschluss bestätigt: {}",
+                    "{}: {}",
+                    tr(
+                        "Restore-Abschluss bestätigt",
+                        "Restore completion confirmed"
+                    ),
                     restored.path.display()
                 )),
             }
@@ -4278,12 +5566,18 @@ fn quarantine_command(
             let _queue_lock = open_cli_queue(config_dir)?;
             let scope = QuarantineScope::for_target(&args.target)?;
             scope.require_run(&args.run)?;
-            let expected = format!("LEEREN {}", args.run);
-            eprintln!("Exakt über stdin bestätigen: {expected}");
+            let expected = format!("{} {}", tr("LEEREN", "PURGE"), args.run);
+            eprintln!(
+                "{}: {expected}",
+                tr("Exakt über stdin bestätigen", "Confirm exactly via stdin")
+            );
             if read_stdin_line()? != expected {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Leeren-Bestätigung stimmt nicht überein",
+                    tr(
+                        "Leeren-Bestätigung stimmt nicht überein",
+                        "Purge confirmation does not match",
+                    ),
                 ));
             }
             scope.purge(&args.run)?;
@@ -4293,42 +5587,75 @@ fn quarantine_command(
                 "contents_empty": true,
                 "recovery_tombstone_visible": true,
             }))?;
-            output.text(format!(
-                "Inhalte von Quarantänelauf {} geleert; Recovery-Tombstone bleibt sichtbar",
-                args.run
-            ));
+            output.text(if is_en() {
+                format!(
+                    "Contents of quarantine run {} purged; recovery tombstone remains visible",
+                    args.run
+                )
+            } else {
+                format!(
+                    "Inhalte von Quarantänelauf {} geleert; Recovery-Tombstone bleibt sichtbar",
+                    args.run
+                )
+            });
         }
     }
     Ok(0)
 }
 
 fn quarantine_run_text(run: &doppeldecker_core::QuarantineRun) -> String {
-    format!(
-        "{} · {:?} · {}/{} physisch vorhanden · {} automatisch wiederherstellbar · {} nur manuell rettbar · {} Abschlussprüfung(en) · {} Bytes physisch vorhanden",
-        run.id,
-        run.status,
-        run.items_available,
-        run.items_total,
-        run.items_restorable,
-        run.items_manual_recovery,
-        run.items_recovery_pending,
-        run.bytes_available
-    )
+    if is_en() {
+        format!(
+            "{} · {:?} · {}/{} physically present · {} automatically restorable · {} manual recovery only · {} completion check(s) · {} bytes physically present",
+            run.id,
+            run.status,
+            run.items_available,
+            run.items_total,
+            run.items_restorable,
+            run.items_manual_recovery,
+            run.items_recovery_pending,
+            run.bytes_available
+        )
+    } else {
+        format!(
+            "{} · {:?} · {}/{} physisch vorhanden · {} automatisch wiederherstellbar · {} nur manuell rettbar · {} Abschlussprüfung(en) · {} Bytes physisch vorhanden",
+            run.id,
+            run.status,
+            run.items_available,
+            run.items_total,
+            run.items_restorable,
+            run.items_manual_recovery,
+            run.items_recovery_pending,
+            run.bytes_available
+        )
+    }
 }
 
 fn quarantine_entry_status(entry: &doppeldecker_core::QuarantineEntry) -> &'static str {
     if entry.restored {
-        "wiederhergestellt"
+        tr("wiederhergestellt", "restored")
     } else if entry.manual_recovery_required {
-        "physisch vorhanden · nur manuell rettbar"
+        tr(
+            "physisch vorhanden · nur manuell rettbar",
+            "physically present · manual recovery only",
+        )
     } else if entry.recovery_pending && !entry.available {
-        "physisch nicht vorhanden · Restore-Abschlussprüfung ausstehend"
+        tr(
+            "physisch nicht vorhanden · Restore-Abschlussprüfung ausstehend",
+            "not physically present · restore completion check pending",
+        )
     } else if entry.available && entry.automatic_restore_available {
-        "physisch vorhanden · automatisch wiederherstellbar"
+        tr(
+            "physisch vorhanden · automatisch wiederherstellbar",
+            "physically present · automatically restorable",
+        )
     } else if entry.available {
-        "physisch vorhanden · automatische Wiederherstellung gesperrt"
+        tr(
+            "physisch vorhanden · automatische Wiederherstellung gesperrt",
+            "physically present · automatic restore blocked",
+        )
     } else {
-        "Quarantäneeintrag fehlt"
+        tr("Quarantäneeintrag fehlt", "quarantine entry missing")
     }
 }
 
@@ -4350,7 +5677,10 @@ fn canonicalize_parent_preserving_final_entry(path: &Path) -> io::Result<PathBuf
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Papierkorb-Pfad besitzt keinen Elternordner",
+            tr(
+                "Papierkorb-Pfad besitzt keinen Elternordner",
+                "Trash path has no parent directory",
+            ),
         )
     })?;
     let name = path
@@ -4359,7 +5689,10 @@ fn canonicalize_parent_preserving_final_entry(path: &Path) -> io::Result<PathBuf
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Papierkorb-Pfad besitzt keinen Eintragsnamen",
+                tr(
+                    "Papierkorb-Pfad besitzt keinen Eintragsnamen",
+                    "Trash path has no entry name",
+                ),
             )
         })?;
     Ok(std::fs::canonicalize(parent)?.join(name))
@@ -4383,10 +5716,17 @@ fn default_user_paths_forbidden() -> bool {
 fn missing_explicit_path_error(flag: &str, would_use: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "{NO_DEFAULT_USER_PATHS_ENV} ist gesetzt: {flag} muss ausdrücklich angegeben \
-             werden, weil der Rückfall auf {would_use} hier verboten ist"
-        ),
+        if is_en() {
+            format!(
+                "{NO_DEFAULT_USER_PATHS_ENV} is set: {flag} must be explicitly specified \
+                 because falling back to {would_use} is forbidden here"
+            )
+        } else {
+            format!(
+                "{NO_DEFAULT_USER_PATHS_ENV} ist gesetzt: {flag} muss ausdrücklich angegeben \
+                 werden, weil der Rückfall auf {would_use} hier verboten ist"
+            )
+        },
     )
 }
 
@@ -4396,7 +5736,10 @@ fn resolve_config_dir(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
         Some(dir) => Ok(expand_home_path(dir)),
         None if default_user_paths_forbidden() => Err(missing_explicit_path_error(
             "--config-dir",
-            "den echten Konfigurationsordner der Desktop-App",
+            tr(
+                "den echten Konfigurationsordner der Desktop-App",
+                "the real desktop app configuration directory",
+            ),
         )),
         None => Ok(default_config_dir()),
     }
@@ -4408,7 +5751,10 @@ fn resolve_audit_path(explicit: Option<PathBuf>) -> io::Result<PathBuf> {
         Some(path) => Ok(expand_home_path(path)),
         None if default_user_paths_forbidden() => Err(missing_explicit_path_error(
             "--audit",
-            "das echte Auditjournal des Nutzers",
+            tr(
+                "das echte Auditjournal des Nutzers",
+                "the user's real audit journal",
+            ),
         )),
         None => Ok(default_audit_path()),
     }?;
@@ -4430,20 +5776,29 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Auditpfad muss absolut und lexikalisch normalisiert sein",
+            tr(
+                "Auditpfad muss absolut und lexikalisch normalisiert sein",
+                "Audit path must be absolute and lexically normalized",
+            ),
         ));
     }
     if path.file_name().is_none_or(|name| name.to_str().is_none()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Auditdateiname ist nicht eindeutig als UTF-8 darstellbar",
+            tr(
+                "Auditdateiname ist nicht eindeutig als UTF-8 darstellbar",
+                "Audit file name cannot be unambiguously represented as UTF-8",
+            ),
         ));
     }
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Auditpfad muss eine reguläre Datei oder ein noch freier Dateiname sein",
+                tr(
+                    "Auditpfad muss eine reguläre Datei oder ein noch freier Dateiname sein",
+                    "Audit path must be a regular file or an unused file name",
+                ),
             ));
         }
         Ok(metadata) => {
@@ -4453,7 +5808,14 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
                 if metadata.permissions().mode() & 0o222 == 0 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("Auditdatei ist nicht schreibbar: {}", path.display()),
+                        format!(
+                            "{}: {}",
+                            tr(
+                                "Auditdatei ist nicht schreibbar",
+                                "Audit file is not writable"
+                            ),
+                            path.display()
+                        ),
                     ));
                 }
             }
@@ -4461,7 +5823,14 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
             if metadata.permissions().readonly() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("Auditdatei ist nicht schreibbar: {}", path.display()),
+                    format!(
+                        "{}: {}",
+                        tr(
+                            "Auditdatei ist nicht schreibbar",
+                            "Audit file is not writable"
+                        ),
+                        path.display()
+                    ),
                 ));
             }
         }
@@ -4472,7 +5841,10 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
     let mut ancestor = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Auditpfad besitzt keinen Elternordner",
+            tr(
+                "Auditpfad besitzt keinen Elternordner",
+                "Audit path has no parent directory",
+            ),
         )
     })?;
     loop {
@@ -4482,7 +5854,11 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
-                            "Audit-Elternpfad ist kein symlinkfreier Ordner: {}",
+                            "{}: {}",
+                            tr(
+                                "Audit-Elternpfad ist kein symlinkfreier Ordner",
+                                "Audit parent path is not a symlink-free directory",
+                            ),
                             ancestor.display()
                         ),
                     ));
@@ -4494,7 +5870,11 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
                             format!(
-                                "Audit-Elternordner ist nicht schreibbar: {}",
+                                "{}: {}",
+                                tr(
+                                    "Audit-Elternordner ist nicht schreibbar",
+                                    "Audit parent directory is not writable",
+                                ),
                                 ancestor.display()
                             ),
                         ));
@@ -4505,7 +5885,11 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         format!(
-                            "Audit-Elternordner ist nicht schreibbar: {}",
+                            "{}: {}",
+                            tr(
+                                "Audit-Elternordner ist nicht schreibbar",
+                                "Audit parent directory is not writable",
+                            ),
                             ancestor.display()
                         ),
                     ));
@@ -4516,7 +5900,10 @@ fn validate_audit_path(path: PathBuf) -> io::Result<PathBuf> {
                 ancestor = ancestor.parent().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Auditpfad besitzt keinen vorhandenen Elternordner",
+                        tr(
+                            "Auditpfad besitzt keinen vorhandenen Elternordner",
+                            "Audit path has no existing parent directory",
+                        ),
                     )
                 })?;
             }
@@ -4546,6 +5933,21 @@ fn default_audit_path() -> PathBuf {
             return PathBuf::from(home).join(".local/state/doppeldecker/real-runs.jsonl");
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata)
+                .join(APPLICATION_IDENTIFIER)
+                .join("real-runs.jsonl");
+        }
+        if let Some(home) = doppeldecker_core::path::home_dir_from_env() {
+            return PathBuf::from(home)
+                .join("AppData")
+                .join("Roaming")
+                .join(APPLICATION_IDENTIFIER)
+                .join("real-runs.jsonl");
+        }
+    }
     PathBuf::from("doppeldecker-real-runs.jsonl")
 }
 
@@ -4564,6 +5966,18 @@ fn default_config_dir() -> PathBuf {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
                 .join(".config")
+                .join(APPLICATION_IDENTIFIER);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join(APPLICATION_IDENTIFIER);
+        }
+        if let Some(home) = doppeldecker_core::path::home_dir_from_env() {
+            return PathBuf::from(home)
+                .join("AppData")
+                .join("Roaming")
                 .join(APPLICATION_IDENTIFIER);
         }
     }
@@ -5469,6 +6883,57 @@ mod content_sync_output_tests {
                 assert!(text.contains("leeren Ordners"));
             }
         }
+    }
+
+    #[test]
+    fn sprachaufloesung_folgt_flag_env_und_systemlocale() {
+        assert_eq!(
+            prescan_lang_arg(["plan", "--lang", "en"]),
+            Some(LangArg::En)
+        );
+        assert_eq!(prescan_lang_arg(["--lang=de", "plan"]), Some(LangArg::De));
+        assert_eq!(
+            prescan_lang_arg(["--lang", "en", "--", "--lang", "de"]),
+            Some(LangArg::En)
+        );
+        assert_eq!(prescan_lang_arg(["plan", "--source", "/tmp"]), None);
+
+        assert_eq!(
+            resolve_language(Some(LangArg::En), Some("de"), Some("de_DE.UTF-8")),
+            UiLang::En
+        );
+        assert_eq!(
+            resolve_language(Some(LangArg::De), Some("en"), Some("en_US.UTF-8")),
+            UiLang::De
+        );
+        assert_eq!(
+            resolve_language(Some(LangArg::Auto), Some("de"), Some("en_US.UTF-8")),
+            UiLang::En
+        );
+        assert_eq!(
+            resolve_language(None, Some("de"), Some("en_US.UTF-8")),
+            UiLang::De
+        );
+        assert_eq!(
+            resolve_language(None, Some("en_US"), Some("de_DE.UTF-8")),
+            UiLang::En
+        );
+        assert_eq!(
+            resolve_language(None, Some("auto"), Some("de_AT.UTF-8")),
+            UiLang::De
+        );
+        assert_eq!(
+            resolve_language(None, None, Some("de_CH.UTF-8")),
+            UiLang::De
+        );
+        assert_eq!(resolve_language(None, None, Some("de")), UiLang::De);
+        assert_eq!(
+            resolve_language(None, None, Some("en_US.UTF-8")),
+            UiLang::En
+        );
+        assert_eq!(resolve_language(None, None, Some("C.UTF-8")), UiLang::En);
+        assert_eq!(resolve_language(None, None, Some("POSIX")), UiLang::En);
+        assert_eq!(resolve_language(None, None, None), UiLang::En);
     }
 
     #[test]

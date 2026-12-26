@@ -1,4 +1,5 @@
 //! Nur tatsächlich vorhandene Lochgrenzen brauchen ganze lokale Allokationsblöcke.
+use crate::i18n::tr;
 use crate::metadata::DataExtent;
 use std::io;
 
@@ -16,7 +17,10 @@ pub(super) fn aligned(extents: &[DataExtent], size: u64, unit: u32) -> io::Resul
     if !unit.is_power_of_two() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Ungültige Sparse-Allokationsblockgröße",
+            tr(
+                "Ungültige Sparse-Allokationsblockgröße",
+                "Invalid sparse allocation block size",
+            ),
         ));
     }
     let unit = u64::from(unit);
@@ -30,13 +34,19 @@ pub(super) fn aligned(extents: &[DataExtent], size: u64, unit: u32) -> io::Resul
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Sparse-Bereich liegt außerhalb der bestätigten Größe",
+                    tr(
+                        "Sparse-Bereich liegt außerhalb der bestätigten Größe",
+                        "Sparse extent lies outside the confirmed size",
+                    ),
                 )
             })?;
         if extent.length == 0 || extent.offset < end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültige Sparse-Bereichsfolge",
+                tr(
+                    "Ungültige Sparse-Bereichsfolge",
+                    "Invalid sparse extent sequence",
+                ),
             ));
         }
         if extent.offset > end {

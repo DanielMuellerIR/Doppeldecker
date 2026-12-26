@@ -1,6 +1,7 @@
 //! Erneute Konfliktentscheidung erhält die bereits erzeugte, versiegelte Quelle.
 use super::*;
 use crate::generated_source::{GeneratedSourceStore, ResolvedGeneratedSource};
+use crate::i18n::{is_en, tr};
 
 pub struct GeneratedUploadPreparation {
     pub entry: QueueEntry,
@@ -47,13 +48,19 @@ impl PreparedRemoteEditUpload<'_> {
             return Err(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "Rückupload abgebrochen",
+                tr(
+                    "Rückupload abgebrochen",
+                    "Upload back to the original location was cancelled",
+                ),
             ));
         }
         let already_submitted = || {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Rückupload wurde bereits eingereicht",
+                tr(
+                    "Rückupload wurde bereits eingereicht",
+                    "Upload back to the original location has already been submitted",
+                ),
             )
         };
         let staged = self.staged.as_mut().ok_or_else(already_submitted)?;
@@ -110,7 +117,11 @@ impl PreparedRemoteEditUpload<'_> {
 impl Drop for PreparedRemoteEditUpload<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.discard_with_context() {
-            eprintln!("Rückupload-Zwischenstand bleibt erhalten: {error}");
+            if is_en() {
+                eprintln!("Staged data for the return upload was kept: {error}");
+            } else {
+                eprintln!("Rückupload-Zwischenstand bleibt erhalten: {error}");
+            }
         }
     }
 }
@@ -127,9 +138,10 @@ fn rollback_unqueued_source(error: io::Error, cleanup: io::Result<()>, path: &Pa
 }
 
 pub(super) fn remote_edit_conflict() -> io::Error {
-    crate::real_mode::plan_drift(
+    crate::real_mode::plan_drift(tr(
         "Original beim Rückupload verändert. Auftrag verwerfen und das aktuelle Original neu prüfen.",
-    )
+        "The original changed during upload. Discard this operation and check the current original again.",
+    ))
 }
 
 impl OperationQueue {
@@ -199,7 +211,10 @@ impl OperationQueue {
         if matches!(target, BidirectionalQueueEndpoint::Local { .. }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Die erzeugte Uploadquelle benötigt ein entferntes Ziel",
+                tr(
+                    "Die erzeugte Uploadquelle benötigt ein entferntes Ziel",
+                    "The generated upload source requires a remote target",
+                ),
             ));
         }
         let operation = self.generated_upload_operation(&reference, target, cancel)?;
@@ -273,9 +288,10 @@ impl OperationQueue {
                 let entry = find_mut(journal, &previous.operation_id)?;
                 require_state(entry, QueueState::Running)?;
                 if entry.operation != previous.operation {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Archivauftrag änderte sich während der Erzeugung",
-                    ));
+                        "Archive operation changed while generating the archive",
+                    )));
                 }
                 entry.operation = operation;
                 entry.generated_source = Some(reference);
@@ -348,18 +364,18 @@ impl OperationQueue {
 
     /// Nur dauerhafter Erfolg gibt Ergebnisdaten automatisch frei. Bei Abbruch,
     /// Fehler oder Konflikt bleiben die gesicherten Bytes bis zur Bereinigung erhalten.
-    pub(super) fn cleanup_completed_generated_source(&self, operation_id: &str) {
+    pub(super) fn cleanup_completed_generated_source(&self, operation_id: &str) -> bool {
         let Some(entry) = self.snapshot().entries.into_iter().find(|entry| {
             entry.operation_id == operation_id && entry.state == QueueState::Completed
         }) else {
-            return;
+            return false;
         };
         let Some(reference) = &entry.generated_source else {
-            return;
+            return false;
         };
         let store = GeneratedSourceStore::for_queue(self);
         let Ok(content) = reference.path_in(self._process_lock.root.path()) else {
-            return;
+            return false;
         };
         let mut related = vec![content.clone(), content.parent().unwrap().to_path_buf()];
         if let Ok(store) = &store {
@@ -392,10 +408,10 @@ impl OperationQueue {
             }
         }
         if desired == entry.temp_recovery_paths {
-            return;
+            return result.is_ok();
         }
         // Nur die Pfade dieser Quelle abgleichen; fremde Prüfpfade bleiben erhalten.
-        let _ = self.update(operation_id, |entry| {
+        self.update(operation_id, |entry| {
             entry
                 .temp_recovery_paths
                 .retain(|path| !related.contains(path));
@@ -405,7 +421,9 @@ impl OperationQueue {
                 }
             }
             Ok(())
-        });
+        })
+        .is_ok()
+            && result.is_ok()
     }
 
     pub(super) fn cleanup_removed_generated_source(&self, entry: &QueueEntry) -> io::Result<()> {
@@ -435,9 +453,7 @@ impl OperationQueue {
             crate::error::with_recovery_paths(
                 io::Error::new(
                     error.kind(),
-                    format!(
-                        "Auftrag nicht entfernt; lokaler Zwischenstand zur Prüfung erhalten: {error}"
-                    ),
+                    if is_en() { format!("Operation was not removed; local staged data was kept for inspection: {error}") } else { format!("Auftrag nicht entfernt; lokaler Zwischenstand zur Prüfung erhalten: {error}") },
                 ),
                 &paths,
             )
@@ -474,7 +490,7 @@ impl OperationQueue {
                     entry.state = QueueState::Failed;
                     entry.attention = None;
                     entry.error_code = Some(crate::ErrorCode::OutcomeUnclear);
-                    entry.error = Some("Unterbrochene Bereinigung; privaten Rest manuell prüfen, kein erneuter Upload".into());
+                    entry.error = Some(tr("Unterbrochene Bereinigung; privaten Rest manuell prüfen, kein erneuter Upload", "Cleanup was interrupted. Inspect the remaining private files manually before any further upload.").into());
                 }
                 Ok(())
             })?;
@@ -504,7 +520,10 @@ impl OperationQueue {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Archivupload gehört nicht zu dieser Fensterqueue",
+                    tr(
+                        "Archivupload gehört nicht zu dieser Fensterqueue",
+                        "Archive upload belongs to a different window queue",
+                    ),
                 )
             })?;
         require_state(&entry, QueueState::AwaitingConfirmation)?;
@@ -512,14 +531,17 @@ impl OperationQueue {
             entry.attention,
             Some(QueueAttention::ConflictsChanged { .. })
         ) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Keine offene Konfliktentscheidung für diesen Archivupload",
-            ));
+                "No pending conflict decision for this archive upload",
+            )));
         }
-        let reference = entry
-            .generated_source
-            .as_ref()
-            .ok_or_else(|| crate::real_mode::plan_drift("Keine erzeugte Archivquelle"))?;
+        let reference = entry.generated_source.as_ref().ok_or_else(|| {
+            crate::real_mode::plan_drift(tr(
+                "Keine erzeugte Archivquelle",
+                "No generated archive source",
+            ))
+        })?;
         Self::require_archive_resume(reference)?;
         let (source, _) =
             resolve_generated_operation_source(self, reference, &entry.operation, cancel)?;
@@ -538,21 +560,22 @@ impl OperationQueue {
             previous.attention,
             Some(QueueAttention::ConflictsChanged { .. })
         ) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Archivupload wartet nicht auf Zielkonflikte",
-            ));
+                "Archive upload is not waiting on target conflicts",
+            )));
         }
-        let reference = previous
-            .generated_source
-            .as_ref()
-            .ok_or_else(|| crate::real_mode::plan_drift("Ergebnisbeleg fehlt"))?;
+        let reference = previous.generated_source.as_ref().ok_or_else(|| {
+            crate::real_mode::plan_drift(tr("Ergebnisbeleg fehlt", "Result proof is missing"))
+        })?;
         Self::require_archive_resume(reference)?;
         validate_enqueue_operation(&operation)?;
         validate_profile_bindings(&profile_bindings)?;
         if profile_bindings != previous.profile_bindings {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Archivupload darf nicht auf ein anderes Profil wechseln",
-            ));
+                "Archive upload cannot switch to a different profile",
+            )));
         }
         let (
             QueueOperation::ProviderFile {
@@ -567,14 +590,16 @@ impl OperationQueue {
             },
         ) = (&previous.operation, &operation)
         else {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Keine gewöhnliche Uploadabsicht",
-            ));
+                "No ordinary upload intent",
+            )));
         };
         if target != old_target || destination != old_destination {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Archivupload darf nicht auf ein anderes Ziel wechseln",
-            ));
+                "Archive upload cannot switch to a different target",
+            )));
         }
         let (_held, source_vfs) =
             resolve_generated_operation_source(self, reference, &operation, cancel)?;
@@ -593,9 +618,10 @@ impl OperationQueue {
                 || entry.generated_source != previous.generated_source
                 || entry.profile_bindings != previous.profile_bindings
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Archivupload änderte sich während der Konfliktentscheidung",
-                ));
+                    "Archive upload changed during conflict resolution",
+                )));
             }
             entry.operation = operation;
             entry.profile_bindings = profile_bindings;
@@ -620,7 +646,7 @@ impl OperationQueue {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Auftrag mit erzeugter Uploadquelle gehört nicht zu dieser Fensterqueue",
+                    tr("Auftrag mit erzeugter Uploadquelle gehört nicht zu dieser Fensterqueue", "Operation with a generated upload source belongs to a different window queue"),
                 )
             })?;
         validate_generated_entry(&entry, self._process_lock.root.path())?;
@@ -631,7 +657,7 @@ impl OperationQueue {
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Kein erzeugter Zwischenstand",
+                tr("Kein erzeugter Zwischenstand", "No generated staging data"),
             ));
         };
         let store = GeneratedSourceStore::for_queue(self)?;

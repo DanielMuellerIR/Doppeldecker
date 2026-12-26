@@ -1,9 +1,16 @@
+import { t } from "./i18n.js";
 import { choiceModal, isModalOpen } from "./modal.js";
 import { invoke, listen } from "./tauri-api.js";
 import { escapeHtml } from "./ui-utils.js";
 
+// Die bisherigen Speicherschlüssel erhalten die Linux-Einstellung und das Prüfintervall.
 const AUTOMATIC_UPDATE_KEY = "linuxAutomaticUpdates";
-export const linuxUpdatePreferences = () => navigator.userAgent.includes("Linux");
+const LAST_UPDATE_CHECK_KEY = "linuxLastUpdateCheck";
+
+export function supportsAutomaticUpdates() {
+  const { platform } = document.documentElement.dataset;
+  return platform === "linux" || platform === "windows" || /Linux|Windows/.test(navigator.userAgent);
+}
 export const automaticUpdatesEnabled = () => localStorage.getItem(AUTOMATIC_UPDATE_KEY) !== "false";
 export const setAutomaticUpdates = enabled => localStorage.setItem(AUTOMATIC_UPDATE_KEY, String(enabled));
 
@@ -18,14 +25,14 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
     const finishActivity = beginActivity("update-install");
     if (!finishActivity) {
       showDock(
-        `<span class="pill none">Update ${escapeHtml(version)} vorgemerkt</span>` +
-          "Zuerst die laufende Dateioperation abschließen. Danach genügt ein erneuter Aufruf der Updateprüfung; der vorbereitete Fund bleibt erhalten.",
+        `<span class="pill none">${escapeHtml(t("syncui.update.deferredPill", { version }))}</span>` +
+          escapeHtml(t("syncui.update.deferredBusyDetail")),
         { closable: true },
       );
       return false;
     }
     showDock(
-      `<span class="pill update">Update ${escapeHtml(version)}</span>Signierter Release wird geladen und geprüft …`,
+      `<span class="pill update">${escapeHtml(t("syncui.update.versionPill", { version }))}</span>${escapeHtml(t("syncui.update.downloadingDetail"))}`,
       {},
     );
     // Wirkungslose Vorbelegung: Schlägt schon das Registrieren des
@@ -38,12 +45,12 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
         const downloaded = Number(event.payload?.downloaded || 0);
         const total = Number(event.payload?.total || 0);
         const detail = total > 0
-          ? `${Math.min(100, Math.floor((downloaded / total) * 100))} %`
-          : `${(downloaded / 1_000_000).toFixed(1)} MB`;
+          ? t("syncui.update.progressPercent", { percent: Math.min(100, Math.floor((downloaded / total) * 100)) })
+          : t("syncui.update.progressMb", { mb: (downloaded / 1_000_000).toFixed(1) });
         // Während des Downloads ist ausschließlich der Ladestand belegt: Die
         // Signaturprüfung kann erst nach der vollständigen Nutzlast stattfinden.
         showDock(
-          `<span class="pill update">Update ${escapeHtml(version)}</span>${detail} geladen …`,
+          `<span class="pill update">${escapeHtml(t("syncui.update.versionPill", { version }))}</span>${escapeHtml(t("syncui.update.progressLoaded", { detail }))}`,
           {},
         );
       });
@@ -64,7 +71,7 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
         throw error;
       }
       showDock(
-        `<span class="pill ok">Update installiert</span>Signatur geprüft; Version ${escapeHtml(version)} wird beim nächsten Start verwendet. Bitte Doppeldecker neu starten.`,
+        `<span class="pill ok">${escapeHtml(t("syncui.update.installedPill"))}</span>${escapeHtml(t("syncui.update.installedDetail", { version }))}`,
         { closable: true },
       );
     } finally {
@@ -83,7 +90,7 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
     if (isModalOpen()) {
       if (automatic) return;
       showDock(
-        "<span class=\"pill none\">Updateprüfung verschoben</span>Zuerst den offenen Dialog entscheiden, dann erneut prüfen.",
+        `<span class="pill none">${escapeHtml(t("syncui.update.checkDeferredPill"))}</span>${escapeHtml(t("syncui.update.checkDeferredDetail"))}`,
         { closable: true },
       );
       return;
@@ -91,18 +98,18 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
     busy = true;
     let installing = false;
     if (!pendingResult && !automatic) {
-      showDock("<span class=\"pill update\">Updateprüfung</span>Signierter Releasekanal wird abgefragt …", {});
+      showDock(`<span class="pill update">${escapeHtml(t("syncui.update.checkPill"))}</span>${escapeHtml(t("syncui.update.checkDetail"))}`, {});
     }
     try {
       // Ein bereits vom Backend vorbereiteter Updatefund bleibt lokal gebunden,
       // falls zwischen Prüfung und Installationsklick eine Dateioperation beginnt.
       const result = pendingResult || await invoke("check_for_update");
-      if (automatic) localStorage.setItem("linuxLastUpdateCheck", String(Date.now()));
+      if (automatic) localStorage.setItem(LAST_UPDATE_CHECK_KEY, String(Date.now()));
       if (!result.available) {
         pendingResult = null;
         if (automatic) return;
         showDock(
-          `<span class="pill ok">Aktuell</span>Version ${escapeHtml(result.current_version)} ist die neueste verfügbare Version.`,
+          `<span class="pill ok">${escapeHtml(t("syncui.update.upToDatePill"))}</span>${escapeHtml(t("syncui.update.upToDateDetail", { version: result.current_version }))}`,
           { closable: true },
         );
         return;
@@ -111,31 +118,32 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
       const version = String(result.version || "");
       const notes = result.notes
         ? `<p>${escapeHtml(result.notes).replaceAll("\n", "<br>")}</p>`
-        : "<p>Für diese Version liegen keine zusätzlichen Hinweise vor.</p>";
+        : `<p>${escapeHtml(t("syncui.update.noNotes"))}</p>`;
       // Zwischen Menüaufruf und HTTPS-Antwort kann beispielsweise F2, ein
       // Konflikt oder der Realmodus einen Dialog belegen. Die zentrale Modal-Queue
       // hält den Updatefund dann fest und zeigt ihn nach der laufenden Entscheidung,
       // ohne deren Promise oder Inhalt zu verdrängen.
       if (running()) {
         showDock(
-          `<span class="pill none">Update ${escapeHtml(version)} vorgemerkt</span>` +
-            "Die inzwischen gestartete Dateioperation läuft zuerst zu Ende. Danach genügt ein erneuter Aufruf der Updateprüfung.",
+          `<span class="pill none">${escapeHtml(t("syncui.update.deferredPill", { version }))}</span>` +
+            escapeHtml(t("syncui.update.deferredRunningDetail")),
           { closable: true },
         );
         return;
       }
       if (isModalOpen()) {
         showDock(
-          `<span class="pill none">Update ${escapeHtml(version)} vorgemerkt</span>Der Update-Dialog erscheint nach der offenen Entscheidung. Es wurde noch nichts geladen.`,
+          `<span class="pill none">${escapeHtml(t("syncui.update.deferredPill", { version }))}</span>${escapeHtml(t("syncui.update.deferredModalDetail"))}`,
           { closable: true },
         );
       }
+      const windows = document.documentElement.dataset.platform === "windows" || /Windows/.test(navigator.userAgent);
       const choice = await choiceModal(
-        `Update ${version} verfügbar`,
-        `<p>Installiert ist ${escapeHtml(result.current_version)}. Der Download wird vor der Installation mit dem fest eingebauten öffentlichen Schlüssel geprüft.</p>${notes}<p>Dateioperationen dieses Fensters bleiben während Download und Installation gesperrt.</p>`,
+        t("syncui.update.availableTitle", { version }),
+        `<p>${escapeHtml(t("syncui.update.availableLead", { version: result.current_version }))}</p>${notes}<p>${escapeHtml(windows ? t("syncui.update.windowsLockNote") : t("syncui.update.availableLockNote"))}</p>`,
         [
-          { label: "Später", value: "later", cls: "ghost" },
-          { label: "Herunterladen und installieren", value: "install", cls: "primary" },
+          { label: t("syncui.update.later"), value: "later", cls: "ghost" },
+          { label: t("syncui.update.downloadAndInstall"), value: "install", cls: "primary" },
         ],
       );
       if (choice === "install") {
@@ -144,10 +152,10 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
         if (installed) pendingResult = null;
       } else {
         pendingResult = null;
-        showDock("<span class=\"pill none\">Update verschoben</span>Es wurde nichts geladen oder installiert.", { closable: true });
+        showDock(`<span class="pill none">${escapeHtml(t("syncui.update.postponedPill"))}</span>${escapeHtml(t("syncui.update.postponedDetail"))}`, { closable: true });
       }
     } catch (error) {
-      if (!automatic || installing) showError("Update", error);
+      if (!automatic || installing) showError(t("syncui.update.errorTitle"), error);
     } finally {
       busy = false;
     }
@@ -155,7 +163,7 @@ export function createUpdateUi({ beginActivity, running, showDock, showError }) 
 
   function checkAutomatically() {
     if (!automaticUpdatesEnabled() || busy || pendingResult || running() || isModalOpen()) return;
-    const previous = Number(localStorage.getItem("linuxLastUpdateCheck")) || 0;
+    const previous = Number(localStorage.getItem(LAST_UPDATE_CHECK_KEY)) || 0;
     if (Date.now() - previous < 86_400_000) return;
     void check({ automatic: true });
   }

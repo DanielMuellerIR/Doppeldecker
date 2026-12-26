@@ -1,6 +1,7 @@
 //! Bestätigte objektweite DACL-Einzelwirkung an einer bestehenden SMB-Datei.
 //! Hardlinks können auch bei gehaltenen Handles neu entstehen. Die Wirkung gilt
 //! deshalb ausdrücklich für alle Namen des Objekts, auch außerhalb der Auswahl.
+use crate::i18n::tr;
 use crate::metadata::{BlobSummary, NamedBlobSummary};
 use crate::windows_dacl::WindowsDaclWriteContext;
 use crate::windows_security::WindowsDacl;
@@ -30,7 +31,10 @@ impl FileDaclAliasScope {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Datei-DACL benötigt den bestätigten objektweiten Namensumfang",
+                tr(
+                    "Datei-DACL benötigt den bestätigten objektweiten Namensumfang",
+                    "File DACL requires the confirmed object-wide name scope",
+                ),
             ));
         }
         Ok(())
@@ -70,7 +74,10 @@ impl FileDaclPlan {
         if self.file_id == 0 || self.object_namespace == [0; 32] || self.before == self.after {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Datei-DACL benötigt gebundene Identität und unterschiedliche DACLs",
+                tr(
+                    "Datei-DACL benötigt gebundene Identität und unterschiedliche DACLs",
+                    "File DACL requires a bound identity and different DACLs",
+                ),
             ));
         }
         for acl in [&self.before, &self.after] {

@@ -145,23 +145,43 @@ fn parse_offer(
     verify(envelope.payload.as_bytes(), &envelope.signature, key)?;
     let mut manifest: Manifest =
         serde_json::from_str(&envelope.payload).map_err(|error| error.to_string())?;
-    let candidate = version_parts(&manifest.version).ok_or("Ungültige signierte Versionsnummer")?;
-    let installed = version_parts(current).ok_or("Ungültige installierte Versionsnummer")?;
+    let candidate = version_parts(&manifest.version).ok_or_else(|| {
+        doppeldecker_core::i18n::tr(
+            "Ungültige signierte Versionsnummer",
+            "Invalid signed version number",
+        )
+    })?;
+    let installed = version_parts(current).ok_or_else(|| {
+        doppeldecker_core::i18n::tr(
+            "Ungültige installierte Versionsnummer",
+            "Invalid installed version number",
+        )
+    })?;
     if manifest.schema != 1
         || manifest.product != "doppeldecker"
         || manifest.arch != "x86_64"
         || manifest.notes.len() > 12_000
     {
-        return Err("Der signierte Feed gehört nicht zu diesem Produkt".into());
+        return Err(doppeldecker_core::i18n::tr(
+            "Der signierte Feed gehört nicht zu diesem Produkt",
+            "The signed feed does not belong to this product",
+        )
+        .into());
     }
-    let entry = manifest
-        .packages
-        .remove(package)
-        .ok_or("Pakettyp fehlt im signierten Feed")?;
+    let entry = manifest.packages.remove(package).ok_or_else(|| {
+        doppeldecker_core::i18n::tr(
+            "Pakettyp fehlt im signierten Feed",
+            "Package type missing in signed feed",
+        )
+    })?;
     let (extension, target) = match package {
         "appimage" => ("AppImage", "linux-x86_64-appimage"),
         "deb" => ("deb", "linux-x86_64-deb"),
-        _ => return Err("Unbekannter Pakettyp".into()),
+        _ => {
+            return Err(
+                doppeldecker_core::i18n::tr("Unbekannter Pakettyp", "Unknown package type").into(),
+            )
+        }
     };
     let expected = format!(
         "{DOWNLOAD_BASE}/v{0}/Doppeldecker_{0}_amd64.{extension}",
@@ -176,7 +196,11 @@ fn parse_offer(
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err("Ungültige signierte Paketdaten".into());
+        return Err(doppeldecker_core::i18n::tr(
+            "Ungültige signierte Paketdaten",
+            "Invalid signed package metadata",
+        )
+        .into());
     }
     Ok((candidate > installed).then_some(Offer {
         version: manifest.version,
@@ -213,7 +237,11 @@ impl Offer {
         })
         .await?;
         if bytes.len() != self.size || format!("{:x}", Sha256::digest(&bytes)) != self.sha256 {
-            return Err("Download entspricht nicht der signierten Größe und Prüfsumme".into());
+            return Err(doppeldecker_core::i18n::tr(
+                "Download entspricht nicht der signierten Größe und Prüfsumme",
+                "Download does not match the signed size and checksum",
+            )
+            .into());
         }
         verify(&bytes, &self.signature, key)?;
         Ok(bytes)

@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{fileops, FileQueueKind, LocalVfs, QueueOperation};
 use tauri::{Manager, WebviewWindow};
 
@@ -36,7 +37,10 @@ impl DuplicateCache {
         if self.closed {
             return Err(AppError::new(
                 "interrupted",
-                "Das Duplizierfenster wurde geschlossen",
+                tr(
+                    "Das Duplizierfenster wurde geschlossen",
+                    "The duplicate window was closed",
+                ),
             ));
         }
         self.generation = self.generation.wrapping_add(1);
@@ -47,13 +51,19 @@ impl DuplicateCache {
         if self.closed {
             return Err(AppError::new(
                 "interrupted",
-                "Das Duplizierfenster wurde geschlossen",
+                tr(
+                    "Das Duplizierfenster wurde geschlossen",
+                    "The duplicate window was closed",
+                ),
             ));
         }
         if self.generation != generation {
             return Err(AppError::new(
                 "plan_drift",
-                "Eine neuere Duplizierauswahl hat diese Vorbereitung abgelöst",
+                tr(
+                    "Eine neuere Duplizierauswahl hat diese Vorbereitung abgelöst",
+                    "A newer duplicate selection has superseded this preparation",
+                ),
             ));
         }
         self.pending = Some(pending);
@@ -70,9 +80,20 @@ impl DuplicateCache {
     }
 
     fn bound(&self, id: &str) -> Result<&PreparedDuplicate, AppError> {
-        self.pending.as_ref().filter(|pending| pending.id == id
-            && pending.created.elapsed() < Duration::from_secs(600))
-            .ok_or_else(|| AppError::new("plan_drift", "Die Dupliziervorbereitung ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten"))
+        self.pending
+            .as_ref()
+            .filter(|pending| {
+                pending.id == id && pending.created.elapsed() < Duration::from_secs(600)
+            })
+            .ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr(
+                        "Die Dupliziervorbereitung ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten",
+                        "The duplicate preparation has expired or belongs to another window; please prepare again",
+                    ),
+                )
+            })
     }
 }
 
@@ -106,12 +127,26 @@ fn prepare(
         if !["sftp", "ftps", "webdav", "smb"].contains(&request.provider.as_str()) {
             return Err(AppError::new(
                 "invalid_input",
-                "Unbekannter Duplizierprovider",
+                tr(
+                    "Unbekannter Duplizierprovider",
+                    "Unknown duplicate provider",
+                ),
             ));
         }
-        return Ok((DuplicatePreview { supported: false, preparation_id: None,
-            parent: request.root, mappings: Vec::new(), blockers: vec![
-                "Duplizieren ist derzeit für lokale Dateien und Ordner umgesetzt. Entfernte Duplikate sind noch nicht verfügbar; normale Kopieraktionen bleiben erreichbar.".into()] }, None));
+        return Ok((
+            DuplicatePreview {
+                supported: false,
+                preparation_id: None,
+                parent: request.root,
+                mappings: Vec::new(),
+                blockers: vec![tr(
+                    "Duplizieren ist derzeit für lokale Dateien und Ordner umgesetzt. Entfernte Duplikate sind noch nicht verfügbar; normale Kopieraktionen bleiben erreichbar.",
+                    "Duplicate is currently implemented for local files and folders. Remote duplicates are not yet available; regular copy actions remain available.",
+                )
+                .into()],
+            },
+            None,
+        ));
     }
     let lexical = request.items.iter().map(PathBuf::from).collect::<Vec<_>>();
     let (parent, items) =

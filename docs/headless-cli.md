@@ -1,6 +1,6 @@
 # Headless-CLI
 
-Stand: 2026-10-19
+Stand: 2026-12-26
 
 `doppeldecker-cli` ist der unterstützte Headless-Einstieg in denselben lokalen und
 providerübergreifenden Sicherheitsvertrag wie die Desktop-App. Das CLI erzeugt keine
@@ -9,6 +9,14 @@ Permit-Token. Remote-Befehle nehmen nur Providerart, Profil-ID und virtuellen Ro
 entgegen. Öffentliche Pins stammen aus der Profildatei, Secrets ausschließlich aus
 deren Schlüsselbund-/Agent-Referenz; Passwort, Schlüsselmaterial und credentialed
 URLs sind keine CLI-Argumente.
+
+## Sprache
+
+`--lang auto|de|en` bestimmt die Sprache der Hilfe, Rückfragen und Meldungen.
+Ohne Option gilt `DOPPELDECKER_LANG`, sonst die Systemsprache. Automatisch wird
+Deutsch auf deutschsprachigen Systemen gewählt und sonst Englisch. Die Namen
+der JSON-Felder und Fehlercodes bleiben gleich. Für Skripte mit wörtlichen
+Bestätigungen die Sprache ausdrücklich setzen.
 
 ## Bauen und testen
 
@@ -410,7 +418,7 @@ ausstehenden Restore-Abschluss. Alte Records ohne gebundenen Restore-Claim bleib
 als nur manuell rettbar sichtbar. Nach einem früheren Rename mit
 fehlgeschlagenem Manifestabschluss prüft ein erneuter Restore die persistierte
 Dateiidentität am Ziel und meldet `reconciled`, ohne erneut umzubenennen; ein neuer
-Rename meldet `restored`. Endgültiges Leeren verlangt exakt `LEEREN <Lauf-ID>` und
+Rename meldet `restored`. Endgültiges Leeren verlangt auf Deutsch exakt `LEEREN <Lauf-ID>`, auf Englisch `PURGE <Lauf-ID>` und
 bleibt gesperrt, solange ein solcher Restore-Abschluss offen ist.
 
 ## Bidirektionaler Sync

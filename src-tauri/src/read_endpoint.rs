@@ -30,7 +30,10 @@ pub(crate) fn require_generation(expected: Option<u64>, actual: u64) -> Result<(
     } else {
         Err(AppError::new(
             "plan_drift",
-            "Die Remote-Sitzung hat seit dem sichtbaren Listing gewechselt",
+            doppeldecker_core::i18n::tr(
+                "Die Remote-Sitzung hat seit dem sichtbaren Listing gewechselt",
+                "The remote session has changed since the displayed listing",
+            ),
         ))
     }
 }
@@ -42,7 +45,10 @@ fn cached_read_connection<T>(
     pool.lock_recover().get(profile_id).cloned().ok_or_else(|| {
         AppError::new(
             "plan_drift",
-            "Die sichtbare Remote-Sitzung ist nicht mehr verbunden",
+            doppeldecker_core::i18n::tr(
+                "Die sichtbare Remote-Sitzung ist nicht mehr verbunden",
+                "The displayed remote session is no longer connected",
+            ),
         )
     })
 }

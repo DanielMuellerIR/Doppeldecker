@@ -2,6 +2,7 @@
 //! Die serialisierbare Anfrage enthält keine Freigabe. Erst der native Transport
 //! authentifiziert den Aufrufer; die Ausführung hält zusätzlich ihren eigenen Root.
 use super::{check_cancel, invalid, owner, validate_local_selection, LocalOwnerEdit};
+use crate::i18n::tr;
 use crate::{local_fs, Cancel, ErrorCode, LocalRootIdentity};
 use std::{
     io,
@@ -19,7 +20,10 @@ impl AdminMetadataAction {
         match *self {
             Self::Permissions { mode, .. } if mode & !0o777 == 0 => Ok(()),
             Self::Ownership { uid, gid } => owner::validate_edit(LocalOwnerEdit { uid, gid }),
-            _ => Err(invalid("Administratorauftrag enthält ungültige Rechte")),
+            _ => Err(invalid(tr(
+                "Administratorauftrag enthält ungültige Rechte",
+                "Administrator request contains invalid permissions",
+            ))),
         }
     }
 }
@@ -103,9 +107,10 @@ impl AdminMetadataRequest {
             })
             .collect::<io::Result<Vec<_>>>()?;
         if !held.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Auswahlordner vor Administratorfreigabe verändert",
-            ));
+                "Selection folder changed before administrator approval",
+            )));
         }
         Ok(Self {
             version: 1,
@@ -124,7 +129,10 @@ impl AdminMetadataRequest {
     pub fn bind(self, cancel: &Cancel) -> io::Result<BoundAdminMetadataRequest> {
         check_cancel(cancel)?;
         if self.version != 1 {
-            return Err(invalid("Unbekannte Version des Administratorauftrags"));
+            return Err(invalid(tr(
+                "Unbekannte Version des Administratorauftrags",
+                "Unknown administrator request version",
+            )));
         }
         validate_id(&self.request_id)?;
         self.action.validate()?;
@@ -133,12 +141,16 @@ impl AdminMetadataRequest {
         if local_fs::root_identity_beneath(&held, &self.root)? != self.expected_root
             || !held.is_current()?
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Auswahlordner seit Administratorfreigabe verändert",
-            ));
+                "Selection folder changed since administrator approval",
+            )));
         }
         if self.selected.len() != self.names.len() {
-            return Err(invalid("Unvollständige gebundene Administratorauswahl"));
+            return Err(invalid(tr(
+                "Unvollständige gebundene Administratorauswahl",
+                "Incomplete bound administrator selection",
+            )));
         }
         let mut direct = Vec::with_capacity(self.names.len());
         for (name, selected) in self.names.iter().zip(&self.selected) {
@@ -149,9 +161,10 @@ impl AdminMetadataRequest {
                 || selected.inode.is_none()
                 || SelectedObject::from(&actual) != *selected
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Ausgewähltes Objekt während Administratorfreigabe verändert",
-                ));
+                    "Selected item changed during administrator approval",
+                )));
             }
             direct.push(actual);
         }
@@ -167,9 +180,10 @@ impl AdminMetadataRequest {
                 if let super::PermissionTarget::Object { name, expected, .. } = target {
                     if let Some(&selected) = selected_by_name.get(name.as_str()) {
                         if SelectedObject::from(expected) != *selected {
-                            return Err(crate::real_mode::plan_drift(
+                            return Err(crate::real_mode::plan_drift(tr(
                                 "Ausgewähltes Objekt während Administratorerfassung verändert",
-                            ));
+                                "Selected item changed during administrator scan",
+                            )));
                         }
                     }
                 }
@@ -190,9 +204,10 @@ impl BoundAdminMetadataRequest {
     pub fn execute(self, cancel: &Cancel) -> io::Result<AdminMetadataResult> {
         check_cancel(cancel)?;
         if !self.held.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Gebundener Administratorordner ausgetauscht",
-            ));
+                "Bound administrator folder was replaced",
+            )));
         }
         match self.request.action {
             AdminMetadataAction::Permissions { mode, recursive } => {
@@ -225,7 +240,10 @@ fn validate_id(id: &str) -> io::Result<()> {
         return Err(crate::coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Ungültige Administratorauftrags-ID",
+            tr(
+                "Ungültige Administratorauftrags-ID",
+                "Invalid administrator request ID",
+            ),
         ));
     }
     Ok(())

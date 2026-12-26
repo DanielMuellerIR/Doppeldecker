@@ -203,10 +203,17 @@ pub(super) fn trash_items_with_layout_and_journal_hook(
                                     .to_string(),
                             );
                         }
-                        stats.errors.push(format!(
-                            "{} wurde verschoben, aber das Crash-Journal meldete: {error}",
-                            item.original.display()
-                        ));
+                        stats.errors.push(if is_en() {
+                            format!(
+                                "{} was moved, but the crash journal reported: {error}",
+                                item.original.display()
+                            )
+                        } else {
+                            format!(
+                                "{} wurde verschoben, aber das Crash-Journal meldete: {error}",
+                                item.original.display()
+                            )
+                        });
                     }
                     Ok(false) => {
                         stats.failed += 1;
@@ -216,10 +223,17 @@ pub(super) fn trash_items_with_layout_and_journal_hook(
                     }
                     Err(stat_error) => {
                         stats.unclear += 1;
-                        stats.errors.push(format!(
-                            "{}: {error}; ob der Eintrag den Papierkorb erreicht hat, liess sich nicht feststellen ({stat_error})",
-                            item.original.display()
-                        ));
+                        stats.errors.push(if is_en() {
+                            format!(
+                                "{}: {error}; could not determine whether the item reached the trash ({stat_error})",
+                                item.original.display()
+                            )
+                        } else {
+                            format!(
+                                "{}: {error}; ob der Eintrag den Papierkorb erreicht hat, liess sich nicht feststellen ({stat_error})",
+                                item.original.display()
+                            )
+                        });
                     }
                 }
                 // Der Claimname ist ein Wiederherstellungshinweis, kein Beweis. Bleibt
@@ -263,9 +277,10 @@ pub(super) fn trash_one(
 
     if identity_at(&item.source_parent, &item.claim_name) != Some(item.expected) {
         restore_claim(item)?;
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Eintrag wurde zwischen Vorpruefung und Claim ausgetauscht; Papierkorb-Transfer gestoppt",
-        ));
+            "Item was replaced between pre-check and claim; trash transfer stopped",
+        )));
     }
 
     journal.entries[index].status = JournalStatus::Claimed;
@@ -274,10 +289,17 @@ pub(super) fn trash_one(
         let restore = restore_claim(item);
         return match restore {
             Ok(()) => Err(error),
-            Err(restore_error) => Err(io::Error::other(format!(
-                "Journal konnte nach Claim nicht aktualisiert werden ({error}); Claim liegt unter {} und konnte nicht zurueckgesetzt werden ({restore_error})",
-                item.original.with_file_name(&item.claim_name).display()
-            ))),
+            Err(restore_error) => Err(io::Error::other(if is_en() {
+                format!(
+                    "Journal could not be updated after claim ({error}); claim remains at {} and could not be restored ({restore_error})",
+                    item.original.with_file_name(&item.claim_name).display()
+                )
+            } else {
+                format!(
+                    "Journal konnte nach Claim nicht aktualisiert werden ({error}); Claim liegt unter {} und konnte nicht zurueckgesetzt werden ({restore_error})",
+                    item.original.with_file_name(&item.claim_name).display()
+                )
+            })),
         };
     }
 
@@ -295,8 +317,13 @@ pub(super) fn trash_one(
 
     // Die Wirkung wird schon vor dem Rename als ungeprüft festgehalten. Scheitert
     // später das Speichern des Readbackfehlers, bleibt damit trotzdem ein Blocker.
-    journal.entries[index].failure =
-        Some("Papierkorb-Transfer begonnen; abschließender Identitätsbeleg steht aus".into());
+    journal.entries[index].failure = Some(
+        tr(
+            "Papierkorb-Transfer begonnen; abschließender Identitätsbeleg steht aus",
+            "Trash transfer started; final identity proof pending",
+        )
+        .into(),
+    );
     if let Err(error) = write_journal(journal_path, journal, false) {
         journal.entries[index].failure = None;
         if info_created {
@@ -316,9 +343,15 @@ pub(super) fn trash_one(
     if let Err(error) = moved {
         if !matches!(identity_at_checked(&item.source_parent, &item.claim_name), Ok(Some(identity)) if identity == item.expected)
         {
-            return Err(crate::coded_error(io::ErrorKind::Other,
+            return Err(crate::coded_error(
+                io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("Papierkorb-Transfer scheiterte ({error}); der Claim besitzt nicht mehr die bestätigte Identität. Keine automatische Rückbenennung oder Entfernung wurde versucht")));
+                if is_en() {
+                    format!("Trash transfer failed ({error}); the claim no longer has the confirmed identity. No automatic rename-back or deletion was attempted")
+                } else {
+                    format!("Papierkorb-Transfer scheiterte ({error}); der Claim besitzt nicht mehr die bestätigte Identität. Keine automatische Rückbenennung oder Entfernung wurde versucht")
+                },
+            ));
         }
         journal.entries[index].failure = None;
         if info_created {
@@ -334,21 +367,42 @@ pub(super) fn trash_one(
         Ok(Some(identity)) if identity == item.expected => {}
         result => {
             let detail = match result {
-                Ok(_) => {
-                    "Der Papierkorb-Zieleintrag besitzt nicht die bestätigte Identität".to_string()
-                }
+                Ok(_) => tr(
+                    "Der Papierkorb-Zieleintrag besitzt nicht die bestätigte Identität",
+                    "The trash target entry does not have the confirmed identity",
+                )
+                .to_string(),
                 Err(error) => {
-                    format!("Der Papierkorb-Zieleintrag konnte nicht geprüft werden: {error}")
+                    if is_en() {
+                        format!("The trash target entry could not be verified: {error}")
+                    } else {
+                        format!("Der Papierkorb-Zieleintrag konnte nicht geprüft werden: {error}")
+                    }
                 }
             };
             journal.entries[index].failure = Some(detail.clone());
             let persist_error = write_journal(journal_path, journal, false).err();
-            return Err(crate::coded_error(io::ErrorKind::Other,
+            return Err(crate::coded_error(
+                io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("{detail}. Keine automatische Rückbenennung oder Entfernung wurde versucht. Recoverypfade: Ziel: {}; Claim: {}{}",
-                    item.trash_path.display(),
-                    item.original.with_file_name(&item.claim_name).display(),
-                    persist_error.map_or(String::new(), |error| format!("; Journalbestätigung scheiterte: {error}")))));
+                if is_en() {
+                    format!(
+                        "{detail}. No automatic rename-back or deletion was attempted. Recovery paths: target: {}; claim: {}{}",
+                        item.trash_path.display(),
+                        item.original.with_file_name(&item.claim_name).display(),
+                        persist_error
+                            .map_or(String::new(), |error| format!("; journal confirmation failed: {error}"))
+                    )
+                } else {
+                    format!(
+                        "{detail}. Keine automatische Rückbenennung oder Entfernung wurde versucht. Recoverypfade: Ziel: {}; Claim: {}{}",
+                        item.trash_path.display(),
+                        item.original.with_file_name(&item.claim_name).display(),
+                        persist_error
+                            .map_or(String::new(), |error| format!("; Journalbestätigung scheiterte: {error}"))
+                    )
+                },
+            ));
         }
     }
     fsync(&item.source_parent)?;
@@ -362,8 +416,13 @@ pub(super) fn trash_one(
         // das Journal; ein lesbares `trashed` belegt den positiven Identitätsreadback,
         // ein verbliebener Transferhinweis verlangt manuelle Prüfung.
         journal.entries[index].status = JournalStatus::Claimed;
-        journal.entries[index].failure =
-            Some("Identitätsbeleg erfolgreich; dauerhafter Journalabschluss steht aus".into());
+        journal.entries[index].failure = Some(
+            tr(
+                "Identitätsbeleg erfolgreich; dauerhafter Journalabschluss steht aus",
+                "Identity proof succeeded; persistent journal completion pending",
+            )
+            .into(),
+        );
         return Err(error);
     }
     Ok(())
@@ -390,10 +449,12 @@ pub(super) fn remove_reserved_info(item: &PreparedItem) {
 }
 
 pub(super) fn create_trashinfo(item: &PreparedItem) -> io::Result<()> {
-    let info_dir = item
-        .info_dir
-        .as_ref()
-        .ok_or_else(|| io::Error::other("XDG-Papierkorb ohne info-Verzeichnis"))?;
+    let info_dir = item.info_dir.as_ref().ok_or_else(|| {
+        io::Error::other(tr(
+            "XDG-Papierkorb ohne info-Verzeichnis",
+            "XDG trash without info directory",
+        ))
+    })?;
     let name = info_name(&item.target_name);
     let fd = openat(
         info_dir,
@@ -438,7 +499,10 @@ pub(super) fn persist_journal(path: &Path, journal: &TrashJournal, create: bool)
     if payload.len() as u64 > MAX_JOURNAL_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Papierkorb-Journal überschreitet die Größenbegrenzung",
+            tr(
+                "Papierkorb-Journal überschreitet die Größenbegrenzung",
+                "Trash journal exceeds size limit",
+            ),
         ));
     }
     atomic_write_local(
@@ -474,11 +538,19 @@ pub(super) fn open_source_parent(
     let relative = item.strip_prefix(root).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "Sicherheits-Sandbox aktiv: {} liegt nicht unter {}",
-                item.display(),
-                root.display()
-            ),
+            if is_en() {
+                format!(
+                    "Safety sandbox active: {} is not inside {}",
+                    item.display(),
+                    root.display()
+                )
+            } else {
+                format!(
+                    "Sicherheits-Sandbox aktiv: {} liegt nicht unter {}",
+                    item.display(),
+                    root.display()
+                )
+            },
         )
     })?;
     let mut components: Vec<_> = relative.components().collect();
@@ -505,7 +577,10 @@ pub(super) fn reserve_claim_name(parent: &OwnedFd) -> io::Result<OsString> {
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein freier Claim-Name gefunden",
+        tr(
+            "Kein freier Claim-Name gefunden",
+            "No free claim name found",
+        ),
     ))
 }
 
@@ -537,10 +612,14 @@ pub(super) fn reserve_target_name(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        format!(
-            "Kein freier Papierkorb-Name fuer {}",
-            original.to_string_lossy()
-        ),
+        if is_en() {
+            format!("No free trash name for {}", original.to_string_lossy())
+        } else {
+            format!(
+                "Kein freier Papierkorb-Name fuer {}",
+                original.to_string_lossy()
+            )
+        },
     ))
 }
 
@@ -572,10 +651,17 @@ pub(super) fn ensure_private_directory(path: &Path) -> io::Result<OwnedFd> {
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!(
-                "Unsichere Eigentums- oder Rechteverhaeltnisse am Papierkorb-Ordner {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "Unsafe ownership or permissions on trash folder {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Unsichere Eigentums- oder Rechteverhaeltnisse am Papierkorb-Ordner {}",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(directory)
@@ -596,7 +682,10 @@ pub(super) fn prepare_destination(
     if fstat(&root)?.st_dev as u64 != source_device {
         return Err(io::Error::new(
             io::ErrorKind::CrossesDevices,
-            "Papierkorb-Ziel liegt auf einem anderen Dateisystem; Copy-and-delete ist aus Sicherheitsgruenden gesperrt",
+            tr(
+                "Papierkorb-Ziel liegt auf einem anderen Dateisystem; Copy-and-delete ist aus Sicherheitsgruenden gesperrt",
+                "Trash destination is on a different file system; copy-and-delete is blocked for safety",
+            ),
         ));
     }
     let files = ensure_private_directory(&destination.files)?;

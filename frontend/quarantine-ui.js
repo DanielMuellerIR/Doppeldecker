@@ -1,3 +1,4 @@
+import { t, tn } from "./i18n.js";
 import {
   confirmModal,
   hideModal,
@@ -39,8 +40,8 @@ export function createQuarantineUi({
 
   function quarantineLimitation(scope) {
     return scope.endpoint.provider === "sftp"
-      ? "Auf diesem SFTP-Server kann Doppeldecker keine früheren Versionen sichern."
-      : "Für dieses Ziel unterstützt Doppeldecker keine Sicherungen.";
+      ? t("syncui.quarantine.limitationSftp")
+      : t("syncui.quarantine.limitationOther");
   }
 
   /** @param {QuarantinePane} pane */
@@ -126,10 +127,13 @@ export function createQuarantineUi({
       || ["crash_recovery", "purge_recovery"].includes(run.status));
     const button = $("#btn-quarantine");
     button.hidden = !review && bytes < 1024 ** 3;
-    $("#quarantine-label").textContent = review ? "Sicherung prüfen" : "Sicherungen";
+    $("#quarantine-label").textContent = review ? t("syncui.quarantine.badgeCheck") : t("syncui.quarantine.badgeLabel");
     $("#quarantine-count").textContent = review || button.hidden ? String(counts.automatic + counts.manual) : fmtTransferBytes(bytes);
-    button.title = [fmtTransferBytes(bytes) + " gesichert", counts.manual ? counts.manual + " nur manuell rettbar" : "",
-      "Frühere Versionen anzeigen oder Speicher freigeben"].filter(Boolean).join(" · ");
+    button.title = [
+      t("syncui.quarantine.bytesSaved", { bytes: fmtTransferBytes(bytes) }),
+      counts.manual ? t("syncui.quarantine.manualCount", { count: counts.manual }) : "",
+      t("syncui.quarantine.badgeTitleHint"),
+    ].filter(Boolean).join(" · ");
     return bytes;
   }
 
@@ -141,6 +145,26 @@ export function createQuarantineUi({
         + (run.items_recovery_pending || 0),
       manual: counts.manual + (run.items_manual_recovery || 0),
     }), { automatic: 0, manual: 0 });
+  }
+
+  function presentFreshRuns(runs) {
+    badgeSequence += 1;
+    return presentRuns(runs);
+  }
+
+  function presentBadgeError(error) {
+    // `busy` ist kein Quarantänefehler, sondern die Aussage „während einer Datei-
+    // oder Sync-Operation ist die Quarantäne gesperrt". Ein Fehlerzeichen bliebe
+    // danach stehen, bis zufällig ein Sync endet — der Abschluss einer
+    // Dateioperation räumt es nicht weg. Der Zähler behält deshalb seinen Stand.
+    if (errCode(error) === "busy") return;
+    badgeSequence += 1;
+    const button = $("#btn-quarantine");
+    button.hidden = false;
+    button.disabled = false;
+    $("#quarantine-label").textContent = t("syncui.quarantine.badgeCheck");
+    $("#quarantine-count").textContent = "!";
+    button.title = t("syncui.quarantine.badgeErrorTitle");
   }
 
   async function refreshBadge() {
@@ -160,13 +184,7 @@ export function createQuarantineUi({
       presentRuns(badgeRuns);
     } catch (error) {
       if (request !== badgeSequence || !sameScope(boundScope, currentScope())) return;
-      // `busy` ist kein Quarantänefehler, sondern die Aussage „während einer Datei-
-      // oder Sync-Operation ist die Quarantäne gesperrt". Ein Fehlerzeichen bliebe
-      // danach stehen, bis zufällig ein Sync endet — der Abschluss einer
-      // Dateioperation räumt es nicht weg. Der Zähler behält deshalb seinen Stand.
-      if (errCode(error) === "busy") return;
-      $("#btn-quarantine").hidden = true;
-      $("#quarantine-count").textContent = "!";
+      presentBadgeError(error);
     }
   }
 
@@ -234,7 +252,7 @@ export function createQuarantineUi({
     // Liste geladen wurde. „Zurück" bleibt deshalb ebenfalls in diesem Scope.
     const boundScope = inheritedScope || currentScope();
     if (boundScope.remote && !boundScope.capabilities.listing) {
-      showDock(`<span class="pill none">Keine Sicherung</span>${quarantineLimitation(boundScope)}`, { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("syncui.quarantine.noBackupPill"))}</span>${escapeHtml(quarantineLimitation(boundScope))}`, { closable: true });
       return;
     }
     const request = beginNavigation(expectedToken);
@@ -243,29 +261,31 @@ export function createQuarantineUi({
       nextRuns = await listRuns(boundScope);
     } catch (error) {
       if (!stillOwnsScope(request, boundScope)) return;
-      $("#btn-quarantine").hidden = true;
-      $("#quarantine-count").textContent = "!";
-      return showError("Sicherungen konnten nicht geladen werden", error);
+      presentBadgeError(error);
+      return showError(t("syncui.quarantine.loadErrorTitle"), error);
     }
     if (!stillOwnsScope(request, boundScope)) return;
     // Eine spätere Badge-Antwort darf den neueren Dialogstand nicht verdrängen.
-    badgeSequence += 1;
-    const bytes = presentRuns(nextRuns);
+    const bytes = presentFreshRuns(nextRuns);
     if (savedRun) {
       const match = nextRuns.find(run => run.id === savedRun);
       if (match) return openRun(match, null, boundScope);
-      return showDock("Diese Sicherung ist am aktuellen Ziel nicht verfügbar. Öffnen Sie den ursprünglichen Zielordner und wählen Sie „Gehe zu → Frühere Versionen wiederherstellen“.", { closable: true });
+      return showDock(escapeHtml(t("syncui.quarantine.runNotAtTarget")), { closable: true });
     }
+    return showOverview(boundScope, nextRuns, bytes);
+  }
+
+  function showOverview(boundScope, nextRuns, bytes) {
     const rows = nextRuns.length
       ? nextRuns.map((run, index) => runRow(run, index)).join("")
-      : '<div class="quarantine-empty">Für diesen Zielordner gibt es noch keine Sicherungen.</div>';
+      : `<div class="quarantine-empty">${escapeHtml(t("syncui.quarantine.emptyOverview"))}</div>`;
     const target = boundScope.remote ? boundScope.endpoint.root : boundScope.target;
     showSpecialModal(
-      "Frühere Versionen wiederherstellen",
-      `<div class="quarantine-note">Hier finden Sie frühere Fassungen ersetzter oder entfernter Dateien im Zielordner <code>${escapeHtml(target || "")}</code>. Vorhandene Dateien bleiben beim Wiederherstellen erhalten.</div>` +
-      (nextRuns.length ? `<div class="quarantine-note"><strong>${fmtTransferBytes(bytes)} gesichert</strong> · Empfohlene Aufbewahrung ${retentionDays} Tage. Es wird nichts automatisch gelöscht. Öffnen Sie eine Sicherung, um Speicher freizugeben.</div>` : "") +
+      t("syncui.quarantine.overviewTitle"),
+      `<div class="quarantine-note">${escapeHtml(t("syncui.quarantine.overviewIntroLead"))}<code>${escapeHtml(target || "")}</code>${escapeHtml(t("syncui.quarantine.overviewIntroTail"))}</div>` +
+      (nextRuns.length ? `<div class="quarantine-note"><strong>${escapeHtml(t("syncui.quarantine.bytesSaved", { bytes: fmtTransferBytes(bytes) }))}</strong>${escapeHtml(t("syncui.quarantine.retentionNote", { days: retentionDays }))}</div>` : "") +
       `<div class="quarantine-list">${rows}</div>`,
-      [{ label: "Schließen", cls: "ghost", action: token => closeSpecialModal(token) }],
+      [{ label: t("syncui.common.close"), cls: "ghost", action: token => closeSpecialModal(token) }],
       (event, token) => {
         const button = event.target.closest("[data-open-run]");
         if (!button) return;
@@ -279,26 +299,26 @@ export function createQuarantineUi({
   function runRow(run, index) {
     const state = runStatusLabel(run.status);
     const expiry = Date.now() >= run.expires_unix_ms
-      ? "Empfohlene Aufbewahrungszeit erreicht"
-      : `Aufbewahrung empfohlen bis ${fmtDate(run.expires_unix_ms / 1000)}`;
+      ? t("syncui.quarantine.retentionReached")
+      : t("syncui.quarantine.retentionUntil", { date: fmtDate(run.expires_unix_ms / 1000) });
     return `<div class="quarantine-row">
       <div class="quarantine-main">
         <div class="quarantine-name" title="${escapeHtml(run.id)}">${fmtDate(run.created_unix_ms / 1000)}</div>
-        <div class="quarantine-meta">${state} · ${run.items_available} von ${run.items_total} verfügbar${run.items_manual_recovery ? ` · ${run.items_manual_recovery} nur manuell rettbar` : ""}${run.items_recovery_pending ? ` · ${run.items_recovery_pending} Abschlussprüfung` : ""} · ${fmtTransferBytes(run.bytes_available)}</div>
-        <div class="quarantine-meta" title="${escapeHtml(run.target_root)}">Ziel: ${escapeHtml(run.target_root)} · ${expiry}</div>
+        <div class="quarantine-meta">${escapeHtml(t("syncui.quarantine.runMeta", { state, available: run.items_available, total: run.items_total }))}${run.items_manual_recovery ? ` · ${escapeHtml(t("syncui.quarantine.manualCount", { count: run.items_manual_recovery }))}` : ""}${run.items_recovery_pending ? ` · ${escapeHtml(t("syncui.quarantine.pendingCheckCount", { count: run.items_recovery_pending }))}` : ""} · ${fmtTransferBytes(run.bytes_available)}</div>
+        <div class="quarantine-meta" title="${escapeHtml(run.target_root)}">${escapeHtml(t("syncui.quarantine.runTarget", { target: run.target_root, expiry }))}</div>
       </div>
-      <div class="quarantine-actions"><button class="btn ghost small" data-open-run="${index}">Anzeigen</button></div>
+      <div class="quarantine-actions"><button class="btn ghost small" data-open-run="${index}">${escapeHtml(t("syncui.quarantine.btnShow"))}</button></div>
     </div>`;
   }
 
   function runStatusLabel(status) {
     switch (status) {
-      case "live": return "wird gerade erstellt";
-      case "crash_recovery": return "unterbrochene Sicherung prüfen";
-      case "purge_recovery": return "Löschen der Sicherung unvollständig";
-      case "complete": return "abgeschlossen";
-      case "purged": return "Sicherung gelöscht · Protokoll erhalten";
-      default: return "unbekannter Zustand · nur Anzeige";
+      case "live": return t("syncui.quarantine.status.live");
+      case "crash_recovery": return t("syncui.quarantine.status.crashRecovery");
+      case "purge_recovery": return t("syncui.quarantine.status.purgeRecovery");
+      case "complete": return t("syncui.quarantine.status.complete");
+      case "purged": return t("syncui.quarantine.status.purged");
+      default: return t("syncui.quarantine.status.unknown");
     }
   }
 
@@ -308,6 +328,17 @@ export function createQuarantineUi({
 
   function runAllowsPurge(run) {
     return runAllowsRestore(run) || run?.status === "purge_recovery";
+  }
+
+  /** Sperrt den wieder eingesetzten Laufdialog während einer laufenden Mutation,
+   *  damit weder veraltete Restbytes gelöscht noch doppelte Aktionen ausgelöst werden. */
+  function showMutationInProgress(token, title, message) {
+    if (!token || modalToken !== token) return;
+    replaceModal(token, renderSpecialModal(
+      title,
+      `<div class="quarantine-note">${escapeHtml(message)}</div>`,
+      [{ label: t("syncui.common.close"), cls: "ghost", action: current => closeSpecialModal(current) }],
+    ));
   }
 
   /** @param {QuarantineRun} run @param {QuarantineScope} boundScope */
@@ -323,7 +354,7 @@ export function createQuarantineUi({
       );
     } catch (error) {
       if (!stillOwnsScope(request, boundScope)) return;
-      showError("Sicherungen konnten nicht geladen werden", error);
+      showError(t("syncui.quarantine.loadErrorTitle"), error);
       return open(expectedToken, boundScope);
     }
     if (!stillOwnsScope(request, boundScope)) return;
@@ -335,19 +366,19 @@ export function createQuarantineUi({
         index,
         restoreAllowed && (!boundScope.remote || boundScope.capabilities.restore),
       )).join("")
-      : `<div class="quarantine-empty">Diese Sicherung enthält keine Dateien.</div>`;
+      : `<div class="quarantine-empty">${escapeHtml(t("syncui.quarantine.emptyRun"))}</div>`;
     showSpecialModal(
-      `Sicherung vom ${fmtDate(run.created_unix_ms / 1000)}`,
-      `<div class="quarantine-note">Ursprüngliches Ziel: <code>${escapeHtml(run.target_root)}</code>. Zum Wiederherstellen einer älteren Fassung benennen Sie die aktuelle Datei zuerst um. Bereits vorhandene Dateien werden nie überschrieben.</div><div class="quarantine-list">${rows}</div>`,
+      t("syncui.quarantine.runTitle", { date: fmtDate(run.created_unix_ms / 1000) }),
+      `<div class="quarantine-note">${escapeHtml(t("syncui.quarantine.runNoteLead"))}<code>${escapeHtml(run.target_root)}</code>${escapeHtml(t("syncui.quarantine.runNoteTail"))}</div><div class="quarantine-list">${rows}</div>`,
       [
-        { label: "Zurück", cls: "ghost", action: token => open(token, boundScope) },
+        { label: t("syncui.quarantine.btnBack"), cls: "ghost", action: token => open(token, boundScope) },
         {
-          label: "Sicherung endgültig löschen",
+          label: t("syncui.quarantine.btnPurge"),
           cls: "danger",
           disabled: !purgeAllowed || (boundScope.remote && !boundScope.capabilities.purge),
           action: token => purge(run, token, boundScope),
         },
-        { label: "Schließen", cls: "ghost", action: token => closeSpecialModal(token) },
+        { label: t("syncui.common.close"), cls: "ghost", action: token => closeSpecialModal(token) },
       ],
       (event, token) => { void restoreSelected(event, run, entries, token, boundScope); },
     );
@@ -356,27 +387,57 @@ export function createQuarantineUi({
   /** @param {QuarantineEntry} entry */
   function entryRow(entry, index, restoreAllowed) {
     const status = entry.restored
-      ? "wiederhergestellt"
+      ? t("syncui.quarantine.entry.restored")
       : entry.manual_recovery_required
-        ? "nur manuell wiederherstellbar"
+        ? t("syncui.quarantine.entry.manualOnly")
       : entry.recovery_pending && !entry.available
-        ? "Wiederherstellung prüfen"
+        ? t("syncui.quarantine.entry.checkRestore")
       : entry.available
-        ? `${entry.entries} ${entry.entries === 1 ? "Eintrag" : "Einträge"} · ${fmtTransferBytes(entry.bytes)}`
-        : "keine gesicherte Datei vorhanden";
-    const reason = entry.reason === "replaced" ? "ersetzte Version" : entry.reason === "user_delete" ? "gelöscht" : "beim Spiegeln entfernt";
+        ? tn("syncui.quarantine.entry.available", entry.entries, { bytes: fmtTransferBytes(entry.bytes) })
+        : t("syncui.quarantine.entry.unavailable");
+    const reason = entry.reason === "replaced"
+      ? t("syncui.quarantine.reason.replaced")
+      : entry.reason === "user_delete"
+        ? t("syncui.quarantine.reason.userDelete")
+        : t("syncui.quarantine.reason.mirror");
     const canRestore = entry.automatic_restore_available ?? (entry.available || entry.recovery_pending);
     const disabled = !restoreAllowed || !canRestore || entry.restored ? " disabled" : "";
     const action = entry.recovery_pending && !entry.available
-      ? "Abschluss prüfen"
-      : "Wiederherstellen";
+      ? t("syncui.common.checkCompletion")
+      : t("syncui.quarantine.btnRestore");
     return `<div class="quarantine-row">
       <div class="quarantine-main">
         <div class="quarantine-name" title="${escapeHtml(entry.relative_path)}">${escapeHtml(entry.relative_path)}</div>
-        <div class="quarantine-meta">${reason} · ${status}</div>
+        <div class="quarantine-meta">${escapeHtml(reason)} · ${escapeHtml(status)}</div>
       </div>
-      <div class="quarantine-actions"><button class="btn primary small" data-restore-entry="${index}"${disabled}>${action}</button></div>
+      <div class="quarantine-actions"><button class="btn primary small" data-restore-entry="${index}"${disabled}>${escapeHtml(action)}</button></div>
     </div>`;
+  }
+
+  async function refreshAfterMutation(runId, parentToken, boundScope, request) {
+    // Das Badge gehört zum Pane, der Dialog nur zur aktuellen Navigation.
+    if (!sameScope(boundScope, currentScope())) return;
+    if (!stillOwnsNavigation(request)) return refreshBadge();
+    const sequence = ++badgeSequence;
+    try {
+      const currentRuns = await listRuns(boundScope);
+      if (!sameScope(boundScope, currentScope())) return;
+      if (sequence === badgeSequence) presentRuns(currentRuns);
+      if (!stillOwnsNavigation(request)) return;
+      const currentRun = currentRuns.find(candidate => candidate.id === runId);
+      return currentRun
+        ? openRun(currentRun, parentToken, boundScope)
+        : showOverview(boundScope, currentRuns, currentRuns.reduce((sum, run) => sum + (run.bytes_available || 0), 0));
+    } catch (refreshError) {
+      if (sequence === badgeSequence && sameScope(boundScope, currentScope())) presentBadgeError(refreshError);
+      if (stillOwnsScope(request, boundScope)) {
+        // Der wieder eingesetzte Eltern-Dialog enthält noch den Snapshot vor der
+        // Mutation. Scheitert der zwingende Reload, muss er geschlossen werden.
+        closeSpecialModal(parentToken);
+        showError(t("syncui.quarantine.refreshErrorTitle"), refreshError);
+      }
+      return undefined;
+    }
   }
 
   /** @param {QuarantineRun} run @param {QuarantineScope} boundScope */
@@ -384,18 +445,24 @@ export function createQuarantineUi({
     if (!runAllowsPurge(run)
         || (boundScope.remote && !boundScope.capabilities.purge)) return;
     const request = beginNavigation(parentToken);
-    const expected = `LEEREN ${run.id}`;
+    const expected = await invoke("quarantine_purge_phrase", { runId: run.id });
+    if (!stillOwnsNavigation(request)) return;
     const typed = await promptModal(
-      `${fmtTransferBytes(run.bytes_available)} Sicherungsdaten endgültig löschen? Zur Bestätigung „${expected}“ eingeben`,
+      t("syncui.quarantine.purgePrompt", { bytes: fmtTransferBytes(run.bytes_available), phrase: expected }),
       "",
       { parentToken },
     );
     if (!stillOwnsNavigation(request)) return;
     if (typed !== expected) return openRun(run, parentToken, boundScope);
     if (!sameScope(boundScope, currentScope())) {
-      showDock(`<span class="pill none">Ziel gewechselt</span>Bitte öffnen Sie die Sicherungen für das neue Ziel erneut.`, { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("syncui.quarantine.targetChangedPill"))}</span>${escapeHtml(t("syncui.quarantine.targetChangedDetail"))}`, { closable: true });
       return closeSpecialModal(parentToken);
     }
+    showMutationInProgress(
+      parentToken,
+      t("syncui.quarantine.purgingTitle"),
+      t("syncui.quarantine.purgingBody"),
+    );
     try {
       await call(
         boundScope,
@@ -403,39 +470,14 @@ export function createQuarantineUi({
         args => invoke("purge_quarantine_run", args),
         args => invoke("purge_provider_quarantine_run", args),
       );
-      showDock(`<span class="pill ok">Sicherung gelöscht</span>Das Protokoll bleibt erhalten.`, { closable: true });
-      if (!stillOwnsScope(request, boundScope)) return undefined;
-      // Der vom Prompt wieder eingesetzte Dialog beschreibt den Zustand vor der
-      // endgültigen Mutation. Er muss verschwinden, bevor irgendein Reload
-      // scheitern kann; erst ein erfolgreiches Listing darf neue Knöpfe anzeigen.
-      closeSpecialModal(parentToken);
-      if (!sameScope(boundScope, currentScope())) return undefined;
-      await refreshBadge();
-      if (!sameScope(boundScope, currentScope())) return undefined;
-      return open(null, boundScope);
+      showDock(`<span class="pill ok">${escapeHtml(t("syncui.quarantine.purgedPill"))}</span>${escapeHtml(t("syncui.quarantine.purgedDetail"))}`, { closable: true });
+      return refreshAfterMutation(null, parentToken, boundScope, request);
     } catch (error) {
-      showError("Leeren fehlgeschlagen", error);
-      if (!stillOwnsScope(request, boundScope)) return undefined;
+      showError(t("syncui.quarantine.purgeFailedTitle"), error);
       // Der Purge-Intent entsteht vor der eigentlichen Mutation. Nach einem Fehler
       // darf deshalb nie das vor dem Aufruf geladene Run-Objekt Restore wieder
       // freischalten. Die frische Core-Liste liefert insbesondere `purge_recovery`.
-      try {
-        const currentRuns = await listRuns(boundScope);
-        if (!stillOwnsScope(request, boundScope)) return undefined;
-        const currentRun = currentRuns.find(candidate => candidate.id === run.id);
-        return currentRun
-          ? openRun(currentRun, parentToken, boundScope)
-          : open(parentToken, boundScope);
-      } catch (refreshError) {
-        if (stillOwnsScope(request, boundScope)) {
-          // Der wieder eingesetzte Eltern-Dialog enthält noch den Snapshot vor dem
-          // Purge. Wenn auch der zwingende Reload scheitert, darf daraus keine
-          // Restore- oder erneute Purge-Wirkung mehr angeboten werden.
-          closeSpecialModal(parentToken);
-          showError("Sicherungen konnten nicht aktualisiert werden", refreshError);
-        }
-        return undefined;
-      }
+      return refreshAfterMutation(run.id, parentToken, boundScope, request);
     }
   }
 
@@ -456,18 +498,23 @@ export function createQuarantineUi({
     const request = beginNavigation(parentToken);
     const reconciliationOnly = entry.recovery_pending && !entry.available;
     const confirmed = await confirmModal(
-      reconciliationOnly ? "Restore-Abschluss prüfen" : "Frühere Version wiederherstellen",
+      reconciliationOnly ? t("syncui.quarantine.reconcileTitle") : t("syncui.quarantine.restoreTitle"),
       reconciliationOnly
-        ? `Doppeldecker prüft, ob <code>${escapeHtml(entry.relative_path)}</code> bereits identitätsgleich unter <code>${escapeHtml(run.target_root)}</code> liegt, und schließt dann ausschließlich das Manifest ab.<br><br>Ein fremder oder fehlender Zielname bleibt unangetastet.`
-        : `<code>${escapeHtml(entry.relative_path)}</code> wird nach <code>${escapeHtml(run.target_root)}</code> zurückgelegt.<br><br>Ein vorhandener Zielname wird nicht ersetzt.`,
+        ? `${escapeHtml(t("syncui.quarantine.reconcileBodyLead"))}<code>${escapeHtml(entry.relative_path)}</code>${escapeHtml(t("syncui.quarantine.reconcileBodyMid"))}<code>${escapeHtml(run.target_root)}</code>${escapeHtml(t("syncui.quarantine.reconcileBodyTail"))}<br><br>${escapeHtml(t("syncui.quarantine.reconcileBodyNote"))}`
+        : `<code>${escapeHtml(entry.relative_path)}</code>${escapeHtml(t("syncui.quarantine.restoreBodyMid"))}<code>${escapeHtml(run.target_root)}</code>${escapeHtml(t("syncui.quarantine.restoreBodyTail"))}<br><br>${escapeHtml(t("syncui.quarantine.restoreBodyNote"))}`,
       { parentToken },
     );
     if (!stillOwnsNavigation(request)) return;
     if (!confirmed) return openRun(run, parentToken, boundScope);
     if (!sameScope(boundScope, currentScope())) {
-      showDock(`<span class="pill none">Ziel gewechselt</span>Bitte öffnen Sie die Sicherungen für das neue Ziel erneut.`, { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("syncui.quarantine.targetChangedPill"))}</span>${escapeHtml(t("syncui.quarantine.targetChangedDetail"))}`, { closable: true });
       return closeSpecialModal(parentToken);
     }
+    showMutationInProgress(
+      parentToken,
+      reconciliationOnly ? t("syncui.quarantine.reconcilingTitle") : t("syncui.quarantine.restoringTitle"),
+      t("syncui.quarantine.restoringBody"),
+    );
     try {
       const restored = await call(
         boundScope,
@@ -479,31 +526,30 @@ export function createQuarantineUi({
           || typeof restored.path !== "string"
           || restored.path.length === 0
           || (restored.outcome !== "restored" && restored.outcome !== "reconciled")) {
-        throw new Error("Ungültige Restore-Antwort des Backends");
+        throw new Error(t("syncui.quarantine.invalidRestoreResponse"));
       }
       const reconciled = restored.outcome === "reconciled";
-      const label = reconciled ? "Restore-Abschluss bestätigt" : "Wiederhergestellt";
-      showDock(`<span class="pill ok">${label}</span><code>${escapeHtml(restored.path)}</code>`, { closable: true });
+      const label = reconciled ? t("syncui.quarantine.reconciledPill") : t("syncui.quarantine.restoredPill");
+      showDock(`<span class="pill ok">${escapeHtml(label)}</span><code>${escapeHtml(restored.path)}</code>`, { closable: true });
       if (sameScope(boundScope, currentScope())) {
         await refreshPanes();
-        await refreshBadge();
       }
     } catch (error) {
-      showError("Wiederherstellung fehlgeschlagen", error);
+      showError(t("syncui.quarantine.restoreFailedTitle"), error);
     }
-    if (!stillOwnsScope(request, boundScope)) return;
-    return openRun(run, parentToken, boundScope);
+    // Lauf frisch laden, damit ein anschließender Löschdialog die aktuellen Restbytes zeigt.
+    return refreshAfterMutation(run.id, parentToken, boundScope, request);
   }
 
   async function inspection() {
     const scope = currentScope();
     const target = scope.remote ? `${scope.targetName} · ${scope.endpoint.root}` : scope.target;
     if (scope.remote && !scope.capabilities.listing) {
-      return { target, message: "Für dieses Ziel sind keine Sicherungen verfügbar." };
+      return { target, message: t("syncui.quarantine.inspectUnavailable") };
     }
-    if (!target) return { message: "Kein Zielordner geöffnet." };
+    if (!target) return { message: t("syncui.quarantine.inspectNoTarget") };
     const runs = await listRuns(scope);
-    if (!sameScope(scope, currentScope())) return { message: "Das Ziel hat gewechselt. Bitte aktualisieren." };
+    if (!sameScope(scope, currentScope())) return { message: t("syncui.quarantine.inspectTargetChanged") };
     const reviews = runs.flatMap(run => {
       const available = recoveryCounts([run]);
       if (available.automatic || available.manual || run.items_available

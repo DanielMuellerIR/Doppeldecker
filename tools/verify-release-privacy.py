@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import argparse
 import os
 from pathlib import Path
 import platform
@@ -73,8 +74,22 @@ def runtime_entries(root: Path, label: str) -> list[tuple[str, Path]]:
     ]
 
 
+def prefix_patterns(prefix: Path) -> list[bytes]:
+    """Erzeugt UTF-8- und UTF-16LE-Suchmuster (inkl. Slash-Variante auf Windows)."""
+    raw_str = str(prefix)
+    variants = {raw_str}
+    if "\\" in raw_str:
+        variants.add(raw_str.replace("\\", "/"))
+    patterns: list[bytes] = []
+    for text in sorted(variants):
+        patterns.append(os.fsencode(text))
+        patterns.append(text.encode("utf-16-le"))
+    return patterns
+
+
 def scan_entries(entries: list[tuple[str, Path]], prefixes: dict[str, Path]) -> int:
     checked = set()
+    encoded_prefixes = {label: prefix_patterns(prefix) for label, prefix in prefixes.items()}
     for label, path in entries:
         if path in checked:
             continue
@@ -85,8 +100,8 @@ def scan_entries(entries: list[tuple[str, Path]], prefixes: dict[str, Path]) -> 
             contents = path.read_bytes()
         else:
             raise SystemExit(f"Release-Datenschutzprüfung: {label} fehlt.")
-        for prefix_label, prefix in prefixes.items():
-            if os.fsencode(prefix) in contents:
+        for prefix_label, patterns in encoded_prefixes.items():
+            if any(pat in contents for pat in patterns):
                 raise SystemExit(
                     "Release-Datenschutzprüfung fehlgeschlagen: lokaler "
                     f"{prefix_label} ist in {label} ({path.name}) enthalten."
@@ -95,8 +110,24 @@ def scan_entries(entries: list[tuple[str, Path]], prefixes: dict[str, Path]) -> 
 
 
 @contextmanager
-def release_binaries():
+def release_binaries(target: str | None = None):
     """Hält temporär extrahierte Paketbäume bis zum Scan zuverlässig am Leben."""
+    if platform.system() == "Windows":
+        target_root = Path(os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target"))).resolve()
+        release_dir = target_root / target / "release" if target else target_root / "release"
+        bundle_dir = release_dir / "bundle"
+        binaries = [
+            ("Windows-GUI", release_dir / "doppeldecker.exe"),
+            ("Windows-CLI", release_dir / "doppeldecker-cli.exe"),
+        ]
+        if target:
+            sidecar = ROOT / "target" / "sidecars" / f"doppeldecker-cli-{target}.exe"
+            if sidecar.is_file():
+                binaries.append(("Windows-CLI-Sidecar", sidecar))
+        for installer in sorted(bundle_dir.rglob("*.exe")) + sorted(bundle_dir.rglob("*.msi")):
+            binaries.append(("Windows-Installer", installer))
+        yield binaries
+        return
     binaries = [("Release", BINARY)]
     if platform.system() == "Linux":
         with tempfile.TemporaryDirectory(prefix="doppeldecker-release-privacy-") as temporary:
@@ -130,7 +161,10 @@ def release_binaries():
 
 
 def main() -> None:
-    with release_binaries() as binaries:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target", default=None, help="Optionales Cargo-Target-Triple (z. B. für Windows)")
+    args = parser.parse_args()
+    with release_binaries(args.target) as binaries:
         count = scan_entries(binaries, local_prefixes())
     print(f"Release-Datenschutzprüfung grün: {count} Dateien/Symlinks ohne lokale Build-Pfade")
 

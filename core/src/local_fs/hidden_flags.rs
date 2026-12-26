@@ -1,6 +1,7 @@
 //! macOS-Verstecktmarkierung am gehaltenen Objekt; andere Flags bleiben erhalten.
 use super::*;
 use crate::file_properties::VisibilityState;
+use crate::i18n::{is_en, tr};
 
 pub(super) fn check_identity(
     root: &RootHandle,
@@ -19,9 +20,10 @@ pub(super) fn check_identity(
         || current.st_gid != before.st_gid
         || !root.is_current()?
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt oder Ordner während der Dateieigenschaftsänderung verändert",
-        ));
+            "The object or folder changed while updating the file property",
+        )));
     }
     root.current_mount_identity()?;
     Ok(current)
@@ -40,9 +42,10 @@ pub(crate) fn read_visibility_beneath(
     let (fd, before) = open_interactive_metadata_entry(root, path, expected)?;
     let after = check_identity(root, path, expected, &before, &fd)?;
     if after.st_flags != before.st_flags {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Sichtbarkeitsmarkierung wurde gleichzeitig verändert",
-        ));
+            "The visibility flag was changed concurrently",
+        )));
     }
     Ok(state(&expected.name, &after))
 }
@@ -57,15 +60,19 @@ pub(crate) fn edit_visibility_beneath(
     let desired = (before.st_flags & !libc::UF_HIDDEN) | if hidden { libc::UF_HIDDEN } else { 0 };
     let current = check_identity(root, path, expected, &before, &fd)?;
     if current.st_flags != before.st_flags {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Dateiflags wurden vor der Änderung gleichzeitig verändert",
-        ));
+            "File flags were changed concurrently before the update",
+        )));
     }
     if cancel.is_cancelled() {
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Sichtbarkeitsänderung vor der ersten Wirkung abgebrochen",
+            tr(
+                "Sichtbarkeitsänderung vor der ersten Wirkung abgebrochen",
+                "Visibility update canceled before any change was made",
+            ),
         ));
     }
     if desired == before.st_flags {
@@ -88,7 +95,10 @@ pub(crate) fn edit_visibility_beneath(
     let checked = (|| {
         let after = check_identity(root, path, expected, &before, &fd)?;
         if after.st_flags != desired {
-            return Err(io::Error::other("Dateiflags nach der Änderung abweichend"));
+            return Err(io::Error::other(tr(
+                "Dateiflags nach der Änderung abweichend",
+                "File flags differ after the update",
+            )));
         }
         Ok((state(&expected.name, &after), true))
     })();
@@ -99,7 +109,11 @@ fn unclear(path: &Path, error: io::Error) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Sichtbarkeit geändert, Abschluss unklar: {error}"),
+            if is_en() {
+                format!("Visibility changed, but the outcome is unclear: {error}")
+            } else {
+                format!("Sichtbarkeit geändert, Abschluss unklar: {error}")
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )
@@ -115,15 +129,17 @@ pub(crate) fn observed_entry_is_hidden(
         expected,
         &entry_from_stat(expected.name.clone(), &current, None),
     ) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt während der Sichtbarkeitsabfrage verändert",
-        ));
+            "The object changed while checking visibility",
+        )));
     }
     if let Some(root) = root {
         if !root.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Suchwurzel während der Sichtbarkeitsabfrage verändert",
-            ));
+                "The search root changed while checking visibility",
+            )));
         }
     }
     Ok(expected.name.starts_with('.') || stat_is_marked_hidden(&current))

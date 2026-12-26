@@ -3,6 +3,7 @@ use super::*;
 use doppeldecker_core::file_properties::{
     change_local_visibility, read_local_visibility, VisibilityEditRow, VisibilityReadRow,
 };
+use doppeldecker_core::i18n::tr;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -25,7 +26,10 @@ fn require_local(provider: &str) -> Result<(), AppError> {
     if provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Verstecktmarkierungen benötigen lokale Dateien oder Ordner auf macOS",
+            tr(
+                "Verstecktmarkierungen benötigen lokale Dateien oder Ordner auf macOS",
+                "Hidden flags require local files or folders on macOS",
+            ),
         ));
     }
     Ok(())
@@ -46,7 +50,15 @@ pub(crate) async fn get_file_visibility(
         .map_err(Into::into)
     })
     .await
-    .map_err(|_| AppError::new("io", "Verstecktmarkierungen konnten nicht gelesen werden"))?
+    .map_err(|_| {
+        AppError::new(
+            "io",
+            tr(
+                "Verstecktmarkierungen konnten nicht gelesen werden",
+                "Hidden flags could not be read",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) async fn change_file_visibility(
@@ -59,7 +71,10 @@ pub(crate) async fn change_file_visibility(
         app,
         window,
         request.request_id.clone(),
-        "Sichtbarkeitsänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+        tr(
+            "Sichtbarkeitsänderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+            "Visibility edit interrupted; check for possible partial effects before retrying",
+        ),
         move |sandbox, cancel| {
             change_local_visibility(
                 Path::new(&request.root),

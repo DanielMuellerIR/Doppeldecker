@@ -1,5 +1,6 @@
 import { confirmForwardBidirectional } from "./forward-bidirectional-ui.js";
 import { conflictChoiceModal } from "./conflict-dialog.js";
+import { t } from "./i18n.js";
 import { choiceModal } from "./modal.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { invoke } from "./tauri-api.js";
@@ -19,7 +20,7 @@ import { escapeHtml } from "./ui-utils.js";
 /** @param {LocalPreview | ForwardPreview} preview */
 function requireForwardPreview(preview) {
   if (!("unresolved_digest" in preview)) {
-    throw new Error("Die Backendvorschau enthält keinen gebundenen Forward-Digest");
+    throw new Error(t("syncui.bidi.err.missingForwardDigest"));
   }
   return preview;
 }
@@ -52,7 +53,7 @@ function visiblePairRoles(visibleLeft, visibleRight, pair) {
     ? "left"
     : sameEndpoint(visibleRight, pair.right) ? "right" : null;
   if (!leftRole || !rightRole || leftRole === rightRole) {
-    throw new Error("Die sichtbaren Panes stimmen nicht mit den registrierten Paarrollen überein");
+    throw new Error(t("syncui.bidi.err.roleMismatch"));
   }
   return { left: leftRole, right: rightRole };
 }
@@ -72,8 +73,8 @@ function impactOf(preview) {
 
 function impactHtml(preview) {
   const impact = impactOf(preview);
-  return `<p><b>${impact.copies}</b> additive Pfade · <b>${impact.replacements}</b> Ersetzungen/Typwechsel · ` +
-    `<b>${impact.deletes}</b> Entfernungen mit Sicherung · <b>${impact.conflictCopies}</b> Konfliktkopien.</p>`;
+  return `<p><b>${impact.copies}</b> ${escapeHtml(t("syncui.bidi.impact.copies"))} · <b>${impact.replacements}</b> ${escapeHtml(t("syncui.bidi.impact.replacements"))} · ` +
+    `<b>${impact.deletes}</b> ${escapeHtml(t("syncui.bidi.impact.deletes"))} · <b>${impact.conflictCopies}</b> ${escapeHtml(t("syncui.bidi.impact.conflictCopies"))}.</p>`;
 }
 
 function warningsHtml(preview) {
@@ -135,32 +136,46 @@ export function createBidirectionalUi({
     let conflicts = preview.conflict_details;
     const total = conflicts?.length || 0;
     let index = 0;
-    if (!Array.isArray(conflicts)) throw new Error("Die Backendvorschau enthält keine gebundenen Konfliktdaten");
+    if (!Array.isArray(conflicts)) throw new Error(t("syncui.bidi.err.missingConflicts"));
     while (conflicts.length) {
       const conflict = conflicts[0];
       if (!current()) return null;
-      const visibleRole = role => visibleRoles.left === role ? "Links" : "Rechts";
+      const visibleRole = role => visibleRoles.left === role ? t("syncui.common.left") : t("syncui.common.right");
+      const visibleGermanRole = role => visibleRoles.left === role ? "links" : "rechts";
       const choices = conflict.choices.map((choice, value) => {
         const decision = choice.decision;
         let label;
-        if (decision.decision === "skip") label = "Überspringen";
-        else if (decision.decision === "keep_both") label = `Beide · ${visibleRole(decision.primary).toLowerCase()} am Original`;
-        else label = `${visibleRole(decision.decision === "keep_left" ? "left" : "right")} behalten`;
-        const explanation = choice.explanation.replace(/Linke|Rechte|Links|Rechts|linke|rechte|linken|rechten/g, word => {
+        if (decision.decision === "skip") label = t("syncui.bidi.conflict.skip");
+        else if (decision.decision === "keep_both") label = t("syncui.bidi.conflict.keepBoth", { side: visibleRole(decision.primary).toLowerCase() });
+        else label = t("syncui.bidi.conflict.keepSide", { side: visibleRole(decision.decision === "keep_left" ? "left" : "right") });
+        const rewritten = choice.explanation.replace(/Linke|Rechte|Links|Rechts|linke|rechte|linken|rechten/g, word => {
           const role = /^(L|l)/.test(word) ? "left" : "right";
-          const visible = visibleRole(role).toLowerCase();
+          const visible = visibleGermanRole(role);
           const ending = word.endsWith("en") ? "en" : word.endsWith("e") ? "e" : "s";
           const text = visible.slice(0, -1) + ending;
           return word[0] === word[0].toUpperCase() ? text[0].toUpperCase() + text.slice(1) : text;
-        }) + (choice.generated_name ? ` Neuer Name: ${choice.generated_name}` : "");
-        return { label, value, explanation: choice.blocker ? `${explanation} Nicht ausführbar: ${choice.blocker}` : explanation, disabled: Boolean(choice.blocker), danger: decision.decision === "keep_left" || decision.decision === "keep_right" };
+        }).replace(/\b(Left|Right|left|right)\b/g, word => {
+          const role = /^(L|l)/.test(word) ? "left" : "right";
+          const visible = visibleRoles.left === role ? "left" : "right";
+          return word[0] === word[0].toUpperCase() ? visible[0].toUpperCase() + visible.slice(1) : visible;
+        });
+        const explanation = choice.generated_name
+          ? t("syncui.bidi.conflict.withNewName", { explanation: rewritten, name: choice.generated_name })
+          : rewritten;
+        return {
+          label,
+          value,
+          explanation: choice.blocker ? t("syncui.bidi.conflict.notExecutable", { explanation, blocker: choice.blocker }) : explanation,
+          disabled: Boolean(choice.blocker),
+          danger: decision.decision === "keep_left" || decision.decision === "keep_right",
+        };
       });
-      if (conflict.skip_blocker) choices.push({ label: "Überspringen nicht verfügbar", disabled: true, explanation: conflict.skip_blocker });
+      if (conflict.skip_blocker) choices.push({ label: t("syncui.bidi.conflict.skipUnavailable"), disabled: true, explanation: conflict.skip_blocker });
       const value = await conflictChoiceModal({
-        title: `Konflikt ${index + 1} von ${total}`,
+        title: t("syncui.bidi.conflict.title", { index: index + 1, total }),
         conflicts: [{ ...conflict, left: conflict[visibleRoles.left], right: conflict[visibleRoles.right] }],
-        leftRole: "Links", rightRole: "Rechts", choices,
-        note: `Konflikt ${index + 1} von ${total}. Keine automatische Wahl nach Änderungszeit. Eine Ordnerentscheidung gilt für den vollständigen Unterbaum. Abbrechen verwirft alle noch nicht ausgeführten Entscheidungen.`,
+        leftRole: t("syncui.common.left"), rightRole: t("syncui.common.right"), choices,
+        note: t("syncui.bidi.conflict.note", { index: index + 1, total }),
       });
       if (value == null || !current()) return null;
       resolutions.push({ path: conflict.path, decision: conflict.choices[value].decision });
@@ -194,7 +209,7 @@ export function createBidirectionalUi({
       recoveryKind: preview.recovery_kind,
     };
     if (!identity.recoveryPreparationId || identity.recoveryKind !== decision) {
-      throw new Error("Die Backendvorbereitung besitzt keine gültige Recovery-Identität");
+      throw new Error(t("syncui.bidi.err.invalidRecoveryIdentity"));
     }
     pendingRecovery = identity;
     return identity;
@@ -212,13 +227,13 @@ export function createBidirectionalUi({
       try {
         const status = await invoke("discard_bidirectional_recovery_preparation", identity);
         if (status?.absent !== true) {
-          throw new Error("Das Backend hat die Abwesenheit der Recovery-Vorbereitung nicht bestätigt");
+          throw new Error(t("syncui.bidi.err.recoveryDiscardUnconfirmed"));
         }
         if (sameRecovery(pendingRecovery, identity)) pendingRecovery = null;
         return { confirmed: true, hadError };
       } catch (error) {
         hadError = true;
-        showError("Recovery-Vorbereitung verwerfen", error);
+        showError(t("syncui.bidi.discardRecoveryError"), error);
       }
     }
     return { confirmed: false, hadError: true };
@@ -229,9 +244,9 @@ export function createBidirectionalUi({
     if (entry.bidirectional_completion_recovery) {
       try {
         await invoke("finish_forward_bidirectional_queue_completion", { operationId: entry.operation_id });
-        showDock('<span class="pill ok">Baselineabschluss bestätigt</span>Der bereits ausgeführte Lauf wurde ohne erneute Dateioperation abgeschlossen.', { closable: true });
+        showDock(`<span class="pill ok">${escapeHtml(t("syncui.bidi.baselineConfirmedPill"))}</span>${escapeHtml(t("syncui.bidi.baselineConfirmedDetail"))}`, { closable: true });
         return true;
-      } catch (error) { showError("Bidirektionalen Abschluss prüfen", error); return false; }
+      } catch (error) { showError(t("syncui.bidi.checkCompletionError"), error); return false; }
     }
     let preview;
     const operationId = entry.operation_id;
@@ -240,9 +255,9 @@ export function createBidirectionalUi({
       if (entry.state === "AwaitingConfirmation") {
         preview = await invoke("forward_bidirectional_queue_preview", { operationId });
       } else {
-        const replan = await choiceModal(`Neu abgleichen · ${entry.operation.pair_name}`,
-          "Der unterbrochene Lauf kann beide Seiten bereits verändert haben. Der neue Abgleich liest beide Seiten gegen die letzte gemeinsame Baseline. Alte Konfliktentscheidungen werden verworfen; es gibt kein universelles Rollback und keinen blinden Retry.",
-          [{ label: "Abbrechen", value: false, cls: "ghost" }, { label: "Neu abgleichen", value: true, cls: "danger" }]);
+        const replan = await choiceModal(t("syncui.bidi.reconcileTitle", { pairName: entry.operation.pair_name }),
+          t("syncui.bidi.reconcileQueueBody"),
+          [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.common.reconcileAgain"), value: true, cls: "danger" }]);
         if (!replan) return false;
         preview = await invoke("prepare_forward_bidirectional_queue_recovery", { operationId, resolutions: [], expectedUnresolvedDigest: null });
       }
@@ -253,14 +268,14 @@ export function createBidirectionalUi({
       }
       if (preview.stage_blocker) {
         await discardQueuePreparation();
-        showDock(`<span class="pill delete">Neuabgleich gesperrt</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
+        showDock(`<span class="pill delete">${escapeHtml(t("syncui.bidi.reconcileBlockedPill"))}</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
         return false;
       }
       const confirmation = await confirmForwardBidirectional(preview, { pairName: entry.operation.pair_name, left: entry.operation.left, right: entry.operation.right, queued: true });
       if (!confirmation) { await discardQueuePreparation(); return false; }
       await invoke("approve_forward_bidirectional_queue_entry", { operationId, ...confirmation });
       return true;
-    } catch (error) { showError("Bidirektionales Recovery", error); return false; }
+    } catch (error) { showError(t("syncui.bidi.recoveryErrorTitle"), error); return false; }
   }
 
   /** @param {QueueEntryWire} entry */
@@ -272,11 +287,11 @@ export function createBidirectionalUi({
           operationId: entry.operation_id,
         });
         showDock(
-          "<span class=\"pill update\">Abschluss bestätigt</span>Der bereits ausgeführte bidirektionale Lauf ist jetzt terminal im Queue-Journal gebunden.",
+          `<span class="pill update">${escapeHtml(t("syncui.bidi.completionConfirmedPill"))}</span>${escapeHtml(t("syncui.bidi.completionConfirmedDetail"))}`,
           { closable: true },
         );
       } catch (error) {
-        showError("Bidirektionalen Abschluss prüfen", error);
+        showError(t("syncui.bidi.checkCompletionError"), error);
       }
       return;
     }
@@ -285,12 +300,12 @@ export function createBidirectionalUi({
       if (!previousDiscard.confirmed) return;
     }
     const decision = await choiceModal(
-      `Recovery · ${entry.operation.pair_name}`,
-      "Der vorherige Lauf besitzt ein dauerhaftes Recovery-Journal. Fortsetzen prüft beide vollständigen Bäume erneut; Rollback stellt alle bereits committed Teilprojektionen rückwärts wieder her.",
+      t("syncui.bidi.recoveryModalTitle", { pairName: entry.operation.pair_name }),
+      t("syncui.bidi.recoveryModalBody"),
       [
-        { label: "Abbrechen", value: "cancel", cls: "ghost" },
-        { label: "Rollback", value: "rollback", cls: "danger" },
-        { label: "Fortsetzen", value: "resume", cls: "primary" },
+        { label: t("syncui.common.cancel"), value: "cancel", cls: "ghost" },
+        { label: t("syncui.bidi.btnRollback"), value: "rollback", cls: "danger" },
+        { label: t("syncui.common.resume"), value: "resume", cls: "primary" },
       ],
     );
     if (decision === "cancel") return;
@@ -301,35 +316,35 @@ export function createBidirectionalUi({
         { operationId: entry.operation_id },
       );
     } catch (error) {
-      return showError("Bidirektionales Recovery gesperrt", error);
+      return showError(t("syncui.bidi.recoveryBlockedTitle"), error);
     }
     let recoveryIdentity;
     try {
       recoveryIdentity = bindRecovery(entry, preview, decision);
     } catch (error) {
-      return showError("Bidirektionales Recovery gesperrt", error);
+      return showError(t("syncui.bidi.recoveryBlockedTitle"), error);
     }
     if (preview.recovery_kind === "resume" && preview.stage_blocker) {
       const discarded = await discardRecovery(recoveryIdentity);
       if (!discarded.confirmed || discarded.hadError) return;
-      return showDock(`<span class="pill delete">Recovery gesperrt</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
+      return showDock(`<span class="pill delete">${escapeHtml(t("syncui.bidi.recoveryBlockedPill"))}</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
     }
     const confirmed = await choiceModal(
-      decision === "resume" ? "Bidirektionalen Sync fortsetzen" : "Vorherigen Bestand wiederherstellen",
+      decision === "resume" ? t("syncui.bidi.resumeConfirmTitle") : t("syncui.bidi.rollbackConfirmTitle"),
       `<p>${escapeHtml(entry.operation.pair_name)} · ` +
-        `${escapeHtml(entry.operation.left?.root || "links")} ↔ ${escapeHtml(entry.operation.right?.root || "rechts")}</p>` +
+        `${escapeHtml(entry.operation.left?.root || t("syncui.bidi.leftLower"))} ↔ ${escapeHtml(entry.operation.right?.root || t("syncui.bidi.rightLower"))}</p>` +
         (preview.recovery_kind === "resume" ? impactHtml(preview) + warningsHtml(preview)
-          : `<p>${preview.committed_projections} bereits ausgeführte Teilprojektion(en) werden rückwärts wiederhergestellt. Vorhandene neuere Ziele werden geschützt.</p>`),
-      [{ label: "Abbrechen", value: false, cls: "ghost" },
-        { label: decision === "resume" ? "Fortsetzen" : "Wiederherstellung starten", value: true, cls: "danger" }],
+          : `<p>${escapeHtml(t("syncui.bidi.rollbackDetail", { count: preview.committed_projections }))}</p>`),
+      [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" },
+        { label: decision === "resume" ? t("syncui.common.resume") : t("syncui.bidi.btnStartRestore"), value: true, cls: "danger" }],
     );
     if (!confirmed) {
       const discarded = await discardRecovery(recoveryIdentity);
       if (!discarded.confirmed || discarded.hadError) return;
-      return showDock("<span class=\"pill none\">Recovery nicht bestätigt</span>Journal und Queue-Sperre bleiben unverändert erhalten.", { closable: true });
+      return showDock(`<span class="pill none">${escapeHtml(t("syncui.bidi.recoveryNotConfirmedPill"))}</span>${escapeHtml(t("syncui.bidi.recoveryNotConfirmedDetail"))}`, { closable: true });
     }
     // Fortschritt und Abbruch gehören zum Lauf; die Dateiansicht bleibt unabhängig.
-    startRun("Bidirektionales Recovery läuft …");
+    startRun(t("syncui.bidi.recoveryRunning"));
     try {
       if (decision === "resume") {
         await invoke("run_bidirectional_sync", { effectsConfirmed: true });
@@ -342,7 +357,7 @@ export function createBidirectionalUi({
       if (sameRecovery(pendingRecovery, recoveryIdentity)) pendingRecovery = null;
     } catch (error) {
       endRun();
-      showError("Bidirektionales Recovery", error);
+      showError(t("syncui.bidi.recoveryErrorTitle"), error);
     }
   }
 
@@ -380,24 +395,24 @@ export function createBidirectionalUi({
       }
       roles = visiblePairRoles(left, right, pair);
     } catch (error) {
-      return showError("Bidirektionaler Sync gesperrt", error);
+      return showError(t("syncui.bidi.blockedErrorTitle"), error);
     }
     if (forward) {
       try {
         const status = await invoke("forward_bidirectional_pair_status", { pairId: pair.pairId });
         if (!current()) return;
         if (status?.baseline_completion_available) {
-          if (await choiceModal("Baselineabschluss prüfen", "Die Dateiwirkung wurde bereits ausgeführt. Dieser Schritt schließt ausschließlich die gemeinsame Baseline ab und wiederholt keine Dateioperation.", [{ label: "Abbrechen", value: false, cls: "ghost" }, { label: "Baseline abschließen", value: true, cls: "primary" }]) && current()) {
+          if (await choiceModal(t("syncui.bidi.baselineCheckTitle"), t("syncui.bidi.baselineCheckBody"), [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.bidi.btnFinishBaseline"), value: true, cls: "primary" }]) && current()) {
             await invoke("finish_forward_bidirectional_pair_completion", { pairId: pair.pairId });
-            showDock('<span class="pill ok">Baseline abgeschlossen</span>Der Dateibestand wurde nicht erneut verändert.', { closable: true });
+            showDock(`<span class="pill ok">${escapeHtml(t("syncui.bidi.baselineFinishedPill"))}</span>${escapeHtml(t("syncui.bidi.baselineFinishedDetail"))}`, { closable: true });
           }
           return;
         }
         if (status) {
-          recovery = await choiceModal("Bidirektionalen Bestand neu abgleichen", "Der vorherige Lauf kann bereits Änderungen enthalten. Der neue Abgleich liest beide Seiten gegen die letzte gemeinsame Baseline. Alte Konfliktentscheidungen werden verworfen; es gibt kein universelles Rollback und keinen blinden Retry.", [{ label: "Abbrechen", value: false, cls: "ghost" }, { label: "Neu abgleichen", value: true, cls: "danger" }]);
+          recovery = await choiceModal(t("syncui.bidi.reconcilePairTitle"), t("syncui.bidi.reconcilePairBody"), [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.common.reconcileAgain"), value: true, cls: "danger" }]);
           if (!recovery || !current()) return;
         }
-      } catch (error) { return showError("Bidirektionales Recovery gesperrt", error); }
+      } catch (error) { return showError(t("syncui.bidi.recoveryBlockedTitle"), error); }
     }
     /** @type {PrepareRequest} */
     let request = {
@@ -426,7 +441,7 @@ export function createBidirectionalUi({
     try {
       if (!preview) {
         if (!await discardPendingAction()) {
-          throw new Error("Die vorige bidirektionale Backendvorbereitung konnte nicht verworfen werden");
+          throw new Error(t("syncui.bidi.err.previousDiscardFailed"));
         }
         if (!current()) return;
         preview = await prepareCurrentRequest();
@@ -447,11 +462,11 @@ export function createBidirectionalUi({
         if (!await checkCurrent()) return;
       }
     } catch (error) {
-      return showError("Bidirektionaler Sync gesperrt", error);
+      return showError(t("syncui.bidi.blockedErrorTitle"), error);
     }
     if (preview.stage_blocker) {
       await discardPendingAction();
-      return showDock(`<span class="pill delete">Gesperrt</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
+      return showDock(`<span class="pill delete">${escapeHtml(t("syncui.bidi.blockedPill"))}</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
     }
     if (forward) {
       const confirmed = await confirmForwardBidirectional(requireForwardPreview(preview), { pairName: pair.pairName, left, right, visibleRoles: roles });
@@ -464,24 +479,24 @@ export function createBidirectionalUi({
       try {
         await invoke("enqueue_forward_bidirectional_sync", confirmed);
         pendingAction = null;
-        if (current() && dockRevision() === presentation) showDock('<span class="pill copy">Eingereiht</span>Bestätigter bidirektionaler Sync wartet in der Fensterqueue.', { closable: true });
+        if (current() && dockRevision() === presentation) showDock(`<span class="pill copy">${escapeHtml(t("syncui.common.pillEnqueued"))}</span>${escapeHtml(t("syncui.bidi.forwardEnqueuedDetail"))}`, { closable: true });
         return true;
-      } catch (error) { return showError("Bidirektionaler Start", error); }
+      } catch (error) { return showError(t("syncui.bidi.startErrorTitle"), error); }
     }
     const confirmed = await choiceModal(
-      `Bidirektional · ${pair.pairName}`,
-      `<div class="sync-bound-roots"><b>Links:</b> <code>${escapeHtml(left.root)}</code><br>` +
-        `<b>Rechts:</b> <code>${escapeHtml(right.root)}</code></div>` + impactHtml(preview) + warningsHtml(preview) +
-        "<p>Doppeldecker sichert frühere Fassungen und entfernte Dateien. Beide Bäume und die Baseline werden vor der Ausführung erneut geprüft.</p>",
-      [{ label: "Abbrechen", value: false, cls: "ghost" },
-        { label: "Sync starten", value: true, cls: "danger" }],
+      t("syncui.bidi.localConfirmTitle", { pairName: pair.pairName }),
+      `<div class="sync-bound-roots"><b>${escapeHtml(t("syncui.bidi.leftColon"))}</b> <code>${escapeHtml(left.root)}</code><br>` +
+        `<b>${escapeHtml(t("syncui.bidi.rightColon"))}</b> <code>${escapeHtml(right.root)}</code></div>` + impactHtml(preview) + warningsHtml(preview) +
+        `<p>${escapeHtml(t("syncui.bidi.localConfirmBackupNote"))}</p>`,
+      [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" },
+        { label: t("syncui.common.startSync"), value: true, cls: "danger" }],
     );
     if (!await checkCurrent()) return;
     if (!confirmed) {
       await discardPendingAction();
       return;
     }
-    startRun("Bidirektionaler Sync läuft …");
+    startRun(t("syncui.bidi.syncRunning"));
     try {
       await invoke("run_bidirectional_sync", { effectsConfirmed: true });
       pendingAction = null;
@@ -489,7 +504,7 @@ export function createBidirectionalUi({
       // Antwort sein und bleibt dann die neueste sichtbare Zustandsmeldung.
     } catch (error) {
       endRun();
-      showError("Bidirektionaler Start", error);
+      showError(t("syncui.bidi.startErrorTitle"), error);
     }
   }
 

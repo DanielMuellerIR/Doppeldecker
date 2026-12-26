@@ -6,7 +6,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use crate::local_fs::{self, RootHandle};
 use crate::local_read::FileVersion;
@@ -14,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::with_context;
+use crate::i18n::{is_en, tr};
 use crate::{Cancel, LocalVfs, Vfs};
 
 const MANIFEST: &str = ".doppeldecker-snapshot.json";
@@ -185,7 +185,10 @@ impl SnapshotStore {
         let (manifest, lease) = self.open_lease(&reference.id, cancel).map_err(|error| {
             crate::error::with_context(
                 error,
-                "Momentaufnahme ist nicht mehr verfügbar oder verändert; Archiv erneut öffnen",
+                tr(
+                    "Momentaufnahme ist nicht mehr verfügbar oder verändert; Archiv erneut öffnen",
+                    "Snapshot is no longer available or has changed; reopen the archive",
+                ),
             )
         })?;
         if manifest_digest(&manifest)? != reference.manifest_digest
@@ -215,10 +218,15 @@ impl SnapshotStore {
         let directory = RootHandle::open_beneath(&self.root, &self.root.path().join(id))?;
         let manifest_file =
             local_fs::open_read_beneath(&directory, &directory.path().join(MANIFEST))?;
-        rustix::fs::flock(
-            &manifest_file,
-            rustix::fs::FlockOperation::NonBlockingLockShared,
-        )?;
+        if !crate::os_lock::try_lock_shared(&manifest_file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Momentaufnahme-Manifest ist exklusiv gesperrt",
+                    "Snapshot manifest is exclusively locked",
+                ),
+            ));
+        }
         let (manifest, manifest_version) = read_bound_manifest(&directory, &manifest_file)?;
         let (snapshot, snapshot_version) = validate_snapshot(&directory, &manifest, cancel)?;
         let lease = SnapshotLease {
@@ -242,9 +250,9 @@ fn manifest_digest(manifest: &SnapshotManifest) -> io::Result<[u8; 32]> {
 /// Der Lease gehört zusammen mit dem Reader in jeden laufenden Inhaltsworker.
 pub struct SnapshotLease {
     manifest: File,
-    manifest_version: std::fs::Metadata,
+    manifest_version: FileVersion,
     snapshot: File,
-    snapshot_version: std::fs::Metadata,
+    snapshot_version: FileVersion,
     file_name: String,
     directory: RootHandle,
     cache: Option<RootHandle>,
@@ -256,10 +264,15 @@ impl RemoteSnapshot {
         let directory = RootHandle::open_nofollow(path.parent().ok_or_else(snapshot_drift)?)?;
         let manifest_file =
             local_fs::open_read_beneath(&directory, &directory.path().join(MANIFEST))?;
-        rustix::fs::flock(
-            &manifest_file,
-            rustix::fs::FlockOperation::NonBlockingLockShared,
-        )?;
+        if !crate::os_lock::try_lock_shared(&manifest_file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                tr(
+                    "Momentaufnahme-Manifest ist exklusiv gesperrt",
+                    "Snapshot manifest is exclusively locked",
+                ),
+            ));
+        }
         let (manifest, manifest_version) = read_bound_manifest(&directory, &manifest_file)?;
         if path.file_name().and_then(|name| name.to_str()) != Some(&manifest.file_name)
             || manifest.bytes != self.bytes
@@ -298,10 +311,10 @@ impl SnapshotLease {
             }
         }
         if !self.directory.is_current()?
-            || !same_file(&self.manifest_version, &self.manifest.metadata()?)
-            || !same_file(&self.manifest_version, &visible_manifest.metadata()?)
-            || !same_file(&self.snapshot_version, &self.snapshot.metadata()?)
-            || !same_file(&self.snapshot_version, &visible_snapshot.metadata()?)
+            || FileVersion::from_file(&self.manifest)? != self.manifest_version
+            || FileVersion::from_file(&visible_manifest)? != self.manifest_version
+            || FileVersion::from_file(&self.snapshot)? != self.snapshot_version
+            || FileVersion::from_file(&visible_snapshot)? != self.snapshot_version
         {
             return Err(snapshot_drift());
         }
@@ -313,29 +326,29 @@ fn snapshot_drift() -> io::Error {
     crate::coded_error(
         io::ErrorKind::InvalidData,
         crate::ErrorCode::PlanDrift,
-        "Momentaufnahme oder Manifest änderte sich; Archiv erneut öffnen",
+        tr(
+            "Momentaufnahme oder Manifest änderte sich; Archiv erneut öffnen",
+            "Snapshot or manifest changed; reopen the archive",
+        ),
     )
-}
-
-fn same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    FileVersion::of(left) == FileVersion::of(right)
 }
 
 fn read_bound_manifest(
     directory: &RootHandle,
     file: &File,
-) -> io::Result<(SnapshotManifest, std::fs::Metadata)> {
-    let before = file.metadata()?;
-    if !before.is_file() || before.len() > MAX_MANIFEST_BYTES {
+) -> io::Result<(SnapshotManifest, FileVersion)> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return Err(snapshot_drift());
     }
+    let before = FileVersion::from_file(file)?;
     let mut payload = Vec::new();
     file.take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut payload)?;
     let visible = local_fs::open_read_beneath(directory, &directory.path().join(MANIFEST))?;
     if payload.len() as u64 > MAX_MANIFEST_BYTES
-        || !same_file(&before, &file.metadata()?)
-        || !same_file(&before, &visible.metadata()?)
+        || FileVersion::from_file(file)? != before
+        || FileVersion::from_file(&visible)? != before
         || !directory.is_current()?
     {
         return Err(snapshot_drift());
@@ -354,13 +367,14 @@ fn validate_snapshot(
     directory: &RootHandle,
     manifest: &SnapshotManifest,
     cancel: &Cancel,
-) -> io::Result<(File, std::fs::Metadata)> {
+) -> io::Result<(File, FileVersion)> {
     let path = directory.path().join(&manifest.file_name);
     let mut file = local_fs::open_read_beneath(directory, &path)?;
-    let before = file.metadata()?;
-    if !before.is_file() || before.len() != manifest.bytes {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != manifest.bytes {
         return Err(snapshot_drift());
     }
+    let before = FileVersion::from_file(&file)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0; 1024 * 1024];
     let mut stream = (&mut file).take(manifest.bytes.saturating_add(1));
@@ -368,7 +382,10 @@ fn validate_snapshot(
         if cancel.is_cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Momentaufnahmeprüfung wurde abgebrochen",
+                tr(
+                    "Momentaufnahmeprüfung wurde abgebrochen",
+                    "Snapshot verification was cancelled",
+                ),
             ));
         }
         let read = stream.read(&mut buffer)?;
@@ -379,8 +396,8 @@ fn validate_snapshot(
     }
     let visible = local_fs::open_read_beneath(directory, &path)?;
     if hasher.finalize().to_hex().as_str() != manifest.blake3
-        || !same_file(&before, &file.metadata()?)
-        || !same_file(&before, &visible.metadata()?)
+        || FileVersion::from_file(&file)? != before
+        || FileVersion::from_file(&visible)? != before
         || !directory.is_current()?
     {
         return Err(snapshot_drift());
@@ -425,28 +442,39 @@ pub(crate) fn download_remote_snapshot_bounded(
 ) -> io::Result<RemoteSnapshot> {
     let entry = vfs
         .stat(source)
-        .map_err(|error| with_context(error, "Quellprüfung"))?;
+        .map_err(|error| with_context(error, tr("Quellprüfung", "Source check")))?;
     if !entry.is_file || entry.is_symlink {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Momentaufnahme benötigt eine reguläre Datei ohne Symlink",
+            tr(
+                "Momentaufnahme benötigt eine reguläre Datei ohne Symlink",
+                "Snapshot requires a regular file without symlinks",
+            ),
         ));
     }
     if entry.size > maximum_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Die integrierte Vorschau liest höchstens 8 MiB. Die Datei kann mit der System-App geöffnet werden.",
+            tr(
+                "Die integrierte Vorschau liest höchstens 8 MiB. Die Datei kann mit der System-App geöffnet werden.",
+                "The built-in preview reads at most 8 MiB. You can open the file with the system app.",
+            ),
         ));
     }
     prepare_cache_root(cache_root)?;
     let cache_root = std::fs::canonicalize(cache_root)?;
     let available = LocalVfs::new()
         .available_bytes(&cache_root)
-        .map_err(|error| with_context(error, "Lokale Speicherprüfung"))?;
+        .map_err(|error| {
+            with_context(error, tr("Lokale Speicherprüfung", "Local storage check"))
+        })?;
     if available < entry.size.saturating_add(1024 * 1024) {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
-            "Nicht genügend lokaler Speicher für die Remote-Momentaufnahme",
+            tr(
+                "Nicht genügend lokaler Speicher für die Remote-Momentaufnahme",
+                "Not enough local disk space for the remote snapshot",
+            ),
         ));
     }
 
@@ -466,18 +494,19 @@ pub(crate) fn download_remote_snapshot_bounded(
             .unwrap_or_else(|| format!("remote-{nonce}{}", safe_extension(source)))
     };
     let file_path = run_dir.join(&file_name);
+    let mut created_file = false;
+    let mut created_manifest = false;
     let result = (|| -> io::Result<RemoteSnapshot> {
-        let mut target = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&file_path)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        crate::os_io::configure_private_write_nofollow(&mut opts);
+        let mut target = opts.open(&file_path)?;
+        created_file = true;
         // Ein zusätzliches Byte erkennt Überlänge, ohne einen unbeschränkten
         // Serverstrom erst vollständig auf das lokale Volume zu schreiben.
         let mut source_stream = vfs
             .open_read(source)
-            .map_err(|error| with_context(error, "Remote-Stream"))?
+            .map_err(|error| with_context(error, tr("Remote-Stream", "Remote stream")))?
             .take(entry.size.saturating_add(1));
         let mut hasher = blake3::Hasher::new();
         let mut copied = 0_u64;
@@ -486,7 +515,10 @@ pub(crate) fn download_remote_snapshot_bounded(
             if cancel.is_cancelled() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Remote-Momentaufnahme wurde abgebrochen",
+                    tr(
+                        "Remote-Momentaufnahme wurde abgebrochen",
+                        "Remote snapshot was cancelled",
+                    ),
                 ));
             }
             let read = source_stream.read(&mut buffer)?;
@@ -497,7 +529,10 @@ pub(crate) fn download_remote_snapshot_bounded(
             if next > entry.size {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Remote-Dateistrom überschreitet die angekündigte Größe",
+                    tr(
+                        "Remote-Dateistrom überschreitet die angekündigte Größe",
+                        "Remote file stream exceeds the announced size",
+                    ),
                 ));
             }
             target.write_all(&buffer[..read])?;
@@ -509,7 +544,10 @@ pub(crate) fn download_remote_snapshot_bounded(
         if copied != entry.size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Remote-Dateigröße änderte sich während des Downloads",
+                tr(
+                    "Remote-Dateigröße änderte sich während des Downloads",
+                    "Remote file size changed during download",
+                ),
             ));
         }
         let final_entry = vfs.stat(source)?;
@@ -520,7 +558,10 @@ pub(crate) fn download_remote_snapshot_bounded(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Remote-Datei oder Provider-Token änderte sich während des Downloads",
+                tr(
+                    "Remote-Datei oder Provider-Token änderte sich während des Downloads",
+                    "Remote file or provider token changed during download",
+                ),
             ));
         }
         let source_hash = hasher.finalize();
@@ -535,7 +576,10 @@ pub(crate) fn download_remote_snapshot_bounded(
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Remote-BLAKE3-Readback oder Providerbindung änderte sich",
+                    tr(
+                        "Remote-BLAKE3-Readback oder Providerbindung änderte sich",
+                        "Remote BLAKE3 readback or provider binding changed",
+                    ),
                 ));
             }
         }
@@ -543,7 +587,10 @@ pub(crate) fn download_remote_snapshot_bounded(
         if source_hash != local_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "BLAKE3-Readback der lokalen Momentaufnahme stimmt nicht",
+                tr(
+                    "BLAKE3-Readback der lokalen Momentaufnahme stimmt nicht",
+                    "Local snapshot BLAKE3 readback mismatch",
+                ),
             ));
         }
         let created_unix_ms = now_unix_ms()?;
@@ -555,9 +602,18 @@ pub(crate) fn download_remote_snapshot_bounded(
             blake3: source_hash.to_hex().to_string(),
         };
         write_manifest(&run_dir.join(MANIFEST), &manifest)?;
+        created_manifest = true;
+        // Windows bietet kein unprivilegiertes FlushFileBuffers auf Verzeichnishandles
+        // (Produktentscheidung D1: Datei- und Manifest-Flushes bleiben aktiv).
+        #[cfg(unix)]
         File::open(&run_dir)
             .and_then(|directory| directory.sync_all())
-            .map_err(|error| with_context(error, "Momentaufnahme-Verzeichnis-Sync"))?;
+            .map_err(|error| {
+                with_context(
+                    error,
+                    tr("Momentaufnahme-Verzeichnis-Sync", "Snapshot directory sync"),
+                )
+            })?;
         Ok(RemoteSnapshot {
             path: file_path.to_string_lossy().into_owned(),
             bytes: copied,
@@ -572,8 +628,12 @@ pub(crate) fn download_remote_snapshot_bounded(
         })
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&file_path);
-        let _ = std::fs::remove_file(run_dir.join(MANIFEST));
+        if created_file {
+            let _ = std::fs::remove_file(&file_path);
+        }
+        if created_manifest {
+            let _ = std::fs::remove_file(run_dir.join(MANIFEST));
+        }
         let _ = std::fs::remove_dir(&run_dir);
     }
     result
@@ -589,8 +649,14 @@ pub fn verify_remote_original(
     cancel: &Cancel,
 ) -> io::Result<()> {
     let conflict = || {
-        crate::coded_error(io::ErrorKind::InvalidData, crate::ErrorCode::PlanDrift,
-        "Remote-Datei wurde seit dem Öffnen verändert; Rückupload benötigt eine neue Konfliktentscheidung")
+        crate::coded_error(
+            io::ErrorKind::InvalidData,
+            crate::ErrorCode::PlanDrift,
+            tr(
+                "Remote-Datei wurde seit dem Öffnen verändert; Rückupload benötigt eine neue Konfliktentscheidung",
+                "Remote file has changed since opening; re-uploading requires a new conflict decision",
+            ),
+        )
     };
     let before = vfs.stat(source)?;
     if !before.is_file
@@ -655,7 +721,11 @@ pub fn cleanup_remote_snapshots(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        let manifest_file = match local_fs::open_read_beneath(&directory, &run_dir.join(MANIFEST)) {
+        #[cfg(unix)]
+        let open_res = local_fs::open_read_beneath(&directory, &run_dir.join(MANIFEST));
+        #[cfg(windows)]
+        let open_res = directory.open_child_rdwr_nofollow(std::ffi::OsStr::new(MANIFEST));
+        let manifest_file = match open_res {
             Ok(file) => file,
             Err(error)
                 if matches!(
@@ -666,33 +736,25 @@ pub fn cleanup_remote_snapshots(
                 continue
             }
             Err(error)
-                if error.raw_os_error() == Some(libc::ELOOP)
-                    || error.kind() == io::ErrorKind::Unsupported =>
+                if {
+                    #[cfg(unix)]
+                    let is_eloop = error.raw_os_error() == Some(libc::ELOOP);
+                    #[cfg(not(unix))]
+                    let is_eloop = false;
+                    is_eloop || error.kind() == io::ErrorKind::Unsupported
+                } =>
             {
-                // Nur den belegten unzulässigen Kandidatentyp überspringen.
-                // Ein echtes ENOTSUP einer regulären Datei bleibt ein I/O-Fehler.
-                match rustix::fs::statat(
-                    directory.fd(),
-                    MANIFEST,
-                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-                ) {
-                    Ok(stat) if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() => {
-                        continue
-                    }
-                    Err(rustix::io::Errno::NOENT) => continue,
-                    Err(stat_error) => return Err(stat_error.into()),
+                match local_fs::stat_beneath(&directory, &run_dir.join(MANIFEST)) {
+                    Ok(stat) if !stat.is_file => continue,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                    Err(stat_error) => return Err(stat_error),
                     _ => return Err(error),
                 }
             }
             Err(error) => return Err(error),
         };
-        match rustix::fs::flock(
-            &manifest_file,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        ) {
-            Ok(()) => {}
-            Err(error) if error == rustix::io::Errno::WOULDBLOCK => continue,
-            Err(error) => return Err(error.into()),
+        if !crate::os_lock::try_lock_exclusive(&manifest_file)? {
+            continue;
         }
         let Ok((manifest, manifest_version)) = read_bound_manifest(&directory, &manifest_file)
         else {
@@ -713,10 +775,10 @@ pub fn cleanup_remote_snapshots(
         let snapshot_path = run_dir.join(&manifest.file_name);
         let visible_snapshot = local_fs::open_read_beneath(&directory, &snapshot_path)?;
         let visible_manifest = local_fs::open_read_beneath(&directory, &run_dir.join(MANIFEST))?;
-        if !same_file(&manifest_version, &manifest_file.metadata()?)
-            || !same_file(&manifest_version, &visible_manifest.metadata()?)
-            || !same_file(&snapshot_version, &snapshot_file.metadata()?)
-            || !same_file(&snapshot_version, &visible_snapshot.metadata()?)
+        if FileVersion::from_file(&manifest_file)? != manifest_version
+            || FileVersion::from_file(&visible_manifest)? != manifest_version
+            || FileVersion::from_file(&snapshot_file)? != snapshot_version
+            || FileVersion::from_file(&visible_snapshot)? != snapshot_version
             || !directory.is_current()?
         {
             continue;
@@ -737,18 +799,34 @@ pub(crate) fn prepare_cache_root(cache_root: &Path) -> io::Result<()> {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Momentaufnahme-Cache ist kein echtes Verzeichnis",
+            tr(
+                "Momentaufnahme-Cache ist kein echtes Verzeichnis",
+                "Snapshot cache is not a real directory",
+            ),
         ));
     }
-    std::fs::set_permissions(cache_root, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(cache_root, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(windows)]
+    {
+        local_fs::protect_private_directory(cache_root)?;
+    }
     Ok(())
 }
 
 pub(crate) fn reserve_run_dir(cache_root: &Path) -> io::Result<(PathBuf, String)> {
     for _ in 0..100 {
         let mut random = [0_u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|error| io::Error::other(format!("Zufallsquelle: {error}")))?;
+        getrandom::fill(&mut random).map_err(|error| {
+            io::Error::other(if is_en() {
+                format!("Random source: {error}")
+            } else {
+                format!("Zufallsquelle: {error}")
+            })
+        })?;
         let nonce = random
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -756,7 +834,18 @@ pub(crate) fn reserve_run_dir(cache_root: &Path) -> io::Result<(PathBuf, String)
         let path = cache_root.join(format!("{SNAPSHOT_PREFIX}{nonce}"));
         match std::fs::create_dir(&path) {
             Ok(()) => {
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+                }
+                #[cfg(windows)]
+                {
+                    if let Err(error) = local_fs::protect_private_directory(&path) {
+                        let _ = std::fs::remove_dir(&path);
+                        return Err(error);
+                    }
+                }
                 return Ok((path, nonce));
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -765,7 +854,10 @@ pub(crate) fn reserve_run_dir(cache_root: &Path) -> io::Result<(PathBuf, String)
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein kollisionsfreier Momentaufnahme-Ordner verfügbar",
+        tr(
+            "Kein kollisionsfreier Momentaufnahme-Ordner verfügbar",
+            "No collision-free snapshot folder available",
+        ),
     ))
 }
 
@@ -802,7 +894,13 @@ fn passive_extension(path: &Path) -> String {
 }
 
 fn safe_manifest_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && !name.contains('/') && !matches!(name, "." | "..")
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && !matches!(name, "." | "..")
+        && crate::path::validate_windows_file_name(name).is_ok()
 }
 
 fn hash_local(path: &Path) -> io::Result<blake3::Hash> {
@@ -833,7 +931,10 @@ fn hash_remote(
         if cancel.is_cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Remote-Momentaufnahme wurde beim Readback abgebrochen",
+                tr(
+                    "Remote-Momentaufnahme wurde beim Readback abgebrochen",
+                    "Remote snapshot was cancelled during readback",
+                ),
             ));
         }
         let read = source.read(&mut buffer)?;
@@ -844,7 +945,10 @@ fn hash_remote(
         if copied > expected_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Remote-Readback überschreitet die angekündigte Größe",
+                tr(
+                    "Remote-Readback überschreitet die angekündigte Größe",
+                    "Remote readback exceeds the announced size",
+                ),
             ));
         }
         hasher.update(&buffer[..read]);
@@ -852,7 +956,10 @@ fn hash_remote(
     if copied != expected_size {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Remote-Readback endet vor der angekündigten Größe",
+            tr(
+                "Remote-Readback endet vor der angekündigten Größe",
+                "Remote readback ended before the announced size",
+            ),
         ));
     }
     Ok(hasher.finalize())
@@ -860,12 +967,10 @@ fn hash_remote(
 
 fn write_manifest(path: &Path, manifest: &SnapshotManifest) -> io::Result<()> {
     let payload = serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    crate::os_io::configure_private_write_nofollow(&mut opts);
+    let mut file = opts.open(path)?;
     file.write_all(&payload)?;
     file.sync_all()
 }
@@ -881,7 +986,8 @@ fn now_unix_ms() -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, FileTypeExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink, FileTypeExt, PermissionsExt};
 
     struct OversizedSnapshotVfs {
         inner: LocalVfs,

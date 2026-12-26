@@ -16,14 +16,19 @@ pub(in crate::trash) fn recover(
 
 impl ClaimRun {
     fn reopen(path: &Path, previous: &[u8]) -> io::Result<Self> {
-        let parent = RootHandle::open_nofollow(
-            path.parent()
-                .ok_or_else(|| denied("Journal-Eltern fehlen"))?,
-        )?;
+        let parent = RootHandle::open_nofollow(path.parent().ok_or_else(|| {
+            denied(crate::i18n::tr(
+                "Journal-Eltern fehlen",
+                "Journal parent folder is missing",
+            ))
+        })?)?;
         let journal_parent = directory_evidence(&parent, false)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| denied("Journalname fehlt"))?;
+        let name = path.file_name().ok_or_else(|| {
+            denied(crate::i18n::tr(
+                "Journalname fehlt",
+                "Journal name is missing",
+            ))
+        })?;
         let fd = openat(
             parent.fd(),
             name,
@@ -36,7 +41,10 @@ impl ClaimRun {
             || stat.st_mode & 0o077 != 0
             || !acl_safe(crate::acl::read_fd(&fd)?.as_ref(), true)
         {
-            return Err(denied("Journaldatei ist nicht belegbar privat"));
+            return Err(denied(crate::i18n::tr(
+                "Journaldatei ist nicht belegbar privat",
+                "Cannot confirm that the journal file is private",
+            )));
         }
         let journal_identity = from_stat(&stat);
         let mut data = Vec::new();
@@ -44,19 +52,27 @@ impl ClaimRun {
             .take(super::super::super::MAX_JOURNAL_BYTES + 1)
             .read_to_end(&mut data)?;
         if data != previous || identity(parent.fd(), name)?.as_ref() != Some(&journal_identity) {
-            return Err(denied("Journal änderte sich während der erneuten Bindung"));
+            return Err(denied(crate::i18n::tr(
+                "Journal änderte sich während der erneuten Bindung",
+                "The journal changed while its identity was being verified again",
+            )));
         }
         let journal = decode(&data)?;
         if journal_parent != journal.journal_parent
             || name != OsStr::new(&format!("trash-{}.json", journal.run_id))
             || journal.effective_uid != rustix::process::geteuid().as_raw()
         {
-            return Err(denied("Journalpfad, Namensraum oder UID passen nicht"));
+            return Err(denied(crate::i18n::tr(
+                "Journalpfad, Namensraum oder UID passen nicht",
+                "Journal path, namespace or user ID does not match",
+            )));
         }
-        let intent = journal
-            .area_intent
-            .as_ref()
-            .ok_or_else(|| denied("Privater Anlageintent fehlt"))?;
+        let intent = journal.area_intent.as_ref().ok_or_else(|| {
+            denied(crate::i18n::tr(
+                "Privater Anlageintent fehlt",
+                "The private creation record is missing",
+            ))
+        })?;
         let sandbox = journal
             .sandbox
             .as_ref()
@@ -73,9 +89,10 @@ impl ClaimRun {
         if let Some(root) = &sandbox {
             let checked = RootHandle::open_beneath(root, parent.path())?;
             if snapshot(&checked)? != journal_parent {
-                return Err(denied(
+                return Err(denied(crate::i18n::tr(
                     "Recoveryjournal liegt außerhalb der ursprünglichen Sandbox",
-                ));
+                    "The recovery journal is outside the original sandbox",
+                )));
             }
         }
         let area = match (&journal.area, journal.phase) {
@@ -89,9 +106,10 @@ impl ClaimRun {
                 &anchor.path().join(os_name(&area.name)),
             )?),
             (None, _) => {
-                return Err(denied(
+                return Err(denied(crate::i18n::tr(
                     "Nicht abgeschlossene Bereichsanlage bleibt manuell erhalten",
-                ))
+                    "The incomplete staging area was kept for manual review",
+                )))
             }
         };
         // Die Position bleibt der Journalindex. Terminale Einträge und rein
@@ -158,7 +176,10 @@ impl ClaimRun {
                     )?
                     .is_some()
                     {
-                        return Err(denied("Privater Eintrag ohne Claim-Intent bleibt manuell"));
+                        return Err(denied(crate::i18n::tr(
+                            "Privater Eintrag ohne Claim-Intent bleibt manuell",
+                            "A private item without a claim record was kept for manual review",
+                        )));
                     }
                     if identity(self.source(index)?.fd(), os_name(&entry.source_name))?.as_ref()
                         != Some(&entry.expected)
@@ -186,9 +207,10 @@ impl ClaimRun {
                         self.restore(index)?;
                         report.restored += 1;
                     } else {
-                        return Err(denied(
+                        return Err(denied(crate::i18n::tr(
                             "Claim-Intent hat keinen eindeutigen passenden Datenort",
-                        ));
+                            "The claim record does not identify a unique matching data location",
+                        )));
                     }
                 }
                 EntryPhase::RestoreIntent => {
@@ -204,9 +226,10 @@ impl ClaimRun {
                     } else if claim.as_ref() == entry.claimed.as_ref() && original.is_none() {
                         self.restore(index)?;
                     } else {
-                        return Err(denied(
+                        return Err(denied(crate::i18n::tr(
                             "Restore-Intent hat keinen eindeutigen belegten Datenort",
-                        ));
+                            "The restore record does not identify a unique verified data location",
+                        )));
                     }
                     report.restored += 1;
                 }
@@ -220,9 +243,10 @@ impl ClaimRun {
                 // Ein gerade passender Zielname ersetzt nie den fehlenden
                 // dauerhaften Transferabschluss. Diesen Zweig nur lesen.
                 EntryPhase::TransferIntent | EntryPhase::Unclear => {
-                    return Err(denied(
+                    return Err(denied(crate::i18n::tr(
                         "Nicht terminaler Transfer bleibt zur manuellen Prüfung erhalten",
-                    ));
+                        "An unfinished transfer was kept for manual review",
+                    )));
                 }
             }
         }
@@ -252,7 +276,10 @@ impl ClaimRun {
             .iter()
             .all(|entry| is_terminal(entry.phase))
         {
-            return Err(denied("Cleanup benötigt terminale Datenaktionen"));
+            return Err(denied(crate::i18n::tr(
+                "Cleanup benötigt terminale Datenaktionen",
+                "Data operations must finish before cleanup",
+            )));
         }
         let removals = self.cleanup_set()?;
         let mut next = self.journal.clone();
@@ -299,7 +326,10 @@ impl ClaimRun {
         boundary("before_marker_cleanup", area.path())?;
         self.check_area()?;
         if names(&area)? != BTreeSet::from([expected.marker_name.0.clone()]) {
-            return Err(denied("Bereich ist vor Markerentfernung nicht leer"));
+            return Err(denied(crate::i18n::tr(
+                "Bereich ist vor Markerentfernung nicht leer",
+                "The staging area is not empty. Its marker cannot be removed",
+            )));
         }
         unlinkat(area.fd(), os_name(&expected.marker_name), AtFlags::empty())?;
         boundary("after_marker_cleanup", area.path())?;
@@ -315,7 +345,10 @@ impl ClaimRun {
                 != Some(&expected.identity)
             || !names(&area)?.is_empty()
         {
-            return Err(denied("Bereich änderte sich vor rmdir"));
+            return Err(denied(crate::i18n::tr(
+                "Bereich änderte sich vor rmdir",
+                "The staging area changed before directory removal",
+            )));
         }
         self.check_layout()?;
         unlinkat(
@@ -340,22 +373,29 @@ impl ClaimRun {
         let mut removals = Vec::new();
         for (index, entry) in self.journal.entries.iter().enumerate() {
             if identity(area.fd(), os_name(&entry.private_name))?.is_some() {
-                return Err(denied(
+                return Err(denied(crate::i18n::tr(
                     "Terminaler Eintrag besitzt noch einen privaten Datenclaim",
-                ));
+                    "A finished entry still has a private data claim",
+                )));
             }
             if let Some(info) = &entry.info {
                 let private = identity(area.fd(), os_name(&info.private_name))?;
                 if entry.phase == EntryPhase::Trashed {
                     if private.is_some() {
-                        return Err(denied("Terminaler Transfer besitzt noch private Info"));
+                        return Err(denied(crate::i18n::tr(
+                            "Terminaler Transfer besitzt noch private Info",
+                            "A finished transfer still has private trash metadata",
+                        )));
                     }
                     continue;
                 }
                 let target = self.layout.info.as_ref().expect("XDG");
                 let published = identity(target.fd(), os_name(&info.published_name))?;
                 if identity(self.layout.files.fd(), os_name(&entry.trash_name))?.is_some() {
-                    return Err(denied("Sichtbare Daten sperren Info-Cleanup nach Restore"));
+                    return Err(denied(crate::i18n::tr(
+                        "Sichtbare Daten sperren Info-Cleanup nach Restore",
+                        "Visible data prevents trash metadata cleanup after restore",
+                    )));
                 }
                 match (private, published) {
                     (Some(actual), None) if actual == info.identity => {
@@ -368,13 +408,18 @@ impl ClaimRun {
                         removals.push((index, false));
                     }
                     (None, None) => {}
-                    _ => return Err(denied("Fremde oder doppelte Info-Paarung bleibt erhalten")),
+                    _ => {
+                        return Err(denied(crate::i18n::tr(
+                            "Fremde oder doppelte Info-Paarung bleibt erhalten",
+                            "Unrelated or duplicate trash metadata was retained",
+                        )))
+                    }
                 }
             }
         }
         if names(area)? != expected {
             return Err(denied(
-                "Zusätzlicher privater Inhalt erhält Bereich und Marker",
+                crate::i18n::tr("Zusätzlicher privater Inhalt erhält Bereich und Marker", "Additional private content was found. The staging area and its marker were retained"),
             ));
         }
         Ok(removals)
@@ -382,28 +427,34 @@ impl ClaimRun {
 
     fn remove_settled_journal(&mut self) -> io::Result<()> {
         self.check_layout()?;
-        let area = self
-            .journal
-            .area
-            .as_ref()
-            .ok_or_else(|| denied("Bereichsabschluss fehlt"))?;
+        let area = self.journal.area.as_ref().ok_or_else(|| {
+            denied(crate::i18n::tr(
+                "Bereichsabschluss fehlt",
+                "The staging area has no completion record",
+            ))
+        })?;
         if self.journal.phase != BatchPhase::Settled
             || identity(self.layout.anchor.fd(), os_name(&area.name))?.is_some()
             || identity(self.layout.journal.fd(), &self.journal_name)? != self.journal_identity
         {
-            return Err(denied(
+            return Err(denied(crate::i18n::tr(
                 "Settled-Journal besitzt keinen eindeutigen Abschluss",
-            ));
+                "The settled journal has no unique completion record",
+            )));
         }
         boundary("before_journal_cleanup", self.layout.journal.path())?;
         self.check_layout()?;
         if identity(self.layout.journal.fd(), &self.journal_name)? != self.journal_identity {
-            return Err(denied("Journalname änderte sich vor Cleanup"));
+            return Err(denied(crate::i18n::tr(
+                "Journalname änderte sich vor Cleanup",
+                "The journal name changed before cleanup",
+            )));
         }
         if identity(self.layout.anchor.fd(), os_name(&area.name))?.is_some() {
-            return Err(denied(
+            return Err(denied(crate::i18n::tr(
                 "Bereichsname wurde vor Journalabschluss erneut belegt",
-            ));
+                "The staging area name was reused before the journal was finalized",
+            )));
         }
         unlinkat(
             self.layout.journal.fd(),
@@ -433,7 +484,10 @@ fn open_recorded(
         None => RootHandle::open_nofollow(path)?,
     };
     if snapshot(&root)? != *value {
-        return Err(denied("Verzeichnis-/Mount-/Rechtebeleg passt nicht mehr"));
+        return Err(denied(crate::i18n::tr(
+            "Verzeichnis-/Mount-/Rechtebeleg passt nicht mehr",
+            "Directory, mount or permission information no longer matches",
+        )));
     }
     Ok(root)
 }
@@ -455,14 +509,23 @@ pub(in crate::trash) fn restore_legacy_claim(
     expected: super::super::super::Identity,
 ) -> io::Result<()> {
     super::super::super::validate_absolute_path(original)?;
-    let parent = original
-        .parent()
-        .ok_or_else(|| denied("Legacy-Quell-Eltern fehlen"))?;
-    let name = original
-        .file_name()
-        .ok_or_else(|| denied("Legacy-Quellname fehlt"))?;
+    let parent = original.parent().ok_or_else(|| {
+        denied(crate::i18n::tr(
+            "Legacy-Quell-Eltern fehlen",
+            "The legacy source parent folder is missing",
+        ))
+    })?;
+    let name = original.file_name().ok_or_else(|| {
+        denied(crate::i18n::tr(
+            "Legacy-Quellname fehlt",
+            "The legacy source name is missing",
+        ))
+    })?;
     if !byte_name(name).valid() || !ByteName(claim_name.as_bytes().to_vec()).valid() {
-        return Err(invalid("Legacy-Name ist ungültig"));
+        return Err(invalid(crate::i18n::tr(
+            "Legacy-Name ist ungültig",
+            "Invalid legacy name",
+        )));
     }
     let root = RootHandle::open_nofollow(parent)?;
     let evidence = directory_evidence(&root, true)?;
@@ -472,22 +535,29 @@ pub(in crate::trash) fn restore_legacy_claim(
         file_type: expected.file_type,
     };
     if !expected.valid() {
-        return Err(invalid("Legacy-Claimidentität ist ungültig"));
+        return Err(invalid(crate::i18n::tr(
+            "Legacy-Claimidentität ist ungültig",
+            "Invalid legacy claim identity",
+        )));
     }
     check_entry_mount(&root, OsStr::new(claim_name), &expected)?;
     if identity(root.fd(), OsStr::new(claim_name))?.as_ref() != Some(&expected)
         || identity(root.fd(), name)?.is_some()
         || directory_evidence(&root, true)? != evidence
     {
-        return Err(denied(
+        return Err(denied(crate::i18n::tr(
             "Legacy-Claim besitzt keinen privaten eindeutigen Rückweg",
-        ));
+            "The legacy claim has no unique private restore path",
+        )));
     }
     boundary("before_legacy_restore", root.path())?;
     if directory_evidence(&root, true)? != evidence
         || identity(root.fd(), OsStr::new(claim_name))?.as_ref() != Some(&expected)
     {
-        return Err(denied("Privater Legacy-Claim änderte sich"));
+        return Err(denied(crate::i18n::tr(
+            "Privater Legacy-Claim änderte sich",
+            "The private legacy claim changed",
+        )));
     }
     renameat_with(
         root.fd(),
@@ -499,7 +569,10 @@ pub(in crate::trash) fn restore_legacy_claim(
     if identity(root.fd(), name)?.as_ref() != Some(&expected)
         || identity(root.fd(), OsStr::new(claim_name))?.is_some()
     {
-        return Err(denied("Legacy-Restore hat keinen passenden Abschluss"));
+        return Err(denied(crate::i18n::tr(
+            "Legacy-Restore hat keinen passenden Abschluss",
+            "The legacy restore has no matching completion record",
+        )));
     }
     fsync(root.fd())?;
     Ok(())
@@ -514,14 +587,21 @@ pub(in crate::trash) struct LegacyJournal {
 
 impl LegacyJournal {
     pub(in crate::trash) fn bind(path: &Path, previous: &[u8]) -> io::Result<Self> {
-        let root = RootHandle::open_nofollow(
-            path.parent()
-                .ok_or_else(|| denied("Legacy-Journal-Eltern fehlen"))?,
-        )?;
+        let root = RootHandle::open_nofollow(path.parent().ok_or_else(|| {
+            denied(crate::i18n::tr(
+                "Legacy-Journal-Eltern fehlen",
+                "The legacy journal parent folder is missing",
+            ))
+        })?)?;
         let evidence = directory_evidence(&root, false)?;
         let name = path
             .file_name()
-            .ok_or_else(|| denied("Legacy-Journalname fehlt"))?
+            .ok_or_else(|| {
+                denied(crate::i18n::tr(
+                    "Legacy-Journalname fehlt",
+                    "The legacy journal name is missing",
+                ))
+            })?
             .to_os_string();
         let fd = openat(
             root.fd(),
@@ -536,14 +616,20 @@ impl LegacyJournal {
             || stat.st_mode & 0o077 != 0
             || !acl_safe(crate::acl::read_fd(&fd)?.as_ref(), true)
         {
-            return Err(denied("Legacy-Journaldatei ist nicht privat"));
+            return Err(denied(crate::i18n::tr(
+                "Legacy-Journaldatei ist nicht privat",
+                "The legacy journal file is not private",
+            )));
         }
         let mut data = Vec::new();
         File::from(fd)
             .take(super::super::super::MAX_JOURNAL_BYTES + 1)
             .read_to_end(&mut data)?;
         if data != previous || identity(root.fd(), &name)?.as_ref() != Some(&object) {
-            return Err(denied("Legacy-Journal änderte sich während der Bindung"));
+            return Err(denied(crate::i18n::tr(
+                "Legacy-Journal änderte sich während der Bindung",
+                "The legacy journal changed while its identity was being verified",
+            )));
         }
         Ok(Self {
             root,
@@ -557,7 +643,10 @@ impl LegacyJournal {
         if directory_evidence(&self.root, false)? != self.evidence
             || identity(self.root.fd(), &self.name)?.as_ref() != Some(&self.identity)
         {
-            return Err(denied("Legacy-Journalbindung änderte sich"));
+            return Err(denied(crate::i18n::tr(
+                "Legacy-Journalbindung änderte sich",
+                "The legacy journal binding changed",
+            )));
         }
         Ok(())
     }
@@ -569,7 +658,10 @@ impl LegacyJournal {
         self.check()?;
         let payload = serde_json::to_vec_pretty(journal).map_err(io::Error::other)?;
         if payload.len() as u64 > super::super::super::MAX_JOURNAL_BYTES {
-            return Err(invalid("Legacy-Journal ist zu groß"));
+            return Err(invalid(crate::i18n::tr(
+                "Legacy-Journal ist zu groß",
+                "The legacy journal is too large",
+            )));
         }
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
@@ -585,7 +677,10 @@ impl LegacyJournal {
             boundary("before_legacy_journal_commit", self.root.path())?;
             self.check()?;
             if identity(self.root.fd(), &name)?.as_ref() != Some(&created) {
-                return Err(denied("Legacy-Journaltemp wurde ausgetauscht"));
+                return Err(denied(crate::i18n::tr(
+                    "Legacy-Journaltemp wurde ausgetauscht",
+                    "The temporary legacy journal was replaced",
+                )));
             }
             renameat(self.root.fd(), &name, self.root.fd(), &self.name)?;
             self.identity = created.clone();

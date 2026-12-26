@@ -2,7 +2,8 @@ import { invoke } from "./tauri-api.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { cancelOwnedModal, showOwnedModal } from "./modal.js";
 import { renderPassivePreviewContent } from "./file-preview.js";
-import { $, errText, fmtEntrySize, isEntryNameSafe, joinPath } from "./ui-utils.js";
+import { formatNumber, t } from "./i18n.js";
+import { $, errText, escapeHtml, fmtEntrySize, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 let dialogSequence = 0;
 const scopeKeys = ["provider", "profileId", "profileRevision", "sessionGeneration", "path", "navigationRevision"];
@@ -96,7 +97,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
   function ensureScope(context) {
     if (!live(context) || context.stale) return false;
     if (scopeMatches(context)) return true;
-    invalidate(context, "Die Auswahl oder die Ausgangspane hat sich geändert. Bitte schließen und das Archiv erneut öffnen.");
+    invalidate(context, t("tools.archiveRead.scopeChanged"));
     return false;
   }
   function renderState(context) {
@@ -116,11 +117,11 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       context.folderExtractButton.hidden = !(context.listingData?.breadcrumbs.length > 1);
       context.folderExtractButton.disabled = busy || context.stale || !context.canExtract;
     }
-    context.status.textContent = context.error || (context.extract ? "Archivauswahl und Ziel werden geprüft … Schließen bricht die Vorbereitung ab."
-      : context.opening ? "Archiv wird vorbereitet und geprüft; entfernte Dateien werden vollständig als Momentaufnahme geladen … Schließen oder Escape bricht ab."
-      : context.listing ? "Ordner wird angezeigt …"
-        : context.read ? context.read.cancelled ? "Vorige Vorschau endet … Eine neue Vorschau startet erst danach." : context.tar ? "Ausgewählter Inhalt wird gelesen …" : "Ausgewählter Inhalt wird vollständig geprüft …"
-          : context.listingData ? "Schreibgeschützte Archivansicht · Vorschau mit F3 oder dem Vorschauknopf." : "Archiv konnte nicht geöffnet werden.");
+    context.status.textContent = context.error || (context.extract ? t("tools.archiveRead.status.extracting")
+      : context.opening ? t("tools.archiveRead.status.opening")
+      : context.listing ? t("tools.archiveRead.status.listing")
+        : context.read ? context.read.cancelled ? t("tools.archiveRead.status.previewEnding") : context.tar ? t("tools.archiveRead.status.readingContent") : t("tools.archiveRead.status.verifyingContent")
+          : context.listingData ? t("tools.archiveRead.status.ready") : t("tools.archiveRead.status.openFailed"));
     const modal = context.status.closest(".modal");
     if (!modal.contains(document.activeElement) || document.activeElement.matches?.(":disabled")) {
       (context.rows.length && !context.stale ? context.list : context.closeButton).focus({ preventScroll: true });
@@ -129,7 +130,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
   function appendFileAction(context) {
     context.fileExtractButton = null;
     if (extractSelectionReady && context.selected?.kind === "file" && context.selected.entryId) {
-      context.fileExtractButton = button("Datei entpacken …", () => prepareSelection(context, "entry"));
+      context.fileExtractButton = button(t("tools.archiveRead.extractFile"), () => prepareSelection(context, "entry"));
       context.fileExtractButton.classList.add("archive-read-extract-action");
       context.preview.insertBefore(context.fileExtractButton, context.preview.children[1] || null);
     }
@@ -149,7 +150,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     if (!ensureScope(context) || !(kind === "entry" ? context.canExtractFile : context.canExtract) || context.opening || context.listing || context.extract) return;
     const { endpoint, targetMatches } = target;
     if (!targetMatches()) {
-      context.error = "Die Zielpane hat sich geändert. Bitte das Entpackziel erneut wählen.";
+      context.error = t("tools.archiveRead.targetPaneChanged");
       renderState(context);
       return;
     }
@@ -164,7 +165,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     const directoryId = kind === "all" ? listing?.breadcrumbs[0]?.directoryId
       : kind === "subtree" ? listing?.directoryId : null;
     const selection = entryId ? { entryId } : directoryId ? { directoryId } : null;
-    if (!selection || !sessionId) { context.error = "Die Archivauswahl ist nicht mehr verfügbar. Bitte erneut öffnen."; renderState(context); return; }
+    if (!selection || !sessionId) { context.error = t("tools.archiveRead.selectionUnavailable"); renderState(context); return; }
     context.extract = work;
     context.error = null;
     cancelPreview(context);
@@ -181,7 +182,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       });
       const response = await invoke("prepare_archive_extract_selection", { request });
       if (!ensureScope(context) || context.extract !== work || !validTarget()) { discardExtract(response.preparationId); return; }
-      if (response.requestId !== work.requestId) { discardExtract(response.preparationId); throw new Error("Die Entpackantwort gehört zu einer anderen Anfrage."); }
+      if (response.requestId !== work.requestId) { discardExtract(response.preparationId); throw new Error(t("tools.archiveRead.responseMismatch")); }
       context.extract = null;
       close(context);
       extractSelectionReady(context.side, response);
@@ -196,9 +197,9 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     const row = context.selected;
     context.fileExtractButton = null;
     context.preview.replaceChildren();
-    context.preview.append(element("h3", "archive-read-preview-title", row?.displayName || "Vorschau"));
+    context.preview.append(element("h3", "archive-read-preview-title", row?.displayName || t("tools.archiveRead.previewTitle")));
     if (!row) {
-      context.preview.append(element("p", "archive-read-note", "Eine Datei auswählen und mit F3 oder dem Vorschauknopf ansehen. Ordner mit Enter öffnen."));
+      context.preview.append(element("p", "archive-read-note", t("tools.archiveRead.selectHint")));
       return;
     }
     if (row.uncompressedBytes != null) context.preview.append(element("p", "archive-read-note", fmtEntrySize(row.uncompressedBytes)));
@@ -208,9 +209,9 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       context.preview.append(issues);
     }
     context.preview.append(element("p", "archive-read-note", row.directoryId
-      ? "Virtueller Ordner · mit Enter öffnen."
-      : row.canPreview ? "Vorschau liest nur diese Auswahl. UTF-8-Text bis 1 MiB, PNG/JPEG bis 8 MiB und 24 Millionen Pixel."
-        : "Für diesen Eintrag ist keine passive Vorschau verfügbar."));
+      ? t("tools.archiveRead.virtualFolderHint")
+      : row.canPreview ? t("tools.archiveRead.canPreviewHint")
+        : t("tools.archiveRead.noPreviewHint")));
     appendFileAction(context);
   }
   function selectRow(context, row) {
@@ -232,7 +233,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     renderState(context);
   }
   function protocolError(context) {
-    invalidate(context, "Die Archivantwort passt nicht zur aktuellen Sitzung. Bitte das Archiv erneut öffnen.");
+    invalidate(context, t("tools.archiveRead.protocolError"));
   }
   /** @param {import("./archive-read-wire.js").ArchiveListingWire} listing */
   function acceptListing(context, listing, expectedDirectory, expectedPage) {
@@ -244,11 +245,21 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     context.error = null;
     const catalog = listing.catalog;
     const omitted = catalog.entryCount - catalog.displayedEntryCount;
-    context.summary.textContent = `${catalog.entryCount.toLocaleString("de-DE")} Archiveinträge`
-      + (omitted > 0 ? ` · ${catalog.displayedEntryCount.toLocaleString("de-DE")} dargestellt · ${omitted.toLocaleString("de-DE")} nicht dargestellt` : "")
-      + ` · ${catalog.problemCount.toLocaleString("de-DE")} mit Hinweisen`;
+    context.summary.textContent = omitted > 0
+      ? t("tools.archiveRead.summaryWithOmitted", {
+        entries: formatNumber(catalog.entryCount),
+        displayed: formatNumber(catalog.displayedEntryCount),
+        omitted: formatNumber(omitted),
+        problems: formatNumber(catalog.problemCount),
+      })
+      : t("tools.archiveRead.summary", {
+        entries: formatNumber(catalog.entryCount),
+        problems: formatNumber(catalog.problemCount),
+      });
     context.partial.hidden = catalog.complete;
-    context.partial.textContent = catalog.complete ? "" : `Teilkatalog: ${catalog.stopReason?.message || "Der Katalog konnte nicht vollständig gelesen werden."} Angezeigt wird nur der bekannte Teil.`;
+    context.partial.textContent = catalog.complete ? "" : t("tools.archiveRead.partialCatalog", {
+      reason: catalog.stopReason?.message || t("tools.archiveRead.partialDefaultReason"),
+    });
     context.breadcrumbs.replaceChildren();
     for (let index = 0; index < listing.breadcrumbs.length; index += 1) {
       const crumb = listing.breadcrumbs[index];
@@ -266,23 +277,31 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       option.setAttribute("role", "option");
       option.setAttribute("aria-selected", "false");
       const position = listing.page * listing.pageSize + index + 1;
-      const kindLabel = row.kind === "directory" ? "Ordner" : row.kind === "problem" ? "Problem" : "Datei";
-      option.setAttribute("aria-label", `${kindLabel} · ${row.displayName}${row.duplicateName ? ` · Eintrag ${position}` : ""}`);
+      const kindLabel = row.kind === "directory" ? t("tools.archiveRead.kind.folder")
+        : row.kind === "problem" ? t("tools.archiveRead.kind.problem")
+          : t("tools.archiveRead.kind.file");
+      option.setAttribute("aria-label", row.duplicateName
+        ? t("tools.archiveRead.rowDuplicateAria", { kind: kindLabel, name: row.displayName, position })
+        : `${kindLabel} · ${row.displayName}`);
       option.setAttribute("aria-posinset", String(position));
       option.setAttribute("aria-setsize", String(listing.totalRows));
       const identity = element("div", "archive-read-identity");
-      identity.append(element("span", "archive-read-kind", row.kind === "directory" ? "Ordner" : row.kind === "problem" ? "Problem" : "Datei"));
+      identity.append(element("span", "archive-read-kind", kindLabel));
       identity.append(element("span", "archive-read-name", row.displayName));
-      if (row.duplicateName) identity.append(element("span", "archive-read-tag", "Gleicher Name"));
-      if (row.issues?.length) identity.append(element("span", "archive-read-tag archive-read-issue", `${row.issues.length} Hinweis(e)`));
+      if (row.duplicateName) identity.append(element("span", "archive-read-tag", t("tools.archiveRead.duplicateNameTag")));
+      if (row.issues?.length) identity.append(element("span", "archive-read-tag archive-read-issue", t("tools.archiveRead.issuesTag", { count: row.issues.length })));
       option.append(identity, element("span", "archive-read-size", row.uncompressedBytes == null ? "" : fmtEntrySize(row.uncompressedBytes)));
       option.addEventListener("click", () => selectRow(context, row));
       option.addEventListener("dblclick", () => { selectRow(context, row); if (row.directoryId) navigate(context, row.directoryId, 0); });
       context.list.append(option);
     }
-    if (!listing.rows.length) context.list.append(element("p", "archive-read-empty", "Dieser virtuelle Ordner ist leer."));
+    if (!listing.rows.length) context.list.append(element("p", "archive-read-empty", t("tools.archiveRead.emptyFolder")));
     const pages = Math.max(1, Math.ceil(listing.totalRows / listing.pageSize));
-    context.pageLabel.textContent = `Seite ${listing.page + 1} von ${pages} · ${listing.totalRows.toLocaleString("de-DE")} Zeilen`;
+    context.pageLabel.textContent = t("tools.archiveRead.pageStatus", {
+      page: listing.page + 1,
+      pages,
+      rows: formatNumber(listing.totalRows),
+    });
     showSelection(context);
   }
   /** @param {string} directoryId @param {number} page */
@@ -329,10 +348,10 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
       if (response.requestId !== read.requestId || response.sessionId !== context.sessionId || response.entryId !== read.entryId) { protocolError(context); return; }
       const preview = response.preview;
       context.preview.replaceChildren(element("h3", "archive-read-preview-title", row.displayName));
-      context.preview.append(element("p", "archive-read-note", `${fmtEntrySize(preview.bytes)} · ${context.tar ? "Dateilänge und Archivquelle geprüft" : "Inhalt vollständig geprüft"}${preview.content.kind === "image" ? ` · ${preview.content.width} × ${preview.content.height} Pixel` : ""}`));
+      context.preview.append(element("p", "archive-read-note", `${fmtEntrySize(preview.bytes)} · ${context.tar ? t("tools.archiveRead.previewVerifiedTar") : t("tools.archiveRead.previewVerifiedFull")}${preview.content.kind === "image" ? ` · ${t("tools.archiveRead.previewImagePixels", { width: preview.content.width, height: preview.content.height })}` : ""}`));
       if (!renderPassivePreviewContent(context.preview, preview.content, { name: row.displayName })) {
         const reason = preview.content.kind === "unsupported" ? preview.content.reason : null;
-        context.preview.append(element("p", "archive-read-note", reason || "Keine passive Vorschau verfügbar."));
+        context.preview.append(element("p", "archive-read-note", reason || t("tools.archiveRead.noPreviewAvailable")));
       }
       if (preview.limitations?.length) context.preview.append(element("p", "archive-read-note", preview.limitations.join(" ")));
       appendFileAction(context);
@@ -350,7 +369,7 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     if (blocked()) return;
     const entries = selectedEntries(side);
     if (entries.length !== 1 || !entries[0].is_file || entries[0].is_symlink || !isEntryNameSafe(entries[0])) {
-      showDock('<span class="pill none">Archivinhalt</span>Bitte genau eine reguläre Datei ohne Symlink auswählen.', { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("tools.archiveRead.invalidPill"))}</span>${escapeHtml(t("tools.archiveRead.invalidBody"))}`, { closable: true });
       return;
     }
     if (current) close(current);
@@ -364,7 +383,8 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
     context.modalToken = showOwnedModal("archive-read", token => {
       context.modalToken = token;
       $("#modal .modal").classList.add("archive-read-modal");
-      $("#modal-title").textContent = `${tar ? /\.tar$/i.test(context.name) ? "TAR" : "TAR.GZ" : "ZIP"}-Inhalt · ${context.name}`;
+      const initialFormat = tar ? (/\.tar$/i.test(context.name) ? "TAR" : "TAR.GZ") : "ZIP";
+      $("#modal-title").textContent = t("tools.archiveRead.modalTitle", { format: initialFormat, name: context.name });
       const body = $("#modal-body");
       body.replaceChildren();
       context.body = body;
@@ -372,13 +392,13 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
         if (event.key === "F3" && !event.defaultPrevented) { event.preventDefault(); void previewSelection(context); }
       };
       body.addEventListener("keydown", context.keyHandler);
-      context.summary = element("p", "archive-read-summary", "Schreibgeschützte Archivansicht");
+      context.summary = element("p", "archive-read-summary", t("tools.archiveRead.readOnlyTitle"));
       context.origin = element("p", "archive-read-note"); context.origin.hidden = true;
       context.partial = element("p", "archive-read-partial"); context.partial.hidden = true; context.partial.setAttribute("role", "status");
-      context.breadcrumbs = element("nav", "archive-read-breadcrumbs"); context.breadcrumbs.setAttribute("aria-label", "Virtueller Archivpfad");
+      context.breadcrumbs = element("nav", "archive-read-breadcrumbs"); context.breadcrumbs.setAttribute("aria-label", t("tools.archiveRead.breadcrumbsAria"));
       const layout = element("div", "archive-read-layout");
-      const browser = element("section", "archive-read-browser"); browser.setAttribute("aria-label", "Archivinhalt");
-      context.list = element("div", "archive-read-list"); context.list.tabIndex = 0; context.list.setAttribute("role", "listbox"); context.list.setAttribute("aria-label", "Archiveinträge");
+      const browser = element("section", "archive-read-browser"); browser.setAttribute("aria-label", t("tools.archiveRead.browserAria"));
+      context.list = element("div", "archive-read-list"); context.list.tabIndex = 0; context.list.setAttribute("role", "listbox"); context.list.setAttribute("aria-label", t("tools.archiveRead.entriesAria"));
       context.list.addEventListener("keydown", event => {
         if (event.key === "F3") { event.preventDefault(); void previewSelection(context); return; }
         if (event.key === "Enter") { event.preventDefault(); if (context.selected?.directoryId) void navigate(context, context.selected.directoryId, 0); return; }
@@ -389,22 +409,22 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
         selectRow(context, context.rows[next]);
       });
       const paging = element("div", "archive-read-pages");
-      context.previous = button("Zurück", () => navigate(context, context.listingData.directoryId, context.listingData.page - 1));
-      context.next = button("Weiter", () => navigate(context, context.listingData.directoryId, context.listingData.page + 1));
-      context.pageLabel = element("span", "archive-read-page-label");context.pageLabel.setAttribute("aria-live", "polite");
+      context.previous = button(t("tools.common.previous"), () => navigate(context, context.listingData.directoryId, context.listingData.page - 1));
+      context.next = button(t("tools.common.next"), () => navigate(context, context.listingData.directoryId, context.listingData.page + 1));
+      context.pageLabel = element("span", "archive-read-page-label"); context.pageLabel.setAttribute("aria-live", "polite");
       paging.append(context.previous, context.pageLabel, context.next);
       browser.append(context.list, paging);
-      context.preview = element("section", "archive-read-preview"); context.preview.setAttribute("aria-label", "Archivvorschau");
+      context.preview = element("section", "archive-read-preview"); context.preview.setAttribute("aria-label", t("tools.archiveRead.previewAria"));
       layout.append(browser, context.preview);
-      context.status = element("p", "archive-read-status");context.status.setAttribute("role", "status");
-      context.folderExtractButton = extractSelectionReady ? button("Geöffneten Ordner entpacken …", () => prepareSelection(context, "subtree")) : null;
+      context.status = element("p", "archive-read-status"); context.status.setAttribute("role", "status");
+      context.folderExtractButton = extractSelectionReady ? button(t("tools.archiveRead.extractFolder"), () => prepareSelection(context, "subtree")) : null;
       if (context.folderExtractButton) { context.folderExtractButton.classList.add("archive-read-extract-action"); context.folderExtractButton.hidden = true; body.append(context.origin, context.summary, context.partial, context.breadcrumbs, context.folderExtractButton, layout, context.status); }
       else body.append(context.origin, context.summary, context.partial, context.breadcrumbs, layout, context.status);
-      const buttons = $("#modal .modal-buttons");buttons.replaceChildren();
-      context.closeButton = button("Schließen", () => close(context));
-      context.previewButton = button("Vorschau (F3)", () => previewSelection(context), "btn primary");
+      const buttons = $("#modal .modal-buttons"); buttons.replaceChildren();
+      context.closeButton = button(t("tools.common.close"), () => close(context));
+      context.previewButton = button(t("tools.archiveRead.previewButton"), () => previewSelection(context), "btn primary");
       buttons.append(context.closeButton, context.previewButton);
-      if (extractSelectionReady) { context.wholeExtractButton = button("Ganzes Archiv entpacken …", () => prepareSelection(context, "all")); buttons.append(context.wholeExtractButton); }
+      if (extractSelectionReady) { context.wholeExtractButton = button(t("tools.archiveRead.extractWhole"), () => prepareSelection(context, "all")); buttons.append(context.wholeExtractButton); }
       showSelection(context);
       renderState(context);
       context.scopeTimer = setInterval(() => {
@@ -413,14 +433,14 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
         if (work && !work.invalid && !work.targetMatches()) {
           work.invalid = true;
           discardExtract(work.requestId);
-          context.error = "Die Zielpane hat sich geändert. Die Vorbereitung wird verworfen; danach bitte erneut wählen.";
+          context.error = t("tools.archiveRead.targetPaneChangedPreparing");
           renderState(context);
         }
       }, 250);
       void (async () => {
         try {
           const request = /** @satisfies {import("./archive-read-wire.js").ArchiveOpenRequest} */ ({
-            endpoint: paneEndpoint(context.scope), path: joinPath(context.scope.path, context.name),
+            endpoint: paneEndpoint(context.scope), path: joinPath(context.scope.path, context.name, context.scope.provider),
           });
           const response = await invoke("open_archive_read", { requestId: context.openRequestId, request });
           if (!ensureScope(context)) { if (response.sessionId) closeBackend(context, response.sessionId); return; }
@@ -428,14 +448,18 @@ export function createArchiveReadUi({ panes, selectedEntries, showDock, blocked 
           if (response.requestId !== context.openRequestId || response.listing.sessionId !== response.sessionId || !formatLabels.has(format)) { if (response.sessionId) closeBackend(context, response.sessionId); protocolError(context); return; }
           context.sessionId = response.sessionId;
           context.tar = format !== "zip";
-          $("#modal-title").textContent = `${formatLabels.get(format)}-Inhalt · ${context.name}`;
+          $("#modal-title").textContent = t("tools.archiveRead.modalTitle", { format: formatLabels.get(format), name: context.name });
           context.canExtract = response.canExtract === true;
           context.canExtractFile = response.canExtractFile === true || context.canExtract;
           context.origin.hidden = !response.origin;
-          context.origin.textContent = response.origin ? `Momentaufnahme von ${response.origin}. Änderungen am Remoteoriginal verändern diese Ansicht nicht. ${context.canExtractFile ? "Entpacken verwendet diese geladenen Bytes und den Zielordner der anderen Pane." : "Diese Ansicht bleibt lesend."}` : "";
+          context.origin.textContent = response.origin
+            ? (context.canExtractFile
+              ? t("tools.archiveRead.snapshotOriginExtractable", { origin: response.origin })
+              : t("tools.archiveRead.snapshotOriginReadOnly", { origin: response.origin }))
+            : "";
           acceptListing(context, response.listing, null, 0);
           if (extractAll && !context.canExtract) {
-            context.error = "Das ganze Archiv kann nicht entpackt werden. Der lesbare Inhalt bleibt zur Ansicht verfügbar.";
+            context.error = t("tools.archiveRead.cannotExtractWhole");
           }
         } catch (error) {
           if (ensureScope(context)) context.error = errText(error);

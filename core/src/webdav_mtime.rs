@@ -1,5 +1,6 @@
 //! Enger Zeitsetter: genau eine bedingte Propertymutation, niemals Wiederholung.
 use super::*;
+use crate::i18n::{is_en, tr};
 
 pub(super) fn set_time(
     session: &WebDavSession,
@@ -11,13 +12,18 @@ pub(super) fn set_time(
 ) -> io::Result<Option<String>> {
     if !(0..=253_402_300_799).contains(&mtime) {
         return Ok(Some(
-            "WebDAV-HTTP-Datum kann diesen Zeitwert außerhalb 1970–9999 nicht darstellen".into(),
+            tr("WebDAV-HTTP-Datum kann diesen Zeitwert außerhalb 1970–9999 nicht darstellen", "WebDAV HTTP dates cannot represent this time because its year is outside 1970–9999").into(),
         ));
     }
     let timestamp = u64::try_from(mtime)
         .ok()
         .and_then(|seconds| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
-        .ok_or_else(|| invalid("WebDAV-Dateizeit liegt außerhalb des HTTP-Datumsbereichs"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-Dateizeit liegt außerhalb des HTTP-Datumsbereichs",
+                "The WebDAV file time is outside the HTTP date range",
+            ))
+        })?;
     let date = httpdate::fmt_http_date(timestamp);
     let body = format!("<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\"><D:set><D:prop><D:getlastmodified>{date}</D:getlastmodified></D:prop></D:set></D:propertyupdate>");
     let response = with_parent_condition(
@@ -50,29 +56,49 @@ pub(super) fn set_time(
         .map_err(http_error)?;
     let status = response.status();
     if matches!(status.as_u16(), 403 | 405 | 409 | 422 | 501) {
-        return Ok(Some(format!(
-            "WebDAV lehnt PROPPATCH für DAV:getlastmodified mit HTTP {} ab",
-            status.as_u16()
-        )));
+        return Ok(Some(if is_en() {
+            format!(
+                "WebDAV rejected PROPPATCH for DAV:getlastmodified with HTTP {}",
+                status.as_u16()
+            )
+        } else {
+            format!(
+                "WebDAV lehnt PROPPATCH für DAV:getlastmodified mit HTTP {} ab",
+                status.as_u16()
+            )
+        }));
     }
-    require_status(status, &[StatusCode::MULTI_STATUS], "WebDAV-Zeit-PROPPATCH")?;
+    require_status(
+        status,
+        &[StatusCode::MULTI_STATUS],
+        tr("WebDAV-Zeit-PROPPATCH", "WebDAV time PROPPATCH"),
+    )?;
     let mut bytes = Vec::new();
     Read::by_ref(&mut response)
         .take(64 * 1024 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > 64 * 1024 {
-        return Err(invalid("WebDAV-Zeitantwort überschreitet 64 KiB"));
+        return Err(invalid(tr(
+            "WebDAV-Zeitantwort überschreitet 64 KiB",
+            "The WebDAV time response exceeds 64 KiB",
+        )));
     }
     let status = property_status(&bytes, &session.identity.origin, remote)?;
     if (200..300).contains(&status) {
         return Ok(None);
     }
     if matches!(status, 403 | 405 | 409 | 422 | 424 | 501) {
-        return Ok(Some(format!("WebDAV lehnt DAV:getlastmodified in der vollständigen Propertyantwort mit HTTP {status} ab")));
+        return Ok(Some(if is_en() {
+            format!("WebDAV rejected DAV:getlastmodified in the complete property response with HTTP {status}")
+        } else {
+            format!("WebDAV lehnt DAV:getlastmodified in der vollständigen Propertyantwort mit HTTP {status} ab")
+        }));
     }
-    Err(invalid(format!(
-        "WebDAV-Zeitproperty meldet unerwarteten Status {status}"
-    )))
+    Err(invalid(if is_en() {
+        format!("The WebDAV time property returned an unexpected status {status}")
+    } else {
+        format!("WebDAV-Zeitproperty meldet unerwarteten Status {status}")
+    }))
 }
 
 fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> {
@@ -90,9 +116,10 @@ fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> 
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 if closed || !is_dav_namespace(&ns) {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-Zeitantwort besitzt fremde oder nachgeschobene Elemente",
-                    ));
+                        "The WebDAV time response contains unexpected or trailing elements",
+                    )));
                 }
                 let name = e.local_name().as_ref().to_vec();
                 let parent = stack.last().map(Vec::as_slice).unwrap_or_default();
@@ -109,17 +136,19 @@ fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> 
                         | (b"error", b"cannot-modify-protected-property")
                 );
                 if !allowed {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "WebDAV-Zeitantwort hat eine unerwartete Propertystruktur",
-                    ));
+                        "The WebDAV time response has an unexpected property structure",
+                    )));
                 }
                 if name != b"responsedescription" {
                     let count = counts.entry(name.clone()).or_default();
                     *count += 1;
                     if *count != 1 {
-                        return Err(invalid(
+                        return Err(invalid(tr(
                             "WebDAV-Zeitantwort enthält doppelte Ressourcen oder Properties",
-                        ));
+                            "The WebDAV time response contains duplicate resources or properties",
+                        )));
                     }
                 }
                 if matches!(event, Event::Start(_)) {
@@ -129,7 +158,10 @@ fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> 
             Event::End(ref e) => {
                 if !is_dav_namespace(&ns) || stack.pop().as_deref() != Some(e.local_name().as_ref())
                 {
-                    return Err(invalid("WebDAV-Zeitantwort ist unbalanciert"));
+                    return Err(invalid(tr(
+                        "WebDAV-Zeitantwort ist unbalanciert",
+                        "The WebDAV time response contains unbalanced XML elements",
+                    )));
                 }
                 if stack.is_empty() {
                     closed = true;
@@ -144,15 +176,21 @@ fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> 
                     Some(b"status") => status.push_str(&text),
                     Some(b"responsedescription" | b"getlastmodified") => {}
                     _ if text.trim().is_empty() => {}
-                    _ => return Err(invalid("WebDAV-Zeitantwort enthält unerwarteten Text")),
+                    _ => {
+                        return Err(invalid(tr(
+                            "WebDAV-Zeitantwort enthält unerwarteten Text",
+                            "The WebDAV time response contains unexpected text",
+                        )))
+                    }
                 }
             }
             Event::Decl(_) if stack.is_empty() && counts.is_empty() => {}
             Event::Eof => break,
             _ => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "WebDAV-Zeitantwort enthält unerwartete XML-Inhalte",
-                ))
+                    "The WebDAV time response contains unexpected XML content",
+                )))
             }
         }
         buffer.clear();
@@ -172,17 +210,24 @@ fn property_status(bytes: &[u8], origin: &str, remote: &str) -> io::Result<u16> 
         .any(|key| counts.get(*key) != Some(&1))
         || href_path(origin, &href)?.trim_end_matches('/') != remote.trim_end_matches('/')
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "WebDAV-Zeitantwort ist unvollständig oder gehört zu einem anderen Pfad",
-        ));
+            "The WebDAV time response is incomplete or refers to another path",
+        )));
     }
     let parts = status.split_whitespace().collect::<Vec<_>>();
     if parts.len() < 2 || !matches!(parts[0], "HTTP/1.1" | "HTTP/1.0") || parts[1].len() != 3 {
-        return Err(invalid("WebDAV-Propertystatus ist ungültig"));
+        return Err(invalid(tr(
+            "WebDAV-Propertystatus ist ungültig",
+            "The WebDAV property status is invalid",
+        )));
     }
-    parts[1]
-        .parse()
-        .map_err(|_| invalid("WebDAV-Propertystatus ist ungültig"))
+    parts[1].parse().map_err(|_| {
+        invalid(tr(
+            "WebDAV-Propertystatus ist ungültig",
+            "The WebDAV property status is invalid",
+        ))
+    })
 }
 
 #[cfg(test)]

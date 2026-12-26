@@ -3,6 +3,7 @@
 use crate::frontend_payload::FrontendQueueSnapshot;
 use std::path::PathBuf;
 
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{
     Cancel, OperationQueue, PreparedLocalSyncRun, Progress, QueueEntry, QueueExecutionResult,
     QueueOperation, QueueOperationClass, RealRunPreview, SyncOptions,
@@ -41,7 +42,10 @@ impl LocalSyncPreparationSlot {
         if generation != self.generation {
             return Err(AppError::new(
                 "plan_drift",
-                "Die lokale Vorbereitung wurde während der Prüfung verworfen",
+                tr(
+                    "Die lokale Vorbereitung wurde während der Prüfung verworfen",
+                    "The local preparation was discarded during validation",
+                ),
             ));
         }
         self.preparation = Some(preparation);
@@ -67,7 +71,10 @@ fn check_confirmation(prepared: &PreparedLocalSyncRun, confirmed: bool) -> Resul
     {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Ersetzungen und Metadatenänderungen müssen bestätigt werden",
+            tr(
+                "Ersetzungen und Metadatenänderungen müssen bestätigt werden",
+                "Replacements and metadata changes must be confirmed",
+            ),
         ));
     }
     Ok(())
@@ -117,7 +124,15 @@ pub(crate) async fn prepare_local_sync(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Lokale Sync-Vorbereitung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Lokale Sync-Vorbereitung wurde unterbrochen",
+                "Local sync preparation was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -133,7 +148,15 @@ pub(crate) async fn discard_local_sync(
             .begin();
     })
     .await
-    .map_err(|_| AppError::new("app", "Lokale Vorbereitung konnte nicht verworfen werden"))
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Lokale Vorbereitung konnte nicht verworfen werden",
+                "Local preparation could not be discarded",
+            ),
+        )
+    })
 }
 
 #[tauri::command]
@@ -152,14 +175,20 @@ pub(crate) async fn enqueue_local_sync(
             let preparation = pending.preparation.as_ref().ok_or_else(|| {
                 AppError::new(
                     "plan_drift",
-                    "Lokale Sync-Vorbereitung fehlt; bitte neu vorbereiten",
+                    tr(
+                        "Lokale Sync-Vorbereitung fehlt; bitte neu vorbereiten",
+                        "Local sync preparation is missing; please prepare again",
+                    ),
                 )
             })?;
             let preview = preparation.prepared.preview();
             if preparation_digest != preview.plan_digest || preparation.sandbox != sandbox_root()? {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Die lokale Sync-Vorbereitung wurde inzwischen geändert",
+                    tr(
+                        "Die lokale Sync-Vorbereitung wurde inzwischen geändert",
+                        "The local sync preparation has changed in the meantime",
+                    ),
                 ));
             }
             check_confirmation(&preparation.prepared, replacements_confirmed)?;
@@ -204,7 +233,15 @@ pub(crate) async fn enqueue_local_sync(
         Ok(entry.operation_id)
     })
     .await
-    .map_err(|_| AppError::new("app", "Lokaler Queue-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Lokaler Queue-Worker wurde unterbrochen",
+                "Local queue worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -224,12 +261,23 @@ pub(crate) async fn local_sync_queue_preview(
             .ok_or_else(|| {
                 AppError::new(
                     "plan_drift",
-                    "Die lokale Queue-Vorbereitung fehlt; Auftrag neu prüfen",
+                    tr(
+                        "Die lokale Queue-Vorbereitung fehlt; Auftrag neu prüfen",
+                        "The local queue preparation is missing; review the job again",
+                    ),
                 )
             })
     })
     .await
-    .map_err(|_| AppError::new("app", "Lokaler Queue-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Lokaler Queue-Worker wurde unterbrochen",
+                "Local queue worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -247,13 +295,22 @@ pub(crate) async fn approve_local_sync_queue_entry(
         let queue = operation_queue(&app, &window_state, label)?;
         with_queue_extension(&state, &window_state, || {
             let mut runs = window_state.local_sync_runs.lock_recover();
-            let pending = runs
-                .get_mut(&operation_id)
-                .ok_or_else(|| AppError::new("plan_drift", "Lokale Queue-Vorbereitung fehlt"))?;
+            let pending = runs.get_mut(&operation_id).ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr(
+                        "Lokale Queue-Vorbereitung fehlt",
+                        "Local queue preparation is missing",
+                    ),
+                )
+            })?;
             if pending.prepared.preview().plan_digest != preparation_digest {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Eine neuere lokale Queue-Vorschau muss bestätigt werden",
+                    tr(
+                        "Eine neuere lokale Queue-Vorschau muss bestätigt werden",
+                        "A newer local queue preview must be confirmed",
+                    ),
                 ));
             }
             check_confirmation(&pending.prepared, replacements_confirmed)?;
@@ -268,7 +325,15 @@ pub(crate) async fn approve_local_sync_queue_entry(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "Lokaler Queue-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            tr(
+                "Lokaler Queue-Worker wurde unterbrochen",
+                "Local queue worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) fn execute_queue_entry(
@@ -291,7 +356,10 @@ pub(crate) fn execute_queue_entry(
     if expected.as_deref().map(std::path::Path::new) != sandbox.as_deref() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "Der markierte Testbereich änderte sich seit der Vorschau",
+            tr(
+                "Der markierte Testbereich änderte sich seit der Vorschau",
+                "The marked test sandbox changed since the preview",
+            ),
         ));
     }
     let pending = window_state
@@ -313,9 +381,11 @@ pub(crate) fn execute_queue_entry(
         );
         return Ok(QueueExecutionResult::AwaitingConfirmation {
             class: QueueOperationClass::Sync,
-            reason:
-                "Lokaler Sync ist frisch vorbereitet; die sichtbare Wirkung in der Queue bestätigen"
-                    .into(),
+            reason: tr(
+                "Lokaler Sync ist frisch vorbereitet; die sichtbare Wirkung in der Queue bestätigen",
+                "Local sync is freshly prepared; confirm the visible effects in the queue",
+            )
+            .into(),
         });
     };
     let audit = app_config_dir(app)
@@ -378,6 +448,7 @@ mod tests {
             RootIdentity::Local(LocalRootIdentity {
                 device: 1,
                 inode,
+                inode_high: None,
                 is_directory: true,
                 display_path: path.into(),
                 mount: LocalMountIdentity {

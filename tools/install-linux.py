@@ -84,7 +84,8 @@ def install(source: Path, prefix: Path, expected: str | None = None) -> dict:
         staged_desktop = stage / "desktop"
         staged_desktop.write_text(
             "[Desktop Entry]\nType=Application\nName=Doppeldecker\n"
-            "Comment=Dateien in zwei Ansichten verwalten\n"
+            "Comment=Dual-pane file manager\n"
+            "Comment[de]=Dateien in zwei Ansichten verwalten\n"
             f"Exec={exec_value(app)}\nIcon={desktop_value(str(icon))}\n"
             "Terminal=false\nCategories=System;FileTools;FileManager;\nStartupWMClass=Doppeldecker\n"
         )

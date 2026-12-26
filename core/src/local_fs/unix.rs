@@ -11,6 +11,38 @@
 //! Damit kann ein Symlink-Swap die Operation höchstens sauber scheitern lassen, aber
 //! nicht aus der geprüften Verzeichniskette herauslenken.
 
+use super::{FileCapabilities, LocalRenameMode};
+use crate::i18n::{is_en, tr};
+#[cfg(target_os = "macos")]
+#[path = "copy_metadata.rs"]
+pub(crate) mod copy_metadata;
+#[cfg(target_os = "macos")]
+#[path = "file_flags.rs"]
+pub(crate) mod file_flags;
+#[cfg(target_os = "macos")]
+#[path = "finder_comments.rs"]
+mod finder_comments;
+#[cfg(target_os = "macos")]
+#[path = "finder_tags.rs"]
+mod finder_tags;
+#[cfg(target_os = "macos")]
+#[path = "hidden_flags.rs"]
+mod hidden_flags;
+#[path = "metadata_capabilities.rs"]
+mod metadata_capabilities_impl;
+
+#[cfg(target_os = "macos")]
+pub(crate) use copy_metadata::{read_copy_creation_time, set_copy_creation_time};
+#[cfg(target_os = "macos")]
+pub(crate) use finder_comments::{edit_comment_beneath, read_comment_beneath};
+#[cfg(target_os = "macos")]
+pub(crate) use finder_tags::{
+    edit_interactive_finder_tags_beneath, read_interactive_finder_tags_beneath,
+};
+#[cfg(target_os = "macos")]
+pub(crate) use hidden_flags::{
+    edit_visibility_beneath, observed_entry_is_hidden, read_visibility_beneath,
+};
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
 use std::ffi::{OsStr, OsString};
@@ -37,42 +69,10 @@ use crate::metadata::{
 };
 use crate::vfs::{entry_extension, Entry, LocalMountIdentity, LocalRootIdentity, ProofListEntry};
 
-#[cfg(target_os = "macos")]
-pub(crate) mod copy_metadata;
-#[cfg(target_os = "macos")]
-mod finder_comments;
-#[cfg(target_os = "macos")]
-mod finder_tags;
-#[cfg(target_os = "macos")]
-pub(crate) use copy_metadata::{read_copy_creation_time, set_copy_creation_time};
-#[cfg(target_os = "macos")]
-pub(crate) use finder_comments::{edit_comment_beneath, read_comment_beneath};
-mod metadata_capabilities;
-#[cfg(target_os = "macos")]
-pub(crate) use finder_tags::{
-    edit_interactive_finder_tags_beneath, read_interactive_finder_tags_beneath,
-};
-
-#[cfg(target_os = "macos")]
-pub(crate) mod file_flags;
-#[cfg(target_os = "macos")]
-mod hidden_flags;
-#[cfg(target_os = "macos")]
-pub(crate) use hidden_flags::{
-    edit_visibility_beneath, observed_entry_is_hidden, read_visibility_beneath,
-};
-
 #[cfg(test)]
 thread_local! {
     pub(crate) static TEST_SPARSE_LAYOUT: std::cell::RefCell<Option<(PathBuf, Vec<DataExtent>)>> =
         const { std::cell::RefCell::new(None) };
-}
-
-pub(crate) struct FileCapabilities {
-    pub commit_class: crate::vfs::FileCommitClass,
-    pub mode_write: bool,
-    pub file_flush: bool,
-    pub directory_flush: bool,
 }
 
 pub(crate) fn file_capabilities(
@@ -83,7 +83,7 @@ pub(crate) fn file_capabilities(
     let before = mount_identity_from_fd(&directory)?;
     #[cfg(target_os = "macos")]
     let (assured, mode_write, flush) = {
-        let caps = metadata_capabilities::volume_capabilities(&directory)?;
+        let caps = metadata_capabilities_impl::volume_capabilities(&directory)?;
         let rename = libc::VOL_CAP_INT_RENAME_EXCL;
         let no_permissions = libc::VOL_CAP_FMT_NO_PERMISSIONS;
         (
@@ -94,7 +94,7 @@ pub(crate) fn file_capabilities(
     };
     #[cfg(target_os = "linux")]
     let (assured, mode_write, flush) = {
-        let filesystem = metadata_capabilities::linux_filesystem_name(&directory)?;
+        let filesystem = metadata_capabilities_impl::linux_filesystem_name(&directory)?;
         // Diese Kernel-Treiber unterstützen RENAME_NOREPLACE; FUSE- und
         // unbekannte Remote-Mounts erhalten keine pauschale lokale Zusage.
         (
@@ -110,9 +110,10 @@ pub(crate) fn file_capabilities(
         )
     };
     if mount_identity_from_fd(&directory)? != before {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Mount änderte sich während der Fähigkeitsabfrage",
-        ));
+            "Mount changed while checking capabilities",
+        )));
     }
     let capabilities = FileCapabilities {
         commit_class: if assured {
@@ -170,7 +171,7 @@ pub(crate) fn metadata_capabilities(
 ) -> io::Result<crate::metadata::MetadataCapabilities> {
     let directory = open_dir_nofollow_from(root, path, false)?;
     let before = mount_identity_from_fd(&directory)?;
-    let mut capabilities = metadata_capabilities::read(&directory, &before)?;
+    let mut capabilities = metadata_capabilities_impl::read(&directory, &before)?;
     #[cfg(target_os = "macos")]
     let readonly = before.mount_flags & libc::MNT_RDONLY as u64 != 0;
     #[cfg(target_os = "linux")]
@@ -190,9 +191,10 @@ pub(crate) fn metadata_capabilities(
         }
     }
     if mount_identity_from_fd(&directory)? != before {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Mount änderte sich während der Metadatenfähigkeitsabfrage",
-        ));
+            "Mount changed while checking metadata capabilities",
+        )));
     }
     Ok(capabilities)
 }
@@ -219,14 +221,125 @@ const MAX_XATTR_VALUE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) struct RootHandle {
     path: PathBuf,
     directory: Arc<OwnedFd>,
-    device: u64,
-    inode: u64,
-    mount: LocalMountIdentity,
+    pub(super) device: u64,
+    pub(super) inode: u64,
+    pub(super) mount: LocalMountIdentity,
 }
 
 impl RootHandle {
     pub(crate) fn fd(&self) -> &OwnedFd {
         &self.directory
+    }
+
+    pub(crate) fn create_private_subdir(&self, name: &OsStr) -> io::Result<()> {
+        match rustix::fs::mkdirat(self.fd(), name, Mode::from_raw_mode(0o700)) {
+            Ok(()) => {
+                rustix::fs::fsync(self.fd())?;
+                Ok(())
+            }
+            Err(rustix::io::Errno::EXIST) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn open_private_file_excl(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            self.fd(),
+            name,
+            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn open_or_create_private_lock_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = match openat(self.fd(), name, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => match openat(
+                self.fd(),
+                name,
+                flags | OFlags::CREATE | OFlags::EXCL,
+                Mode::from_raw_mode(0o600),
+            ) {
+                Ok(fd) => fd,
+                Err(rustix::io::Errno::EXIST) => openat(self.fd(), name, flags, Mode::empty())?,
+                Err(error) => return Err(error.into()),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        File::from(dup(self.fd())?).sync_all()
+    }
+
+    pub(crate) fn clone_file(&self) -> io::Result<File> {
+        Ok(File::from(dup(self.fd())?))
+    }
+
+    pub(crate) fn open_child_rdonly_nofollow(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            self.fd(),
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn open_child_rdwr_nofollow(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            self.fd(),
+            name,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+            Mode::empty(),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn open_child_append_private(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            self.fd(),
+            name,
+            OFlags::CREATE | OFlags::APPEND | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn open_child_write_trunc_private(&self, name: &OsStr) -> io::Result<File> {
+        let fd = openat(
+            self.fd(),
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        Ok(File::from(fd))
+    }
+
+    pub(crate) fn unlink_child(&self, name: &OsStr) -> io::Result<()> {
+        unlinkat(self.fd(), name, AtFlags::empty()).map_err(io::Error::from)
+    }
+
+    pub(crate) fn rmdir_child(&self, name: &OsStr) -> io::Result<()> {
+        unlinkat(self.fd(), name, AtFlags::REMOVEDIR).map_err(io::Error::from)
+    }
+
+    pub(crate) fn rename_child_to(
+        &self,
+        from: &OsStr,
+        dst: &RootHandle,
+        to: &OsStr,
+        noreplace: bool,
+    ) -> io::Result<()> {
+        if noreplace {
+            renameat_with(self.fd(), from, dst.fd(), to, RenameFlags::NOREPLACE)
+                .map_err(io::Error::from)
+        } else {
+            renameat(self.fd(), from, dst.fd(), to).map_err(io::Error::from)
+        }
     }
 
     pub(crate) fn has_exclusive_namespace(&self) -> io::Result<bool> {
@@ -290,7 +403,10 @@ impl RootHandle {
         if !self.is_private()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Staging-Elternordner ist nicht privat",
+                tr(
+                    "Staging-Elternordner ist nicht privat",
+                    "The staging parent folder is not private",
+                ),
             ));
         }
         self.create_empty_child_and_privatize(path)
@@ -300,7 +416,7 @@ impl RootHandle {
         if path.parent() != Some(self.path()) || !self.has_exclusive_namespace()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Arbeitsordner benötigt einen direkt gebundenen Elternordner ohne fremde Schreibrechte",
+                tr("Arbeitsordner benötigt einen direkt gebundenen Elternordner ohne fremde Schreibrechte", "The working folder requires a directly bound parent folder protected from other users’ writes"),
             ));
         }
         // Die ererbten Rechte des zunächst leeren Ordners werden entfernt, bevor
@@ -329,16 +445,18 @@ impl RootHandle {
             if !FileType::from_raw_mode(created.st_mode).is_dir()
                 || stat_identity(&created).0 != self.device
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Identität des neuen Arbeitsordners ist unklar",
-                ));
+                    "The identity of the new working folder is unclear",
+                )));
             }
             created_identity = Some(stat_identity(&created));
             let child = Self::open_beneath(self, path)?;
             if Some(child.identity()) != created_identity || child.mount != self.mount {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Arbeitsordner wurde vor der Bindung ausgetauscht",
-                ));
+                    "The working folder was replaced before it could be bound",
+                )));
             }
             prepare_child(&child)?;
             File::from(dup(child.fd())?).sync_all()?;
@@ -346,7 +464,10 @@ impl RootHandle {
             if !child.is_private()? {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Staging konnte nicht privat gebunden werden",
+                    tr(
+                        "Staging konnte nicht privat gebunden werden",
+                        "The staging area could not be privately bound",
+                    ),
                 ));
             }
             Ok(child)
@@ -356,7 +477,7 @@ impl RootHandle {
             // Einen inzwischen ausgetauschten Namen niemals zur Bereinigung löschen.
             let cleanup = (|| -> io::Result<()> {
                 if !self.is_current()? || !self.has_exclusive_namespace()? {
-                    return Err(io::Error::other("Elternordner der Anlage ist nicht mehr gebunden"));
+                    return Err(io::Error::other(tr("Elternordner der Anlage ist nicht mehr gebunden", "The parent folder for creation is no longer bound")));
                 }
                 match statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(current)
@@ -366,7 +487,7 @@ impl RootHandle {
                         unlinkat(&parent, &name, AtFlags::REMOVEDIR)?;
                     }
                     Err(rustix::io::Errno::NOENT) => {}
-                    _ => return Err(io::Error::other("Identität des Arbeitsordners nicht belegt")),
+                    _ => return Err(io::Error::other(tr("Identität des Arbeitsordners nicht belegt", "The working folder identity could not be verified"))),
                 }
                 File::from(parent).sync_all()
             })();
@@ -376,7 +497,7 @@ impl RootHandle {
                     crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("Arbeitsordner konnte nicht eingerichtet werden: {error}; Bereinigung fehlgeschlagen: {cleanup}"),
+                        if is_en() { format!("Could not set up the working folder: {error}. Cleanup failed: {cleanup}") } else { format!("Arbeitsordner konnte nicht eingerichtet werden: {error}; Bereinigung fehlgeschlagen: {cleanup}") },
                     ),
                     &[&error, &cleanup],
                     &[path],
@@ -417,6 +538,53 @@ impl RootHandle {
         })
     }
 
+    /// Öffnet einen Unterordner ab einer gehaltenen Wurzel ohne Symlinkfolge und
+    /// lehnt jeden Mount- oder Gerätewechsel auf dem gesamten Weg ab.
+    pub(crate) fn open_beneath_same_mount(root: &RootHandle, path: &Path) -> io::Result<Self> {
+        let relative = path
+            .strip_prefix(root.path())
+            .map_err(|_| invalid_path(path))?;
+        let mut current = dup(&*root.directory)?;
+        for component in relative.components() {
+            let name = match component {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(name) => name,
+                Component::ParentDir | Component::Prefix(_) => return Err(invalid_path(path)),
+            };
+            let next = openat(&current, name, dir_flags(), Mode::empty())?;
+            let stat = fstat(&next)?;
+            let mount = mount_identity_from_fd(&next)?;
+            if stat.st_dev as u64 != root.device || mount != root.mount {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr(
+                        "Mountwechsel innerhalb der gehaltenen Wurzel abgelehnt",
+                        "A mount change within the open root was rejected",
+                    ),
+                ));
+            }
+            current = next;
+        }
+        let stat = fstat(&current)?;
+        let mount = mount_identity_from_fd(&current)?;
+        if stat.st_dev as u64 != root.device || mount != root.mount {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr(
+                    "Mountwechsel innerhalb der gehaltenen Wurzel abgelehnt",
+                    "A mount change within the open root was rejected",
+                ),
+            ));
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            directory: Arc::new(current),
+            device: stat.st_dev as u64,
+            inode: stat.st_ino,
+            mount,
+        })
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -429,6 +597,7 @@ impl RootHandle {
         LocalRootIdentity {
             device: self.device,
             inode: self.inode,
+            inode_high: None,
             is_directory: true,
             mount: self.mount.clone(),
             display_path: self.path.clone(),
@@ -440,9 +609,10 @@ impl RootHandle {
     pub(crate) fn current_mount_identity(&self) -> io::Result<LocalMountIdentity> {
         let current = mount_identity_from_fd(self.fd())?;
         if current != self.mount {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Mount des gehaltenen Ordners änderte sich",
-            ));
+                "The mount of the open folder changed",
+            )));
         }
         Ok(current)
     }
@@ -499,7 +669,10 @@ pub(crate) fn mount_identity_from_fd(fd: &OwnedFd) -> io::Result<LocalMountIdent
     if statx.stx_mask & libc::STATX_MNT_ID == 0 && !unique_mount_id {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Linux-Kernel liefert keine Mount-ID für den Realmodus",
+            tr(
+                "Linux-Kernel liefert keine Mount-ID für den Realmodus",
+                "The Linux kernel does not provide the mount ID needed for live operations",
+            ),
         ));
     }
     // SAFETY: fstatfs lieferte eine initialisierte fsid_t. Sie besteht
@@ -587,7 +760,10 @@ pub(crate) fn mount_identity_from_fd(fd: &OwnedFd) -> io::Result<LocalMountIdent
     if buffer.length as usize > std::mem::size_of::<VolumeUuidBuffer>() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "macOS-Volume-ID-Antwort ist größer als der bereitgestellte Puffer",
+            tr(
+                "macOS-Volume-ID-Antwort ist größer als der bereitgestellte Puffer",
+                "The macOS volume ID response is larger than the provided buffer",
+            ),
         ));
     }
     // SAFETY: Darwin liefert f_fstypename bei erfolgreichem fstatfs als
@@ -639,7 +815,7 @@ pub(crate) fn sparse_allocation_unit(
     let known = before.fs_type == "apfs";
     #[cfg(target_os = "linux")]
     let known = matches!(
-        metadata_capabilities::linux_filesystem_name(&directory)?.as_str(),
+        metadata_capabilities_impl::linux_filesystem_name(&directory)?.as_str(),
         "ext4" | "btrfs"
     );
     let unit = if known {
@@ -647,13 +823,19 @@ pub(crate) fn sparse_allocation_unit(
         let unit = u32::try_from(stat.f_frsize).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Lokale Sparse-Blockgröße ist zu groß",
+                tr(
+                    "Lokale Sparse-Blockgröße ist zu groß",
+                    "The local sparse block size is too large",
+                ),
             )
         })?;
         if !unit.is_power_of_two() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ungültige lokale Sparse-Blockgröße",
+                tr(
+                    "Ungültige lokale Sparse-Blockgröße",
+                    "Invalid local sparse block size",
+                ),
             ));
         }
         Some(unit)
@@ -661,9 +843,10 @@ pub(crate) fn sparse_allocation_unit(
         None
     };
     if mount_identity_from_fd(&directory)? != before {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Mount änderte sich während der Sparse-Geometrieabfrage",
-        ));
+            "Mount changed while checking sparse layout",
+        )));
     }
     Ok(unit)
 }
@@ -694,10 +877,17 @@ pub(crate) fn dir_flags() -> OFlags {
 pub(crate) fn invalid_path(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "Pfad ist nicht descriptor-relativ nutzbar: {}",
-            path.display()
-        ),
+        if is_en() {
+            format!(
+                "Path cannot be used relative to a file descriptor: {}",
+                path.display()
+            )
+        } else {
+            format!(
+                "Pfad ist nicht descriptor-relativ nutzbar: {}",
+                path.display()
+            )
+        },
     )
 }
 
@@ -829,7 +1019,13 @@ fn open_final_from(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("Datei wurde geöffnet, ihr Typ ist nicht bestätigt ({error})"),
+                    if is_en() {
+                        format!(
+                            "The file was opened, but its type could not be confirmed ({error})"
+                        )
+                    } else {
+                        format!("Datei wurde geöffnet, ihr Typ ist nicht bestätigt ({error})")
+                    },
                 ),
                 &[path.to_string_lossy().into_owned()],
             )
@@ -841,7 +1037,10 @@ fn open_final_from(
     if !kind.is_file() && !kind.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Lokaler Dateizugriff lehnt Spezialdateien ab",
+            tr(
+                "Lokaler Dateizugriff lehnt Spezialdateien ab",
+                "Special files cannot be accessed through the local file system provider",
+            ),
         ));
     }
     Ok(entry)
@@ -872,6 +1071,7 @@ fn entry_from_stat(name: String, stat: &Stat, created: Option<i64>) -> Entry {
         mode: Some((stat.st_mode & 0o777) as u32),
         device: Some(stat.st_dev as u64),
         inode: Some(stat.st_ino),
+        inode_high: None,
         hard_links: Some(stat.st_nlink as u64),
     }
 }
@@ -1078,7 +1278,10 @@ fn read_dir_entries_checked<T>(
             return Err(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "Lokales Uploadlisting abgebrochen",
+                tr(
+                    "Lokales Uploadlisting abgebrochen",
+                    "Local upload listing canceled",
+                ),
             ));
         }
         let name = OsStr::from_bytes(bytes);
@@ -1169,7 +1372,7 @@ fn stat_from(root: Option<&RootHandle>, path: &Path) -> io::Result<Entry> {
     Ok(entry_from_stat(name, &stat, created))
 }
 
-fn raw_stat_from(root: Option<&RootHandle>, path: &Path) -> io::Result<Stat> {
+pub(super) fn raw_stat_from(root: Option<&RootHandle>, path: &Path) -> io::Result<Stat> {
     let stat = if let Some(root) = root.filter(|root| path == root.path()) {
         fstat(dup(&*root.directory)?)?
     } else if path.file_name().is_some() {
@@ -1198,7 +1401,14 @@ pub(crate) fn root_identity_beneath(
     if !kind.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Realmodus-Wurzel ist kein Verzeichnis: {}", path.display()),
+            if is_en() {
+                format!(
+                    "The root for live operations is not a directory: {}",
+                    path.display()
+                )
+            } else {
+                format!("Realmodus-Wurzel ist kein Verzeichnis: {}", path.display())
+            },
         ));
     }
     // Mountflags und IDs erneut am gehaltenen Handle lesen. Ein Wechsel seit dem
@@ -1207,6 +1417,7 @@ pub(crate) fn root_identity_beneath(
     Ok(LocalRootIdentity {
         device: stat.st_dev as u64,
         inode: stat.st_ino,
+        inode_high: None,
         is_directory: true,
         mount,
         display_path: path.to_path_buf(),
@@ -1227,7 +1438,7 @@ pub(crate) fn metadata_manifest_beneath(
 fn metadata_manifest_from(root: Option<&RootHandle>, path: &Path) -> io::Result<MetadataManifest> {
     let fd = open_metadata_entry_from(root, path)?;
     let mount = mount_identity_from_fd(&fd)?;
-    let capabilities = metadata_capabilities::read(&fd, &mount)?;
+    let capabilities = metadata_capabilities_impl::read(&fd, &mount)?;
     for _ in 0..XATTR_RETRIES {
         let before = fstat(&fd)?;
         // Nur eine ausdrücklich fehlende Dateisystemfähigkeit erlaubt die
@@ -1265,9 +1476,10 @@ fn metadata_manifest_from(root: Option<&RootHandle>, path: &Path) -> io::Result<
         let after = fstat(&fd)?;
         if before.st_ctime == after.st_ctime && before.st_ctime_nsec == after.st_ctime_nsec {
             if mount_identity_from_fd(&fd)? != mount {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Mount änderte sich während des Manifest-Scans",
-                ));
+                    "Mount changed during the manifest scan",
+                )));
             }
             let manifest = MetadataManifest::new(
                 (capabilities.owner != crate::metadata::Capability::Unsupported).then_some(Owner {
@@ -1295,9 +1507,10 @@ fn metadata_manifest_from(root: Option<&RootHandle>, path: &Path) -> io::Result<
             return Ok(manifest);
         }
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "Metadaten änderten sich fortlaufend während des Manifest-Scans",
-    ))
+        "Metadata kept changing during the manifest scan",
+    )))
 }
 
 /// Ermittelt die belegten Datenbereiche über `SEEK_DATA`/`SEEK_HOLE`. `ENXIO` ab
@@ -1313,7 +1526,10 @@ fn sparse_extents_from_fd(fd: &OwnedFd, size: u64) -> io::Result<Vec<DataExtent>
             Err(error) if matches!(error.raw_os_error(), libc::EINVAL | libc::ENOTSUP) => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "Dateisystem unterstützt SEEK_DATA/SEEK_HOLE nicht exakt",
+                    tr(
+                        "Dateisystem unterstützt SEEK_DATA/SEEK_HOLE nicht exakt",
+                        "The file system does not support precise SEEK_DATA/SEEK_HOLE results",
+                    ),
                 ));
             }
             Err(error) => return Err(error.into()),
@@ -1325,7 +1541,10 @@ fn sparse_extents_from_fd(fd: &OwnedFd, size: u64) -> io::Result<Vec<DataExtent>
         if hole <= data {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "SEEK_HOLE lieferte keinen vorwärts laufenden Datenbereich",
+                tr(
+                    "SEEK_HOLE lieferte keinen vorwärts laufenden Datenbereich",
+                    "SEEK_HOLE did not return a forward data range",
+                ),
             ));
         }
         extents.push(DataExtent {
@@ -1406,11 +1625,19 @@ fn write_xattrs_exact_from(
         };
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
+            if is_en() {
+                format!(
+                    "Extended attributes differ after writing: expected {:?}, read {:?}",
+                    describe(&desired),
+                    describe(&actual)
+                )
+            } else {
+                format!(
                 "Extended Attributes stimmen nach dem Schreiben nicht exakt überein: erwartet {:?}, gelesen {:?}",
                 describe(&desired),
                 describe(&actual)
-            ),
+            )
+            },
         ));
     }
     Ok(())
@@ -1431,7 +1658,10 @@ fn open_metadata_entry_from(root: Option<&RootHandle>, path: &Path) -> io::Resul
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Extended Attributes werden nur für reguläre Dateien und Ordner erfasst",
+            tr(
+                "Extended Attributes werden nur für reguläre Dateien und Ordner erfasst",
+                "Extended attributes are recorded only for regular files and folders",
+            ),
         ))
     }
 }
@@ -1458,9 +1688,10 @@ fn read_xattrs_from_fd(fd: &OwnedFd) -> io::Result<Vec<XattrValue>> {
             return Ok(out);
         }
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "Extended Attributes änderten sich fortlaufend während des Lesens",
-    ))
+        "Extended attributes kept changing while they were read",
+    )))
 }
 
 fn read_xattrs_for_names(fd: &OwnedFd, names: &[Vec<u8>]) -> io::Result<Option<Vec<XattrValue>>> {
@@ -1494,7 +1725,10 @@ fn list_xattr_names(fd: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
         if required > MAX_XATTR_LIST_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "xattr-Namensliste überschreitet die Sicherheitsgrenze",
+                tr(
+                    "xattr-Namensliste überschreitet die Sicherheitsgrenze",
+                    "The extended attribute name list exceeds the safety limit",
+                ),
             ));
         }
         let mut buffer = vec![0u8; required];
@@ -1507,7 +1741,10 @@ fn list_xattr_names(fd: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
                 if buffer.last() != Some(&0) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "xattr-Namensliste ist nicht nullterminiert",
+                        tr(
+                            "xattr-Namensliste ist nicht nullterminiert",
+                            "The extended attribute name list is not null-terminated",
+                        ),
                     ));
                 }
                 let mut names: Vec<Vec<u8>> = buffer[..buffer.len() - 1]
@@ -1520,7 +1757,10 @@ fn list_xattr_names(fd: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "xattr-Namensliste enthält leere oder doppelte Namen",
+                        tr(
+                            "xattr-Namensliste enthält leere oder doppelte Namen",
+                            "The extended attribute name list contains empty or duplicate names",
+                        ),
                     ));
                 }
                 return Ok(names);
@@ -1529,9 +1769,10 @@ fn list_xattr_names(fd: &OwnedFd) -> io::Result<Vec<Vec<u8>>> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "xattr-Namensliste änderte sich fortlaufend",
-    ))
+        "The extended attribute name list kept changing",
+    )))
 }
 
 fn read_xattr_value(fd: &OwnedFd, name: &[u8]) -> io::Result<Vec<u8>> {
@@ -1542,7 +1783,10 @@ fn read_xattr_value(fd: &OwnedFd, name: &[u8]) -> io::Result<Vec<u8>> {
         if required > MAX_XATTR_VALUE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "xattr-Wert überschreitet die Sicherheitsgrenze",
+                tr(
+                    "xattr-Wert überschreitet die Sicherheitsgrenze",
+                    "The extended attribute value exceeds the safety limit",
+                ),
             ));
         }
         if required == 0 {
@@ -1558,7 +1802,10 @@ fn read_xattr_value(fd: &OwnedFd, name: &[u8]) -> io::Result<Vec<u8>> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(io::Error::other("xattr-Wert änderte sich fortlaufend"))
+    Err(io::Error::other(tr(
+        "xattr-Wert änderte sich fortlaufend",
+        "The extended attribute value kept changing",
+    )))
 }
 
 fn validate_xattr_values(xattrs: &[XattrValue]) -> io::Result<()> {
@@ -1566,20 +1813,29 @@ fn validate_xattr_values(xattrs: &[XattrValue]) -> io::Result<()> {
         if item.name.is_empty() || item.name.contains(&0) || is_resource_fork(&item.name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Ungültiger oder separat behandelter xattr-Name",
+                tr(
+                    "Ungültiger oder separat behandelter xattr-Name",
+                    "Invalid or separately handled extended attribute name",
+                ),
             ));
         }
         if item.value.len() > MAX_XATTR_VALUE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "xattr-Wert überschreitet die Sicherheitsgrenze",
+                tr(
+                    "xattr-Wert überschreitet die Sicherheitsgrenze",
+                    "The extended attribute value exceeds the safety limit",
+                ),
             ));
         }
     }
     if xattrs.windows(2).any(|pair| pair[0].name >= pair[1].name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "xattrs müssen eindeutige Namen besitzen",
+            tr(
+                "xattrs müssen eindeutige Namen besitzen",
+                "Extended attribute names must be unique",
+            ),
         ));
     }
     Ok(())
@@ -1651,7 +1907,10 @@ fn open_resource_fork_read_from(
         let _ = (root, path);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ressourcen-Forks werden auf dieser Plattform nicht unterstützt",
+            tr(
+                "Ressourcen-Forks werden auf dieser Plattform nicht unterstützt",
+                "Resource forks are unsupported on this platform",
+            ),
         ))
     }
 }
@@ -1681,7 +1940,10 @@ fn open_resource_fork_write_new_from(
         let _ = (root, path);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ressourcen-Forks werden auf dieser Plattform nicht unterstützt",
+            tr(
+                "Ressourcen-Forks werden auf dieser Plattform nicht unterstützt",
+                "Resource forks are unsupported on this platform",
+            ),
         ))
     }
 }
@@ -1716,13 +1978,19 @@ mod mac_resource_fork {
             let size = resource_size(&fd)?.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Datei besitzt keinen Ressourcen-Fork",
+                    tr(
+                        "Datei besitzt keinen Ressourcen-Fork",
+                        "The file has no resource fork",
+                    ),
                 )
             })?;
             if size > u32::MAX as u64 {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                    tr(
+                        "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                        "The resource fork exceeds the 32-bit seek range",
+                    ),
                 ));
             }
             Ok(Self {
@@ -1744,7 +2012,10 @@ mod mac_resource_fork {
             if wanted == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                    tr(
+                        "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                        "The resource fork exceeds the 32-bit seek range",
+                    ),
                 ));
             }
             // SAFETY: Der FD bleibt offen und NAME ist NUL-terminiert.
@@ -1766,11 +2037,20 @@ mod mac_resource_fork {
             if read == 0 || read > wanted {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "Ressourcen-Fork änderte sich während des Lesens",
+                    tr(
+                        "Ressourcen-Fork änderte sich während des Lesens",
+                        "Resource fork changed while being read",
+                    ),
                 ));
             }
             self.position = self.position.checked_add(read as u32).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::Unsupported, "Ressourcen-Fork ist zu groß")
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    tr(
+                        "Ressourcen-Fork ist zu groß",
+                        "The resource fork is too large",
+                    ),
+                )
             })?;
             self.remaining -= read as u64;
             Ok(read)
@@ -1788,7 +2068,10 @@ mod mac_resource_fork {
             if resource_size(&fd)?.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "Ressourcen-Fork existiert bereits",
+                    tr(
+                        "Ressourcen-Fork existiert bereits",
+                        "The resource fork already exists",
+                    ),
                 ));
             }
             Ok(Self {
@@ -1807,7 +2090,10 @@ mod mac_resource_fork {
             if buffer.len() > (u32::MAX - self.position) as usize {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                    tr(
+                        "Ressourcen-Fork überschreitet den positionierbaren 32-Bit-Bereich",
+                        "The resource fork exceeds the 32-bit seek range",
+                    ),
                 ));
             }
             let options = if self.started { 0 } else { libc::XATTR_CREATE };
@@ -1830,7 +2116,13 @@ mod mac_resource_fork {
                 .position
                 .checked_add(buffer.len() as u32)
                 .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::Unsupported, "Ressourcen-Fork ist zu groß")
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        tr(
+                            "Ressourcen-Fork ist zu groß",
+                            "The resource fork is too large",
+                        ),
+                    )
                 })?;
             self.started = true;
             Ok(buffer.len())
@@ -1884,7 +2176,10 @@ mod mac_resource_fork {
         if total != size {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "Ressourcen-Fork änderte seine Größe während des Lesens",
+                tr(
+                    "Ressourcen-Fork änderte seine Größe während des Lesens",
+                    "The resource fork size changed while being read",
+                ),
             ));
         }
         Ok(Some(BlobSummary {
@@ -1914,9 +2209,10 @@ mod mac_resource_fork {
                 return Ok(first);
             }
         }
-        Err(io::Error::other(
+        Err(io::Error::other(tr(
             "Ressourcen-Fork änderte sich fortlaufend während des Lesens",
-        ))
+            "The resource fork kept changing while being read",
+        )))
     }
 }
 
@@ -2058,8 +2354,9 @@ fn set_mtime_from(root: Option<&RootHandle>, path: &Path, mtime: i64) -> io::Res
 fn copy_mtime_value(stat: &Stat) -> io::Result<crate::vfs::FileTimestamp> {
     let time = crate::vfs::FileTimestamp {
         seconds: stat.st_mtime,
-        nanoseconds: u32::try_from(stat.st_mtime_nsec)
-            .map_err(|_| io::Error::other("Ungültige Änderungszeit"))?,
+        nanoseconds: u32::try_from(stat.st_mtime_nsec).map_err(|_| {
+            io::Error::other(tr("Ungültige Änderungszeit", "Invalid modification time"))
+        })?,
     };
     time.validate()?;
     Ok(time)
@@ -2073,21 +2370,26 @@ fn check_copy_time_visible(
     let visible = stat_from(root, path)?;
     let actual = entry_from_stat(visible.name.clone(), &stat, None);
     if visible.device != actual.device || visible.inode != actual.inode {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt oder Wurzel während der Zeitübernahme verändert",
-        ));
+            "The object or root changed while copying timestamps",
+        )));
     }
     if !actual.is_file && !actual.is_dir || actual.is_symlink {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Kopierzeiten benötigen eine reguläre Datei oder einen Ordner",
+            tr(
+                "Kopierzeiten benötigen eine reguläre Datei oder einen Ordner",
+                "Copying timestamps requires a regular file or folder",
+            ),
         ));
     }
     if let Some(root) = root {
         if !root.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Wurzel während der Zeitübernahme verändert",
-            ));
+                "The root changed while copying timestamps",
+            )));
         }
         root.current_mount_identity()?;
     }
@@ -2107,9 +2409,10 @@ pub(crate) fn read_copy_mtime(
     let before = check_copy_time_visible(root, path, &file)?;
     let actual = entry_from_stat(expected.name.clone(), &before, None);
     if !crate::batch_rename::same_source(expected, &actual) {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Quelle vor dem Lesen der Änderungszeit verändert",
-        ));
+            "The source changed before reading its modification time",
+        )));
     }
     copy_mtime_value(&before)
 }
@@ -2133,14 +2436,18 @@ pub(crate) fn set_copy_mtime(
         || after.st_ino != before.st_ino
         || copy_mtime_value(&after)?.seconds != time.seconds
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Änderungszeit nach der Übernahme abweichend",
-        ));
+            "The modification time differs after copying it",
+        )));
     }
     if copy_mtime_value(&after)? != time {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Zieldateisystem erhält die Nanosekunden nicht",
+            tr(
+                "Zieldateisystem erhält die Nanosekunden nicht",
+                "The destination file system does not preserve nanoseconds",
+            ),
         ));
     }
     Ok(())
@@ -2166,7 +2473,7 @@ pub(crate) fn set_interactive_mode_beneath(
         return Err(crate::coded_error(
             io::ErrorKind::Unsupported,
             crate::ErrorCode::Unsupported,
-            "Rechteänderungen benötigen eine reguläre Datei oder einen Ordner ohne Symlink",
+            tr("Rechteänderungen benötigen eine reguläre Datei oder einen Ordner ohne Symlink", "Changing permissions requires a regular file or a folder and rejects symbolic links"),
         ));
     }
     let (fd, before) = open_interactive_metadata_entry(root, path, expected)?;
@@ -2208,9 +2515,10 @@ pub(crate) fn set_interactive_mode_beneath(
             || visible.mode != Some(mode)
             || !root.is_current()?
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Rechte oder sichtbare Objektidentität nach chmod abweichend",
-            ));
+                "The permissions or visible object identity differ after chmod",
+            )));
         }
         root.current_mount_identity()?;
         Ok(actual)
@@ -2220,7 +2528,11 @@ pub(crate) fn set_interactive_mode_beneath(
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("chmod ausgeführt, Abschluss unklar: {error}"),
+                if is_en() {
+                    format!("chmod ran, but its outcome is unclear: {error}")
+                } else {
+                    format!("chmod ausgeführt, Abschluss unklar: {error}")
+                },
             ),
             &[path.to_string_lossy().into_owned()],
         )
@@ -2236,7 +2548,10 @@ fn open_interactive_metadata_entry(
         return Err(crate::coded_error(
             io::ErrorKind::Unsupported,
             crate::ErrorCode::Unsupported,
-            "Metadatenänderungen benötigen eine reguläre Datei oder einen Ordner ohne Symlink",
+            tr(
+                "Metadatenänderungen benötigen eine reguläre Datei oder einen Ordner ohne Symlink",
+                "Changing metadata requires a regular file or a folder and rejects symbolic links",
+            ),
         ));
     }
     #[cfg(target_os = "macos")]
@@ -2247,9 +2562,10 @@ fn open_interactive_metadata_entry(
     let before = fstat(&fd)?;
     let observed = entry_from_stat(expected.name.clone(), &before, None);
     if !crate::batch_rename::same_source(expected, &observed) || !root.is_current()? {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Objekt oder Ordner änderte sich vor der Metadatenänderung",
-        ));
+            "The object or folder changed before the metadata update",
+        )));
     }
     root.current_mount_identity()?;
     Ok((fd, before))
@@ -2266,7 +2582,10 @@ pub(crate) fn set_interactive_owner_beneath(
         return Err(crate::coded_error(
             io::ErrorKind::InvalidInput,
             crate::ErrorCode::InvalidInput,
-            "Eigentümer/Gruppe benötigen mindestens eine gültige ID; -1 ist kein Zielwert",
+            tr(
+                "Eigentümer/Gruppe benötigen mindestens eine gültige ID; -1 ist kein Zielwert",
+                "The owner or group needs at least one valid ID. The value -1 cannot be set.",
+            ),
         ));
     }
     let (fd, before) = open_interactive_metadata_entry(root, path, expected)?;
@@ -2326,9 +2645,10 @@ pub(crate) fn set_interactive_owner_beneath(
             || actual.mode != expected.mode
             || !root.is_current()?
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Eigentümer, Gruppe oder sichtbare Objektidentität nach chown abweichend",
-            ));
+                "The owner, group, or visible object identity differs after chown",
+            )));
         }
         root.current_mount_identity()?;
         Ok((
@@ -2340,7 +2660,7 @@ pub(crate) fn set_interactive_owner_beneath(
     })();
     checked.map_err(|error| {
         if attempted { interactive_owner_unclear(path, error) }
-        else { crate::real_mode::plan_drift("Eigentümer/Gruppe bereits passend, aber Objektabschluss verändert; keine Änderung begonnen") }
+        else { crate::real_mode::plan_drift(tr("Eigentümer/Gruppe bereits passend, aber Objektabschluss verändert; keine Änderung begonnen", "The owner and group already match, but the object changed before the final check. No change was started.")) }
     })
 }
 
@@ -2349,7 +2669,11 @@ fn interactive_owner_unclear(path: &Path, error: io::Error) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Eigentümeränderung begonnen, Abschluss unklar: {error}"),
+            if is_en() {
+                format!("The ownership change started, but its outcome is unclear: {error}")
+            } else {
+                format!("Eigentümeränderung begonnen, Abschluss unklar: {error}")
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )
@@ -2400,7 +2724,10 @@ fn set_metadata_owner_from(root: Option<&RootHandle>, path: &Path, owner: Owner)
     if owner.uid == u32::MAX || owner.gid == u32::MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "-1 ist keine übertragbare Nutzer- oder Gruppen-ID",
+            tr(
+                "-1 ist keine übertragbare Nutzer- oder Gruppen-ID",
+                "The value -1 cannot be transferred as a user or group ID",
+            ),
         ));
     }
     let fd = open_metadata_entry_from(root, path)?;
@@ -2413,7 +2740,10 @@ fn set_metadata_owner_from(root: Option<&RootHandle>, path: &Path, owner: Owner)
     if actual.st_uid != owner.uid || actual.st_gid != owner.gid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Eigentümer stimmt nach fchown nicht exakt überein",
+            tr(
+                "Eigentümer stimmt nach fchown nicht exakt überein",
+                "The owner does not match exactly after fchown",
+            ),
         ));
     }
     Ok(())
@@ -2439,7 +2769,10 @@ fn set_metadata_normal_mode_from(
     if mode & !0o777 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Normale Metadatenrechte dürfen keine Sonderbits enthalten",
+            tr(
+                "Normale Metadatenrechte dürfen keine Sonderbits enthalten",
+                "Ordinary metadata permissions must exclude special bits",
+            ),
         ));
     }
     let fd = open_metadata_entry_from(root, path)?;
@@ -2448,7 +2781,10 @@ fn set_metadata_normal_mode_from(
     if actual != mode {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Normale Rechte stimmen nach fchmod nicht exakt überein",
+            tr(
+                "Normale Rechte stimmen nach fchmod nicht exakt überein",
+                "Ordinary permissions do not match exactly after fchmod",
+            ),
         ));
     }
     Ok(())
@@ -2474,7 +2810,10 @@ fn set_metadata_special_bits_from(
     if bits & !0o7000 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Sonderbit-Phase akzeptiert nur setuid/setgid/sticky",
+            tr(
+                "Sonderbit-Phase akzeptiert nur setuid/setgid/sticky",
+                "The special permission bit phase accepts only setuid, setgid, and sticky bits",
+            ),
         ));
     }
     let fd = open_metadata_entry_from(root, path)?;
@@ -2485,7 +2824,10 @@ fn set_metadata_special_bits_from(
     if actual != requested {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Sonderbits stimmen nach fchmod nicht exakt überein",
+            tr(
+                "Sonderbits stimmen nach fchmod nicht exakt überein",
+                "Special permission bits do not match exactly after fchmod",
+            ),
         ));
     }
     Ok(())
@@ -2576,7 +2918,7 @@ pub(crate) fn rename_beneath(root: &RootHandle, from: &Path, to: &Path) -> io::R
 }
 
 fn rename_from(root: Option<&RootHandle>, from: &Path, to: &Path) -> io::Result<()> {
-    rename_between(root, from, root, to, None)
+    rename_between(root, from, root, to, LocalRenameMode::Replace)
 }
 
 pub(crate) fn rename_between(
@@ -2584,19 +2926,26 @@ pub(crate) fn rename_between(
     from: &Path,
     to_root: Option<&RootHandle>,
     to: &Path,
-    flags: Option<RenameFlags>,
+    mode: LocalRenameMode,
 ) -> io::Result<()> {
     let (from_parent, from_name) = open_parent_from(from_root, from)?;
     let (to_parent, to_name) = open_parent_from(to_root, to)?;
-    match flags {
-        Some(flags) => Ok(renameat_with(
+    match mode {
+        LocalRenameMode::Replace => Ok(renameat(from_parent, from_name, to_parent, to_name)?),
+        LocalRenameMode::NoReplace => Ok(renameat_with(
             from_parent,
             from_name,
             to_parent,
             to_name,
-            flags,
+            RenameFlags::NOREPLACE,
         )?),
-        None => Ok(renameat(from_parent, from_name, to_parent, to_name)?),
+        LocalRenameMode::Exchange => Ok(renameat_with(
+            from_parent,
+            from_name,
+            to_parent,
+            to_name,
+            RenameFlags::EXCHANGE,
+        )?),
     }
 }
 
@@ -2615,7 +2964,7 @@ pub(crate) fn rename_noreplace_beneath(
 }
 
 fn rename_noreplace_from(root: Option<&RootHandle>, from: &Path, to: &Path) -> io::Result<()> {
-    rename_between(root, from, root, to, Some(RenameFlags::NOREPLACE))
+    rename_between(root, from, root, to, LocalRenameMode::NoReplace)
 }
 
 /// Restore aus einem geöffneten Quarantänelauf. Der sichtbare Claimname darf nach
@@ -2645,13 +2994,19 @@ pub(crate) fn restore_from_bound_quarantine_run(
     if !run.matches_root_identity(expected_run_root) {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Geclaimter Quarantänelauf wurde vor dem Restore ausgetauscht",
+            tr(
+                "Geclaimter Quarantänelauf wurde vor dem Restore ausgetauscht",
+                "The claimed quarantine run was replaced before restore",
+            ),
         )));
     }
     let crate::real_mode::RootIdentity::Local(expected_target_root) = expected_target_root else {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Lokaler Quarantäne-Restore erhielt keine lokale Zielrootidentität",
+            tr(
+                "Lokaler Quarantäne-Restore erhielt keine lokale Zielrootidentität",
+                "Local quarantine restore received no local destination root identity",
+            ),
         )));
     };
     let target_handle = match outer_root {
@@ -2662,7 +3017,10 @@ pub(crate) fn restore_from_bound_quarantine_run(
     if !target_handle.matches_root_identity(expected_target_root) {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Restore-Zielroot wurde vor der descriptor-gebundenen Wirkung ausgetauscht",
+            tr(
+                "Restore-Zielroot wurde vor der descriptor-gebundenen Wirkung ausgetauscht",
+                "The restore destination root was replaced before the descriptor-bound operation",
+            ),
         )));
     }
     let (intent_parent, intent_name) =
@@ -2670,7 +3028,10 @@ pub(crate) fn restore_from_bound_quarantine_run(
     if expected_intent_manifest.raw_name != intent_name.as_bytes() {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Restore-Manifestbeleg gehört nicht zum gewählten Namen",
+            tr(
+                "Restore-Manifestbeleg gehört nicht zum gewählten Namen",
+                "The restore manifest record does not match the selected name",
+            ),
         )));
     }
     let mut intent_file = File::from(
@@ -2690,14 +3051,20 @@ pub(crate) fn restore_from_bound_quarantine_run(
         || read_file_digest_bounded(
             &mut intent_file,
             4 * 1024 * 1024,
-            "Quarantäne-Restore-Manifest überschreitet die Größenbegrenzung",
+            tr(
+                "Quarantäne-Restore-Manifest überschreitet die Größenbegrenzung",
+                "The quarantine restore manifest exceeds the size limit",
+            ),
         )
         .map_err(MutationFailure::Unchanged)?
             != expected_intent_digest
     {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Quarantäne-Restore-Manifest änderte sich vor der Wirkung",
+            tr(
+                "Quarantäne-Restore-Manifest änderte sich vor der Wirkung",
+                "The quarantine restore manifest changed before the operation",
+            ),
         )));
     }
     let (source_parent, source_name) =
@@ -2705,7 +3072,10 @@ pub(crate) fn restore_from_bound_quarantine_run(
     if expected_source.raw_name != source_name.as_bytes() {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Quellbeleg gehört nicht zum gewählten Namen",
+            tr(
+                "Quarantäne-Quellbeleg gehört nicht zum gewählten Namen",
+                "The quarantine source record does not match the selected name",
+            ),
         )));
     }
     let current = statat(&source_parent, &source_name, AtFlags::SYMLINK_NOFOLLOW)
@@ -2719,7 +3089,10 @@ pub(crate) fn restore_from_bound_quarantine_run(
     {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Quarantäne-Eintrag wurde vor dem descriptor-gebundenen Restore ausgetauscht",
+            tr(
+                "Quarantäne-Eintrag wurde vor dem descriptor-gebundenen Restore ausgetauscht",
+                "The quarantine item was replaced before the descriptor-bound restore",
+            ),
         )));
     }
     let target_parent_path = target
@@ -2764,7 +3137,7 @@ pub(crate) fn restore_from_bound_quarantine_run(
         || expected_source.entry.inode != Some(restored.st_ino)
     {
         return Err(MutationFailure::OutcomeUnclear(io::Error::other(
-            "Restore-Ziel bezeichnet nach dem Rename nicht den bestätigten Quarantäneeintrag",
+            tr("Restore-Ziel bezeichnet nach dem Rename nicht den bestätigten Quarantäneeintrag", "After renaming, the restore destination does not refer to the confirmed quarantine item"),
         )));
     }
     // Zuerst den wiederhergestellten Zieleintrag und danach jede möglicherweise
@@ -2792,23 +3165,28 @@ pub(crate) fn restore_from_bound_quarantine_run(
         || read_file_digest_bounded(
             &mut intent_file,
             4 * 1024 * 1024,
-            "Quarantäne-Restore-Manifest überschreitet die Größenbegrenzung",
+            tr(
+                "Quarantäne-Restore-Manifest überschreitet die Größenbegrenzung",
+                "The quarantine restore manifest exceeds the size limit",
+            ),
         )
         .map_err(MutationFailure::OutcomeUnclear)?
             != expected_intent_digest
     {
-        return Err(MutationFailure::OutcomeUnclear(io::Error::other(
+        return Err(MutationFailure::OutcomeUnclear(io::Error::other(tr(
             "Quarantäne-Restore-Manifest wurde während der Wirkung ausgetauscht oder verändert",
-        )));
+            "The quarantine restore manifest was replaced or changed during the operation",
+        ))));
     }
     if !run.is_current().map_err(MutationFailure::OutcomeUnclear)?
         || !target_handle
             .is_current()
             .map_err(MutationFailure::OutcomeUnclear)?
     {
-        return Err(MutationFailure::OutcomeUnclear(io::Error::other(
+        return Err(MutationFailure::OutcomeUnclear(io::Error::other(tr(
             "Quarantäne- oder Zielroot wurde während des Restore ausgetauscht",
-        )));
+            "The quarantine root or destination root was replaced during restore",
+        ))));
     }
     Ok(())
 }
@@ -2834,7 +3212,10 @@ pub(crate) fn purge_bound_quarantine_run_contents(
     if !run.matches_root_identity(expected_run_root) {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Geclaimter Quarantänelauf wurde vor dem Leeren ausgetauscht",
+            tr(
+                "Geclaimter Quarantänelauf wurde vor dem Leeren ausgetauscht",
+                "The claimed quarantine run was replaced before it could be emptied",
+            ),
         )));
     }
     let (intent_parent, intent_name) =
@@ -2842,7 +3223,10 @@ pub(crate) fn purge_bound_quarantine_run_contents(
     if expected_intent.raw_name != intent_name.as_bytes() {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Purge-Intent-Beleg gehört nicht zum gewählten Namen",
+            tr(
+                "Quarantäne-Purge-Intent-Beleg gehört nicht zum gewählten Namen",
+                "The quarantine purge intent record does not match the selected name",
+            ),
         )));
     }
     let mut intent_file = File::from(
@@ -2864,7 +3248,10 @@ pub(crate) fn purge_bound_quarantine_run_contents(
     {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Quarantäne-Purge-Intent wurde vor dem Leeren ausgetauscht oder verändert",
+            tr(
+                "Quarantäne-Purge-Intent wurde vor dem Leeren ausgetauscht oder verändert",
+                "The quarantine purge intent was replaced or changed before emptying the run",
+            ),
         )));
     }
     remove_dir_contents(&run.directory).map_err(MutationFailure::OutcomeUnclear)?;
@@ -2883,9 +3270,10 @@ pub(crate) fn purge_bound_quarantine_run_contents(
             .map_err(MutationFailure::OutcomeUnclear)?;
         let name = item.file_name().to_bytes();
         if name != b"." && name != b".." {
-            return Err(MutationFailure::OutcomeUnclear(io::Error::other(
+            return Err(MutationFailure::OutcomeUnclear(io::Error::other(tr(
                 "Geclaimter Quarantänelauf ist nach dem Leeren nicht leer geblieben",
-            )));
+                "The claimed quarantine run did not stay empty after purging",
+            ))));
         }
     }
     rustix::fs::fsync(&*run.directory)
@@ -2901,14 +3289,16 @@ pub(crate) fn purge_bound_quarantine_run_contents(
         || read_small_file_digest(&mut intent_file).map_err(MutationFailure::OutcomeUnclear)?
             != expected_intent_digest
     {
-        return Err(MutationFailure::OutcomeUnclear(io::Error::other(
+        return Err(MutationFailure::OutcomeUnclear(io::Error::other(tr(
             "Quarantäne-Purge-Intent wurde während des Leerens ausgetauscht oder verändert",
-        )));
+            "The quarantine purge intent was replaced or changed while the run was being emptied",
+        ))));
     }
     if !run.is_current().map_err(MutationFailure::OutcomeUnclear)? {
-        return Err(MutationFailure::OutcomeUnclear(io::Error::other(
+        return Err(MutationFailure::OutcomeUnclear(io::Error::other(tr(
             "Quarantänelauf wurde während des Leerens ausgetauscht",
-        )));
+            "The quarantine run was replaced while being emptied",
+        ))));
     }
     Ok(())
 }
@@ -2935,7 +3325,10 @@ pub(crate) fn verify_bound_quarantine_run_empty(
     if !run.matches_root_identity(expected_run_root) {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Geclaimter Quarantänelauf wurde vor dem Leerheitsbeleg ausgetauscht",
+            tr(
+                "Geclaimter Quarantänelauf wurde vor dem Leerheitsbeleg ausgetauscht",
+                "The claimed quarantine run was replaced before checking that it was empty",
+            ),
         )));
     }
     let remaining = Dir::read_from(&*run.directory)
@@ -2947,9 +3340,10 @@ pub(crate) fn verify_bound_quarantine_run_empty(
             .map_err(MutationFailure::Unchanged)?;
         let name = item.file_name().to_bytes();
         if name != b"." && name != b".." {
-            return Err(MutationFailure::Unchanged(io::Error::other(
+            return Err(MutationFailure::Unchanged(io::Error::other(tr(
                 "Geclaimter Quarantänelauf enthält nach dem Leeren wieder Bestand",
-            )));
+                "The claimed quarantine run contains items again after purging",
+            ))));
         }
     }
     let (intent_parent, intent_name) =
@@ -2957,7 +3351,10 @@ pub(crate) fn verify_bound_quarantine_run_empty(
     if expected_intent.raw_name != intent_name.as_bytes() {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Quarantäne-Purge-Intent-Beleg gehört nicht zum gewählten Namen",
+            tr(
+                "Quarantäne-Purge-Intent-Beleg gehört nicht zum gewählten Namen",
+                "The quarantine purge intent record does not match the selected name",
+            ),
         )));
     }
     let mut intent_file = File::from(
@@ -2980,13 +3377,16 @@ pub(crate) fn verify_bound_quarantine_run_empty(
     {
         return Err(MutationFailure::Unchanged(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Quarantänelauf oder Purge-Intent änderte sich vor dem Leerheitsbeleg",
+            tr(
+                "Quarantänelauf oder Purge-Intent änderte sich vor dem Leerheitsbeleg",
+                "The quarantine run or purge intent changed before checking that the run was empty",
+            ),
         )));
     }
     Ok(())
 }
 
-fn stat_identity(stat: &Stat) -> (u64, u64) {
+pub(super) fn stat_identity(stat: &Stat) -> (u64, u64) {
     // `rustix::fs::Stat::st_dev` ist unter Linux bereits `u64`, unter macOS aber
     // ein schmalerer Typ. Getrennte Adapter vermeiden sowohl einen verlustbehafteten
     // Vergleich als auch Clippys plattformspezifischen `unnecessary_cast`-Fehler.
@@ -3011,7 +3411,10 @@ fn read_small_file_digest(file: &mut File) -> io::Result<[u8; 32]> {
     read_file_digest_bounded(
         file,
         1024,
-        "Quarantäne-Purge-Intent überschreitet die Größenbegrenzung",
+        tr(
+            "Quarantäne-Purge-Intent überschreitet die Größenbegrenzung",
+            "The quarantine purge intent exceeds the size limit",
+        ),
     )
 }
 
@@ -3050,7 +3453,10 @@ fn rename_exchange_from(root: Option<&RootHandle>, left: &Path, right: &Path) ->
     if left == right {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Namensaustausch benötigt zwei verschiedene Pfade",
+            tr(
+                "Namensaustausch benötigt zwei verschiedene Pfade",
+                "Exchanging names requires two different paths",
+            ),
         ));
     }
     let (left_parent, left_name) = open_parent_from(root, left)?;

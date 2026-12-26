@@ -483,6 +483,9 @@
         );
         write(&fixture.left.join("von-links"), "links");
         write(&fixture.right.join("von-rechts"), "rechts");
+        let backup = fixture.right.join(".Doppeldecker-Quarantine");
+        std::fs::create_dir(&backup).unwrap();
+        write(&backup.join("alt"), "Sicherung");
 
         let (left, right) = sftp_test_endpoints(&fixture);
         let prepared = prepare_sftp_bidirectional_with_decisions(
@@ -505,6 +508,8 @@
         finish_bidirectional_run_completion(&baseline).unwrap();
 
         assert_eq!(stats.baseline_generation, 2);
+        assert!(!fixture.left.join(".Doppeldecker-Quarantine").exists());
+        assert_eq!(std::fs::read(backup.join("alt")).unwrap(), b"Sicherung");
         for root in [&fixture.left, &fixture.right] {
             assert_eq!(std::fs::read(root.join("von-links")).unwrap(), b"links");
             assert_eq!(std::fs::read(root.join("von-rechts")).unwrap(), b"rechts");
@@ -969,7 +974,7 @@
 
         snapshot.total_file_bytes -= 1;
         snapshot.metadata_profile = MetadataProfile::NativeStrict;
-        snapshot.snapshot_digest = snapshot_digest(snapshot.metadata_profile, &snapshot.entries);
+        snapshot.snapshot_digest = snapshot_digest(snapshot.metadata_profile, &snapshot.entries, &snapshot.protected_parents);
         assert!(snapshot.validate().is_err());
     }
 
@@ -1097,6 +1102,179 @@
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn ausgeschlossene_sicherung_schuetzt_auch_vorfahren_vor_loeschung() {
+        let fixture = Fixture::new();
+        for root in [&fixture.left, &fixture.right] {
+            std::fs::create_dir_all(root.join("a/b")).unwrap();
+        }
+        let pair = PairId([6; 16]);
+        let (base, left, right) = baseline(&fixture, pair);
+        std::fs::remove_dir_all(fixture.left.join("a")).unwrap();
+        let backup = fixture.right.join("a/b/.doppeldecker-quarantine");
+        std::fs::create_dir(&backup).unwrap();
+        write(&backup.join("alt"), "Sicherung");
+        let (l, r) = fixture.snapshots();
+        assert_eq!(r.entries.len(), 2);
+        let plan = plan_bidirectional(pair, &left, &right, Some(&base), &l, &r).unwrap();
+        let error = resolve_conflicts(&plan, &l, &r, &[]).unwrap_err();
+        assert!(error.to_string().contains("frühere Versionen"));
+    }
+
+    #[test]
+    fn alt_baseline_mit_quarantaenepfaden_erzeugt_keine_tombstones_und_raeumt_beim_commit_auf() {
+        let fixture = Fixture::new();
+        for root in [&fixture.left, &fixture.right] {
+            std::fs::create_dir_all(root.join("ordner/.doppeldecker-quarantine")).unwrap();
+            write(&root.join("ordner/datei.txt"), "inhalt");
+            write(&root.join("ordner/.doppeldecker-quarantine/alt.txt"), "sicherung");
+        }
+        let pair = PairId([16; 16]);
+        let left_vfs = crate::LocalVfs::rooted(&fixture.left).unwrap();
+        let right_vfs = crate::LocalVfs::rooted(&fixture.right).unwrap();
+        let legacy_left = build_tree_snapshot_with_quarantine(
+            &left_vfs,
+            &fixture.left,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )
+        .unwrap();
+        let legacy_right = build_tree_snapshot_with_quarantine(
+            &right_vfs,
+            &fixture.right,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )
+        .unwrap();
+        assert!(legacy_left
+            .entries
+            .iter()
+            .any(|record| path_has_quarantine_component(&record.path)));
+        let left_binding = EndpointBinding::local(&legacy_left.root_identity).unwrap();
+        let right_binding = EndpointBinding::local(&legacy_right.root_identity).unwrap();
+        let legacy_plan = plan_bidirectional(
+            pair,
+            &left_binding,
+            &right_binding,
+            None,
+            &legacy_left,
+            &legacy_right,
+        )
+        .unwrap();
+        let legacy_baseline = baseline_from_resolved_snapshots(
+            pair,
+            left_binding.clone(),
+            right_binding.clone(),
+            &legacy_left,
+            &legacy_right,
+            &legacy_plan,
+        )
+        .unwrap();
+        assert!(baseline_has_quarantine_paths(&legacy_baseline));
+
+        let (current_left, current_right) = fixture.snapshots();
+        let plan = plan_bidirectional(
+            pair,
+            &left_binding,
+            &right_binding,
+            Some(&legacy_baseline),
+            &current_left,
+            &current_right,
+        )
+        .unwrap();
+        assert!(
+            !plan
+                .actions
+                .iter()
+                .any(|action| matches!(action, BidirectionalAction::Tombstone { .. })),
+            "Alt-Baseline-Quarantänepfade dürfen keine Tombstone-Aktionen erzeugen"
+        );
+        let updated = legacy_baseline
+            .advance_from_resolved_snapshots(
+                left_binding,
+                right_binding,
+                &current_left,
+                &current_right,
+                &plan,
+            )
+            .unwrap();
+        assert!(!baseline_has_quarantine_paths(&updated));
+        assert!(updated.tombstones.is_empty());
+    }
+
+    #[test]
+    fn altjournal_mit_unbeteiligter_sicherung_laesst_sich_verwerfen_und_fortsetzen() {
+        let fixture = Fixture::new();
+        for root in [&fixture.left, &fixture.right] {
+            std::fs::create_dir_all(root.join("archiv/.doppeldecker-quarantine")).unwrap();
+            write(&root.join("archiv/.doppeldecker-quarantine/alt"), "sicherung");
+        }
+        write(&fixture.left.join("neu.txt"), "daten");
+        let baseline_path = fixture._temp.path().join("state/legacy-journal.json");
+        let (left_root, right_root) =
+            crate::sync::validate_local_sync_roots(&fixture.left, &fixture.right).unwrap();
+        let left_vfs = crate::LocalVfs::rooted(left_root.parent().unwrap()).unwrap();
+        let right_vfs = crate::LocalVfs::rooted(right_root.parent().unwrap()).unwrap();
+        let legacy_left = build_tree_snapshot_with_quarantine(
+            &left_vfs,
+            &left_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )
+        .unwrap();
+        let legacy_right = build_tree_snapshot_with_quarantine(
+            &right_vfs,
+            &right_root,
+            MetadataProfile::Portable,
+            SnapshotLimits::default(),
+        )
+        .unwrap();
+        let left_binding = EndpointBinding::local(&legacy_left.root_identity).unwrap();
+        let right_binding = EndpointBinding::local(&legacy_right.root_identity).unwrap();
+        let unresolved = plan_bidirectional(
+            PairId([17; 16]),
+            &left_binding,
+            &right_binding,
+            None,
+            &legacy_left,
+            &legacy_right,
+        )
+        .unwrap();
+        let plan = resolve_conflicts(
+            &unresolved,
+            &legacy_left,
+            &legacy_right,
+            &[resolution("neu.txt", ConflictDecision::KeepLeft)],
+        )
+        .unwrap();
+        let journal = BidirectionalRunJournal::new(
+            &plan,
+            left_binding,
+            right_binding,
+            &legacy_left,
+            &legacy_right,
+        )
+        .unwrap();
+        let store = BaselineStore::open(&baseline_path).unwrap();
+        store.save_run_journal(&journal).unwrap();
+        drop(store);
+
+        // 1. Fortsetzen erkennt die normalisierte Altjournal-Sicht ohne Fehler.
+        let resumed = prepare_resume_local_bidirectional(
+            "Altjournal",
+            &left_root,
+            &right_root,
+            &baseline_path,
+        )
+        .unwrap();
+        drop(resumed);
+
+        // 2. Unverändertes Altjournal lässt sich trotz geändertem Scanmodus sauber verwerfen.
+        discard_unchanged_bidirectional_run(&baseline_path, &left_root, &right_root).unwrap();
+        let store = BaselineStore::open(&baseline_path).unwrap();
+        assert!(store.load_run_journal().unwrap().is_none());
     }
 
     #[test]

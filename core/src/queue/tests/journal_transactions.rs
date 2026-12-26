@@ -1305,3 +1305,158 @@
         .unwrap();
         (temp, queue, entry, intent)
     }
+
+    #[test]
+    fn fensterqueue_schliesst_nur_die_angezeigten_fehler_atomar() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let queue = OperationQueue::open(&path).unwrap();
+        let fail = |name| {
+            let id = queue.enqueue_claimed(file_operation(name)).unwrap().operation_id;
+            queue.fail(&id, Progress::default(), "Nicht verfügbar").unwrap();
+            id
+        };
+        let first = fail("eins");
+        let second = fail("zwei");
+        let third = fail("drei");
+        let pending = queue.enqueue(file_operation("wartet")).unwrap().operation_id;
+        let before = queue.snapshot();
+        assert!(queue.dismiss_failures(&[first.clone(), pending.clone()], before.revision).is_err());
+        assert_eq!(queue.snapshot(), before);
+        queue.dismiss_failures(std::slice::from_ref(&first), before.revision).unwrap();
+        assert!(queue.dismiss_failures(std::slice::from_ref(&second), before.revision).is_err());
+        assert_eq!(queue.snapshot().entries, before.entries[1..]);
+        queue.dismiss_failures(&[second, third], queue.snapshot().revision).unwrap();
+        drop(queue);
+        let reopened = OperationQueue::open(&path).unwrap();
+        assert_eq!(reopened.snapshot().entries, before.entries[3..]);
+        assert_eq!(reopened.snapshot().entries[0].operation_id, pending);
+    }
+
+    #[test]
+    fn fensterqueue_neustart_erhaelt_pruefauftraege_und_sicherungen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let queue = OperationQueue::open(&path).unwrap();
+        for name in ["fertig", "abgebrochen", "fehler", "sicherung", "unklar"] {
+            let id = queue.enqueue_claimed(file_operation(name)).unwrap().operation_id;
+            queue.mark_running(&id).unwrap();
+            let progress = Progress::default();
+            match name {
+                "fertig" => queue.complete(&id, progress),
+                "abgebrochen" => queue.cancel(&id, progress),
+                "fehler" => queue.fail(&id, progress, "Nicht verfügbar"),
+                "sicherung" => queue.finish_file(&id, false, progress, &[], &["/sandbox/sicherung".into()], false),
+                _ => queue.fail_coded(&id, progress, &crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear, "Ausgang prüfen")),
+            }.unwrap();
+        }
+        let before = queue.snapshot();
+        let unclear = before.entries.last().unwrap().operation_id.clone();
+        assert!(queue.dismiss_failures(&[unclear], before.revision).is_err());
+        drop(queue);
+        let lock = Arc::new(OperationQueueProcessLock::acquire(&path).unwrap());
+        let reopened = OperationQueue::open_for_window(&path, lock).unwrap();
+        assert_eq!(reopened.snapshot().entries, before.entries[3..]);
+        drop(reopened);
+        assert_eq!(OperationQueue::open(path).unwrap().snapshot().entries, before.entries[3..]);
+    }
+
+    #[test]
+    fn fensterqueue_neustart_erhaelt_fehler_nach_phasenwirkung_und_altstand() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let queue = OperationQueue::open(&path).unwrap();
+
+        // Fall 1: Ordneranlage bzw. frühere Kopierphase meldete Wirkung, letzte Phase fiel auf 0/0.
+        let with_effect = queue.enqueue_claimed(file_operation("ordner-wirkung")).unwrap().operation_id;
+        queue.mark_running(&with_effect).unwrap();
+        queue
+            .update_progress(
+                &with_effect,
+                &Progress {
+                    phase: "copy".into(),
+                    had_effect: true,
+                    ..Progress::default()
+                },
+            )
+            .unwrap();
+        // Phase-2-Fortschritt mit 0/0 darf die bestätigte Teilwirkung nicht löschen.
+        queue
+            .fail(
+                &with_effect,
+                Progress {
+                    phase: "quarantine".into(),
+                    ..Progress::default()
+                },
+                "Quarantäne fehlgeschlagen",
+            )
+            .unwrap();
+
+        // Fall 2: Altjournal-Eintrag ohne `effect_free`-Nachweis (`None`) bleibt konservativ erhalten.
+        let legacy_failed = queue.enqueue_claimed(file_operation("alt-fehler")).unwrap().operation_id;
+        queue.mark_running(&legacy_failed).unwrap();
+        queue
+            .fail(&legacy_failed, Progress::default(), "Altstand")
+            .unwrap();
+        queue
+            .transact(|journal| {
+                let entry = journal
+                    .entries
+                    .iter_mut()
+                    .find(|item| item.operation_id == legacy_failed)
+                    .unwrap();
+                entry.effect_free = None;
+                Ok(())
+            })
+            .unwrap();
+
+        // Fall 3: Nachweislich wirkungsloser Fehler (`effect_free == Some(true)`) wird abgeräumt.
+        let clean_failed = queue.enqueue_claimed(file_operation("wirkungslos")).unwrap().operation_id;
+        queue.mark_running(&clean_failed).unwrap();
+        queue
+            .fail(&clean_failed, Progress::default(), "Vor Start abgelehnt")
+            .unwrap();
+
+        drop(queue);
+        let lock = Arc::new(OperationQueueProcessLock::acquire(&path).unwrap());
+        let reopened = OperationQueue::open_for_window(&path, lock).unwrap();
+        let remaining: Vec<_> = reopened
+            .snapshot()
+            .entries
+            .into_iter()
+            .map(|entry| entry.operation_id)
+            .collect();
+        assert!(remaining.contains(&with_effect));
+        assert!(remaining.contains(&legacy_failed));
+        assert!(!remaining.contains(&clean_failed));
+    }
+
+    #[test]
+    fn fensterqueue_oeffnet_trotz_unveraendertem_schreibfehler_beim_aufraeumen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let queue = OperationQueue::open(&path).unwrap();
+        let done_id = queue.enqueue_claimed(file_operation("fertig")).unwrap().operation_id;
+        queue.mark_running(&done_id).unwrap();
+        queue.complete(&done_id, Progress::default()).unwrap();
+        let pending_id = queue.enqueue_claimed(file_operation("offen")).unwrap().operation_id;
+        // Prüft direkt, dass `transact_outcome_using` einen Schreibfehler mit
+        // belegtem unverändertem Readback als `UnchangedWrite` klassifiziert.
+        let outcome = queue.transact_outcome_using(
+            |journal| {
+                journal.entries.retain(|entry| entry.operation_id != done_id);
+                Ok(())
+            },
+            |_path, _snapshot| Err(io::Error::other("Datenträger voll")),
+        );
+        assert!(matches!(outcome, Err(TransactFailure::UnchangedWrite(_))));
+        assert!(!queue.journal_outcome_unclear.load(Ordering::Acquire));
+        let ids: Vec<_> = queue
+            .snapshot()
+            .entries
+            .into_iter()
+            .map(|entry| entry.operation_id)
+            .collect();
+        assert!(ids.contains(&done_id));
+        assert!(ids.contains(&pending_id));
+    }

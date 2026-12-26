@@ -3,6 +3,7 @@
 // als Item-Liste bzw. Callbacks herein. Dadurch kennt dieses Modul weder Queue noch
 // Providerzustände und lässt sich auch von der Seitenleiste (Favoriten) nutzen.
 
+import { formatShortcut, t } from "./i18n.js";
 import { $$, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 // Es kann immer nur ein Menü offen sein; es lebt als einziges Element mit der ID
@@ -24,7 +25,7 @@ export function hideMenu(restoreFocus = false) {
 /** Baut ein Menü aus einer Item-Liste und platziert es vollständig im Fenster.
  * items: Array aus { label, action } oder { separator: true }. Bei keyboard=true
  * bekommt der erste Eintrag direkt den Fokus (Aufruf per Tastatur). */
-export function openMenu({ x, y, items, keyboard = false, ariaLabel = "Aktionen", focusTarget = null }) {
+export function openMenu({ x, y, items, keyboard = false, ariaLabel = t("ws.menu.actionsAria"), focusTarget = null }) {
   hideMenu();
   // Dynamische Listen können den ursprünglichen Button bei einem Statuswechsel
   // ersetzen. In diesem Fall das aktuelle Ziel erst beim Schließen ermitteln.
@@ -99,6 +100,7 @@ export function openMenu({ x, y, items, keyboard = false, ariaLabel = "Aktionen"
 export function createContextMenu(actions) {
   function show(side, x, y, keyboard = false) {
     const pane = actions.pane(side);
+    const platform = actions.isMac ? "macos" : "windows";
     // Auf Leerfläche ist der Cursor kein Aktionsziel; Tastaturmenüs dürfen ihn
     // weiterhin verwenden, auch wenn gerade keine Mehrfachauswahl besteht.
     const entries = keyboard || pane.sel.size ? actions.selectedEntries(side) : [];
@@ -107,62 +109,63 @@ export function createContextMenu(actions) {
     const items = [];
 
     if (entries.length && safeSelection) {
-      if (single) items.push({ label: "Öffnen", action: () => actions.open(side) });
+      if (single) items.push({ label: t("ws.menu.open"), action: () => actions.open(side) });
       if (single && entries[0].is_file && !entries[0].is_symlink) {
-        items.push({ label: "Vorschau (F3)", action: () => actions.preview(side) });
+        items.push({ label: t("ws.menu.preview"), action: () => actions.preview(side) });
         const tar = /\.(?:tar(?:\.gz)?|tgz)$/i.test(entries[0].name);
-        items.push({ label: tar ? "TAR-Inhalt anzeigen …" : "ZIP-Inhalt anzeigen …", action: () => actions.archiveRead(side) });
-        items.push({ label: tar ? "Archiv entpacken …" : "ZIP entpacken …", action: () => actions.archiveExtract(side) });
+        items.push({ label: tar ? t("ws.menu.archiveReadTar") : t("ws.menu.archiveReadZip"), action: () => actions.archiveRead(side) });
+        items.push({ label: tar ? t("ws.menu.archiveExtractTar") : t("ws.menu.archiveExtractZip"), action: () => actions.archiveExtract(side) });
       }
       if (single && pane.provider !== "local" && entries[0].is_file && !entries[0].is_symlink) {
-        items.push({ label: "Mit Vollprüfung öffnen", action: () => actions.open(side, "original", "full_readback") });
-        items.push({ label: "Passiv ansehen", action: () => actions.open(side, "passive") });
-        items.push({ label: "Bearbeiten und zurückspeichern", action: () => actions.open(side, "edit") });
+        items.push({ label: t("ws.menu.openFullReadback"), action: () => actions.open(side, "original", "full_readback") });
+        items.push({ label: t("ws.menu.openPassive"), action: () => actions.open(side, "passive") });
+        items.push({ label: t("ws.menu.openEdit"), action: () => actions.open(side, "edit") });
       }
       if (single && entries[0].is_dir) {
         items.push({
-          label: "Zu Favoriten hinzufügen",
+          label: t("ws.menu.addFavorite"),
           action: () => actions.addFavorite(
-            joinPath(pane.path, entries[0].name),
+            joinPath(pane.path, entries[0].name, pane.provider),
             entries[0].name,
             { provider: pane.provider, profileId: pane.profileId },
           ),
         });
       }
-      items.push({ label: "Duplizieren", action: () => actions.duplicate(side) });
-      items.push({ label: "ZIP-Archiv erstellen …", action: () => actions.archivePack(side) });
-      items.push({ label: "Ins andere Pane kopieren  (F5)", action: () => actions.transfer("copy") });
+      items.push({ label: t("ws.menu.duplicate"), action: () => actions.duplicate(side) });
+      items.push({ label: t("ws.menu.archivePack"), action: () => actions.archivePack(side) });
+      items.push({ label: t("ws.menu.copyToOther"), action: () => actions.transfer("copy") });
       if (actions.canResumeCopy(side, entries)) {
-        items.push({ label: "Dateiinhalt fortsetzbar kopieren", action: () => actions.resumableCopy(side) });
+        items.push({ label: t("ws.menu.resumableCopy"), action: () => actions.resumableCopy(side) });
       }
-      items.push({ label: "Ins andere Pane verschieben  (F6)", action: () => actions.transfer("move") });
+      items.push({ label: t("ws.menu.moveToOther"), action: () => actions.transfer("move") });
       if (pane.provider === "local") {
-        items.push({ label: "Kopieren", action: () => actions.clipboardCopy(side) });
-        if (!actions.isMac) items.push({ label: "Ausschneiden", action: () => actions.clipboardCut(side) });
+        items.push({ label: t("ws.menu.copy"), action: () => actions.clipboardCopy(side) });
+        if (!actions.isMac) items.push({ label: t("ws.menu.cut"), action: () => actions.clipboardCut(side) });
       }
-      if (single) items.push({ label: "Umbenennen  (F2)", action: actions.rename });
-      if (actions.canCompare()) items.push({ label: "Dateien vergleichen", action: actions.compare });
+      if (single) items.push({ label: t("ws.menu.rename"), action: actions.rename });
+      if (actions.canCompare()) items.push({ label: t("ws.menu.compare"), action: actions.compare });
+      const deleteShortcut = formatShortcut(actions.isMac ? "mod+delete" : "delete", platform);
       items.push({
         label: pane.provider === "local"
-          ? "In den Papierkorb  (⌘⌫)"
-          : "Remote löschen …  (⌘⌫)",
+          ? t("ws.menu.trash", { shortcut: deleteShortcut })
+          : t("ws.menu.remoteDelete", { shortcut: deleteShortcut }),
         action: actions.trash,
       });
       items.push({ separator: true });
     }
     if (entries.length) {
-      if (entries.some(isEntryNameSafe)) items.push({ label: "Stapelumbenennen …", action: () => actions.batchRename(side) });
-      items.push({ label: "Informationen  (⌘I)", action: () => actions.information(side) });
+      if (entries.some(isEntryNameSafe)) items.push({ label: t("ws.menu.batchRename"), action: () => actions.batchRename(side) });
+      items.push({ label: t("ws.menu.info", { shortcut: formatShortcut("mod+i", platform) }), action: () => actions.information(side) });
       items.push({ separator: true });
     }
     // Die Operationen laufen für Remote-Ziele durch dieselben Capability- und
     // Konfliktprüfungen wie die Tastaturaktionen; das Menü erfindet keine Freigaben.
-    items.push({ label: "Neuer Ordner  (⌘⇧N)", action: actions.newFolder });
-    items.push({ label: "Dateien einfügen", action: () => actions.clipboardPaste(side) });
-    if (actions.isMac) items.push({ label: "Dateien hierher bewegen  (⌥⌘V)", action: () => actions.clipboardPaste(side, true) });
-    items.push({ label: "Darstellungsoptionen …  (⌘J)", action: () => actions.viewOptions(side) });
+    items.push({ label: t("ws.menu.newFolder", { shortcut: formatShortcut("mod+shift+n", platform) }), action: actions.newFolder });
+    items.push({ label: t("ws.menu.paste"), action: () => actions.clipboardPaste(side) });
+    if (actions.isMac) items.push({ label: t("ws.menu.moveHere", { shortcut: formatShortcut("alt+mod+v", platform) }), action: () => actions.clipboardPaste(side, true) });
+    items.push({ label: t("ws.menu.viewOptions", { shortcut: formatShortcut("mod+j", platform) }), action: () => actions.viewOptions(side) });
 
-    openMenu({ x, y, items, keyboard, ariaLabel: "Dateiaktionen" });
+    openMenu({ x, y, items, keyboard, ariaLabel: t("ws.menu.fileActionsAria") });
   }
 
   return { hide: hideMenu, show };

@@ -42,7 +42,10 @@ impl DataHome {
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Datenhome-Vorfahre wurde ausgetauscht",
+                crate::i18n::tr(
+                    "Datenhome-Vorfahre wurde ausgetauscht",
+                    "An ancestor of the data directory was replaced",
+                ),
             ));
         }
         check_directory(&fresh, false)?;
@@ -59,7 +62,10 @@ impl DataHome {
             if root.current_mount_identity()? != self.ancestor.current_mount_identity()? {
                 return Err(io::Error::new(
                     io::ErrorKind::CrossesDevices,
-                    "Datenhome-Mount änderte sich während der Anlage",
+                    crate::i18n::tr(
+                        "Datenhome-Mount änderte sich während der Anlage",
+                        "The mount of the data directory changed during creation",
+                    ),
                 ));
             }
         }
@@ -70,7 +76,10 @@ impl DataHome {
 fn invalid_path_error(_: std::path::StripPrefixError) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "Datenhome liegt außerhalb seines Vorfahren",
+        crate::i18n::tr(
+            "Datenhome liegt außerhalb seines Vorfahren",
+            "The data directory is outside its expected parent",
+        ),
     )
 }
 
@@ -101,7 +110,10 @@ pub(super) fn destination(source: &RootHandle, data_home: &DataHome) -> io::Resu
                 if Identity::from_stat(&fstat(root.fd())?) != Identity::from_stat(&stat) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "Gemeinsamer Papierkorb wurde ausgetauscht",
+                        crate::i18n::tr(
+                            "Gemeinsamer Papierkorb wurde ausgetauscht",
+                            "The shared trash folder was replaced",
+                        ),
                     ));
                 }
                 parent_proof(&root, true)?;
@@ -173,7 +185,10 @@ fn prepare_volume(
         if stat.st_uid != 0 || stat.st_mode & 0o1000 == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Gemeinsamer XDG-Papierkorb benötigt Root-Eigentum und Sticky-Bit",
+                crate::i18n::tr(
+                    "Gemeinsamer XDG-Papierkorb benötigt Root-Eigentum und Sticky-Bit",
+                    "The shared XDG trash folder must be owned by root and have the sticky bit set",
+                ),
             ));
         }
     }

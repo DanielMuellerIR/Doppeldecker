@@ -1,4 +1,5 @@
 //! Gemeinsame Handle-/Wire-Helfer für Windows-DACLs und Writer eigener Datei-Temps.
+use crate::i18n::{is_en, tr};
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_BEFORE_CHILDREN_FILE_DACL_PATHS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -53,7 +54,10 @@ fn omission(issue: Issue) -> io::Error {
 
 pub(super) fn status(frame: &smb2::client::connection::Frame, command: Command) -> io::Result<()> {
     if frame.header.command != command {
-        return Err(invalid("Falscher SMB-Antworttyp bei DACL-Wirkung"));
+        return Err(invalid(tr(
+            "Falscher SMB-Antworttyp bei DACL-Wirkung",
+            "Unexpected SMB response type for the DACL operation",
+        )));
     }
     if frame.header.status == NtStatus::ACCESS_DENIED
         || matches!(
@@ -119,9 +123,10 @@ pub(super) async fn open(
         .await
         .and_then(|entry| {
             if entry.file_id == 0 || entry.is_symlink || entry.is_dir != directory {
-                Err(crate::real_mode::plan_drift(
+                Err(crate::real_mode::plan_drift(tr(
                     "SMB-DACL-Basis ist kein gebundenes echtes Objekt",
-                ))
+                    "SMB DACL base is not a bound real object",
+                )))
             } else {
                 Ok(())
             }
@@ -166,9 +171,10 @@ pub(super) async fn open_file_inplace(
         result => {
             let _ = tree.close_handle(connection, id).await;
             result?;
-            Err(crate::real_mode::plan_drift(
+            Err(crate::real_mode::plan_drift(tr(
                 "Datei-DACL benötigt eine reguläre bestehende Datei",
-            ))
+                "File DACL requires an existing regular file",
+            )))
         }
     }
 }
@@ -228,9 +234,10 @@ pub(super) async fn query(
             crate::metadata::WindowsSecurityReadIssue::QueryUnsupported => {
                 omission(Issue::SecurityUnsupported)
             }
-            crate::metadata::WindowsSecurityReadIssue::InvalidDescriptor => {
-                invalid("Ungültiger DACL-Descriptor im SMB-Readback")
-            }
+            crate::metadata::WindowsSecurityReadIssue::InvalidDescriptor => invalid(tr(
+                "Ungültiger DACL-Descriptor im SMB-Readback",
+                "Invalid DACL descriptor in SMB readback",
+            )),
         });
     }
     Ok(observed)
@@ -256,9 +263,10 @@ pub(super) fn exact(
     expected: &Context,
 ) -> io::Result<()> {
     if context(observed)? != *expected {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "SMB-DACL-Wirkung änderte Owner oder Group",
-        ));
+            "SMB DACL operation changed the owner or group",
+        )));
     }
     if observed.acl.as_ref() != Some(&Acl::WindowsDacl(acl.clone())) {
         return Err(omission(Issue::Normalized));
@@ -341,9 +349,10 @@ pub(super) async fn identity(
 ) -> io::Result<()> {
     let entry = query_handle_entry(connection, tree, id, String::new()).await?;
     if entry.file_id != expected || entry.is_dir || entry.is_symlink {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "SMB-DACL-Dateiidentität änderte sich",
-        ));
+            "SMB DACL file identity changed",
+        )));
     }
     Ok(())
 }
@@ -495,7 +504,12 @@ impl OrdinarySmb {
             let inode = lock(&scope.file.as_ref().unwrap().temp)
                 .as_ref()
                 .map(|(_, inode)| *inode)
-                .ok_or_else(|| invalid("DACL-Probe hat keine gebundene Datei-ID"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "DACL-Probe hat keine gebundene Datei-ID",
+                        "DACL probe has no bound file ID",
+                    ))
+                })?;
             created_inode = Some(inode);
             writer.flush()?;
             drop(writer);
@@ -576,15 +590,19 @@ impl OrdinarySmb {
         } else if created_inode.is_none() {
             // Ohne CREATE-Identitätsbeleg ist keine Löschung legitimiert.
             // Auch bei einem unklaren CREATE bleibt der vorher gespeicherte Intent.
-            Err(invalid(
+            Err(invalid(tr(
                 "DACL-Probe hat keinen gesicherten CREATE-Abschluss",
-            ))
+                "DACL probe has no verified CREATE completion",
+            )))
         } else {
             scope.cleanup_owned_temp(&temp).and_then(|removed| {
                 if removed {
                     Ok(())
                 } else {
-                    Err(invalid("DACL-Probetemp blieb ungebunden"))
+                    Err(invalid(tr(
+                        "DACL-Probetemp blieb ungebunden",
+                        "DACL probe temporary file was not bound",
+                    )))
                 }
             })
         };
@@ -600,7 +618,10 @@ impl OrdinarySmb {
             .and_then(|()| match self.provider.stat(&temp) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
-                Ok(_) => Err(invalid("DACL-Probe ist nach Cleanup noch sichtbar")),
+                Ok(_) => Err(invalid(tr(
+                    "DACL-Probe ist nach Cleanup noch sichtbar",
+                    "DACL probe is still visible after cleanup",
+                ))),
             });
         if let Err(error) = cleanup {
             return Err(self.dacl_unclear(&temp, scope.staging_recovery_path(), error));
@@ -637,7 +658,11 @@ impl OrdinarySmb {
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Tempwirkung besitzt einen unklaren Abschluss: {error}"),
+                if is_en() {
+                    format!("SMB temporary file operation had an unclear outcome: {error}")
+                } else {
+                    format!("SMB-Tempwirkung besitzt einen unklaren Abschluss: {error}")
+                },
             ),
             &[&error],
             &paths,
@@ -658,7 +683,10 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("SMB-Sparse-Temp besitzt keinen sicheren Cleanupabschluss"),
+                invalid(tr(
+                    "SMB-Sparse-Temp besitzt keinen sicheren Cleanupabschluss",
+                    "SMB sparse temporary file cleanup was not confirmed",
+                )),
             ));
         }
         let Some((temp, inode)) = lock(&file.temp).clone() else {
@@ -671,7 +699,10 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("DACL-Temp mit gebundenem FLUSH-Abschluss bleibt zur Prüfung erhalten"),
+                invalid(tr(
+                    "DACL-Temp mit gebundenem FLUSH-Abschluss bleibt zur Prüfung erhalten",
+                    "DACL temporary file with a bound FLUSH completion was kept for inspection",
+                )),
             ));
         }
         // Abbruch verhindert neue Arbeit, aber nicht den sicheren Abschluss eines
@@ -739,9 +770,10 @@ impl OrdinarySmb {
             .and_then(|()| match self.provider.stat(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
-                Ok(_) => Err(invalid(
+                Ok(_) => Err(invalid(tr(
                     "SMB-Temp ist nach identitätsgebundener Löschung noch sichtbar",
-                )),
+                    "SMB temporary file is still visible after identity-bound deletion",
+                ))),
             })
             .map_err(|error| {
                 self.dacl_unclear(path, file.intent.get().map(|intent| intent.path()), error)
@@ -754,15 +786,23 @@ impl OrdinarySmb {
         self.check_temp_completion(from)?;
         self.check(from, true)?;
         self.check(to, true)?;
-        let file = self
-            .file
-            .as_ref()
-            .ok_or_else(|| invalid("DACL-Commit hat keinen eigenen Temp"))?;
-        let (temp, inode) = lock(&file.temp)
-            .clone()
-            .ok_or_else(|| invalid("DACL-Commit besitzt keine Temp-ID"))?;
+        let file = self.file.as_ref().ok_or_else(|| {
+            invalid(tr(
+                "DACL-Commit hat keinen eigenen Temp",
+                "DACL commit has no temporary file of its own",
+            ))
+        })?;
+        let (temp, inode) = lock(&file.temp).clone().ok_or_else(|| {
+            invalid(tr(
+                "DACL-Commit besitzt keine Temp-ID",
+                "DACL commit has no temporary file ID",
+            ))
+        })?;
         if from != temp {
-            return Err(invalid("DACL-Commit liegt nicht auf dem eigenen Temp"));
+            return Err(invalid(tr(
+                "DACL-Commit liegt nicht auf dem eigenen Temp",
+                "DACL commit does not refer to its own temporary file",
+            )));
         }
         if file
             .attempted
@@ -772,7 +812,10 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 from,
                 self.staging_recovery_path(),
-                invalid("SMB-Temp ist bereits beansprucht"),
+                invalid(tr(
+                    "SMB-Temp ist bereits beansprucht",
+                    "SMB temporary file has already been claimed",
+                )),
             ));
         }
         self.prepare_sparse_commit()?;
@@ -835,10 +878,18 @@ impl OrdinarySmb {
             match self.provider.stat(from) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
-                Ok(_) => return Err(invalid("DACL-Commit ließ den Quellnamen sichtbar")),
+                Ok(_) => {
+                    return Err(invalid(tr(
+                        "DACL-Commit ließ den Quellnamen sichtbar",
+                        "DACL commit left the source name visible",
+                    )));
+                }
             }
             if self.provider.stat(to)?.inode != Some(inode) {
-                return Err(invalid("DACL-Commit lieferte eine andere Zielidentität"));
+                return Err(invalid(tr(
+                    "DACL-Commit lieferte eine andere Zielidentität",
+                    "DACL commit returned a different target identity",
+                )));
             }
             Ok(())
         })();
@@ -874,16 +925,20 @@ impl OrdinarySmb {
                 return Err(self.dacl_unclear(
                     path,
                     self.staging_recovery_path(),
-                    invalid("SMB-Sparse-Temp wurde nicht erfolgreich abgeschlossen"),
+                    invalid(tr(
+                        "SMB-Sparse-Temp wurde nicht erfolgreich abgeschlossen",
+                        "SMB sparse temporary file did not complete successfully",
+                    )),
                 ));
             }
             if file.attempted.load(Ordering::SeqCst) {
                 return Err(self.dacl_unclear(
                     path,
                     file.intent.get().map(|intent| intent.path()),
-                    invalid(
+                    invalid(tr(
                         "SMB-DACL-Temp besitzt bereits einen unklaren oder abgeschlossenen Effekt",
-                    ),
+                        "SMB DACL temporary file already has an unclear or completed outcome",
+                    )),
                 ));
             }
         }
@@ -899,27 +954,37 @@ impl OrdinarySmb {
         self.check(path, true)?;
         expected.validate()?;
         if self.dacl_support()? != Support::Ready(expected.clone()) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-DACL-Zielkontext ist nicht vorbereitet",
-            ));
+                "SMB DACL target context is not prepared",
+            )));
         }
-        let file = self
-            .file
-            .as_ref()
-            .ok_or_else(|| invalid("DACL-Write braucht einen eigenen Temp"))?;
+        let file = self.file.as_ref().ok_or_else(|| {
+            invalid(tr(
+                "DACL-Write braucht einen eigenen Temp",
+                "DACL write requires a dedicated temporary file",
+            ))
+        })?;
         if file.attempted.load(Ordering::SeqCst)
             || file.settled.load(Ordering::SeqCst)
             || file.dacl_attempted.load(Ordering::SeqCst)
         {
-            return Err(invalid("SMB-DACL-Temp wurde bereits verwendet"));
+            return Err(invalid(tr(
+                "SMB-DACL-Temp wurde bereits verwendet",
+                "SMB DACL temporary file has already been used",
+            )));
         }
-        let (temp, inode) = lock(&file.temp)
-            .clone()
-            .ok_or_else(|| invalid("SMB-DACL-Temp ist nicht gebunden"))?;
+        let (temp, inode) = lock(&file.temp).clone().ok_or_else(|| {
+            invalid(tr(
+                "SMB-DACL-Temp ist nicht gebunden",
+                "SMB DACL temporary file is not bound",
+            ))
+        })?;
         if path != temp || file.intent.get().is_none() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-DACL-Write liegt nicht auf dem eigenen Queue-Temp",
-            ));
+                "SMB DACL write does not refer to the queue's own temporary file",
+            )));
         }
         let bytes = acl.encode_for_file_write(expected.namespace, &expected.owner)?;
         let requires_granted_flush = matches!(&acl.state, WindowsDaclState::Acl { aces, .. }
@@ -1006,12 +1071,16 @@ impl OrdinarySmb {
             };
             let mut flush = lock(&file.dacl_flush);
             if flush.is_some() {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "SMB-DACL-Temp besitzt bereits eine Abschlussressource",
-                ));
+                    "SMB DACL temporary file already has a completion resource",
+                )));
             }
             if file.dacl_attempted.swap(true, Ordering::SeqCst) {
-                return Err(invalid("SMB-DACL-SET wurde bereits versucht"));
+                return Err(invalid(tr(
+                    "SMB-DACL-SET wurde bereits versucht",
+                    "SMB DACL SET has already been attempted",
+                )));
             }
             *flush = completion;
             drop(flush);
@@ -1047,7 +1116,9 @@ impl OrdinarySmb {
             })?;
             self.check(path, true)?;
             if shared_sparse.is_none() {
-                let old = held.pop().ok_or_else(|| invalid("DACL-SET-Handle fehlt"))?;
+                let old = held.pop().ok_or_else(|| {
+                    invalid(tr("DACL-SET-Handle fehlt", "DACL SET handle is missing"))
+                })?;
                 self.provider
                     .runtime
                     .block_on(tree.close_handle(&mut connection, old))

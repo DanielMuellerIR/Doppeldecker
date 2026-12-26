@@ -1,3 +1,4 @@
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { $, escapeHtml, readStoredValue, writeStoredValue } from "./ui-utils.js";
 
@@ -37,23 +38,28 @@ export function createNetworkDiscoveryUi({ onEnabledChange, openService, showErr
     toggle.checked = enabled;
     refreshButton.disabled = !enabled || running;
     if (!enabled) {
-      list.innerHTML = '<li class="network-service-empty">LAN-Suche ausgeschaltet.</li>';
+      list.innerHTML = `<li class="network-service-empty">${escapeHtml(t("ws.network.disabled"))}</li>`;
       return;
     }
     if (running) {
-      list.innerHTML = '<li class="network-service-empty">LAN wird durchsucht …</li>';
+      list.innerHTML = `<li class="network-service-empty">${escapeHtml(t("ws.network.scanning"))}</li>`;
       return;
     }
     if (!services.length) {
-      list.innerHTML = '<li class="network-service-empty">Keine unterstützte Freigabe gefunden.</li>';
+      list.innerHTML = `<li class="network-service-empty">${escapeHtml(t("ws.network.empty"))}</li>`;
       return;
     }
     list.innerHTML = services.map((service, index) => {
       const protocol = PROTOCOL_LABELS[service.protocol] || service.protocol.toUpperCase();
-      const action = `${service.name} · ${protocol} ${service.host}:${service.port} im Verbindungseditor öffnen`;
+      const action = t("ws.network.openServiceAria", {
+        name: service.name,
+        protocol,
+        host: service.host,
+        port: service.port,
+      });
       return `<li><button class="network-service" type="button" data-service-index="${index}"
         aria-label="${escapeHtml(action)}"
-        title="${escapeHtml(`${protocol} · unbestätigter LAN-Fund; öffnet nur den Verbindungseditor`)}">
+        title="${escapeHtml(t("ws.network.serviceTitle", { protocol }))}">
           <span class="side-icon ${escapeHtml(service.protocol)}" aria-hidden="true"></span>
           <span class="network-service-name">${escapeHtml(service.name)}
             <small>${escapeHtml(protocol)} · ${escapeHtml(service.host)}:${service.port}</small>
@@ -77,7 +83,7 @@ export function createNetworkDiscoveryUi({ onEnabledChange, openService, showErr
       const found = await invoke("discover_network_services");
       if (request === generation && enabled) services = Array.isArray(found) ? found : [];
     } catch (error) {
-      if (request === generation && enabled && !silent) showError("LAN-Suche", error);
+      if (request === generation && enabled && !silent) showError(t("ws.network.errorTitle"), error);
     } finally {
       if (request === generation) {
         running = false;
@@ -115,5 +121,5 @@ export function createNetworkDiscoveryUi({ onEnabledChange, openService, showErr
     render();
   }
 
-  return { enabled: () => enabled, refresh, setEnabled, wire };
+  return { enabled: () => enabled, refresh, render, setEnabled, wire };
 }

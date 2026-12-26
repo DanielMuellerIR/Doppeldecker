@@ -3,6 +3,7 @@ use super::{
     check_cancel, invalid, rejected, PermissionEditRow, MAX_PERMISSION_ENTRIES,
     MAX_PERMISSION_PATH_BYTES,
 };
+use crate::i18n::{is_en, tr};
 use crate::{Cancel, Entry, ProviderEndpoint, ProviderKind, Vfs};
 use std::{
     collections::HashSet,
@@ -40,9 +41,17 @@ pub fn property_capabilities(kind: ProviderKind) -> FilePropertyCapabilities {
         native_flags: kind == ProviderKind::Local && cfg!(target_os = "macos"),
         comments: kind == ProviderKind::Local && cfg!(target_os = "macos"),
         limitations: match kind {
-            ProviderKind::Sftp => vec![crate::sftp::SFTP_WRITE_LIMITATION.into()],
-            ProviderKind::Ftps => vec!["FTP/FTPS · Best Effort: SITE CHMOD benötigt Serverunterstützung und lesbare Unix-Rechte. Gleichzeitige serverseitige Pfadänderungen lassen sich nicht atomar ausschließen.".into()],
-            ProviderKind::WebDav | ProviderKind::Smb => vec!["Dieser Provider bietet derzeit keinen interaktiven Unix-Rechteeditor. Seine Zugriffsregeln entsprechen nicht allgemein drei Unix-Rechteziffern.".into()],
+            ProviderKind::Sftp => vec![crate::sftp::sftp_write_limitation().into()],
+            ProviderKind::Ftps => vec![tr(
+                "FTP/FTPS · Best Effort: SITE CHMOD benötigt Serverunterstützung und lesbare Unix-Rechte. Gleichzeitige serverseitige Pfadänderungen lassen sich nicht atomar ausschließen.",
+                "FTP/FTPS · Best Effort: SITE CHMOD requires server support and readable Unix permissions. Concurrent server-side path changes cannot be atomically excluded.",
+            )
+            .into()],
+            ProviderKind::WebDav | ProviderKind::Smb => vec![tr(
+                "Dieser Provider bietet derzeit keinen interaktiven Unix-Rechteeditor. Seine Zugriffsregeln entsprechen nicht allgemein drei Unix-Rechteziffern.",
+                "This provider does not currently offer an interactive Unix permissions editor. Its access rules do not generally map to three Unix permission digits.",
+            )
+            .into()],
             ProviderKind::Local => vec![],
         },
     }
@@ -56,9 +65,10 @@ pub fn validate_permission_selection(
     kind: ProviderKind,
 ) -> io::Result<()> {
     if mode & !0o777 != 0 || names.is_empty() || names.len() > MAX_PERMISSION_ENTRIES {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Rechteänderung benötigt drei Oktalziffern und 1 bis 100.000 Objekte",
-        ));
+            "Permission change requires three octal digits and 1 to 100,000 items",
+        )));
     }
     if crate::validate_file_operation_root(root)? != root
         || kind != ProviderKind::Local
@@ -66,9 +76,10 @@ pub fn validate_permission_selection(
                 .to_str()
                 .is_none_or(|value| value.chars().any(char::is_control))
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Rechteänderung benötigt einen normalisierten absoluten Pane-Root",
-        ));
+            "Permission change requires a normalized absolute pane root",
+        )));
     }
     let mut unique = HashSet::new();
     if names.iter().any(|name| {
@@ -78,10 +89,16 @@ pub fn validate_permission_selection(
             || matches!(name.as_str(), "." | "..")
             || !unique.insert(name)
     }) {
-        return Err(invalid("Die Auswahl enthält ungültige oder doppelte Namen"));
+        return Err(invalid(tr(
+            "Die Auswahl enthält ungültige oder doppelte Namen",
+            "The selection contains invalid or duplicate names",
+        )));
     }
     if names.iter().map(String::len).sum::<usize>() > MAX_PERMISSION_PATH_BYTES {
-        return Err(invalid("Auswahl überschreitet 32 MiB Pfadnamen"));
+        return Err(invalid(tr(
+            "Auswahl überschreitet 32 MiB Pfadnamen",
+            "Selection exceeds 32 MiB of path names",
+        )));
     }
     Ok(())
 }
@@ -100,7 +117,10 @@ pub fn change_provider_permissions(
         return Err(crate::coded_error(
             io::ErrorKind::Unsupported,
             crate::ErrorCode::Unsupported,
-            "Dieser Endpunkt bietet keine entfernte Unix-Rechteänderung",
+            tr(
+                "Dieser Endpunkt bietet keine entfernte Unix-Rechteänderung",
+                "This endpoint does not support remote Unix permission changes",
+            ),
         ));
     }
     check_cancel(cancel)?;
@@ -117,6 +137,7 @@ pub fn change_provider_permissions(
     )
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Target {
     Object {
         label: String,
@@ -156,19 +177,36 @@ fn edit_permissions(
                 return Err(crate::coded_error(
                     io::ErrorKind::Interrupted,
                     crate::ErrorCode::Interrupted,
-                    "Nach unklarem Ausgang nicht begonnen; unverändert",
+                    tr(
+                        "Nach unklarem Ausgang nicht begonnen; unverändert",
+                        "Not started after unclear outcome; unchanged",
+                    ),
                 ));
             }
             binding_current()?;
             let actual = vfs.stat(&path)?;
             if !same_observation(&expected, &actual) {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Objekt änderte sich vor der Rechteänderung",
-                ));
+                    "Item changed before permission edit",
+                )));
             }
             binding_current()?;
             let changed = vfs.set_interactive_mode(&path, &actual, mode)?;
-            binding_current().map_err(|error| crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::Other, crate::ErrorCode::OutcomeUnclear, format!("Rechteänderung abgeschlossen, Profilbindung danach nicht bestätigt: {error}")), &[path.to_string_lossy().into_owned()]))?;
+            binding_current().map_err(|error| {
+                crate::error::with_recovery_paths(
+                    crate::coded_error(
+                        io::ErrorKind::Other,
+                        crate::ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!("Permission change completed, profile binding not confirmed afterwards: {error}")
+                        } else {
+                            format!("Rechteänderung abgeschlossen, Profilbindung danach nicht bestätigt: {error}")
+                        },
+                    ),
+                    &[path.to_string_lossy().into_owned()],
+                )
+            })?;
             Ok(changed)
         })();
         rows.push(match result {
@@ -177,7 +215,11 @@ fn edit_permissions(
                 mode: entry.mode,
                 changed: true,
                 code: None,
-                message: "Berechtigungen als Best Effort gesetzt und zurückgelesen".into(),
+                message: tr(
+                    "Berechtigungen als Best Effort gesetzt und zurückgelesen",
+                    "Permissions set and verified (best effort)",
+                )
+                .into(),
             },
             Err(error) => {
                 stopped |= crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear;
@@ -218,7 +260,10 @@ fn collect(
             .ok()
             .and_then(Path::to_str)
             .ok_or_else(|| {
-                invalid("Pfad außerhalb des Pane-Roots oder nicht eindeutig dekodierbar")
+                invalid(tr(
+                    "Pfad außerhalb des Pane-Roots oder nicht eindeutig dekodierbar",
+                    "Path outside the pane root or not losslessly decodable",
+                ))
             })?
             .to_owned();
         if let Some(expected) = visited {
@@ -234,7 +279,10 @@ fn collect(
             Ok(_) => {
                 targets.push(Target::Rejected(rejected(
                     label,
-                    invalid("Link oder Spezialdatei; unverändert"),
+                    invalid(tr(
+                        "Link oder Spezialdatei; unverändert",
+                        "Link or special file; unchanged",
+                    )),
                 )));
                 continue;
             }
@@ -245,7 +293,10 @@ fn collect(
         };
         if recursive && expected.is_dir {
             let listing = match vfs.list_complete(&path).and_then(|listing| {
-                crate::fileops::require_complete_safe_listing(&listing, "Rekursive Rechteauswahl")?;
+                crate::fileops::require_complete_safe_listing(
+                    &listing,
+                    tr("Rekursive Rechteauswahl", "Recursive permission selection"),
+                )?;
                 Ok(listing)
             }) {
                 Ok(listing) => listing,
@@ -259,7 +310,10 @@ fn collect(
                 bytes = bytes.saturating_add(label.len() + 1 + child.entry.name.len());
             }
             if count > MAX_PERMISSION_ENTRIES || bytes > MAX_PERMISSION_PATH_BYTES {
-                return Err(invalid("Auswahl überschreitet 100.000 Einträge oder 32 MiB Pfadnamen; kleinere Auswahl verwenden. Noch keine Rechte geändert"));
+                return Err(invalid(tr(
+                    "Auswahl überschreitet 100.000 Einträge oder 32 MiB Pfadnamen; kleinere Auswahl verwenden. Noch keine Rechte geändert",
+                    "Selection exceeds 100,000 entries or 32 MiB of path names; use a smaller selection. No permissions changed yet",
+                )));
             }
             pending.push((path.clone(), Some(expected)));
             pending.extend(

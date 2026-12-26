@@ -3,6 +3,7 @@ import { paneEndpoint } from "./pane-endpoint.js";
 import { cancelOwnedModal, hideModal, showOwnedModal } from "./modal.js";
 import { conflictChoiceModal } from "./conflict-dialog.js";
 import { bindArchivePackPages, archiveUploadDetailsHtml, archiveIssuesHtml } from "./archive-pack-ui.js";
+import { t } from "./i18n.js";
 import { $, escapeHtml, fmtTransferBytes, errText, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 const keys = ["provider", "profileId", "profileRevision", "sessionGeneration", "path", "navigationRevision"];
@@ -10,46 +11,52 @@ export function archiveExtractFormatLabel(preview) {
   return ({ tar: "TAR", tar_gzip: "TAR.GZ" })[preview?.format] || "ZIP";
 }
 export function archiveExtractFailureMessage(code) {
-  if (code === "invalid_data") return "Die Archiv- oder Inhaltsprüfung ist fehlgeschlagen.";
-  if (code === "outcome_unclear") return "Der Entpackausgang ist teilweise unklar.";
-  return "Das Archiv konnte nicht vollständig entpackt werden.";
+  if (code === "invalid_data") return t("tools.archiveExtract.fail.invalidData");
+  if (code === "outcome_unclear") return t("tools.archiveExtract.fail.outcomeUnclear");
+  return t("tools.archiveExtract.fail.incomplete");
 }
 export function archiveExtractFailureHtml(payload) {
-  return `<span class="pill delete">Entpacken fehlgeschlagen</span>${escapeHtml(archiveExtractFailureMessage(payload.code))} ` +
-    'Die Queue zeigt die tatsächliche Teilbilanz, vollständige Fehlerdetails und erhaltene Recoverypfade. ' +
-    `<button class="dock-action" type="button" data-dock-action="open-queue" data-operation-id="${escapeHtml(payload.operationId)}">Entpackbilanz in Queue öffnen</button>`;
+  return `<span class="pill delete">${escapeHtml(t("tools.archiveExtract.fail.pill"))}</span>${escapeHtml(archiveExtractFailureMessage(payload.code))} ` +
+    `${escapeHtml(t("tools.archiveExtract.fail.queueHint"))} ` +
+    `<button class="dock-action" type="button" data-dock-action="open-queue" data-operation-id="${escapeHtml(payload.operationId)}">${escapeHtml(t("tools.archiveExtract.fail.openQueue"))}</button>`;
 }
 export function archiveExtractSummary(preview) {
-  return `${preview.files} Datei(en), ${preview.directories} Ordner, ${fmtTransferBytes(preview.source_bytes)} Inhalt · ${preview.omitted_entries} bekannte Einträge ausgelassen`;
+  return t("tools.archiveExtract.summary", {
+    files: preview.files,
+    dirs: preview.directories,
+    bytes: fmtTransferBytes(preview.source_bytes),
+    omitted: preview.omitted_entries,
+  });
 }
 export function archiveExtractScope(preview) {
   const kind = preview.selection?.kind;
-  return kind === "entry" ? `Ausgewählte Datei: ${preview.selection_path || preview.relative_root}`
-    : kind === "subtree" ? `Geöffneter Ordner samt Inhalt: ${preview.selection_path || preview.relative_root}` : "Ganzes Archiv";
+  const path = preview.selection_path || preview.relative_root;
+  return kind === "entry" ? t("tools.archiveExtract.scope.entry", { path })
+    : kind === "subtree" ? t("tools.archiveExtract.scope.subtree", { path })
+      : t("tools.archiveExtract.scope.whole");
 }
 export function archiveExtractSourceLabel(preview) {
-  return preview.snapshot ? `Momentaufnahme von ${preview.snapshot.origin}` : preview.source_path;
+  return preview.snapshot ? t("tools.archiveExtract.sourceSnapshot", { origin: preview.snapshot.origin }) : preview.source_path;
 }
 export function archiveExtractPreviewHtml(preview, { targetLabel = preview.target_dir, upload = false, notice = null } = {}) {
   if (upload) return `<p>${escapeHtml(archiveExtractScope(preview))}</p>` +
-    `<p>Quelle: <code class="archive-pack-path">${escapeHtml(archiveExtractSourceLabel(preview))}</code></p>` +
-    `<p>Ziel: <code class="archive-pack-path">${escapeHtml(targetLabel)}</code></p>` +
+    `<p>${escapeHtml(t("tools.archiveExtract.sourceLabel"))} <code class="archive-pack-path">${escapeHtml(archiveExtractSourceLabel(preview))}</code></p>` +
+    `<p>${escapeHtml(t("tools.archiveExtract.targetLabel"))} <code class="archive-pack-path">${escapeHtml(targetLabel)}</code></p>` +
     `<p>${escapeHtml(archiveExtractSummary(preview))}</p>` +
-    `<p>Zuerst lokal entpacken, danach hochladen. Die Quelle bleibt erhalten. Zielkonflikte werden vor dem Upload entschieden.</p>` +
-    `<p>Native Archivmetadaten werden nicht wiederhergestellt.${preview.format === "tar" ? " TAR speichert keine Prüfsumme pro Datei." : ""}${!preview.catalog_complete ? " Nur der bekannte Archivteil wird entpackt." : ""}</p>` +
-    archiveUploadDetailsHtml(notice) + archiveIssuesHtml("Vollständige Entpackhinweise seitenweise");
-  return `<p class="archive-pack-path">${escapeHtml(archiveExtractScope(preview))}</p><p>Archivquelle: <code class="archive-pack-path">${escapeHtml(archiveExtractSourceLabel(preview))}</code></p>` +
-    (preview.snapshot ? '<p>Die bestätigten Bytes stammen aus der bereits geladenen Momentaufnahme. Spätere Serveränderungen werden nicht übernommen. Fehlt die Aufnahme beim Queue-Start, muss das Archiv erneut geöffnet werden.</p>' : "") +
-    `<p>Zielordner: <code class="archive-pack-path">${escapeHtml(targetLabel)}</code></p>` +
-    (preview.relative_root ? `<p>Name im Zielordner: <code class="archive-pack-path">${escapeHtml(preview.relative_root)}</code></p>` : "") +
+    `<p>${escapeHtml(t("tools.archiveExtract.uploadFlowNote"))}</p>` +
+    `<p>${escapeHtml(t("tools.archiveExtract.noNativeMetadata"))}${preview.format === "tar" ? ` ${escapeHtml(t("tools.archiveExtract.tarNoChecksumShort"))}` : ""}${!preview.catalog_complete ? ` ${escapeHtml(t("tools.archiveExtract.partialOnlyShort"))}` : ""}</p>` +
+    archiveUploadDetailsHtml(notice) + archiveIssuesHtml(t("tools.archiveExtract.issuesAria"));
+  return `<p class="archive-pack-path">${escapeHtml(archiveExtractScope(preview))}</p><p>${escapeHtml(t("tools.archiveExtract.archiveSourceLabel"))} <code class="archive-pack-path">${escapeHtml(archiveExtractSourceLabel(preview))}</code></p>` +
+    (preview.snapshot ? `<p>${escapeHtml(t("tools.archiveExtract.snapshotNote"))}</p>` : "") +
+    `<p>${escapeHtml(t("tools.archiveExtract.targetDirLabel"))} <code class="archive-pack-path">${escapeHtml(targetLabel)}</code></p>` +
+    (preview.relative_root ? `<p>${escapeHtml(t("tools.archiveExtract.relativeRootLabel"))} <code class="archive-pack-path">${escapeHtml(preview.relative_root)}</code></p>` : "") +
     `<p>${escapeHtml(archiveExtractSummary(preview))}</p>` +
-    (!preview.catalog_complete ? '<p class="archive-pack-warning">Teilkatalog: Nur der bekannte, ausführbare Teil kann entpackt werden. Der übrige Archivinhalt ist unbekannt.</p>' : "") +
-    '<p>Die Archivquelle bleibt erhalten. Vorhandene Ordner werden zusammengeführt; zusätzliche Zielinhalte bleiben erhalten. Symlinks und Spezialdateien werden ausgelassen. Native Archivmetadaten werden nicht wiederhergestellt.</p>' +
-    (preview.format === "tar" ? '<p>TAR speichert keine Prüfsumme pro Datei. Doppeldecker vergleicht die gelesenen Bytes mit der Zielkopie.</p>' : "") +
-    (preview.commit_class === "best_effort" ? '<p class="archive-pack-warning">Best Effort: Nach frischem Zielcheck wird ein Commit versucht und zurückgelesen. Ein gleichzeitig neu angelegtes Ziel kann dabei ersetzt werden.</p>' : "") +
-    (!preview.file_flush || !preview.directory_flush ? '<p class="archive-pack-warning">Best Effort bei Dauerhaftigkeit: Datei- oder Ordner-Flush ist auf dem Ziel nicht vollständig garantiert.</p>' : "") +
-    `<div class="archive-pack-issues" role="region" tabindex="0" aria-label="Vollständige Entpackhinweise seitenweise"></div>` +
-    '<div class="archive-pack-pages"><button type="button" class="btn ghost" data-archive-page="previous">Zurück</button><span aria-live="polite" data-archive-page-label></span><button type="button" class="btn ghost" data-archive-page="next">Weiter</button></div>';
+    (!preview.catalog_complete ? `<p class="archive-pack-warning">${escapeHtml(t("tools.archiveExtract.partialCatalogWarning"))}</p>` : "") +
+    `<p>${escapeHtml(t("tools.archiveExtract.localBehaviorNote"))}</p>` +
+    (preview.format === "tar" ? `<p>${escapeHtml(t("tools.archiveExtract.tarNoChecksumLocal"))}</p>` : "") +
+    (preview.commit_class === "best_effort" ? `<p class="archive-pack-warning">${escapeHtml(t("tools.archiveExtract.bestEffortCommit"))}</p>` : "") +
+    (!preview.file_flush || !preview.directory_flush ? `<p class="archive-pack-warning">${escapeHtml(t("tools.archiveExtract.bestEffortDurability"))}</p>` : "") +
+    archiveIssuesHtml(t("tools.archiveExtract.issuesAria"));
 }
 function conflictsFor(preview) {
   return preview.conflict_details.map(conflict => ({
@@ -61,13 +68,21 @@ function conflictsFor(preview) {
 export async function chooseArchiveExtractConflicts(preview, signal = null) {
   if (!preview.conflicts.length && !preview.type_conflicts.length) return "skip";
   return conflictChoiceModal({
-    title: "Konflikte beim Entpacken", conflicts: conflictsFor(preview), signal,
+    title: t("tools.archiveExtract.conflicts.title"), conflicts: conflictsFor(preview), signal,
     sourceReadLimitations: preview.issues.filter(issue => issue.content_omitted).map(issue => `${issue.path}: ${issue.reason}`),
-    note: `${preview.conflicts.length} reguläre Dateikonflikte und ${preview.type_conflicts.length} nicht ersetzbare Typkonflikt(e). Typkonflikte werden vollständig übersprungen: ${preview.type_conflicts.join("; ")}. Die Ersetzen-Wahl gilt ausschließlich für reguläre Dateien.`,
+    note: t("tools.archiveExtract.conflicts.note", {
+      regularCount: preview.conflicts.length,
+      typeCount: preview.type_conflicts.length,
+      typeConflicts: preview.type_conflicts.join("; "),
+    }),
     choices: [
-      { label: "Überspringen", value: "skip", explanation: "Vorhandene Zieldateien erhalten. Übrige ausführbare Einträge entpacken." },
-      ...(preview.conflicts.length ? [{ label: preview.replace_best_effort ? "Dauerhaft ersetzen" : "Ersetzen", value: "overwrite", danger: true,
-        explanation: preview.replace_best_effort ? "Die angezeigten Zieldateien werden ohne Wiederherstellung dauerhaft ersetzt (Best Effort)." : "Die angezeigten Zieldateien durch geprüften Archivinhalt ersetzen. Zusätzliche Zielinhalte bleiben erhalten." }] : []),
+      { label: t("tools.archiveExtract.conflicts.skip"), value: "skip", explanation: t("tools.archiveExtract.conflicts.skipExplain") },
+      ...(preview.conflicts.length ? [{
+        label: preview.replace_best_effort ? t("tools.archiveExtract.conflicts.replacePermanent") : t("tools.archiveExtract.conflicts.replace"),
+        value: "overwrite",
+        danger: true,
+        explanation: preview.replace_best_effort ? t("tools.archiveExtract.conflicts.replacePermanentExplain") : t("tools.archiveExtract.conflicts.replaceExplain"),
+      }] : []),
     ],
   });
 }
@@ -109,9 +124,9 @@ export function createArchiveExtractUi({ panes, activeSide, selectedEntries, blo
       context.preparationId = null; context.start.disabled = true;
       if (context.conflictAbort) {
         context.conflictAbort.abort();
-        showDock('<span class="pill none">Entpacken nicht eingereiht</span>Auswahl oder Zielpane geändert. Bitte neu öffnen.', { closable: true });
+        showDock(`<span class="pill none">${escapeHtml(t("tools.archiveExtract.stale.pill"))}</span>${escapeHtml(t("tools.archiveExtract.stale.dockBody"))}`, { closable: true });
       }
-      context.status.textContent = "Auswahl oder Pane-Ziel geändert. Bitte schließen und neu öffnen.";
+      context.status.textContent = t("tools.archiveExtract.stale.status");
       if (context.cancel.isConnected) context.cancel.focus({ preventScroll: true });
     }
     return false;
@@ -125,7 +140,7 @@ export function createArchiveExtractUi({ panes, activeSide, selectedEntries, blo
     const entries = selectedEntries(side);
     if (entries.length !== 1 || !entries[0].is_file || entries[0].is_symlink || !isEntryNameSafe(entries[0])) {
       if (prepared) discard(prepared.preparationId);
-      showError("Archiv entpacken", new Error("Bitte genau eine reguläre Archivdatei auswählen.")); return;
+      showError(t("tools.archiveExtract.errorTitle"), new Error(t("tools.archiveExtract.selectSingleFile"))); return;
     }
     if (current) finish(current);
     const targetSide = side === "left" ? "right" : "left";
@@ -138,19 +153,19 @@ export function createArchiveExtractUi({ panes, activeSide, selectedEntries, blo
       $("#modal .modal").classList.add("archive-pack-modal");
       const format = prepared ? archiveExtractFormatLabel(prepared.binding.preview)
         : /\.tar$/i.test(context.name) ? "TAR" : /\.(?:tar\.gz|tgz)$/i.test(context.name) ? "TAR.GZ" : "ZIP";
-      $("#modal-title").textContent = `${format} entpacken`;
+      $("#modal-title").textContent = t("tools.archiveExtract.modalTitle", { format });
       const body = $("#modal-body");
-      body.innerHTML = `<div class="archive-extract-initial"><p>Ganzes Archiv: <code class="archive-pack-path">${escapeHtml(context.name)}</code></p><p>Ziel ist der Ordner der anderen Pane:</p><code class="archive-pack-path">${escapeHtml(context.target.path || "Kein Zielordner geöffnet")}</code></div><p class="archive-pack-status" role="status">Archiv und Ziel werden geprüft … Abbrechen bleibt möglich.</p><div class="archive-extract-result"></div>`;
+      body.innerHTML = `<div class="archive-extract-initial"><p>${escapeHtml(t("tools.archiveExtract.initialArchiveLabel"))} <code class="archive-pack-path">${escapeHtml(context.name)}</code></p><p>${escapeHtml(t("tools.archiveExtract.initialTargetHint"))}</p><code class="archive-pack-path">${escapeHtml(context.target.path || t("tools.archiveExtract.noTargetFolder"))}</code></div><p class="archive-pack-status" role="status">${escapeHtml(t("tools.archiveExtract.checkingStatus"))}</p><div class="archive-extract-result"></div>`;
       context.status = body.querySelector("[role=status]"); context.result = body.querySelector(".archive-extract-result");
       const buttons = $("#modal .modal-buttons"); buttons.replaceChildren();
-      context.cancel = document.createElement("button"); context.cancel.className = "btn ghost"; context.cancel.textContent = "Abbrechen";
-      context.start = document.createElement("button"); context.start.className = "btn primary"; context.start.textContent = "Entpacken"; context.start.disabled = true;
+      context.cancel = document.createElement("button"); context.cancel.className = "btn ghost"; context.cancel.textContent = t("tools.common.cancel");
+      context.start = document.createElement("button"); context.start.className = "btn primary"; context.start.textContent = t("tools.archiveExtract.extractAction"); context.start.disabled = true;
       buttons.append(context.cancel, context.start);
       context.cancel.addEventListener("click", () => finish(context));
       context.start.addEventListener("click", async () => {
         if (context.busy || !check(context) || !context.preparationId) return;
         context.busy = true; context.start.disabled = true; context.cancel.focus({ preventScroll: true });
-        context.status.textContent = "Entpacken wird eingereiht … Ein bereits angenommener Auftrag bleibt in der Queue abbrechbar.";
+        context.status.textContent = t("tools.archiveExtract.queueingStatus");
         try {
           let choice = "skip";
           if (context.preview.conflicts.length || context.preview.type_conflicts.length) {
@@ -164,13 +179,13 @@ export function createArchiveExtractUi({ panes, activeSide, selectedEntries, blo
             overwrite: choice === "overwrite", allowPartial: !context.preview.catalog_complete });
           // Ein erfolgreicher Queuecommit bleibt auch nach Schließen oder Navigation
           // wirksam. Die Rückmeldung behauptet deshalb keinen Abbruch der Wirkung.
-          if (!context.closed) showDock(`<span class="pill copy">Entpacken eingereiht</span>Fortschritt, Teilbilanz und Abbruch stehen in der Fensterqueue.`, { closable: true });
+          if (!context.closed) showDock(`<span class="pill copy">${escapeHtml(t("tools.archiveExtract.queued.pill"))}</span>${escapeHtml(t("tools.archiveExtract.queued.body"))}`, { closable: true });
           finish(context);
           return id;
         } catch (error) {
           if (!context.closed) {
-            if (context.status.isConnected) { context.status.textContent = errText(error); context.cancel.textContent = "Schließen"; }
-            else { showError("Archiv entpacken", error); finish(context); }
+            if (context.status.isConnected) { context.status.textContent = errText(error); context.cancel.textContent = t("tools.common.close"); }
+            else { showError(t("tools.archiveExtract.errorTitle"), error); finish(context); }
           }
         } finally { context.busy = false; }
       });
@@ -181,22 +196,26 @@ export function createArchiveExtractUi({ panes, activeSide, selectedEntries, blo
           if (!response) {
             const request = /** @satisfies {import("./archive-mutation-wire.js").ArchiveExtractPrepareRequest} */ ({
               requestId: context.requestId, provider: context.source.provider, root: context.source.path,
-              sourcePath: joinPath(context.source.path, context.name),
+              sourcePath: joinPath(context.source.path, context.name, context.source.provider),
               targetProvider: targetEndpoint.provider, targetDir: targetEndpoint.root,
               ...(targetEndpoint.provider !== "local" ? { target: targetEndpoint } : {}),
             });
             response = await invoke("prepare_archive_extract", { request });
           }
           if (!check(context)) { discard(response.preparationId); return; }
-          if (response.requestId !== context.requestId) { discard(response.preparationId); throw new Error("Die Entpackantwort gehört zu einer anderen Anfrage. Bitte neu öffnen."); }
+          if (response.requestId !== context.requestId) { discard(response.preparationId); throw new Error(t("tools.archiveExtract.responseMismatch")); }
           context.preparationId = response.preparationId; context.preview = response.binding.preview; context.uploadTarget = response.uploadTarget;
           body.querySelector(".archive-extract-initial")?.remove();
           context.result.innerHTML = archiveExtractPreviewHtml(context.preview, response.uploadTarget ? { targetLabel: response.uploadTarget, upload: true, notice: response.uploadNotice } : {}); bindArchivePackPages(context.result, context.preview);
-          context.status.textContent = response.uploadTarget ? "Entpackumfang geprüft. Konflikte am entfernten Ziel werden nach der lokalen Phase entschieden." : (context.preview.conflicts.length || context.preview.type_conflicts.length) ? `${context.preview.conflicts.length + context.preview.type_conflicts.length} Zielkonflikt(e). Entpacken öffnet die konkrete Konfliktentscheidung.` : "Ziel und bekannte Einträge geprüft. Entpacken reiht die Ausführung ein.";
-          context.start.textContent = response.uploadTarget ? (context.preview.catalog_complete ? "Entpacken und hochladen" : "Bekannten Teil entpacken und hochladen") : context.preview.catalog_complete ? "Entpacken" : "Bekannten Teil entpacken";
+          context.status.textContent = response.uploadTarget ? t("tools.archiveExtract.readyUploadStatus")
+            : (context.preview.conflicts.length || context.preview.type_conflicts.length) ? t("tools.archiveExtract.readyConflictsStatus", { count: context.preview.conflicts.length + context.preview.type_conflicts.length })
+              : t("tools.archiveExtract.readyCleanStatus");
+          context.start.textContent = response.uploadTarget
+            ? (context.preview.catalog_complete ? t("tools.archiveExtract.extractAndUpload") : t("tools.archiveExtract.extractKnownAndUpload"))
+            : context.preview.catalog_complete ? t("tools.archiveExtract.extractAction") : t("tools.archiveExtract.extractKnown");
           context.start.disabled = context.preview.files + context.preview.directories === 0;
         } catch (error) {
-          if (check(context)) { context.status.textContent = errText(error); context.cancel.textContent = "Schließen"; }
+          if (check(context)) { context.status.textContent = errText(error); context.cancel.textContent = t("tools.common.close"); }
         } finally { context.busy = false; }
       })();
       return { focusTarget: context.cancel, onEscape: () => finish(context) };
@@ -208,12 +227,22 @@ export function confirmArchiveExtractPreview(preview, { confirm = true, overwrit
   return new Promise(resolve => {
     showOwnedModal("archive-extract-review", token => {
       $("#modal .modal").classList.add("archive-pack-modal");
-      $("#modal-title").textContent = confirm ? "Geändertes Entpacken bestätigen" : "Entpackumfang und Hinweise";
-      $("#modal-body").innerHTML = archiveExtractPreviewHtml(preview, {upload, targetLabel}) + (preview.conflicts.length ? `<p>${preview.conflicts.length} vorhandene Zieldatei(en) werden ${overwrite ? "ersetzt" : "übersprungen"}: ${preview.conflicts.map(name => `<code>${escapeHtml(name)}</code>`).join(" · ")}</p>` : ""); bindArchivePackPages($("#modal-body"), preview);
+      $("#modal-title").textContent = confirm ? t("tools.archiveExtract.reviewConfirmTitle") : t("tools.archiveExtract.reviewInfoTitle");
+      $("#modal-body").innerHTML = archiveExtractPreviewHtml(preview, { upload, targetLabel })
+        + (preview.conflicts.length ? `<p>${escapeHtml(overwrite
+          ? t("tools.archiveExtract.reviewConflictsReplace", { count: preview.conflicts.length })
+          : t("tools.archiveExtract.reviewConflictsSkip", { count: preview.conflicts.length }))}: ${preview.conflicts.map(name => `<code>${escapeHtml(name)}</code>`).join(" · ")}</p>` : "");
+      bindArchivePackPages($("#modal-body"), preview);
       const bar = $("#modal .modal-buttons"); bar.replaceChildren();
       const finish = value => { if (hideModal(token)) resolve(value); };
-      const cancel = document.createElement("button"); cancel.className = "btn ghost"; cancel.textContent = confirm ? "Abbrechen" : "Schließen"; cancel.addEventListener("click", () => finish(false)); bar.append(cancel);
-      if (confirm) { const ok = document.createElement("button"); ok.className = "btn primary"; ok.textContent = !preview.catalog_complete ? "Bekannten Teil entpacken" : overwrite && preview.conflicts.length ? "Zieldateien ersetzen und entpacken" : "Geänderten Umfang entpacken"; ok.addEventListener("click", () => finish(true)); bar.append(ok); }
+      const cancel = document.createElement("button"); cancel.className = "btn ghost"; cancel.textContent = confirm ? t("tools.common.cancel") : t("tools.common.close"); cancel.addEventListener("click", () => finish(false)); bar.append(cancel);
+      if (confirm) {
+        const ok = document.createElement("button"); ok.className = "btn primary";
+        ok.textContent = !preview.catalog_complete ? t("tools.archiveExtract.extractKnown")
+          : overwrite && preview.conflicts.length ? t("tools.archiveExtract.replaceAndExtract")
+            : t("tools.archiveExtract.extractChangedScope");
+        ok.addEventListener("click", () => finish(true)); bar.append(ok);
+      }
       return { focusTarget: cancel, onEscape: () => finish(false) };
     });
   });

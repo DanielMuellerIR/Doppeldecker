@@ -395,6 +395,11 @@ fn content_sync_mirror_grosse_entfernung_braucht_exakte_phrase() {
     let (s, t) = endpoints(&source, &target);
     let prepared = prepare_content_sync(s, t, options(SyncMode::Mirror), &Cancel::new()).unwrap();
     assert!(prepared.preview().removal_confirmation.is_some());
+    assert!(prepared
+        .preview()
+        .limitations
+        .iter()
+        .any(|text| text.contains("1002") && text.contains("endgültig")));
     let digest = prepared.preview().digest;
     assert!(prepared.confirm_effects(digest, true).is_err());
     assert!(target.join("alt/0").exists());
@@ -2158,6 +2163,99 @@ fn content_sync_sparse_odd_eof_keeps_exact_ranges() -> io::Result<()> {
                 .metadata_manifest(&target.join(name))?
                 .sparse_extents
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn content_sync_rejects_quarantine_directory_as_target_case_insensitively() -> io::Result<()> {
+    let area = tempfile::tempdir()?;
+    let source = area.path().join("quelle");
+    let target = area.path().join(".Doppeldecker-Quarantine");
+    fs::create_dir(&source)?;
+    fs::create_dir(&target)?;
+    let err = prepare_content_sync(
+        ProviderEndpoint::local(&source)?,
+        ProviderEndpoint::local(&target)?,
+        options(SyncMode::Update),
+        &Cancel::new(),
+    )
+    .err()
+    .expect("Quarantäne-Ziel muss abgelehnt werden");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    Ok(())
+}
+
+#[test]
+fn mirror_protects_nested_backups_and_keeps_unrelated_removals() -> io::Result<()> {
+    let area = tempfile::tempdir()?;
+    let root = area.path().canonicalize()?;
+    let source = root.join("source");
+    let target = root.join("target");
+    let parent = target.join("parent");
+    let backup = parent.join(".Doppeldecker-Quarantine");
+    fs::create_dir(&source)?;
+    fs::create_dir_all(&backup)?;
+    fs::write(backup.join("saved"), b"keep")?;
+    fs::write(parent.join("extra"), b"remove")?;
+    let cancel = Cancel::new();
+    for compare in [Compare::SizeAndTime, Compare::ContentHash] {
+        let (s, t) = endpoints(&source, &target);
+        let mut opts = options(SyncMode::Mirror);
+        opts.compare = compare;
+        opts.exclude = (0..128).map(|i| format!("skip-{i}")).collect();
+        let prepared = prepare_content_sync(s, t, opts, &cancel)?;
+        assert_eq!(prepared.preview().irreversible_removals, 1);
+        let vfs = crate::LocalVfs::rooted(&target)?;
+        assert!(crate::remote_delete::plan_content_sync_delete(
+            &vfs,
+            &target,
+            std::slice::from_ref(&parent),
+            compare,
+            &cancel
+        )
+        .is_err());
+        assert!(crate::remote_delete::plan_remote_delete(
+            &vfs,
+            &parent,
+            std::slice::from_ref(&backup)
+        )
+        .is_err());
+    }
+    let prepared = prepare_content_sync(
+        ProviderEndpoint::local(&source)?,
+        ProviderEndpoint::local(&target)?,
+        options(SyncMode::Mirror),
+        &cancel,
+    )?;
+    assert!(prepared
+        .preview()
+        .limitations
+        .iter()
+        .any(|text| text.contains("ist leer") && text.contains("Quarantäne")));
+    Ok(())
+}
+
+#[test]
+fn quarantine_probe_cannot_touch_source_or_fall_back_to_permanent() -> io::Result<()> {
+    for name in [".doppeldecker-quarantine", ".Doppeldecker-Quarantine/run"] {
+        let area = tempfile::tempdir()?;
+        let root = area.path().canonicalize()?;
+        let source = root.join(name);
+        let target = root.join("target");
+        fs::create_dir_all(&source)?;
+        fs::create_dir(&target)?;
+        fs::write(target.join("extra"), b"old")?;
+        let err = prepare_content_sync(
+            ProviderEndpoint::local(&source)?,
+            ProviderEndpoint::local(&target)?,
+            options(SyncMode::Mirror),
+            &Cancel::new(),
+        )
+        .err()
+        .expect("Überlappende Quarantäne");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(fs::read_dir(source)?.next().is_none());
     }
     Ok(())
 }

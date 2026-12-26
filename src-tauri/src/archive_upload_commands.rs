@@ -2,6 +2,7 @@
 use crate::bidirectional_commands::{resolve_endpoint, BidirectionalEndpointRequest};
 use crate::{AppError, AppState, WindowState};
 use doppeldecker_core::generated_source::{GeneratedSourceStore, GeneratedWorkspaceReference};
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{BidirectionalQueueEndpoint, RemoteProfileBinding};
 use std::path::PathBuf;
 
@@ -35,7 +36,10 @@ pub(crate) fn prepare_target(
     if request.provider_kind() == doppeldecker_core::ProviderKind::Local {
         return Err(AppError::new(
             "invalid_input",
-            "Dieser Archivablauf benötigt eine entfernte Zielpane",
+            tr(
+                "Dieser Archivablauf benötigt eine entfernte Zielpane",
+                "This archive workflow requires a remote target pane",
+            ),
         ));
     }
     crate::bidirectional_commands::validate_registry_profile(app, request)?;
@@ -48,7 +52,7 @@ pub(crate) fn prepare_target(
         workspace: workspace.reference(),
         label: crate::file_commands::file_endpoint_label(&endpoint),
         notice: (request.provider_kind() == doppeldecker_core::ProviderKind::Sftp)
-            .then(|| doppeldecker_core::sftp::SFTP_WRITE_LIMITATION.to_owned()),
+            .then(|| doppeldecker_core::sftp::sftp_write_limitation().to_owned()),
         endpoint,
         profiles,
     };
@@ -64,7 +68,10 @@ pub(crate) fn validate_target<'a>(
         ("local", None) => Ok(None),
         ("local", Some(_)) => Err(AppError::new(
             "invalid_input",
-            "Lokales Entpackziel darf kein Remoteprofil enthalten",
+            tr(
+                "Lokales Entpackziel darf kein Remoteprofil enthalten",
+                "Local extraction target must not include a remote profile",
+            ),
         )),
         (_, Some(request))
             if request.root() == directory
@@ -75,7 +82,10 @@ pub(crate) fn validate_target<'a>(
         }
         _ => Err(AppError::new(
             "invalid_input",
-            "Entpackziel und gebundene Remote-Pane passen nicht zusammen",
+            tr(
+                "Entpackziel und gebundene Remote-Pane passen nicht zusammen",
+                "Extraction target and bound remote pane do not match",
+            ),
         )),
     }
 }

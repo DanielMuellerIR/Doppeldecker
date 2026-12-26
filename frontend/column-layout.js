@@ -6,6 +6,7 @@
 // (Bytes und mtime), unabhängig davon, wie breit eine Spalte gerade ist.
 
 import { byteUnits } from "./byte-units.js";
+import { entryDateSamples, formatDecimal, t } from "./i18n.js";
 import { $, readStoredValue, writeStoredValue } from "./ui-utils.js";
 
 const STORAGE_PREFIX = "doppeldecker-col";
@@ -20,37 +21,32 @@ const FIT_PADDING = 2;
  * gewählten Basis („MB" dezimal, „MiB" binär), deshalb ist das keine Konstante.
  */
 export function entrySizeSample() {
-  return `999,99 ${byteUnits().units[2]}`;
+  return `${formatDecimal(999.99, 2)} ${byteUnits().units[2]}`;
 }
 
-// Worst-Case-Muster der vier Datumsstufen aus `fmtEntryDate`. Ziffern werden
-// tabellarisch gerendert, jede „8“ ist also so breit wie jede andere Ziffer;
-// „September“ ist der längste deutsche Monatsname.
-const DATE_SAMPLES = [
-  "88.88.88",
-  "88.88.88, 88:88",
-  "88.88.8888, 88:88",
-  "88. September 8888 um 88:88",
-];
-
 /** Muster der ausführlichsten Datumsstufe — Zielbreite beim Anpassen an den Inhalt. */
-export const DATE_WIDEST_SAMPLE = DATE_SAMPLES[DATE_SAMPLES.length - 1];
+export function dateWidestSample() {
+  const samples = entryDateSamples();
+  return samples[samples.length - 1];
+}
+
+export const DATE_WIDEST_SAMPLE = entryDateSamples()[3];
 
 /** Mindestbreite je Datumsstufe. Nur für Diagnose und Tests; die Anzeige selbst
  *  entscheidet über `dateStageForWidth`. */
 export function DATE_STAGE_WIDTHS() {
   // Kein direkter Funktionsverweis: `Array.map` übergäbe den Index als zweites
   // Argument und würde ihn damit fälschlich als Messwurzel interpretieren.
-  return DATE_SAMPLES.map(sample => measureText(sample));
+  return entryDateSamples().map(sample => measureText(sample));
 }
 
 const COLUMNS = {
   size: { variable: "--col-size-w", fallback: 64, sample: () => entrySizeSample() },
-  kind: { variable: "--col-kind-w", fallback: 94, sample: () => "Symbolischer Link" },
-  date: { variable: "--col-date-w", fallback: 108, sample: () => DATE_SAMPLES[2] },
-  created: { variable: "--col-created-w", fallback: 108, sample: () => DATE_SAMPLES[2] },
-  owner: { variable: "--col-owner-w", fallback: 86, sample: () => "Eigentümer" },
-  group: { variable: "--col-group-w", fallback: 74, sample: () => "Gruppe" },
+  kind: { variable: "--col-kind-w", fallback: 94, sample: () => t("kind.symlink") },
+  date: { variable: "--col-date-w", fallback: 108, sample: () => entryDateSamples()[2] },
+  created: { variable: "--col-created-w", fallback: 108, sample: () => entryDateSamples()[2] },
+  owner: { variable: "--col-owner-w", fallback: 86, sample: () => t("column.owner") },
+  group: { variable: "--col-group-w", fallback: 74, sample: () => t("column.group") },
   permissions: { variable: "--col-permissions-w", fallback: 82, sample: () => "rwxrwxrwx" },
 };
 
@@ -118,8 +114,9 @@ function defaultWidth(key, root = document.body) {
  */
 export function dateStageForWidth(width, root = document.body) {
   let stage = 1;
-  for (let index = 0; index < DATE_SAMPLES.length; index += 1) {
-    if (width >= measureText(DATE_SAMPLES[index], root)) stage = index + 1;
+  const samples = entryDateSamples();
+  for (let index = 0; index < samples.length; index += 1) {
+    if (width >= measureText(samples[index], root)) stage = index + 1;
   }
   return stage;
 }

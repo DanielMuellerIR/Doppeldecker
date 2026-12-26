@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { createBrowserCleanup } from "./browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "./browser-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 const windowSessionWire = JSON.parse(await readFile(new URL("./tests/window-session-wire.json", import.meta.url), "utf8"));
@@ -93,7 +93,7 @@ async function runCase(name, query, test, contextOptions = {}) {
   });
   try {
     await page.goto(`${baseUrl}/${query}`, { waitUntil: "networkidle" });
-    await page.getByRole("listbox", { name: /Linke Dateiliste/ }).waitFor();
+    await page.getByRole("listbox", { name: new URLSearchParams(query).get("lang") === "en" ? /Left file list/ : /Linke Dateiliste/ }).waitFor();
     await test(page);
     const mockErrors = await page.evaluate(() => window.__DOPPELDECKER_MOCK_ERRORS__ || []);
     assert.deepEqual(mockErrors, [], "Die Mockbrücke meldete Laufzeitfehler.");
@@ -169,7 +169,7 @@ async function startBrowser() {
   }
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
-  const server = spawn("python3", ["tools/mock-ui-server.py", "--port", String(port)], {
+  const server = spawn(pythonCommand(), ["tools/mock-ui-server.py", "--port", String(port)], {
     cwd: new URL("..", import.meta.url),
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1876,6 +1876,7 @@ try {
     assert.equal(await left.getByRole("option", { name: /Alpha\.txt/ }).getAttribute("aria-selected"), "true");
     assert.equal(await left.locator('[data-sort="name"]').evaluate(el => el.classList.contains("desc")), true);
     assert.equal(await right.getByRole("tab").count(), 1);
+    assert.equal((await left.locator(".list-header").boundingBox()).y, (await right.locator(".list-header").boundingBox()).y);
     assert.equal(await right.locator(".path").inputValue(), "/mock/ziel");
     await left.getByRole("tab").first().press("ArrowRight");
     await left.getByRole("option", { name: /Schnell\.txt/ }).waitFor();
@@ -1885,6 +1886,7 @@ try {
     assert.equal(await right.evaluate(el => el.classList.contains("active")), true);
     await page.keyboard.press("Control+Shift+W");
     assert.equal(await right.getByRole("tab").count(), 1);
+    assert.equal((await left.locator(".list-header").boundingBox()).y, (await right.locator(".list-header").boundingBox()).y);
     assert.equal(await right.locator(".pane-tab-close").isDisabled(), true);
     assert.equal(await left.getByRole("tab").count(), 2);
     if (process.env.DOPPELDECKER_SCREENSHOT_DIR) {
@@ -1951,7 +1953,8 @@ try {
     await left.locator(".pane-tab-close").nth(1).click();
     await left.getByRole("option", { name: /Alpha\.txt/ }).waitFor();
     await page.waitForTimeout(300);
-    assert.equal(await left.getByRole("tab").count(), 1);
+    assert.equal(await left.getByRole("tab").count(), 0);
+    assert.equal(await left.locator(".pane-tab").count(), 1);
     assert.equal(await left.locator(".path").inputValue(), "/mock/quelle");
     assert.equal(await left.getByRole("option", { name: /Langsam\.txt/ }).count(), 0);
   });
@@ -2077,6 +2080,26 @@ try {
     const dialog = page.getByRole("dialog", { name: "Einstellungen" });
     await dialog.waitFor();
     assert.equal(await dialog.locator('input[name="icon"]').count(), 6);
+    const palette = dialog.getByRole("radiogroup", { name: "Farbwelt" });
+    assert.equal(await palette.locator("input:checked").inputValue(), "graphite");
+    const surfaces = new Set();
+    for (const mode of ["dark", "light"]) {
+      await dialog.getByLabel("Darstellung").selectOption(mode);
+      for (const choice of ["atlantic", "copper", "petrol", "graphite"]) {
+        await palette.locator(`input[value="${choice}"]`).check();
+        await page.waitForFunction(([expected, theme]) => {
+          const root = document.documentElement;
+          return root.dataset.palette === expected && root.dataset.resolvedTheme === theme
+            && window.__MOCK_DESKTOP__().preferences.palette === expected
+            && localStorage.getItem("doppeldecker-palette") === expected;
+        }, [choice, mode]);
+        surfaces.add(await page.locator(".pane").first().evaluate(el => getComputedStyle(el).backgroundColor));
+      }
+    }
+    assert.equal(surfaces.size, 8);
+    await dialog.getByLabel("Darstellung").selectOption("auto");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.dataset.resolvedTheme === "dark");
     for (const [label, pageId, url] of [
       ["Support", "support", "https://github.com/DanielMuellerIR/Doppeldecker/issues"],
       ["Impressum", "imprint", "https://dm0.de/impressum.html"],
@@ -2398,6 +2421,18 @@ try {
     await automatic.uncheck();
     assert.equal(await page.evaluate(() => localStorage.getItem("linuxAutomaticUpdates")), "false");
   }, { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+
+  await runCase("Windows erklärt vor dem Update das Schließen aller Fenster", "?lang=en&update=available", async page => {
+    const {update} = JSON.parse(await readFile(new URL("./tests/small-control-wire.json", import.meta.url)));
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/Installation closes all windows/).waitFor();
+    await dialog.getByRole("button", { name: "Download and Install" }).click();
+    await page.waitForFunction(() => window.__MOCK_UPDATES__().length === 2);
+    assert.deepEqual(await page.evaluate(() => window.__MOCK_UPDATES__()), [
+      { command: "check_for_update" },
+      { command: "install_update", expectedVersion: update.available.version },
+    ]);
+  }, { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
 
   await runCase("Aktueller Stand lädt kein Update", "", async page => {
     await page.evaluate(() => { void window.__MOCK_EMIT__("menu", "check_updates"); });
@@ -3010,9 +3045,10 @@ try {
     await page.keyboard.press("Shift+F10");
     const menu = page.getByRole("menu", { name: "Dateiaktionen" });
     assert.equal(await menu.count(), 1);
+    const isMac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     await page.keyboard.press("End");
     assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()),
-      "Darstellungsoptionen …  (⌘J)");
+      `Darstellungsoptionen …  (${isMac ? "⌘J" : "Strg+J"})`);
     await page.keyboard.press("Escape");
     assert.equal(await menu.count(), 0);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("role")), "listbox");
@@ -3047,8 +3083,9 @@ try {
     await list.click({ button: "right", position: { x: 12, y: 300 } });
     const menu = page.getByRole("menu", { name: "Dateiaktionen" });
     assert.equal(await list.locator('[aria-selected="true"]').count(), 0);
+    const isMac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
-      "Neuer Ordner  (⌘⇧N)", "Dateien einfügen", ...(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform)) ? ["Dateien hierher bewegen  (⌥⌘V)"] : []), "Darstellungsoptionen …  (⌘J)",
+      `Neuer Ordner  (${isMac ? "⌘⇧N" : "Strg+Umschalt+N"})`, "Dateien einfügen", ...(isMac ? ["Dateien hierher bewegen  (⌥⌘V)"] : []), `Darstellungsoptionen …  (${isMac ? "⌘J" : "Strg+J"})`,
     ]);
     await page.keyboard.press("Escape");
     await file.click({ button: "right" });
@@ -3094,11 +3131,12 @@ try {
     assert.equal(await page.locator("#queue-count").innerText(), "0");
     await page.keyboard.press("Shift+F10");
     const menu = page.getByRole("menu", { name: "Dateiaktionen" });
+    const isMac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
-      "Informationen  (⌘I)",
-      "Neuer Ordner  (⌘⇧N)",
-      "Dateien einfügen", ...(await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform)) ? ["Dateien hierher bewegen  (⌥⌘V)"] : []),
-      "Darstellungsoptionen …  (⌘J)",
+      `Informationen  (${isMac ? "⌘I" : "Strg+I"})`,
+      `Neuer Ordner  (${isMac ? "⌘⇧N" : "Strg+Umschalt+N"})`,
+      "Dateien einfügen", ...(isMac ? ["Dateien hierher bewegen  (⌥⌘V)"] : []),
+      `Darstellungsoptionen …  (${isMac ? "⌘J" : "Strg+J"})`,
     ]);
     await menu.getByRole("menuitem", { name: /Informationen/ }).click();
     const information = page.getByRole("dialog", { name: /Informationen · �\.txt/ });
@@ -3136,36 +3174,147 @@ try {
     assert.equal(await page.locator("#modal-input").count(), 0);
   });
 
-  await runCase("Schlanker Fensterkopf: Version und Queue neben sicherer Drag-Fläche", "", async page => {
-    // macOS-Realität erzwingen: Im Overlay sitzen die Ampelknöpfe über der
-    // Seitenleiste, deshalb reserviert der Kopf oben nur ihren Platz.
-    await page.evaluate(() => { document.documentElement.dataset.platform = "macos"; });
-    // Kein Programmname und kein Logo mehr — die Version übernimmt den Ampelplatz.
-    assert.equal(await page.locator(".side-brand .logo").count(), 0);
-    assert.equal(await page.locator(".side-brand .brand-name").count(), 0);
-    await page.waitForFunction(() => /^v\d/.test(document.querySelector("#side-version")?.textContent || ""));
-    // Tauri startet das Ziehen nur, wenn das direkt getroffene Element selbst
-    // data-tauri-drag-region trägt. Nur der echte Queue-Knopf ist ausgenommen.
-    const uncovered = await page.evaluate(() => {
-      const brand = document.querySelector(".side-brand");
-      const rect = brand.getBoundingClientRect();
-      const problems = [];
-      for (let y = Math.ceil(rect.top) + 2; y < rect.bottom - 2; y += 5) {
-        for (let x = Math.ceil(rect.left) + 2; x < rect.right - 2; x += 6) {
-          const hit = document.elementFromPoint(x, y);
-          if (!hit || !brand.contains(hit)) continue;
-          if (hit.closest("#btn-queue")) continue;
-          if (hit.hasAttribute("data-tauri-drag-region")) continue;
-          problems.push(`<${hit.tagName.toLowerCase()} class="${hit.className}">`);
+  await runCase("Werkzeugleiste passt in beide Mindestbreiten und merkt Auswahl und Reihenfolge", "?demo=1", async page => {
+    const head = page.locator(".window-head");
+    assert.equal(await head.locator(".window-version").innerText(), JSON.parse(await readFile(new URL("../package.json", import.meta.url))).version);
+    await head.click({ button: "right" });
+    await page.getByRole("menuitem", { name: /Werkzeugleiste anpassen/ }).click();
+    const editor = page.locator("#toolbar-editor");
+    await editor.getByRole("button", { name: "Aktualisieren hinzufügen" }).click();
+    await editor.getByRole("button", { name: "Aktualisieren nach oben" }).press("Alt+ArrowUp");
+    const rows = editor.locator(".toolbar-order > div");
+    await rows.nth(2).dispatchEvent("pointerdown", { isPrimary: true, pointerId: 121, button: 0 });
+    const start = await rows.nth(2).boundingBox();
+    const end = await rows.first().boundingBox();
+    await page.mouse.move(start.x + 12, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 12, end.y + end.height / 2, { steps: 4 });
+    await rows.nth(2).dispatchEvent("pointerup", { pointerId: 121 });
+    assert.notEqual(await head.locator("[data-tool]").first().getAttribute("data-tool"), "refresh");
+    await page.mouse.up();
+    assert.equal(await head.locator("[data-tool]").first().getAttribute("data-tool"), "refresh");
+    await editor.getByRole("button", { name: "Inspektor entfernen" }).click();
+    await editor.getByLabel("Nur Symbole").check();
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await head.locator('[data-tool="refresh"]').waitFor();
+    assert.equal(await head.locator("[data-tool]").first().getAttribute("data-tool"), "refresh");
+    assert.ok(await head.locator("#btn-inspector").isHidden());
+    assert.ok(await head.locator(".tool-caption").first().isHidden());
+    await head.locator("#btn-settings").click();
+    await page.locator(".toolbar-settings summary").click();
+    await editor.getByLabel("Nur Symbole").uncheck();
+    const additions = editor.locator(".toolbar-available button");
+    while (await additions.count()) await additions.first().click();
+    await page.keyboard.press("Escape");
+    for (const platform of ["macos", "linux"]) {
+      await page.evaluate(value => { document.documentElement.dataset.platform = value; }, platform);
+      await page.setViewportSize({ width: 760, height: 480 });
+      await page.waitForFunction(() => document.querySelector(".window-head").classList.contains("icons-only"));
+      assert.ok(await head.evaluate(node => node.scrollWidth <= node.clientWidth));
+      assert.ok((await head.locator(".window-drag-region").boundingBox()).width >= 64);
+    }
+    await head.locator('[data-tool="view_options"]').click();
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    await head.locator("#btn-settings").click();
+    await page.locator(".toolbar-settings summary").click();
+    await editor.getByRole("button", { name: "Standard wiederherstellen" }).click();
+    await page.keyboard.press("Escape");
+    assert.equal(await head.locator("[data-tool]").count(), 3);
+  });
+
+  await runCase("Ordneranzeigenamen ändern nur Ansicht und Suche", "?keyboard=1&localized=1", async page => {
+    const pane = page.locator('.pane[data-side="left"]');
+    assert.equal(await pane.locator(".path-current").innerText(), "Schreibtisch");
+    assert.equal(await pane.locator(".pane-tab-select").first().innerText(), "Schreibtisch");
+    await pane.locator(".filter-toggle").click();
+    for (const query of ["progra", "bild"]) {
+      await pane.getByRole("searchbox").fill(query);
+      assert.deepEqual(await pane.locator(".r-name").allTextContents(), ["Programme"]);
+    }
+    await pane.locator(".r-name").first().dblclick();
+    await page.waitForFunction(() => window.__MOCK_SCAN_CALLS__().some(call => call.path === "/mock/quelle/Bilder"));
+    assert.equal(await pane.locator(".path-current").innerText(), "Programme");
+  });
+
+  await runCase("Symbolvorschau wechselt pro Ordner und ignoriert verspätete Bilder", "?demo=1&delayedIcons=1", async page => {
+    const pane = page.locator('.pane[data-side="left"]');
+    const pictures = pane.locator(".row .file-icon[data-picture]");
+    await pictures.first().waitFor();
+    assert.equal(await pictures.count(), 3);
+    await pane.getByRole("listbox").focus();
+    await page.keyboard.press("Control+J");
+    const toggle = pane.getByLabel("Symbolvorschau einblenden", { exact: true });
+    assert.ok(await toggle.isChecked());
+    await toggle.uncheck();
+    assert.equal(await pictures.count(), 0);
+    await toggle.check();
+    await page.waitForFunction(() => !!window.completeIcons);
+    await toggle.uncheck();
+    await page.evaluate(() => window.completeIcons());
+    assert.equal(await pictures.count(), 0);
+    assert.equal(await page.locator('.pane[data-side="right"] .file-icon[data-picture]').count(), 3);
+    await page.reload();
+    await pane.locator(".row").first().waitFor();
+    assert.equal(await pictures.count(), 0);
+  });
+
+  await runCase("Dateitypsymbole bündeln sichtbare Endungen und verwerfen alte Zeilen", "?demo=1", async page => {
+    const result = await page.evaluate(async () => {
+      const { fileGlyph } = await import("./glyphs.js");
+      const original = window.__TAURI__.core.invoke;
+      const calls = [];
+      window.__TAURI__.core.invoke = async (command, args) => {
+        if (command !== "file_type_icons") return original(command, args);
+        calls.push(args.keys);
+        if (args.keys.includes("testretry") && calls.filter(keys => keys.includes("testretry")).length === 1) {
+          throw new Error("Vorübergehend offline");
         }
-      }
-      // Kompakt melden: jede problematische Element-Klasse nur einmal.
-      return [...new Set(problems)];
+        return args.keys.map(() => "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+      };
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;top:0;left:0;width:500px";
+      document.body.append(box);
+      const old = fileGlyph({ name: "entfernt.testold" });
+      box.append(old);
+      old.remove();
+      for (let i=0; i<21; ++i) box.append(fileGlyph({ name: "privat.Typ" + (i % 16) }));
+      for (let i=0; i<60 && box.querySelectorAll("img").length !== 21; ++i) await new Promise(requestAnimationFrame);
+      const images = box.querySelectorAll("img").length;
+      box.replaceChildren(fileGlyph({ name: "a.testretry" }));
+      for (let i=0; i<60 && !calls.some(keys => keys.includes("testretry")); ++i) await new Promise(requestAnimationFrame);
+      box.replaceChildren(fileGlyph({ name: "b.testretry" }));
+      for (let i=0; i<60 && !box.querySelector("img"); ++i) await new Promise(requestAnimationFrame);
+      if (!box.querySelector("img")) throw Error("Keine neue Abfrage nach Symbolfehler");
+      box.remove();
+      window.__TAURI__.core.invoke = original;
+      return { images, calls: calls.filter(keys => keys.some(key => key.startsWith("typ"))) };
     });
-    assert.deepEqual(uncovered, [], "Nicht ziehbare Punkte im Fensterkopf gefunden.");
+    assert.equal(result.images, 21);
+    assert.ok(result.calls.every(keys => keys.length <= 12));
+    assert.deepEqual(result.calls.flat().sort(), Array.from({length: 16}, (_, i) => "typ" + i).sort());
+  });
+
+  await runCase("Gemeinsamer Fensterkopf mit freier Ziehfläche und Queue", "", async page => {
+    for (const platform of ["macos", "linux"]) {
+      await page.evaluate(value => { document.documentElement.dataset.platform = value; }, platform);
+      await page.setViewportSize({ width: 760, height: 480 });
+      const result = await page.locator(".window-head").evaluate(head => {
+        const drag = head.querySelector(".window-drag-region").getBoundingClientRect();
+        const atCenter = rect => document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return {
+          width: drag.width, height: drag.height,
+          marked: atCenter(drag).hasAttribute("data-tauri-drag-region"),
+          clickable: [...head.querySelectorAll("button")].every(button =>
+            button.contains(atCenter(button.getBoundingClientRect()))),
+        };
+      });
+      assert.ok(result.marked && result.width >= 64 && result.height >= 28 && result.clickable);
+    }
     assert.equal(await page.locator("#btn-queue").getAttribute("aria-expanded"), "false");
     await page.locator("#btn-queue").click();
-    await page.getByRole("dialog", { name: "Operations-Queue" }).waitFor();
+    await page.getByRole("dialog", { name: "Übertragungen" }).waitFor();
     assert.equal(await page.locator("#btn-queue").getAttribute("aria-expanded"), "true");
     await page.locator("#queue-popover-close").click();
   });
@@ -3196,7 +3345,7 @@ try {
     await meldung.getByText(/zweite Meldung/).waitFor();
     assert.equal(await page.locator("#btn-queue").getAttribute("aria-expanded"), "false");
     await meldung.getByRole("button", { name: "Queue öffnen" }).click();
-    await page.getByRole("dialog", { name: "Operations-Queue" }).waitFor();
+    await page.getByRole("dialog", { name: "Übertragungen" }).waitFor();
     assert.equal(await page.locator("#btn-queue").getAttribute("aria-expanded"), "true");
     await page.locator("#queue-popover-close").click();
   });
@@ -3213,53 +3362,32 @@ try {
     );
   });
 
-  await runCase("Pane-Köpfe haben freie Fenster-Drag-Flächen ohne Rollen", "", async page => {
-    const result = await page.evaluate(() => {
-      const panes = [...document.querySelectorAll(".pane")];
-      return panes.map((pane) => {
-        const zone = pane.querySelector(".pane-drag-region");
-        const rect = zone?.getBoundingClientRect();
-        const hit = rect && document.elementFromPoint(
-          rect.left + rect.width / 2,
-          rect.top + rect.height / 2,
-        );
-        const controls = [...pane.querySelectorAll(".pane-head button, .pane-head .path")];
-        return {
-          side: pane.dataset.side,
-          empty: zone?.textContent.trim() === "" && zone?.childElementCount === 0,
-          directlyMarked: zone?.hasAttribute("data-tauri-drag-region") === true,
-          freeOfLabel: zone?.getAttribute("aria-label") === null,
-          hitIsZone: hit === zone,
-          width: Math.round(rect?.width ?? 0),
-          height: Math.round(rect?.height ?? 0),
-          controlsRemainClickable: controls.every((control) => {
-            const controlRect = control.getBoundingClientRect();
-            const controlHit = document.elementFromPoint(
-              controlRect.left + controlRect.width / 2,
-              controlRect.top + controlRect.height / 2,
-            );
-            return !control.hasAttribute("data-tauri-drag-region")
-              && (controlHit === control || control.contains(controlHit));
-          }),
-          listLabel: pane.querySelector(".listing")?.getAttribute("aria-label"),
-        };
-      });
-    });
-    // Tauri wertet nur das direkt getroffene Element aus. Der mittige Treffertest
-    // verhindert deshalb, dass später ein überlagerndes Kind die Ziehfläche bricht.
-    assert.deepEqual(result.map(({ side }) => side), ["left", "right"]);
-    assert.ok(result.every(zone => zone.empty && zone.freeOfLabel && zone.directlyMarked && zone.hitIsZone));
-    assert.ok(result.every(zone => zone.width >= 64 && zone.height >= 28), "Eine Pane-Ziehfläche ist zu klein.");
-    assert.ok(result.every(zone => zone.controlsRemainClickable), "Ein Pane-Bedienelement wird von der Ziehfläche überdeckt.");
-    assert.deepEqual(result.map(zone => zone.listLabel), ["Linke Dateiliste", "Rechte Dateiliste"]);
+  await runCase("Pane-Köpfe zeigen Pfadsegmente und editierbare Pfade ohne Rollen", "", async page => {
     assert.equal(await page.locator(".role-badge").count(), 0);
-
-    // Die Pfadeingaben bleiben echte Eingabefelder und dürfen nicht vom Ziehen
-    // abgefangen werden. Ein Klick muss deshalb jeweils den Fokus setzen.
     for (const side of ["left", "right"]) {
-      const path = page.locator(`.pane[data-side="${side}"] .path`);
-      await path.click();
+      const pane = page.locator(`.pane[data-side="${side}"]`);
+      const path = pane.locator(".path");
+      assert.equal(await pane.locator(".listing").getAttribute("aria-label"),
+        side === "left" ? "Linke Dateiliste" : "Rechte Dateiliste");
+      assert.equal(await pane.locator(".pane-tabs").isVisible(), false);
+      assert.equal(await pane.locator(".pane-filter").isVisible(), false);
+      assert.ok((await pane.locator(".listing").boundingBox()).y < 120);
+      await pane.locator(".path-current").click();
       assert.equal(await path.evaluate(input => document.activeElement === input), true);
+      const original = await path.inputValue();
+      await path.fill("/nicht-übernehmen");
+      await pane.locator(".listing").focus();
+      assert.equal(await path.inputValue(), original);
+      await pane.locator(".path-current").press("Enter");
+      await path.fill("/abbrechen");
+      await path.press("Escape");
+      assert.equal(await path.inputValue(), original);
+      await pane.locator(".path-parent").last().click();
+      await page.waitForFunction(s => document.querySelector(`[data-side="${s}"] .path`).value === "/mock", side);
+      await page.keyboard.press("Control+f");
+      assert.equal(await pane.getByRole("searchbox").evaluate(el => el === document.activeElement), true);
+      await page.keyboard.press("Escape");
+      assert.equal(await pane.locator(".pane-filter").isVisible(), false);
     }
   });
 
@@ -3675,7 +3803,13 @@ try {
         assert.deepEqual(error, contract.failedSnapshot.loadError);
       } else {
         const snapshot = {
-          preferences: contract.patch, revision: before.revision + 1, needsMigration: false, loadError: null,
+          preferences: contract.patch,
+          revision: before.revision + 1,
+          needsMigration: false,
+          loadError: null,
+          activeLanguage: "de",
+          regionalLocale: "de-DE",
+          languageRestartRequired: true,
         };
         assert.deepEqual(after, snapshot);
         assert.deepEqual(event, snapshot);
@@ -4742,9 +4876,29 @@ try {
     assert.equal(offsets.date[0], offsets.date[1], "Datumsspalte von Kopf und Zeile verschoben.");
   });
 
+  await runCase("Schnellfilter bleibt beim Schließen der Darstellungsoptionen erhalten", "", async page => {
+    await page.setViewportSize({ width: 760, height: 480 });
+    const pane = page.locator(".pane.active");
+    await pane.locator(".filter-toggle").click();
+    const filter = pane.getByRole("searchbox");
+    await filter.fill("txt");
+    const toggle = pane.locator(".view-options-toggle");
+    await toggle.click();
+    const panel = pane.locator(".view-options-popover");
+    await panel.waitFor();
+    const box = await toggle.boundingBox();
+    assert.ok((await panel.boundingBox()).y >= box.y + box.height);
+    await page.keyboard.press("Escape");
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await filter.inputValue(), "txt");
+    await page.keyboard.press("Escape");
+    assert.equal(await filter.isVisible(), false);
+  });
+
   await runCase("Schnellfilter findet Unicode-Normalformen und erhält Aktionsnamen", "?unicodeFilter=1", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+    await pane.locator(".filter-toggle").click();
     const filter = pane.getByRole("searchbox", { name: "Name oder Endung links filtern" });
     const sourceRoot = await pane.locator(".path").inputValue();
     await filter.fill("CAFÉ");
@@ -4762,6 +4916,7 @@ try {
   await runCase("Schnellfilter bindet Auswahl und Dateiaktionen an sichtbare Einträge", "?mixedSort=1", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+    await pane.locator(".filter-toggle").click();
     const filter = pane.getByRole("searchbox", { name: "Name oder Endung links filtern" });
     const kind = pane.getByRole("combobox", { name: "Dateityp links filtern" });
     const initialCalls = await page.evaluate(() => window.__MOCK_SCAN_CALLS__().length);
@@ -4790,9 +4945,10 @@ try {
     assert.equal(await list.getByRole("option").count(), 2);
     if (process.env.DOPPELDECKER_UI_EVIDENCE_DIR) await page.screenshot({ path: `${process.env.DOPPELDECKER_UI_EVIDENCE_DIR}/pane-filter-light-review.png` });
     await filter.press("Escape");
-    assert.equal(await kind.inputValue(), "all");
+    assert.equal(await pane.locator(".pane-filter-kind").inputValue(), "all");
     assert.equal(await list.getByRole("option").count(), 3);
     assert.equal(await list.evaluate(element => document.activeElement === element), true);
+    await pane.locator(".filter-toggle").click();
     await filter.fill("kein Treffer");
     await pane.getByRole("button", { name: "Linken Filter leeren" }).click();
     assert.equal(await list.getByRole("option").count(), 3);
@@ -4800,13 +4956,14 @@ try {
     await pane.locator(".path").fill("/mock/anderer-ordner");
     await pane.locator(".path").press("Enter");
     await page.waitForFunction(() => document.querySelector('.pane[data-side="left"] .pane-filter-kind').value === "all");
-    assert.equal(await filter.inputValue(), "");
+    assert.equal(await pane.locator(".pane-filter-text").inputValue(), "");
   });
 
   await runCase("Schnellfilter erhält die sichere Objektidentität bei gleich aussehenden Namen", "?unsafe=1", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
     await list.locator(".row:not(.unsafe-name)").click();
+    await pane.locator(".filter-toggle").click();
     await pane.getByRole("searchbox").fill(".txt");
     await pane.locator(".col-size").click();
     await pane.locator(".col-size").click();
@@ -4822,6 +4979,7 @@ try {
   await runCase("Schnellfilter bleibt bei großen Listen virtualisiert und je Pane getrennt", "?entries=5000", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+    await pane.locator(".filter-toggle").click();
     const filter = pane.getByRole("searchbox", { name: "Name oder Endung links filtern" });
     await filter.fill("Datei-0");
     assert.equal(await list.getAttribute("data-virtualized"), "true");
@@ -4834,7 +4992,7 @@ try {
     assert.match(await list.getByRole("option").innerText(), /Datei-05000.txt/);
     const active = await list.getAttribute("aria-activedescendant");
     assert.equal(await page.locator(`#${active}`).count(), 1);
-    assert.equal(await page.getByRole("searchbox", { name: "Name oder Endung rechts filtern" }).inputValue(), "");
+    assert.equal(await page.locator('[data-side="right"] .pane-filter-text').inputValue(), "");
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "theme_dark"));
     assert.equal(await page.locator("html").getAttribute("data-resolved-theme"), "dark");
     await page.setViewportSize({ width: 1040, height: 700 });
@@ -8045,10 +8203,10 @@ try {
     await page.locator("#btn-queue").click();
     const early = page.locator('[data-queue-id="mock-bidi-frueh"]');
     const journal = page.locator('[data-queue-id="mock-bidi-journal"]');
-    await early.getByRole("button", { name: "Neu prüfen" }).waitFor();
+    await early.getByRole("button", { name: "Erneut versuchen" }).waitFor();
     assert.equal(await early.getByRole("button", { name: "Recovery" }).count(), 0);
     await journal.getByRole("button", { name: "Recovery" }).waitFor();
-    assert.equal(await journal.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await journal.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
   });
 
   for (const theme of ["light", "dark"]) {
@@ -8113,7 +8271,7 @@ try {
     await page.locator("#btn-queue").click();
     const row = page.locator('[data-queue-id="mock-1"]');
     await row.getByRole("button", { name: "Recovery" }).waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
   });
 
   await runCase("Bidirektionaler Terminalfehler bietet nur den persistenten Queue-Abschluss an", "?bidirectionalTerminalCommitFailure=1", async page => {
@@ -8135,7 +8293,7 @@ try {
     await page.locator("#btn-queue").click();
     const row = page.locator('[data-queue-id="mock-1"]');
     await row.getByRole("button", { name: "Abschluss prüfen" }).waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     assert.equal(await row.getByRole("button", { name: "Recovery", exact: true }).count(), 0);
     await row.getByRole("button", { name: "Abschluss prüfen" }).click();
     await page.getByText(/bereits ausgeführte bidirektionale Lauf ist jetzt terminal/).waitFor();
@@ -8152,7 +8310,7 @@ try {
     await page.locator("#btn-queue").click();
     let row = page.locator(`[data-queue-id="${completed.operation_id}"]`);
     await row.getByRole("button", { name: "Abschluss prüfen" }).waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     await row.getByRole("button", { name: "Abschluss prüfen" }).click();
     await page.getByText(/bereits ausgeführte bidirektionale Lauf ist jetzt terminal/).waitFor();
     await page.waitForFunction(() =>
@@ -8165,7 +8323,7 @@ try {
     await page.locator("#btn-queue").click();
     row = page.locator(`[data-queue-id="${cancelled.operation_id}"]`);
     await row.getByRole("button", { name: "Abschluss prüfen" }).waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     await row.getByRole("button", { name: "Abschluss prüfen" }).click();
     await page.getByText(/bereits ausgeführte bidirektionale Lauf ist jetzt terminal/).waitFor();
     await page.waitForFunction(() =>
@@ -8441,6 +8599,163 @@ try {
     assert.deepEqual(calls.at(-1), { command: "discard_resumable_copy", args: { operationId: "teilkopie-probe" } });
   });
 
+  await runCase("Queue schließt einzelne und alle normalen Fehler ohne Wiederholung", "", async page => {
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      const failure = id => ({
+        operation_id: id, operation: { type: "File", kind: "Copy", items: ["/mock/bild.png"], destination: "/mock/ziel" },
+        created_unix_ms: 1798153200000, state: "Failed", attempts: 1, progress: {},
+        error: "Verbindung getrennt", error_code: "io",
+      });
+      queue.revision = 42;
+      queue.dismissible_failures = ["eins", "zwei", "drei"];
+      queue.finished_results = ["fertig"];
+      queue.entries = [
+        { ...failure("fertig"), state: "Completed", error: null, error_code: null },
+        { ...failure("sicherung"), state: "Completed", error: null, error_code: null, retained_backup_paths: ["/mock/erhalten"] },
+        ...queue.dismissible_failures.map(failure),
+        { ...failure("prüfen"), error_code: "outcome_unclear", error: "Zielzustand prüfen" },
+      ];
+    });
+    await page.locator("#btn-queue").click();
+    const box = page.getByRole("dialog", { name: "Übertragungen" });
+    assert.equal(await page.locator("#queue-count").textContent(), "5");
+    assert.equal(await box.locator('[data-queue-id="fertig"]').isVisible(), false);
+    assert.equal(await box.locator('[data-queue-id="prüfen"] [data-queue-action="dismiss"]').count(), 0);
+    assert.match(await box.locator("#queue-popover-state").innerText(), /2 zu prüfen · 3 fehlgeschlagen/);
+    const first = box.locator('[data-queue-id="drei"]');
+    assert.match(await first.innerText(), /2026/);
+    await first.getByRole("button", { name: "Schließen", exact: true }).press("Enter");
+    await first.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.queueAction), "dismiss");
+    await box.getByRole("button", { name: "2 Fehlermeldungen schließen" }).evaluate(button => {
+      const core = window.__TAURI__.core;
+      const invoke = core.invoke;
+      window.__dismissCalls = 0;
+      core.invoke = (command, args) => {
+        if (command === "dismiss_queue_failures") window.__dismissCalls++;
+        return invoke(command, args);
+      };
+      button.click();
+      button.click();
+    });
+    await box.locator("#queue-dismiss-all").waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => window.__dismissCalls), 1);
+    assert.equal(await page.locator("#queue-count").textContent(), "2");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "queue-popover-close");
+    assert.deepEqual(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries
+      .map(e => [e.operation_id, e.state, e.attempts])), [["fertig", "Completed", 1], ["sicherung", "Completed", 1], ["prüfen", "Failed", 1]]);
+    await box.getByText("In dieser Sitzung beendet (1)").click();
+    await box.locator('[data-queue-id="fertig"]').waitFor();
+  });
+
+  await runCase("Queue schließt nach einer zwischenzeitlichen Änderung keine neue Auswahl", "", async page => {
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.revision = 15;
+      queue.dismissible_failures = ["alt"];
+      queue.entries = [{
+        operation_id: "alt", operation: { type: "File", kind: "Copy", items: ["/mock/alt"], destination: "/mock/ziel" },
+        state: "Failed", attempts: 1, progress: {}, error: "Verbindung getrennt", error_code: "io",
+      }];
+    });
+    await page.locator("#btn-queue").click();
+    const dismiss = page.locator('[data-queue-id="alt"] [data-queue-action="dismiss"]');
+    await dismiss.waitFor();
+    await page.evaluate(() => {
+      // Der Worker hat den Auftrag geändert, sein Ereignis ist noch unterwegs.
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.revision++;
+      queue.entries.push({ ...queue.entries[0], operation_id: "neu" });
+      queue.dismissible_failures.push("neu");
+    });
+    await dismiss.click();
+    await page.locator('[data-queue-id="neu"]').waitFor({ state: "attached" });
+    assert.equal(await page.locator("#queue-count").textContent(), "2");
+    assert.deepEqual(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries
+      .map(e => [e.operation_id, e.attempts])), [["alt", 1], ["neu", 1]]);
+  });
+
+  await runCase("Sammelschließen bindet Auswahl bei Drücken für Maus und Leertaste", "", async page => {
+    for (const [mode, baseRevision] of [["mouse", 20], ["space", 30]]) {
+      await page.evaluate(revision => {
+        const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+        queue.revision = revision;
+        queue.dismissible_failures = ["f1", "f2"];
+        queue.entries = ["f1", "f2"].map(id => ({
+          operation_id: id,
+          operation: { type: "File", kind: "Copy", items: [`/mock/${id}`], destination: "/mock/ziel" },
+          state: "Failed", attempts: 1, progress: {}, error: "Timeout", error_code: "io",
+        }));
+      }, baseRevision);
+      if (await page.locator("#queue-popover").isHidden()) await page.locator("#btn-queue").click();
+      else await page.evaluate(() => window.__MOCK_EMIT__("queue-updated", structuredClone(window.__DOPPELDECKER_MOCK_QUEUE__)));
+      const button = page.locator("#queue-dismiss-all");
+      await button.waitFor({ state: "visible" });
+      if (mode === "mouse") {
+        await button.dispatchEvent("pointerdown");
+      } else {
+        await button.focus();
+        await button.dispatchEvent("keydown", { key: " " });
+      }
+      // Zwischen Drücken und Loslassen trifft ein neuer Fehler samt neuer Revision ein.
+      await page.evaluate(() => {
+        const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+        queue.revision++;
+        queue.entries.push({
+          operation_id: "f3",
+          operation: { type: "File", kind: "Copy", items: ["/mock/f3"], destination: "/mock/ziel" },
+          state: "Failed", attempts: 1, progress: {}, error: "Neu", error_code: "io",
+        });
+        queue.dismissible_failures.push("f3");
+        window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+      });
+      await button.dispatchEvent("click");
+      await page.locator("#dock").filter({ hasText: "Fehlermeldungen schließen" }).waitFor({ state: "visible" });
+      await page.locator('[data-queue-id="f3"]').waitFor({ state: "attached" });
+      assert.deepEqual(
+        await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.map(e => e.operation_id)),
+        ["f1", "f2", "f3"],
+        `Modus ${mode} darf neu eingetroffene Fehler nicht still entfernen`,
+      );
+    }
+  });
+
+  await runCase("Fokus auf Ziel-Summary springt bei Queue-Update nicht auf Erneut versuchen", "", async page => {
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.revision = 30;
+      queue.dismissible_failures = ["f1"];
+      queue.entries = [{
+        operation_id: "f1",
+        operation: { type: "File", kind: "Copy", items: ["/mock/datei.txt"], destination: "/mock/ziel" },
+        state: "Failed", attempts: 1, progress: {}, error: "Zugriff verweigert", error_code: "permission_denied",
+      }];
+    });
+    await page.locator("#btn-queue").click();
+    const summary = page.locator('[data-queue-id="f1"] .queue-route > summary');
+    await summary.waitFor();
+    await summary.focus();
+    assert.equal(await page.evaluate(() => document.activeElement?.matches?.(".queue-route > summary")), true);
+    await page.evaluate(() => {
+      const queue = window.__DOPPELDECKER_MOCK_QUEUE__;
+      queue.revision++;
+      queue.entries.push({
+        operation_id: "f2",
+        operation: { type: "File", kind: "Copy", items: ["/mock/andere.txt"], destination: "/mock/ziel" },
+        state: "Failed", attempts: 1, progress: {}, error: "Voll", error_code: "io",
+      });
+      queue.dismissible_failures.push("f2");
+      window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
+    });
+    const activeInfo = await page.evaluate(() => ({
+      isRouteSummary: document.activeElement?.matches?.(".queue-route > summary") || false,
+      queueId: document.activeElement?.closest?.("[data-queue-id]")?.dataset.queueId || null,
+      action: document.activeElement?.dataset?.queueAction || null,
+    }));
+    assert.deepEqual(activeInfo, { isRouteSummary: true, queueId: "f1", action: null });
+  });
+
   await runCase("Queue-Pause, Driftwirkung und Entfernen", "", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
     await page.locator("#btn-sync-simulate").click();
@@ -8465,7 +8780,7 @@ try {
     const remove = page.getByRole("button", { name: "Entfernen" });
     await remove.waitFor();
     await remove.click();
-    assert.match(await page.locator("#queue-popover-list").innerText(), /Queue ist leer/);
+    assert.match(await page.locator("#queue-popover-list").innerText(), /Keine offenen Übertragungen/);
   });
 
   for (const attentionType of ["LocalFileCommit", "BestEffortCommitDowngrade"]) {
@@ -8546,16 +8861,16 @@ try {
 
   await runCase("Nicht gestarteter WebDAV-Altplan lässt sich typisiert verwerfen", "?legacyWebdav=failed", async page => {
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     await popover.getByRole("button", { name: "Nicht gestarteten Altplan verwerfen" }).click();
-    await popover.getByText("Queue ist leer").waitFor();
+    await popover.getByText("Keine offenen Übertragungen").waitFor();
   });
 
   await runCase("Mögliche WebDAV-Altteilwirkung verlangt Prüfung und schließt terminal", "?legacyWebdav=interrupted", async page => {
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     await popover.getByRole("button", { name: "Wirkung geprüft und schließen" }).click();
     const confirmation = page.getByRole("dialog", { name: "Alten WebDAV-Löschlauf schließen" });
     await confirmation.waitFor();
@@ -8565,7 +8880,7 @@ try {
     await page.locator("#btn-queue").click();
     await popover.getByText(/Manuelle Prüfung wurde bestätigt/).waitFor();
     assert.match(await popover.innerText(), /abgebrochen/i);
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
   });
 
   await runCase("Sync-Abbruch hält das offene Queue-Popover und seinen Fokus", "", async page => {
@@ -8589,7 +8904,7 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
     const approve = popover.getByRole("button", { name: "Plan bestätigen" });
     await approve.click();
     await page.getByRole("dialog", { name: "Sync ausführen" })
@@ -8640,7 +8955,7 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
     const row = popover.locator('[data-queue-id="mock-conflict-attention"]');
     await row.getByRole("button", { name: "Verwerfen" }).click();
     let confirmation = page.getByRole("dialog", { name: "Operation verwerfen" });
@@ -8682,10 +8997,10 @@ try {
       },theme);
       await page.setViewportSize({width,height:600});
       await page.locator("#btn-queue").click();
-      const popover=page.getByRole("dialog",{name:"Operations-Queue"});
+      const popover=page.getByRole("dialog",{name:"Übertragungen"});
       const row=popover.locator('[data-queue-id="0123456789abcdef0123456789abcdef"]');
       await row.getByText(/Entfernten Namenstausch prüfen · FTPS · test.example:2121 · \/pane/).waitFor();
-      assert.equal(await row.getByRole("button",{name:"Neu prüfen"}).count(),0);
+      assert.equal(await row.getByRole("button",{name:"Erneut versuchen"}).count(),0);
       await row.getByText(/^Namenslage ·/).click();
       const names=row.getByRole("textbox",{name:"Gespeicherte Namenslage des Dateinamenzyklus"});
       assert.match(await names.inputValue(),/"aaab" → Ziel "ab"; letzter Stand: "aaab" oder "ab" \(Ausgang unklar\)/);
@@ -8722,12 +9037,12 @@ try {
       }, theme);
       await page.setViewportSize({ width: 800, height: 600 });
       await page.locator("#btn-queue").click();
-      const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+      const popover = page.getByRole("dialog", { name: "Übertragungen" });
       const row = popover.locator('[data-queue-id="ftps-preparation-recovery"]');
       await row.getByText("FTPS-Vorbereitung prüfen · test.example:2121 · /pane", { exact: true }).waitFor();
       assert.match(await row.innerText(), /STOU-Name unbekannt/);
       await row.getByText("/pane/.doppeldecker-probe-own", { exact: true }).waitFor();
-      assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+      assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
       await row.getByRole("button", { name: "Wirkung geprüft und schließen" }).click();
       const confirmation = page.getByRole("dialog", { name: "Unklaren Ausgang schließen" });
       await confirmation.waitFor();
@@ -8758,8 +9073,8 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     const acknowledge = popover.getByRole("button", { name: "Wirkung geprüft und schließen" });
     await acknowledge.click();
     const confirmation = page.getByRole("dialog", { name: "Unklaren Ausgang schließen" });
@@ -8768,7 +9083,7 @@ try {
     await confirmation.getByRole("button", { name: "Fortfahren" }).click();
     await popover.waitFor();
     await popover.getByText(/ohne Wiederholung geschlossen/).waitFor();
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
   });
 
   await runCase("Verworfener Rückupload lässt sich in der Queue nicht wiederholen", "", async page => {
@@ -8789,13 +9104,13 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const row = page.getByRole("dialog", { name: "Operations-Queue" }).locator(".queue-row");
+    const row = page.getByRole("dialog", { name: "Übertragungen" }).locator(".queue-row");
     await row.getByText(/Rückupload verwerfen/).waitFor();
     assert.equal(await row.getByRole("button", { name: "Plan bestätigen" }).count(), 0);
     await row.getByRole("button", { name: "Verwerfen" }).click();
     await page.getByRole("dialog", { name: "Operation verwerfen" }).getByRole("button", { name: "Fortfahren" }).click();
     await row.getByText(/Operation wurde verworfen/).waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
   });
 
   await runCase("Migrierter Remote-Altplan lässt sich nur verwerfen", "", async page => {
@@ -8820,10 +9135,10 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
-    assert.equal(await popover.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
+    assert.equal(await popover.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
     await popover.getByRole("button", { name: "Altplan verwerfen" }).click();
-    await popover.getByText("Die Operations-Queue ist leer.").waitFor();
+    await popover.getByText("Keine offenen Übertragungen.").waitFor();
   });
 
   await runCase("Fehlgeschlagener Remote-Edit-Rückupload lässt sich ohne Altplan-Löschung schließen", "", async page => {
@@ -8849,10 +9164,10 @@ try {
         window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
       }, errorCode);
       assert.equal(await page.locator("#queue-count").textContent(), "1");
-      const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+      const popover = page.getByRole("dialog", { name: "Übertragungen" });
       if (!(await popover.isVisible())) await page.locator("#btn-queue").click();
       const row = popover.locator(".queue-row");
-      assert.equal(await row.getByRole("button", { name: "Neu prüfen" }).count(), 0);
+      assert.equal(await row.getByRole("button", { name: "Erneut versuchen" }).count(), 0);
       assert.equal(await row.getByRole("button", { name: "Altplan verwerfen" }).count(), 0);
       assert.equal(await row.getByRole("button", { name: "Zwischenstand zeigen" }).count(), 1);
       await row.getByRole("button", { name: "Rückupload schließen" }).click();
@@ -8882,7 +9197,7 @@ try {
       }];
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
     const row = popover.locator(".queue-row");
     assert.equal(await row.getByRole("button", { name: "Rückupload schließen" }).count(), 0);
     await row.getByRole("button", { name: "Wirkung geprüft und schließen" }).click();
@@ -8914,7 +9229,7 @@ try {
       window.__MOCK_EMIT__("queue-updated", structuredClone(queue));
     });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
     await popover.getByRole("button", { name: "Plan bestätigen" }).waitFor();
     assert.equal(await popover.getByRole("button", { name: "Verwerfen" }).count(), 0);
   });
@@ -8922,7 +9237,7 @@ try {
   await runCase("Queue-Popover pinnt den laufenden Eintrag und bleibt schmal bedienbar", "?runningSmb=1", async page => {
     await page.setViewportSize({ width: 390, height: 620 });
     await page.locator("#btn-queue").click();
-    const popover = page.getByRole("dialog", { name: "Operations-Queue" });
+    const popover = page.getByRole("dialog", { name: "Übertragungen" });
     await popover.waitFor();
     const bounds = await popover.boundingBox();
     assert.ok(bounds);
@@ -9151,6 +9466,8 @@ try {
         .some(button => button.textContent === "Wiederherstellen" && button.disabled));
       assert.equal(await run.getByRole("button", { name: "Wiederherstellen" }).isDisabled(), true);
       assert.equal(await run.getByRole("button", { name: "Sicherung endgültig löschen" }).isDisabled(), false);
+      assert.equal(await page.locator("#btn-quarantine").isVisible(), true);
+      assert.equal(await page.locator("#quarantine-label").innerText(), "Sicherung prüfen");
     });
 
   await runCase("Purge- und Refresh-Fehler schließen die veraltete Laufansicht",
@@ -9165,6 +9482,8 @@ try {
       await run.waitFor({ state: "hidden" });
       await page.locator("#dock-summary")
         .filter({ hasText: /Sicherungen konnten nicht aktualisiert werden/ }).waitFor();
+      assert.equal(await page.locator("#btn-quarantine").isVisible(), true);
+      assert.equal(await page.locator("#quarantine-count").innerText(), "!");
     });
 
   await runCase("Erfolgreicher Purge schließt die alte Laufansicht vor einem Refresh-Fehler",
@@ -9265,6 +9584,21 @@ try {
     await dialog.getByRole("button", { name: "Schließen" }).click();
   });
 
+  for (const failed of [false, true]) {
+    await runCase(`Quarantäne aktualisiert nach Escape das Badge bei Purge ${failed ? "mit Fehler" : "mit Erfolg"}`,
+      `?quarantineData=1&largeBackup=1&quarantineMutationDelay=250${failed ? "&quarantinePurgeError=1" : ""}`, async page => {
+        await page.locator("#btn-quarantine").click();
+        await page.locator("[data-open-run]").click();
+        await page.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
+        await page.locator("#modal-input").fill("LEEREN run-1");
+        await page.getByRole("dialog").getByRole("button", { name: "OK" }).click();
+        await page.keyboard.press("Escape");
+        if (failed) await page.locator("#quarantine-label").filter({ hasText: "Sicherung prüfen" }).waitFor();
+        else await page.locator("#btn-quarantine").waitFor({ state: "hidden" });
+        assert.equal(await page.getByRole("dialog").count(), 0);
+      });
+  }
+
   await runCase("Später Quarantäne-Restore bleibt nach geschlossenem Dialog sichtbar", "?quarantineData=1&quarantineMutationDelay=140", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
     await page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" })
@@ -9312,7 +9646,7 @@ try {
     await recovery.getByRole("button", { name: "Auftrag öffnen", exact: true }).press("Enter");
     const row = page.locator('#queue-popover [data-queue-id="review-copy"]');
     await row.waitFor();
-    assert.equal(await row.getByRole("button", { name: "Neu prüfen", exact: true }).count(), 0);
+    assert.equal(await row.getByRole("button", { name: "Erneut versuchen", exact: true }).count(), 0);
     assert.equal(await row.evaluate(element => element.contains(document.activeElement)), true);
     assert.ok((await page.evaluate(() => window.__RECOVERY_CALLS__)).every(command =>
       ["inspect_recovery", "list_operation_queue", "list_quarantine_runs"].includes(command)));
@@ -9430,9 +9764,16 @@ try {
       metadata_report: { classes: [] },
     }));
     await page.locator("#quarantine-count").filter({ hasText: /Gi?B/ }).waitFor();
+    // Quell-Pane-Wechsel (links bei lr) darf das Badge der unveränderten Ziel-Pane nicht ausblenden.
+    await page.getByRole("listbox", { name: /Linke Dateiliste/ }).click();
+    await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
+    await page.getByText(/Mock-Remote-Scanfehler/).waitFor();
+    assert.equal(await page.locator("#btn-quarantine").isVisible(), true);
+    assert.match(await page.locator("#quarantine-count").innerText(), /Gi?B/);
+    // Ziel-Pane-Wechsel (rechts bei lr) neutralisiert das Badge auch bei anschließendem Listingfehler.
+    await page.getByRole("listbox", { name: /Rechte Dateiliste/ }).click();
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.locator("#btn-quarantine").waitFor({ state: "hidden" });
-    await page.getByText(/Mock-Remote-Scanfehler/).waitFor();
     assert.equal(await page.locator("#quarantine-count").innerText(), "–");
   });
 
@@ -9528,7 +9869,7 @@ try {
       const favorites = document.querySelector("#fav-list");
       const connections = document.querySelector("#connection-list");
       const favoriteSection = document.querySelector('[data-sidebar-section="favorites"]');
-      const header = document.querySelector(".side-brand");
+      const header = document.querySelector(".window-head");
       const queue = document.querySelector("#btn-queue");
       const quarantine = document.querySelector("#btn-quarantine");
       return {
@@ -9932,6 +10273,13 @@ try {
     const smb = list.locator('[data-protocol="smb"] .connection-open');
     assert.equal(await rows.count(), 5);
     assert.equal(await more.innerText(), "3 weitere anzeigen");
+    const start = await rows.first().locator(".connection-open").boundingBox();
+    await page.mouse.move(start.x + 12, start.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 32, start.y + 10, { steps: 4 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await list.locator(".connection-item.active").count(), 0);
     await more.focus();
     await page.keyboard.press("Enter");
     assert.equal(await rows.count(), 8);
@@ -9950,6 +10298,8 @@ try {
     assert.deepEqual((await ids()).slice(0, 3), ["mock_smb", "extra_1", "mock_sftp"]);
     await rows.nth(3).dragTo(rows.nth(1), { targetPosition: { x: 10, y: 2 } });
     assert.equal((await ids())[1], "extra_2");
+    // Pointer-Drag darf die gezogene Verbindung nicht unbeabsichtigt öffnen.
+    assert.equal(await list.locator("[data-eject]").count(), 0);
     await page.reload({ waitUntil: "networkidle" });
     assert.deepEqual((await ids()).slice(0, 3), ["mock_smb", "extra_2", "extra_1"]);
     assert.equal(await rows.count(), 6);
@@ -10380,6 +10730,98 @@ try {
     await dialog.waitFor();
     await dialog.getByRole("button", { name: "Überspringen" }).click();
     await page.locator("#queue-count").filter({ hasText: "1" }).waitFor();
+  });
+
+  await runCase("Quarantäne-Wiederherstellung aktualisiert die Restbytes für den folgenden Purge", "?quarantineData=1&largeBackup=1", async page => {
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "quarantine"));
+    const root = page.getByRole("dialog", { name: "Frühere Versionen wiederherstellen" });
+    await root.waitFor();
+    await root.getByRole("button", { name: "Anzeigen" }).click();
+    const run = page.getByRole("dialog", { name: /^Sicherung vom / });
+    await run.waitFor();
+    await run.getByRole("button", { name: "Wiederherstellen" }).click();
+    const confirmRestore = page.getByRole("dialog", { name: "Frühere Version wiederherstellen" });
+    await confirmRestore.waitFor();
+    await confirmRestore.getByRole("button", { name: "Fortfahren" }).click();
+    await run.waitFor();
+    await run.getByRole("button", { name: "Sicherung endgültig löschen" }).click();
+    const confirmPurge = page.getByRole("dialog", { name: /Sicherungsdaten endgültig löschen/ });
+    await confirmPurge.waitFor();
+    const text = await confirmPurge.innerText();
+    assert.doesNotMatch(text, /Gi?B/,
+      "Nach dem Wiederherstellen darf der Purge-Dialog keine veralteten Bytes mehr nennen.");
+    assert.match(text, /0\s*B/);
+    await confirmPurge.getByRole("button", { name: "Abbrechen" }).click();
+  });
+
+  await runCase("Strikter Mirror normalisiert das Profil beim erneuten Öffnen", "?contentQuarantine=1", async page => {
+    await page.locator("#btn-sync-mode").click();
+    await page.locator("#sync-mirror").check();
+    await page.locator("#sync-skip-backup").check();
+    await page.locator('input[value="NativeBestEffort"]').check();
+    assert.ok(await page.locator("#sync-mirror").isChecked());
+    await page.locator("#btn-sync-close").click();
+    await page.locator("#btn-sync-mode").click();
+    assert.ok(await page.locator('input[value="NativeStrict"]').isChecked());
+    assert.ok(await page.locator('input[value="ContentHash"]').isChecked());
+    assert.ok(await page.locator("#sync-mirror").isChecked());
+  });
+
+  await runCase("Offene Sync-Ansicht setzt Verzicht auf Sicherung beim Pane-Wechsel zurück", "?contentQuarantine=1", async page => {
+    await page.getByRole("listbox", { name: /Rechte Dateiliste/ }).click();
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.locator("#sync-update").check();
+    const skip = page.locator("#sync-skip-backup");
+    await skip.check();
+    assert.equal(await skip.isChecked(), true);
+    await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
+    await page.waitForFunction(() => !document.querySelector("#sync-skip-backup").checked);
+    assert.equal(await skip.isChecked(), false);
+  });
+
+  await runCase("ContentSync zeigt ersetzenden Hardlink und lokale Ausführungs-Hinweise", "", async page => {
+    await page.evaluate(async () => {
+      const { confirmContentSync } = await import("/content-sync-ui.js");
+      const preview = {
+        mode: "Update",
+        compare: "ContentHash",
+        source_provider: "Local",
+        target_provider: "Local",
+        source_identity: { provider: "Local", identity: { display_path: "/mock/quelle" } },
+        target_identity: { provider: "Local", identity: { display_path: "/mock/ziel" } },
+        plan: {
+          actions: [
+            { type: "CreateHardlink", path: "neu-link.txt", target_size: 0 },
+          ],
+          copy_count: 0,
+          update_count: 1,
+          delete_count: 0,
+          bytes_to_transfer: 0,
+          warnings: [],
+          metadata_report: { profile: "Portable", classes: [], issues: [] },
+        },
+        quarantine_supported: true,
+        skip_local_backup: false,
+        local_execution: {
+          new_file_commit: "best_effort",
+          file_flush: false,
+          directory_flush: false,
+          irreversible_replacements: 0,
+        },
+        limitations: [],
+        warnings: [],
+      };
+      void confirmContentSync(preview);
+    });
+    const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
+    await dialog.waitFor();
+    const text = await dialog.innerText();
+    assert.ok(text.includes("/mock/quelle") && text.includes("/mock/ziel"));
+    assert.match(text, /Dateiversion durch Hardlink ersetzen/);
+    assert.match(text, /kein atomar kollisionsfreies Rename/);
+    assert.match(text, /keinen dauerhaften Datei-Flush/);
+    assert.match(text, /keinen dauerhaften Verzeichnis-Flush/);
+    await page.keyboard.press("Escape");
   });
 } finally {
   await cleanup?.close();

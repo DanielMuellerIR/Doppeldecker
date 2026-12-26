@@ -1,5 +1,6 @@
 //! Native Kopierattribute über gehaltene Objekte; keine Handles in Plänen oder IPC.
 use super::*;
+use crate::i18n::{is_en, tr};
 use crate::{vfs::FileCopyMetadataReport, Cancel};
 use std::{cell::Cell, collections::HashSet};
 
@@ -23,7 +24,7 @@ fn cancelled(cancel: &Cancel) -> io::Result<()> {
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Kopiermetadaten abgebrochen",
+            tr("Kopiermetadaten abgebrochen", "Copy metadata cancelled"),
         ));
     }
     Ok(())
@@ -61,13 +62,24 @@ fn attributes(fd: &OwnedFd, cancel: &Cancel) -> io::Result<(Vec<XattrValue>, Vec
                 bytes += value.len();
                 values.push(XattrValue { name, value });
             }
-            Ok(_) => {
-                notes.push("Weitere xattrs überschreiten das Kopierbudget; ausgelassen".into())
-            }
-            Err(error) => notes.push(format!(
-                "xattr {} nicht lesbar: {error}",
-                String::from_utf8_lossy(&name)
-            )),
+            Ok(_) => notes.push(
+                tr(
+                    "Weitere xattrs überschreiten das Kopierbudget; ausgelassen",
+                    "Additional xattrs exceed the copy budget; omitted",
+                )
+                .into(),
+            ),
+            Err(error) => notes.push(if is_en() {
+                format!(
+                    "xattr {} unreadable: {error}",
+                    String::from_utf8_lossy(&name)
+                )
+            } else {
+                format!(
+                    "xattr {} nicht lesbar: {error}",
+                    String::from_utf8_lossy(&name)
+                )
+            }),
         }
     }
     Ok((values, notes))
@@ -97,9 +109,10 @@ fn resource_summary(fd: &OwnedFd, cancel: &Cancel) -> io::Result<Option<BlobSumm
         bytes += count as u64;
     }
     if bytes != size {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Ressourcen-Fork änderte während des Lesens seine Länge",
-        ));
+            "Resource fork changed its length while reading",
+        )));
     }
     Ok(Some(BlobSummary {
         size,
@@ -120,9 +133,10 @@ impl Source {
             expected,
             &entry_from_stat(expected.name.clone(), &before, None),
         ) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Quelle vor den Kopiermetadaten verändert",
-            ));
+                "Source changed before copying metadata",
+            )));
         }
         let created = value(&before)?;
         let (attributes, mut limitations) = match attributes(&fd, cancel) {
@@ -132,7 +146,11 @@ impl Source {
             }
             Err(error) => (
                 Vec::new(),
-                vec![format!("Quell-xattrs nicht lesbar: {error}")],
+                vec![if is_en() {
+                    format!("Source xattrs unreadable: {error}")
+                } else {
+                    format!("Quell-xattrs nicht lesbar: {error}")
+                }],
             ),
         };
         let resource = match resource_summary(&fd, cancel) {
@@ -141,18 +159,29 @@ impl Source {
                 return Err(error)
             }
             Err(error) => {
-                limitations.push(format!("Quell-Ressourcen-Fork nicht prüfbar: {error}"));
+                limitations.push(if is_en() {
+                    format!("Source resource fork could not be verified: {error}")
+                } else {
+                    format!("Quell-Ressourcen-Fork nicht prüfbar: {error}")
+                });
                 None
             }
         };
         if matches!(&resource, Some(Some(summary)) if summary.size > u32::MAX as u64) {
-            limitations.push("Ressourcen-Fork über 4 GiB vom nativen Kopierweg ausgelassen".into());
+            limitations.push(
+                tr(
+                    "Ressourcen-Fork über 4 GiB vom nativen Kopierweg ausgelassen",
+                    "Resource fork over 4 GiB omitted from the native copy path",
+                )
+                .into(),
+            );
         }
         let after = check_visible(root, path, &fd)?;
         if !same_version(&before, &after) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Quellmetadaten änderten sich beim Erfassen",
-            ));
+                "Source metadata changed while capturing",
+            )));
         }
         Ok(Self {
             fd,
@@ -241,18 +270,26 @@ impl Source {
             &self.before,
             &check_visible(self.root.as_ref(), &self.path, &self.fd)?,
         ) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Quelle während der Metadatenkopie verändert",
-            ));
+                "Source changed during metadata copy",
+            )));
         }
         Ok(())
     }
     pub(crate) fn omitted_flags_report(&self) -> FileCopyMetadataReport {
         let limitations = if self.has_locked_flag() {
-            vec![format!(
-                "Dateisperre wird am Ziel nicht übernommen: {}",
-                label(&self.path)
-            )]
+            vec![if is_en() {
+                format!(
+                    "File lock flag not preserved on target: {}",
+                    label(&self.path)
+                )
+            } else {
+                format!(
+                    "Dateisperre wird am Ziel nicht übernommen: {}",
+                    label(&self.path)
+                )
+            }]
         } else {
             Vec::new()
         };
@@ -264,21 +301,37 @@ impl Source {
     pub(crate) fn omitted_report(&self) -> FileCopyMetadataReport {
         let mut limitations = self.limitations.clone();
         if !self.attributes.is_empty() {
-            limitations
-                .push("xattrs einschließlich Finder-Tags werden am Ziel nicht übernommen".into());
+            limitations.push(
+                tr(
+                    "xattrs einschließlich Finder-Tags werden am Ziel nicht übernommen",
+                    "xattrs including Finder tags are not preserved on target",
+                )
+                .into(),
+            );
         }
         if self.before.st_flags & libc::UF_HIDDEN != 0 {
-            limitations.push(format!(
-                "Verstecktmarkierung wird am Ziel nicht übernommen: {}",
-                label(&self.path)
-            ));
+            limitations.push(if is_en() {
+                format!("Hidden flag not preserved on target: {}", label(&self.path))
+            } else {
+                format!(
+                    "Verstecktmarkierung wird am Ziel nicht übernommen: {}",
+                    label(&self.path)
+                )
+            });
         }
         limitations.extend(self.omitted_flags_report().limitations);
         if self.resource_needed() {
-            limitations.push(format!(
-                "Ressourcen-Fork am Ziel nicht vollständig bestätigt: {}",
-                label(&self.path)
-            ));
+            limitations.push(if is_en() {
+                format!(
+                    "Resource fork not fully confirmed on target: {}",
+                    label(&self.path)
+                )
+            } else {
+                format!(
+                    "Ressourcen-Fork am Ziel nicht vollständig bestätigt: {}",
+                    label(&self.path)
+                )
+            });
         }
         FileCopyMetadataReport {
             limitations,
@@ -322,9 +375,10 @@ impl Target {
         // folgt dem sichtbaren Commit und benutzt weiterhin dessen eigenen FD.
         if let Some(root) = &self.root {
             if !root.is_current()? {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Ursprünglicher Kopierroot vor dem Flagabschluss verändert",
-                ));
+                    "Original copy root changed before finalizing flags",
+                )));
             }
             root.current_mount_identity()?;
         }
@@ -340,7 +394,11 @@ impl Target {
                 Some(libc::EPERM | libc::EACCES | libc::ENOTSUP | libc::EINVAL | libc::EROFS)
             ) {
                 return Ok(FileCopyMetadataReport {
-                    limitations: vec![format!("Dateisperre am Ziel nicht übernommen: {error}")],
+                    limitations: vec![if is_en() {
+                        format!("File lock flag not preserved on target: {error}")
+                    } else {
+                        format!("Dateisperre am Ziel nicht übernommen: {error}")
+                    }],
                     resource_fork_incomplete: false,
                 });
             }
@@ -352,9 +410,10 @@ impl Target {
             || after.st_ino != before.st_ino
             || after.st_flags != desired
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Dateisperre oder Zielidentität nach dem Kopieren abweichend",
-            ));
+                "File lock flag or target identity differs after copying",
+            )));
         }
         Ok(FileCopyMetadataReport::default())
     }
@@ -396,9 +455,11 @@ impl Target {
         source.verify(cancel)?;
         let mut limitations = source.limitations.clone();
         if let Some(error) = error {
-            limitations.push(format!(
-                "Native Attributkopie meldete einen Fehler: {error}"
-            ));
+            limitations.push(if is_en() {
+                format!("Native attribute copy reported an error: {error}")
+            } else {
+                format!("Native Attributkopie meldete einen Fehler: {error}")
+            });
         }
         let current = check_visible(self.root.as_ref(), &self.path, &self.fd)?;
         let desired_flags =
@@ -407,16 +468,22 @@ impl Target {
             // SAFETY: self.fd bleibt offen und fchflags erhält die Flags als Wert.
             && unsafe { libc::fchflags(self.fd.as_raw_fd(), desired_flags) } != 0
         {
-            limitations.push(format!(
-                "Verstecktmarkierung nicht übernommen: {}",
-                io::Error::last_os_error()
-            ));
+            let err = io::Error::last_os_error();
+            limitations.push(if is_en() {
+                format!("Hidden flag not preserved: {err}")
+            } else {
+                format!("Verstecktmarkierung nicht übernommen: {err}")
+            });
         }
         let (actual, notes) = match attributes(&self.fd, cancel) {
             Ok(value) => value,
             Err(error) => (
                 Vec::new(),
-                vec![format!("Ziel-xattrs nicht prüfbar: {error}")],
+                vec![if is_en() {
+                    format!("Target xattrs could not be verified: {error}")
+                } else {
+                    format!("Ziel-xattrs nicht prüfbar: {error}")
+                }],
             ),
         };
         limitations.extend(notes);
@@ -430,15 +497,26 @@ impl Target {
             .map(|attr| (attr.name.as_slice(), attr.value.as_slice()))
             .collect::<HashSet<_>>();
         if !expected.is_subset(&actual) {
-            limitations.push(format!(
-                "Einzelne xattrs am Ziel ausgelassen oder angepasst: {}",
-                label(&source.path)
-            ));
+            limitations.push(if is_en() {
+                format!(
+                    "Some xattrs were omitted or adjusted on target: {}",
+                    label(&source.path)
+                )
+            } else {
+                format!(
+                    "Einzelne xattrs am Ziel ausgelassen oder angepasst: {}",
+                    label(&source.path)
+                )
+            });
         }
         let resource = match resource_summary(&self.fd, cancel) {
             Ok(value) => Some(value),
             Err(error) => {
-                limitations.push(format!("Ziel-Ressourcen-Fork nicht prüfbar: {error}"));
+                limitations.push(if is_en() {
+                    format!("Target resource fork could not be verified: {error}")
+                } else {
+                    format!("Ziel-Ressourcen-Fork nicht prüfbar: {error}")
+                });
                 None
             }
         };
@@ -455,21 +533,35 @@ impl Target {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ressourcen-Fork stimmt am Ziel nicht mit der gebundenen Quelle überein",
+                tr(
+                    "Ressourcen-Fork stimmt am Ziel nicht mit der gebundenen Quelle überein",
+                    "Resource fork on target does not match the bound source",
+                ),
             ));
         }
         if !resource_matches && source.resource_needed() {
-            limitations.push(format!(
-                "Ressourcen-Fork am Ziel nicht vollständig übernommen: {}",
-                label(&source.path)
-            ));
+            limitations.push(if is_en() {
+                format!(
+                    "Resource fork not fully preserved on target: {}",
+                    label(&source.path)
+                )
+            } else {
+                format!(
+                    "Ressourcen-Fork am Ziel nicht vollständig übernommen: {}",
+                    label(&source.path)
+                )
+            });
         }
         let final_stat = check_visible(self.root.as_ref(), &self.path, &self.fd)?;
         if final_stat.st_flags & libc::UF_HIDDEN != source.before.st_flags & libc::UF_HIDDEN {
-            limitations.push(format!(
-                "Verstecktmarkierung am Ziel abweichend: {}",
-                label(&source.path)
-            ));
+            limitations.push(if is_en() {
+                format!("Hidden flag differs on target: {}", label(&source.path))
+            } else {
+                format!(
+                    "Verstecktmarkierung am Ziel abweichend: {}",
+                    label(&source.path)
+                )
+            });
         }
         source.verify(cancel)?;
         Ok(FileCopyMetadataReport {

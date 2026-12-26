@@ -37,8 +37,8 @@ def require(condition: bool, message: str) -> None:
 
 workspace = load_toml("Cargo.toml")
 lock = load_toml("Cargo.lock")
-tauri = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
-package = json.loads((ROOT / "package.json").read_text())
+tauri = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 
 version = workspace["workspace"]["package"]["version"]
 require(tauri["version"] == version, "Tauri- und Workspace-Version unterscheiden sich")
@@ -48,10 +48,19 @@ require(package["devDependencies"].get("playwright") == "1.61.1", "Playwright is
 macos_bundle = package["scripts"].get("bundle:macos", "")
 public_macos_bundle = package["scripts"].get("bundle:macos:public", "")
 linux_bundle = package["scripts"].get("bundle:linux", "")
-for platform, command in (("macOS", macos_bundle), ("Linux", linux_bundle)):
+windows_arm64_bundle = package["scripts"].get("bundle:windows:arm64", "")
+windows_x64_bundle = package["scripts"].get("bundle:windows:x64", "")
+for platform, command in (
+    ("macOS", macos_bundle),
+    ("Linux", linux_bundle),
+    ("Windows ARM64", windows_arm64_bundle),
+    ("Windows x64", windows_x64_bundle),
+):
     require("tools/build-release.py" in command, f"{platform}-Build umgeht die Pfadneutralisierung")
     require("tools/verify-release-privacy.py" in command, f"{platform}-Build prüft lokale Pfade nicht")
     require("tools/write-release-checksums.py" in command, f"{platform}-Build erzeugt keine Prüfsummen")
+require("verify-windows-release.py" in windows_arm64_bundle, "Windows-ARM64-Build prüft die Paketstruktur nicht")
+require("verify-windows-release.py" in windows_x64_bundle, "Windows-x64-Build prüft die Paketstruktur nicht")
 require("build-release.py macos-public" in public_macos_bundle, "öffentlicher macOS-Build nutzt nicht den sicheren Signierpfad")
 require("verify-macos-release.sh" in public_macos_bundle, "öffentlicher macOS-Build prüft Signatur und Notarisierung nicht")
 require("--allow-adhoc" not in public_macos_bundle, "öffentlicher macOS-Build erlaubt eine Ad-hoc-Signatur")
@@ -114,8 +123,12 @@ require(
     updater.get("endpoints") == [UPDATER_ENDPOINT],
     "Updater-Endpunkt ist nicht exakt an das HTTPS-Manifest gebunden",
 )
+require(
+    updater.get("windows", {}).get("installMode") == "passive",
+    "Windows-Updater muss explizit im Modus passive konfiguriert sein",
+)
 
-build_release = (ROOT / "tools/build-release.py").read_text()
+build_release = (ROOT / "tools/build-release.py").read_text(encoding="utf-8")
 require(
     '"externalBin"' in build_release and "prepare_cli_sidecar" in build_release,
     "Release-Build bündelt doppeldecker-cli nicht als Tauri-Sidecar",
@@ -129,10 +142,22 @@ require(
     width == 1024 and height == 1024,
     "App-Icon muss der gebündelten hicolor-Größe 1024×1024 entsprechen",
 )
+ico = ROOT / "src-tauri/icons/icon.ico"
+require(ico.is_file() and ico.read_bytes()[:4] == b"\x00\x00\x01\x00", "Windows-App-Icon icon.ico fehlt oder ist ungültig")
 
-for required in ("LICENSE", "CHANGELOG.md", "README.md", "docs/release-plan.md"):
+for required in ("LICENSE", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md", "README.md", "README.de.md", "docs/release-plan.md"):
     require((ROOT / required).is_file(), f"öffentliche Datei fehlt: {required}")
-changelog = (ROOT / "CHANGELOG.md").read_text()
+resources = tauri.get("bundle", {}).get("resources")
+require(
+    isinstance(resources, dict)
+    and resources.get("../LICENSE") == "LICENSE"
+    and resources.get("../THIRD-PARTY-NOTICES.md") == "THIRD-PARTY-NOTICES.md",
+    "bundle.resources liefert LICENSE und THIRD-PARTY-NOTICES.md nicht im Paket mit",
+)
+notices = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+for marker in ("smb2", "ring", "webpki-roots", "MPL-2.0", "Unicode-3.0", "Apache License"):
+    require(marker in notices, f"THIRD-PARTY-NOTICES.md fehlt Pflichtabschnitt: {marker}")
+changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 require(f"## [{version}] - " in changelog, "aktuelle Version fehlt im Changelog")
 
 # Nur der zentrale Helfer darf den nativen App-Konfigurationsordner auflösen. Er
@@ -141,7 +166,7 @@ require(f"## [{version}] - " in changelog, "aktuelle Version fehlt im Changelog"
 config_offenders = [
     path.relative_to(ROOT)
     for path in (ROOT / "src-tauri/src").glob("*.rs")
-    if path.name != "app_support.rs" and ".app_config_dir()" in path.read_text()
+    if path.name != "app_support.rs" and ".app_config_dir()" in path.read_text(encoding="utf-8")
 ]
 require(not config_offenders, f"direkter App-Konfigurationszugriff: {config_offenders}")
 

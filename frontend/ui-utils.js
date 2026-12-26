@@ -3,6 +3,7 @@
 // Größenanzeigen derselben Wahl folgen. Die Rohwerte selbst bleiben unangetastet.
 
 import { byteUnits } from "./byte-units.js";
+import { formatDecimal, formatEntryDate, t, tn, upperCaseLabel } from "./i18n.js";
 
 export function $(selector, root = document) {
   return root.querySelector(selector);
@@ -21,10 +22,10 @@ export function fmtBytes(bytes) {
     value /= base;
     index++;
   }
-  const formatted = index === 0 ? String(value) : value.toFixed(value < 10 ? 1 : 0);
+  const formatted = index === 0 ? String(value) : formatDecimal(value, value < 10 ? 1 : 0);
   // In Bilanzen bleibt es beim knappen „B"; erst ab der nächsten Stufe zeigt das
   // Kürzel die gewählte Basis (KB/MB … dezimal, KiB/MiB … binär).
-  return `${formatted.replace(".", ",")} ${index === 0 ? "B" : units[index]}`;
+  return `${formatted} ${index === 0 ? "B" : units[index]}`;
 }
 
 /** In Summen bedeutet null wirklich „0 B“; der Gedankenstrich bleibt nur für die
@@ -59,66 +60,39 @@ export function fmtEntrySize(bytes) {
     index += 1;
   }
   if (index === 0) return `${Math.round(value)} ${units[0]}`;
-  let text = value.toFixed(2);
+  let rounded = Number(value.toFixed(2));
   // Das Aufrunden der zweiten Nachkommastelle kann erneut vier Vorkommastellen
   // erzeugen (999,995 KB würde „1000,00“); dann gilt die nächstgrößere Einheit.
-  if (Number(text) >= 1000 && index < units.length - 1) {
+  if (rounded >= 1000 && index < units.length - 1) {
     value /= base;
     index += 1;
-    text = value.toFixed(2);
+    rounded = Number(value.toFixed(2));
   }
-  return `${text.replace(".", ",")} ${units[index]}`;
+  return `${formatDecimal(rounded, 2)} ${units[index]}`;
 }
-
-const MONTHS_DE = [
-  "Januar", "Februar", "März", "April", "Mai", "Juni",
-  "Juli", "August", "September", "Oktober", "November", "Dezember",
-];
 
 /**
  * Datumsformat der Pane-Spalte in vier Stufen. Welche Stufe gilt, entscheidet allein
  * die tatsächlich verfügbare Spaltenbreite (siehe column-layout.js); der Wert selbst
  * bleibt unverändert, sortiert wird immer numerisch über mtime.
  *
- * 1: `17.07.26` · 2: `17.07.26, 12:23` · 3: `17.07.2026, 12:23`
- * 4: `17. Juli 2026 um 12:23`
- *
  * Ohne mtime (Provider liefert keinen Zeitstempel) bleibt die Zelle leer.
  */
 export function fmtEntryDate(seconds, stage = 3, relative = false, now = new Date()) {
-  if (seconds == null) return "";
-  const date = new Date(seconds * 1000);
-  if (!Number.isFinite(date.getTime())) return "";
-  const pad = (value) => String(value).padStart(2, "0");
-  const day = pad(date.getDate());
-  const month = pad(date.getMonth() + 1);
-  const year = date.getFullYear();
-  const shortYear = pad(((year % 100) + 100) % 100);
-  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  if (relative) {
-    // Kalenderdaten statt 24-Stunden-Abstände: Nach einer Zeitumstellung bleibt
-    // „Gestern“ gestern. Ältere Werte fallen auf das normale Spaltenformat zurück.
-    const dayStart = value => new Date(value.getFullYear(), value.getMonth(), value.getDate());
-    const days = Math.round((dayStart(now).getTime() - dayStart(date).getTime()) / 86_400_000);
-    if (days === 0) return `Heute, ${time}`;
-    if (days === 1) return `Gestern, ${time}`;
-    if (days === -1) return `Morgen, ${time}`;
-  }
-  if (stage <= 1) return `${day}.${month}.${shortYear}`;
-  if (stage === 2) return `${day}.${month}.${shortYear}, ${time}`;
-  if (stage === 3) return `${day}.${month}.${year}, ${time}`;
-  return `${date.getDate()}. ${MONTHS_DE[date.getMonth()]} ${year} um ${time}`;
+  return formatEntryDate(seconds, stage, relative, now);
 }
 
 /** Dateityp für die sichtbare Art-Spalte. Die Endung stammt bereits geprüft aus
  * dem Core; aus einem bloßen Namen leitet das Frontend niemals selbst eine ab. */
 export function fmtEntryKind(entry) {
-  if (entry?.is_symlink) return "Symbolischer Link";
-  if (entry?.is_dir) return "Ordner";
+  if (entry?.is_symlink) return t("kind.symlink");
+  if (entry?.is_dir) return t("kind.folder");
   if (entry?.is_file) {
-    return entry.extension ? `${String(entry.extension).toLocaleUpperCase("de-DE")}-Datei` : "Datei";
+    return entry.extension
+      ? t("kind.fileWithExt", { ext: upperCaseLabel(entry.extension) })
+      : t("kind.file");
   }
-  return "Spezialdatei";
+  return t("kind.special");
 }
 
 /** POSIX-Rechtebits als vertraute rwx-Folge. Fehlende Providerwerte bleiben leer. */
@@ -144,9 +118,83 @@ export function fmtDate(seconds) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** @param {string} base @param {string} name */
-export function joinPath(base, name) {
-  return base.endsWith("/") ? base + name : `${base}/${name}`;
+// Providerpfade sind POSIX-Pfade. Ein Backslash kann dort (wie auf macOS und
+// Linux) Teil eines Namens sein. Windows-Roots sind auch ohne DOM erkennbar.
+const WINDOWS_ABSOLUTE_ROOT = /^(?:(?:\\\\\?\\)?[a-z]:\\|\\\\(?:\?\\UNC\\|(?![?.]\\))[^\\]+\\[^\\]+)/i;
+const WINDOWS_CURRENT_DRIVE_ROOT = /^\\(?!\\)/;
+
+/** @param {string} path @param {string} provider */
+function windowsRoot(path, provider) {
+  if (provider !== "local" || !/^(?:[a-z]:[\\/]|\\)/i.test(path)) return "";
+  const normalized = path.replaceAll("/", "\\");
+  return normalized.match(WINDOWS_ABSOLUTE_ROOT)?.[0] || normalized.match(WINDOWS_CURRENT_DRIVE_ROOT)?.[0] || "";
+}
+
+/** @param {string} path @param {string} [provider] */
+export function isWindowsLocalPath(path, provider = "local") {
+  return Boolean(windowsRoot(path, provider));
+}
+
+/** @param {string} path @param {string} [provider] */
+export function pathSeparator(path, provider = "local") {
+  return isWindowsLocalPath(path, provider) ? "\\" : "/";
+}
+
+/** @param {string} base @param {string} name @param {string} [provider] */
+export function joinPath(base, name, provider = "local") {
+  const separator = pathSeparator(base, provider);
+  if (separator === "\\") {
+    base = base.replaceAll("/", separator);
+    name = name.replaceAll("/", separator);
+  }
+  return base.endsWith(separator) ? base + name : `${base}${separator}${name}`;
+}
+
+/** Liefert Beschriftungen mit vollständigen Navigationspfaden.
+ * @param {string} path @param {string} [provider] */
+export function pathSegments(path, provider = "local") {
+  const root = windowsRoot(path, provider);
+  if (root) path = path.replaceAll("/", "\\");
+  const pattern = root ? /[^\\]+/g : /[^/]+/g;
+  const segments = [...path.slice(root.length).matchAll(pattern)].map(match => ({
+    name: match[0],
+    path: path.slice(0, root.length + (match.index ?? 0) + match[0].length),
+  }));
+  const rootLabel = root
+    ? root.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "")
+    : "";
+  return root ? [{ name: rootLabel, path: root }, ...segments] : segments;
+}
+
+/** Elternpfad eines absoluten Pfades, oder null an der Wurzel.
+ * @param {string} path @param {string} [provider] */
+export function parentPath(path, provider = "local") {
+  const root = windowsRoot(path, provider);
+  if (root === "\\" || (!root && !path.startsWith("/"))) return null;
+  const segments = pathSegments(path, provider);
+  return segments.at(-2)?.path ?? (!root && segments.length ? "/" : null);
+}
+
+/** Anzeigerelation für Refresh und Gerätezuordnung. Dateizugriffe prüft der Core.
+ * @param {string} path @param {string} root @param {string} [provider] */
+export function pathWithin(path, root, provider = "local") {
+  if (!path || !root) return false;
+  const pathRoot = windowsRoot(path, provider);
+  const boundaryRoot = windowsRoot(root, provider);
+  if (Boolean(pathRoot) !== Boolean(boundaryRoot)) return false;
+  const separator = boundaryRoot ? "\\" : "/";
+  if (boundaryRoot) {
+    if ((pathRoot === "\\") !== (boundaryRoot === "\\")) return false;
+    // Rusts kanonische Pfade können das Präfix \\?\ tragen, Gerätepfade dagegen nicht.
+    const comparable = (/** @type {string} */ value) => value.replaceAll("/", "\\").toLowerCase()
+      .replace(/^\\\\\?\\unc\\/, "\\\\").replace(/^\\\\\?\\/, "").replace(/\\+$/, "");
+    path = comparable(path);
+    root = comparable(root);
+  } else {
+    path = path.replace(/\/+$/, "");
+    root = root.replace(/\/+$/, "");
+  }
+  return path === root || path.startsWith(root + separator);
 }
 
 /** Lokale Namen ohne eindeutige UTF-8-Dekodierung sind nur Anzeige. Ältere und
@@ -155,10 +203,10 @@ export function isEntryNameSafe(entry) {
   return entry?.safely_decoded !== false;
 }
 
-/** Sichtbarer letzter Pfadteil für Bestätigungstexte. Leere Wurzeln bleiben leer;
- * der vollständige Pfad wird dadurch niemals verändert oder neu zusammengesetzt. */
-export function baseName(path) {
-  return String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+/** Sichtbarer letzter Pfadteil für Bestätigungstexte.
+ * @param {string} path @param {string} [provider] */
+export function baseName(path, provider = "local") {
+  return pathSegments(path || "", provider).at(-1)?.name || "";
 }
 
 export function escapeHtml(value) {
@@ -229,9 +277,15 @@ export function writeStoredValue(key, value) {
 export function sourceReadReport(notes = [], tree = null) {
   const parts = [];
   if (notes.length) parts.push(escapeHtml(notes[0]));
-  if (tree) parts.push(`Quellumfang: ${tree.files} Datei(en), ${tree.directories} Ordner; ${tree.omitted.length} Eintrag/Teilbaum ausgelassen`);
+  if (tree) {
+    parts.push(escapeHtml(t("ws.utils.sourceScope", {
+      files: tn("ws.utils.filesCount", tree.files, { count: tree.files }),
+      dirs: tn("ws.utils.dirsCount", tree.directories, { count: tree.directories }),
+      omitted: tn("ws.utils.omittedCount", tree.omitted.length, { count: tree.omitted.length }),
+    })));
+  }
   return {
     summary: parts.join(" · "),
-    details: notes.length ? `<details class="operation-error-details"><summary>Quellgrenzen und Auslassungen anzeigen</summary><textarea class="listing-omissions-text operation-error-body" aria-label="Quellgrenzen und Auslassungen" readonly>${escapeHtml(notes.join("\n"))}</textarea></details>` : "",
+    details: notes.length ? `<details class="operation-error-details"><summary>${escapeHtml(t("ws.utils.showSourceLimitations"))}</summary><textarea class="listing-omissions-text operation-error-body" aria-label="${escapeHtml(t("ws.conflict.sourceLimitations"))}" readonly>${escapeHtml(notes.join("\n"))}</textarea></details>` : "",
   };
 }

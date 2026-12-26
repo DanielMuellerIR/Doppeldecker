@@ -2,6 +2,7 @@
 //! darf die durch eigene bestätigte Streamwirkungen fortgeschriebene Menge erwarten.
 use super::{Action, ExecuteRequest, SyncStats, SyncTargetProof};
 use crate::directory_streams::DirectoryStreamEffect;
+use crate::i18n::tr;
 use crate::metadata::NamedBlobSummary;
 use crate::{Cancel, Progress};
 use std::collections::BTreeMap;
@@ -75,7 +76,13 @@ pub(super) fn execute_directory_streams(
             continue;
         }
         let source = metadata.source.named_streams.as_deref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Ordnerstromquelle unbeobachtet")
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                tr(
+                    "Ordnerstromquelle unbeobachtet",
+                    "Directory stream source unobserved",
+                ),
+            )
         })?;
         let target = metadata
             .target
@@ -110,7 +117,11 @@ pub(super) fn execute_directory_streams(
         super::validate_anchor_identity(src, dst, safety)?;
         let source_path = crate::path::checked_join(src_root, path)?;
         let target_path = crate::path::checked_join(dst_root, path)?;
-        super::guard_path(safety.sandbox(), &target_path, "Ordnerstreamziel")?;
+        super::guard_path(
+            safety.sandbox(),
+            &target_path,
+            tr("Ordnerstreamziel", "Directory stream target"),
+        )?;
         super::execute::validate_directory_source(src, &source_path, source_mtime, metadata)?;
         let proof = stream_plan
             .target_proof
@@ -119,7 +130,10 @@ pub(super) fn execute_directory_streams(
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Ordnerstreamziel besitzt keine gebundene Basis-ID",
+                    tr(
+                        "Ordnerstreamziel besitzt keine gebundene Basis-ID",
+                        "Directory stream target has no bound base ID",
+                    ),
                 )
             })?;
         let mut transaction = dst.begin_directory_stream_update(&target_path, proof, expected)?;
@@ -188,7 +202,10 @@ pub(super) fn execute_directory_streams(
                     return Err(crate::coded_error(
                         io::ErrorKind::InvalidData,
                         crate::ErrorCode::OutcomeUnclear,
-                        "Ordnerstreambeleg entspricht nicht der bestätigten Einzelwirkung",
+                        tr(
+                            "Ordnerstreambeleg entspricht nicht der bestätigten Einzelwirkung",
+                            "Directory stream proof does not match the confirmed single effect",
+                        ),
                     ));
                 }
                 stats.bytes_copied = stats.bytes_copied.saturating_add(effect.transfer_bytes());

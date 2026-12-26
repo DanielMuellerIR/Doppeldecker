@@ -111,6 +111,11 @@ erst, und das Listing bleibt mit einem unspezifischen Fehler liegen.
 - Wartet die macOS-CLI beim ersten Provider-Aufruf stumm, zuerst auf eine ausstehende
   Schlüsselbundfreigabe durch `SecurityAgent` prüfen, statt einen Serverhänger
   anzunehmen; ein neu gelinkter Release-Build kann diese Freigabe erneut auslösen.
+- Beim Profilimport unter macOS kann die Serverprüfung über SSH gelingen,
+  während der Schlüsselbund den Schreibzugriff verweigert. Den Import in der
+  angemeldeten grafischen Benutzersitzung ausführen. Anschließend die Verbindung
+  aus dem gespeicherten Profil in einem neuen Prozess prüfen. Die Einstellungen
+  des Schlüsselbunds dabei beibehalten.
 - Credential-Output nie verbose in Sessionlogs ausgeben. Tests verwenden isolierte
   künstliche Serverroots und Testcredentials, keine Nutzerdaten.
 - Der vendorte `smb2`-Patch setzt gezielt das SMB-3.1.1-Encryption-Capability-Bit.
@@ -205,6 +210,9 @@ erst, und das Listing bleibt mit einem unspezifischen Fehler liegen.
   Synchronisieren-Fenster.
 - F5/F6 sind zusätzlich über Kontext-/Dateimenü erreichbar, weil Mac-Funktionstasten
   je Systemeinstellung Fn erfordern können.
+- Unter Linux öffnet `Strg+Umschalt+I` zusätzlich die WebKitGTK-Entwicklerwerkzeuge;
+  der Inspektor liegt deshalb plattformübergreifend auf `⌘/Strg+Umschalt+P` (neue
+  oder geänderte Kürzel stets im nativen Linux-WebKit-Lauf gegenprüfen).
 - App-Icon: Das Flugzeug diagonal von links oben nach rechts unten zeigen, den Raum
   ausnutzen und konstruktive Details wie Rippen, Streben, Motor und Fahrwerk behalten.
   Kantige, konstruktive Formen und Komplementärfarben für den Hintergrund verwenden.
@@ -224,7 +232,8 @@ zwei ergebnislosen Versuchen anders prüfen.
 | Verbindung oder Transfer | Geänderte Aktion mit wenigen künstlichen Dateien gegen den betroffenen Provider ausführen. Für SFTP und SMB gibt es `tools/run-sftp-e2e.sh` und `tools/run-smb-e2e.sh`. | Weitere Richtungen, Fehlerfälle und Plattformen prüfen, soweit sie von der Änderung betroffen sind. |
 | Gemeinsamer Meilenstein oder Releasekandidat | Zusammengehörige Änderungen auf demselben Stand prüfen. `python3 tools/check-gates.py --list` zeigt die Gates, `--only NAME` wählt gezielt aus. | Für Releasekandidaten auf beiden Plattformen die vollständigen Gates und die native Paketabnahme gemäß [Releaseplan](docs/release-plan.md) ausführen. |
 
-GUI-Schreibtests laufen über `tools/run-test-sandbox.sh`. Für automatisierte
+GUI-Schreibtests laufen über `tools/run-test-sandbox.sh` (macOS/Linux) bzw.
+`tools/run-test-sandbox.ps1` (Windows). Für automatisierte
 Läufe [den Testbereich an den gesamten Prüfblock binden](docs/build-output-retention.md#automatisierte-gui-prüfblöcke).
 Für die Abnahme von Titelleiste und Fenster-Ziehflächen ein reguläres
 Tauri-`.app`-Bundle ohne `DOPPELDECKER_SANDBOX` starten, da der Sandbox-Modus
@@ -319,6 +328,12 @@ Weitere plattform- und umgebungsbezogene Testregeln:
 - TLS-Testserver für FTPS- und HTTPS-Gegenläufe mit einem gültigen
   X.509-v3-Testzertifikat betreiben; ein erzeugtes v1-Zertifikat kann unabhängige
   TLS-Checks bestehen, wird von Doppeldecker aber abgelehnt.
+- Tauri/Wry fängt bei aktivem nativen Datei-Drag-and-drop (`tauri.conf.json`) in
+  der macOS-WKWebView DOM-`dragover`- und `drop`-Ereignisse ab, sodass
+  HTML5-Drag-and-drop für interne Umsortierungen wirkungslos bleibt. Internes
+  Umsortieren (z. B. Verbindungsliste) daher über Pointer-Events umsetzen, die
+  native Konfiguration für Datei-Drops beibehalten und die Bedienung in der
+  nativen macOS-WKWebView prüfen.
 
 Für die Auswahl der betroffenen Fälle gelten folgende Prüfbereiche:
 

@@ -1,4 +1,5 @@
 //! Finder-Tags und alte Farbmarkierungen; andere Metadaten bleiben unberührt.
+use crate::i18n::tr;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use std::{
     collections::HashSet,
@@ -56,14 +57,20 @@ pub fn read_local_finder_tags(
 ) -> io::Result<Vec<FinderTagReadRow>> {
     validate_selection(root, names, sandbox)?;
     if names.len() > 40 {
-        return Err(invalid("Tagansicht benötigt höchstens 40 Objekte je Seite"));
+        return Err(invalid(tr(
+            "Tagansicht benötigt höchstens 40 Objekte je Seite",
+            "Tag view requires at most 40 items per page",
+        )));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = cancel;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Finder-Tags werden nur auf macOS bearbeitet",
+            tr(
+                "Finder-Tags werden nur auf macOS bearbeitet",
+                "Finder tags are only edited on macOS",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -110,7 +117,10 @@ pub fn change_local_finder_tags(
         let _ = cancel;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Finder-Tags werden nur auf macOS bearbeitet",
+            tr(
+                "Finder-Tags werden nur auf macOS bearbeitet",
+                "Finder tags are only edited on macOS",
+            ),
         ))
     }
     #[cfg(target_os = "macos")]
@@ -133,9 +143,15 @@ pub fn change_local_finder_tags(
                         changed: modified,
                         code: None,
                         message: if modified {
-                            "Finder-Tags und Farbmarkierung bestätigt"
+                            tr(
+                                "Finder-Tags und Farbmarkierung bestätigt",
+                                "Finder tags and color label confirmed",
+                            )
                         } else {
-                            "Tags bereits passend; unverändert"
+                            tr(
+                                "Tags bereits passend; unverändert",
+                                "Tags already match; unchanged",
+                            )
                         }
                         .into(),
                     },
@@ -187,16 +203,20 @@ fn invalid_data(message: &str) -> io::Error {
 }
 fn validate_name(name: &str) -> io::Result<()> {
     if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Ein Tag benötigt einen Namen ohne Steuerzeichen mit höchstens 1024 UTF-8-Bytes",
-        ));
+            "A tag requires a name without control characters of at most 1024 UTF-8 bytes",
+        )));
     }
     Ok(())
 }
 fn validate_tag(tag: &FinderTag) -> io::Result<()> {
     validate_name(&tag.name)?;
     if tag.color > 7 {
-        return Err(invalid("Unbekannte Finder-Tagfarbe"));
+        return Err(invalid(tr(
+            "Unbekannte Finder-Tagfarbe",
+            "Unknown Finder tag color",
+        )));
     }
     Ok(())
 }
@@ -217,13 +237,24 @@ impl FinderTagEdit {
     pub fn apply(&self, before: &FinderTagState) -> io::Result<FinderTagState> {
         self.validate()?;
         if before.tags.len() > MAX_TAGS || before.legacy_color > 7 {
-            return Err(invalid_data("Unzulässiger Finder-Tagbestand"));
+            return Err(invalid_data(tr(
+                "Unzulässiger Finder-Tagbestand",
+                "Invalid Finder tag list",
+            )));
         }
         let mut names = HashSet::new();
         for tag in &before.tags {
-            validate_tag(tag).map_err(|_| invalid_data("Unzulässiger Finder-Tagbestand"))?;
+            validate_tag(tag).map_err(|_| {
+                invalid_data(tr(
+                    "Unzulässiger Finder-Tagbestand",
+                    "Invalid Finder tag list",
+                ))
+            })?;
             if !names.insert(&tag.name) {
-                return Err(invalid_data("Doppelte Finder-Tagnamen"));
+                return Err(invalid_data(tr(
+                    "Doppelte Finder-Tagnamen",
+                    "Duplicate Finder tag names",
+                )));
             }
         }
         let mut after = before.clone();
@@ -254,7 +285,10 @@ impl FinderTagEdit {
             Self::ClearLegacy => after.legacy_color = 0,
         }
         if after.tags.len() > MAX_TAGS {
-            return Err(invalid("Höchstens 128 Tags je Objekt"));
+            return Err(invalid(tr(
+                "Höchstens 128 Tags je Objekt",
+                "At most 128 tags per item",
+            )));
         }
         if after.tags != before.tags {
             encode_tags(&after.tags)?;
@@ -275,9 +309,10 @@ fn parse_tag(value: &str) -> io::Result<FinderTag> {
             (name, value.as_bytes()[0] - b'0')
         }
         Some(_) => {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Finder-Tags enthalten ein unbekanntes Farbformat; unverändert",
-            ))
+                "Finder tags contain an unknown color format; unchanged",
+            )))
         }
         None => (value, 0),
     };
@@ -285,8 +320,12 @@ fn parse_tag(value: &str) -> io::Result<FinderTag> {
         name: name.to_owned(),
         color,
     };
-    validate_tag(&tag)
-        .map_err(|_| invalid_data("Finder-Tags enthalten einen ungültigen Namen; unverändert"))?;
+    validate_tag(&tag).map_err(|_| {
+        invalid_data(tr(
+            "Finder-Tags enthalten einen ungültigen Namen; unverändert",
+            "Finder tags contain an invalid name; unchanged",
+        ))
+    })?;
     Ok(tag)
 }
 
@@ -297,24 +336,36 @@ impl<'de> serde::Deserialize<'de> for TagList {
         impl<'de> Visitor<'de> for FlatTags {
             type Value = TagList;
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("eine flache Liste mit höchstens 128 Finder-Tags")
+                formatter.write_str(tr(
+                    "eine flache Liste mit höchstens 128 Finder-Tags",
+                    "a flat list of at most 128 Finder tags",
+                ))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut sequence: A,
             ) -> Result<Self::Value, A::Error> {
                 if sequence.size_hint().is_some_and(|size| size > MAX_TAGS) {
-                    return Err(A::Error::custom("Zu viele Finder-Tags"));
+                    return Err(A::Error::custom(tr(
+                        "Zu viele Finder-Tags",
+                        "Too many Finder tags",
+                    )));
                 }
                 let mut tags = Vec::with_capacity(sequence.size_hint().unwrap_or(0).min(MAX_TAGS));
                 let mut names = HashSet::new();
                 while let Some(value) = sequence.next_element::<String>()? {
                     if tags.len() == MAX_TAGS {
-                        return Err(A::Error::custom("Zu viele Finder-Tags"));
+                        return Err(A::Error::custom(tr(
+                            "Zu viele Finder-Tags",
+                            "Too many Finder tags",
+                        )));
                     }
                     let tag = parse_tag(&value).map_err(A::Error::custom)?;
                     if !names.insert(tag.name.clone()) {
-                        return Err(A::Error::custom("Doppelte Finder-Tagnamen"));
+                        return Err(A::Error::custom(tr(
+                            "Doppelte Finder-Tagnamen",
+                            "Duplicate Finder tag names",
+                        )));
                     }
                     tags.push(tag);
                 }
@@ -334,16 +385,18 @@ pub(crate) fn decode_state(
         Some(value) if value.len() <= MAX_TAG_BYTES => {
             plist::from_reader::<_, TagList>(Cursor::new(value))
                 .map_err(|_| {
-                    invalid_data(
+                    invalid_data(tr(
                         "Finder-Tags sind ungültig oder überschreiten ihre Grenzen; unverändert",
-                    )
+                        "Finder tags are invalid or exceed their limits; unchanged",
+                    ))
                 })?
                 .0
         }
         Some(_) => {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Finder-Tags überschreiten 64 KiB; unverändert",
-            ))
+                "Finder tags exceed 64 KiB; unchanged",
+            )))
         }
     };
     let legacy_color = match finder_info {
@@ -352,9 +405,10 @@ pub(crate) fn decode_state(
             ((u16::from_be_bytes([value[8], value[9]]) & 0x000e) >> 1) as u8
         }
         Some(_) => {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "FinderInfo besitzt eine unbekannte Länge; unverändert",
-            ))
+                "FinderInfo has an unknown length; unchanged",
+            )))
         }
     };
     Ok(FinderTagState { tags, legacy_color })
@@ -362,7 +416,10 @@ pub(crate) fn decode_state(
 
 pub(crate) fn encode_tags(tags: &[FinderTag]) -> io::Result<Vec<u8>> {
     if tags.len() > MAX_TAGS {
-        return Err(invalid("Höchstens 128 Tags je Objekt"));
+        return Err(invalid(tr(
+            "Höchstens 128 Tags je Objekt",
+            "At most 128 tags per item",
+        )));
     }
     let values = tags
         .iter()
@@ -374,7 +431,10 @@ pub(crate) fn encode_tags(tags: &[FinderTag]) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
     plist::to_writer_binary(&mut result, &values).map_err(io::Error::other)?;
     if result.len() > MAX_TAG_BYTES {
-        return Err(invalid("Finder-Tags überschreiten 64 KiB"));
+        return Err(invalid(tr(
+            "Finder-Tags überschreiten 64 KiB",
+            "Finder tags exceed 64 KiB",
+        )));
     }
     Ok(result)
 }
@@ -382,9 +442,10 @@ pub(crate) fn encode_tags(tags: &[FinderTag]) -> io::Result<Vec<u8>> {
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn clear_legacy_color(value: &[u8]) -> io::Result<Vec<u8>> {
     if value.len() != 32 {
-        return Err(invalid_data(
+        return Err(invalid_data(tr(
             "FinderInfo besitzt eine unbekannte Länge; unverändert",
-        ));
+            "FinderInfo has an unknown length; unchanged",
+        )));
     }
     let mut result = value.to_vec();
     let flags = u16::from_be_bytes([result[8], result[9]]) & !0x000e;

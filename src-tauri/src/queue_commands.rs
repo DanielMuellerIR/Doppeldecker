@@ -116,7 +116,10 @@ pub(crate) async fn inspect_recovery(
             let _guard = state.trash_journal_guard.try_lock().map_err(|_| {
                 AppError::new(
                     "busy",
-                    "Papierkorb wird gerade verarbeitet. Erneut aktualisieren.",
+                    doppeldecker_core::i18n::tr(
+                        "Papierkorb wird gerade verarbeitet. Erneut aktualisieren.",
+                        "Trash is currently being processed. Refresh again.",
+                    ),
                 )
             })?;
             let directory =
@@ -216,7 +219,15 @@ pub(crate) async fn remove_queue_entry(
         result
     })
     .await
-    .map_err(|_| AppError::new("outcome_unclear", "Queue-Bereinigung unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "outcome_unclear",
+            doppeldecker_core::i18n::tr(
+                "Queue-Bereinigung unterbrochen",
+                "Queue cleanup was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -240,7 +251,39 @@ pub(crate) async fn discard_resumable_copy(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("outcome_unclear", "Bereinigung der Teilkopie unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "outcome_unclear",
+            doppeldecker_core::i18n::tr(
+                "Bereinigung der Teilkopie unterbrochen",
+                "Partial copy cleanup was interrupted",
+            ),
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn dismiss_queue_failures(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    operation_ids: Vec<String>,
+    revision: u64,
+) -> Result<FrontendQueueSnapshot, AppError> {
+    let label = window.label().to_owned();
+    let window_state = state.window(&label);
+    let queue = operation_queue(&app, &window_state, &label)?;
+    let cleanup = crate::queue_runtime::reserve_queue_cleanup(&state, &window_state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _cleanup = cleanup;
+        queue
+            .dismiss_failures(&operation_ids, revision)
+            .map_err(AppError::from)?;
+        emit_queue_snapshot(&app, &label, &queue);
+        Ok(queue.snapshot().into())
+    })
+    .await
+    .map_err(|error| AppError::new("queue", error.to_string()))?
 }
 
 #[tauri::command]
@@ -314,7 +357,10 @@ pub(crate) fn acknowledge_archive_extract_outcome(
     if !effects_reviewed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Entpackbilanz und mögliche Zielwirkung wurden nicht bestätigt",
+            doppeldecker_core::i18n::tr(
+                "Entpackbilanz und mögliche Zielwirkung wurden nicht bestätigt",
+                "Extraction summary and possible target effects were not confirmed",
+            ),
         ));
     }
     resume_queue(app, &window, &state, |queue| {
@@ -371,7 +417,13 @@ pub(crate) fn discard_queue_confirmation(
                 entry.operation_id == operation_id
                     && entry.state == doppeldecker_core::QueueState::Interrupted
             }) {
-                return Err(AppError::new("replan_required","Vorhandene Teilwirkungen bleiben im Journal erhalten; den bidirektionalen Bestand neu abgleichen"));
+                return Err(AppError::new(
+                    "replan_required",
+                    doppeldecker_core::i18n::tr(
+                        "Vorhandene Teilwirkungen bleiben im Journal erhalten; den bidirektionalen Bestand neu abgleichen",
+                        "Existing partial effects remain in the journal; re-sync the bidirectional state",
+                    ),
+                ));
             }
             return Ok(());
         }

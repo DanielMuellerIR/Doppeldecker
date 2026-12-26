@@ -1,6 +1,32 @@
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { createTransferDetails } from "./transfer-details.js";
 import { $, $$, escapeHtml } from "./ui-utils.js";
+
+function progressPhaseLabel(phase) {
+  switch (phase) {
+    case "copy": return t("syncui.op.phase.copy");
+    case "copy_finalize": return t("syncui.op.phase.finalize");
+    case "resumable_verify": return t("syncui.op.phase.resumableVerify");
+    case "move": return t("syncui.op.phase.move");
+    case "move_finalize": return t("syncui.op.phase.finalize");
+    case "metadata": return t("syncui.op.phase.metadata");
+    case "archive_pack": return t("syncui.op.phase.archivePack");
+    case "archive_extract_extracting": return t("syncui.op.phase.archiveExtracting");
+    case "archive_extract_verifying": return t("syncui.op.phase.archiveVerifying");
+    case "archive_extract_committing": return t("syncui.op.phase.archiveCommitting");
+    case "archive_upload_ready": return t("syncui.op.phase.archiveUploadReady");
+    case "archive_finalize": return t("syncui.op.phase.archiveFinalize");
+    case "archive_verify": return t("syncui.op.phase.archiveVerify");
+    case "archive_commit": return t("syncui.op.phase.archiveCommit");
+    case "generated_cleanup": return t("syncui.op.phase.generatedCleanup");
+    case "quarantine": return t("syncui.op.phase.quarantine");
+    case "delete": return t("syncui.op.phase.delete");
+    case "done": return t("syncui.op.phase.done");
+    case "cancelled": return t("syncui.op.phase.cancelled");
+    default: return phase;
+  }
+}
 
 /** Gemeinsame Dock- und Fortschrittsanzeige für Datei-, Sync- und Queue-Läufe.
  * Der fachliche Laufzustand bleibt im Orchestrator und wird nur über setRunning gesetzt. */
@@ -37,7 +63,7 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
   $("#btn-toggle-list").addEventListener("click", () => {
     const list = $("#actions-list");
     list.hidden = !list.hidden;
-    $("#btn-toggle-list").textContent = list.hidden ? "Details" : "Weniger";
+    $("#btn-toggle-list").textContent = list.hidden ? t("syncui.op.details") : t("syncui.op.less");
   });
 
   function showDock(summaryHtml, options = {}) {
@@ -58,16 +84,16 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     const summary = $("#resume-preparation-summary");
     summary.innerHTML = summaryHtml;
     preparation.hidden = false;
-    button.textContent = "Downloadvorbereitung abbrechen";
+    button.textContent = t("syncui.op.cancelDownloadPrep");
     button.disabled = false;
     button.onclick = async () => {
       button.disabled = true;
-      button.textContent = "Abbruch angefordert …";
+      button.textContent = t("syncui.op.cancelRequested");
       try {
         await cancel();
       } catch {
         button.disabled = false;
-        button.textContent = "Downloadvorbereitung abbrechen";
+        button.textContent = t("syncui.op.cancelDownloadPrep");
       }
     };
     return () => {
@@ -82,7 +108,7 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     // Der Lauf besitzt seinen vorbereiteten Plan. Nur dessen Bedienelemente
     // bleiben gesperrt; sichtbare Panes und weitere Queueaufträge sind unabhängig.
     const auswahl = $$(".sync-view button:not(#btn-sync-close), .sync-view input:not(#sync-add), .sync-view textarea, #btn-quarantine");
-    $("#btn-sync-close").textContent = locked ? "Dateiansicht" : "Schließen";
+    $("#btn-sync-close").textContent = locked ? t("syncui.op.fileView") : t("syncui.common.close");
     if (locked) {
       // Beim Sperren merken, was schon aus fachlichen Gründen gesperrt war.
       auswahl.forEach(element => {
@@ -113,7 +139,7 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
       || { operationId: context?.operationId, attempt: context?.attempt || 0, affectedEndpoints: captureEndpoints() };
     setRunning(true);
     setLocked(true);
-    $("#btn-cancel").textContent = context?.pausable ? "Kopie pausieren" : "Abbrechen";
+    $("#btn-cancel").textContent = context?.pausable ? t("syncui.op.pauseCopy") : t("syncui.common.cancel");
     $("#btn-cancel").hidden = false;
     transferDetails.start(context);
     $("#progress").hidden = false;
@@ -131,8 +157,15 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
   function startSync(plan, context) {
     const execution = context?.localExecution;
     const bestEffort = context?.bestEffort || execution && (execution.new_file_commit === "best_effort" || !execution.file_flush || !execution.directory_flush);
-    startRun(context?.simulated ? "Simulierter Testlauf startet …" : "Sync-Ausführung startet …", context);
-    showDock(`<span class="pill ${context?.simulated ? "none" : "copy"}">${context?.simulated ? "Simulation · keine Dateiänderungen" : bestEffort ? "Best-Effort-Sync-Ausführung" : execution ? "Abgesicherte Sync-Ausführung" : "Echte Sync-Ausführung"}</span>` + planSummaryHtml(plan), { keepList: true });
+    startRun(context?.simulated ? t("syncui.op.simStarting") : t("syncui.op.syncStarting"), context);
+    const pillLabel = context?.simulated
+      ? t("syncui.op.pillSimulation")
+      : bestEffort
+        ? t("syncui.op.pillBestEffort")
+        : execution
+          ? t("syncui.op.pillProtected")
+          : t("syncui.op.pillReal");
+    showDock(`<span class="pill ${context?.simulated ? "none" : "copy"}">${escapeHtml(pillLabel)}</span>` + planSummaryHtml(plan), { keepList: true });
   }
 
   function update(progress, isFileOperation = false) {
@@ -145,27 +178,7 @@ export function createOperationUi({ planSummaryHtml, setRunning, captureEndpoint
     const lastFile = progress.files_done + 1 >= progress.files_total;
     const progressPhase = progress.phase === "copy" && ratio >= 1 && lastFile ? "copy_finalize" : progress.phase;
     if (isFileOperation) transferDetails.observe({ ...progress, phase: progressPhase });
-    const phase = {
-      copy: "Kopiere",
-      copy_finalize: "Prüfe und übernehme",
-      resumable_verify: "Prüfe Teilkopie",
-      move: "Verschiebe",
-      move_finalize: "Prüfe und übernehme",
-      metadata: "Übertrage Metadaten",
-      archive_pack: "Erstelle ZIP-Archiv",
-      archive_extract_extracting: "Entpacke Archiv",
-      archive_extract_verifying: "Prüfe entpackten Inhalt",
-      archive_extract_committing: "Übernehme entpackte Datei",
-      archive_upload_ready: "Bereite Archivupload vor",
-      archive_finalize: "Schließe ZIP-Archiv ab",
-      archive_verify: "Prüfe ZIP-Archiv",
-      archive_commit: "Übernehme ZIP-Zielnamen",
-      generated_cleanup: "Bereinige lokalen Zwischenstand",
-      quarantine: "Sichere",
-      delete: "Lösche",
-      done: "Schließe Vorgang ab",
-      cancelled: "Abgebrochen",
-    }[progressPhase] || progressPhase;
+    const phase = progressPhaseLabel(progressPhase);
     const current = progress.current ? ` · ${progress.current}` : "";
     const count = progress.phase === "archive_upload_ready" ? "" : ` ${progress.files_done}/${progress.files_total}`;
     const status = `${phase}${count}${current}`;

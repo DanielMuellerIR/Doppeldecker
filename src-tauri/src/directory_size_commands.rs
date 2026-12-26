@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use doppeldecker_core::i18n::{is_en, tr};
 use doppeldecker_core::vfs::CompleteDirectoryListing;
 use doppeldecker_core::{
     Cancel, DirectorySizeMode, DirectorySizeResult, DirectorySizeSession, DirectorySizeStats, Vfs,
@@ -206,7 +207,10 @@ fn validate_side(side: &str) -> Result<(), AppError> {
     } else {
         Err(AppError::new(
             "invalid_input",
-            "Ordnergrößen benötigen die Pane 'left' oder 'right'",
+            tr(
+                "Ordnergrößen benötigen die Pane 'left' oder 'right'",
+                "Folder sizes require the 'left' or 'right' pane",
+            ),
         ))
     }
 }
@@ -225,7 +229,11 @@ fn select_requested_folders(
     if names.is_empty() || names.len() > MAX_REQUESTED_FOLDERS {
         return Err(AppError::new(
             "invalid_input",
-            format!("Ein Ordnergrößenlauf braucht 1 bis {MAX_REQUESTED_FOLDERS} Ordner"),
+            if is_en() {
+                format!("A folder size run requires 1 to {MAX_REQUESTED_FOLDERS} folders")
+            } else {
+                format!("Ein Ordnergrößenlauf braucht 1 bis {MAX_REQUESTED_FOLDERS} Ordner")
+            },
         ));
     }
     let mut requested = HashSet::new();
@@ -233,7 +241,10 @@ fn select_requested_folders(
         if !validate_requested_name(name) {
             return Err(AppError::new(
                 "invalid_input",
-                "Ordnergrößen akzeptieren nur einzelne, eindeutig dekodierte Namen",
+                tr(
+                    "Ordnergrößen akzeptieren nur einzelne, eindeutig dekodierte Namen",
+                    "Folder sizes only accept single, uniquely decoded names",
+                ),
             ));
         }
         requested.insert(name.clone());
@@ -247,26 +258,43 @@ fn select_requested_folders(
         if !listed.entry.is_dir || listed.entry.is_symlink {
             return Err(AppError::new(
                 "invalid_input",
-                format!("{} ist kein echter Ordner", listed.entry.name),
+                if is_en() {
+                    format!("{} is not a real folder", listed.entry.name)
+                } else {
+                    format!("{} ist kein echter Ordner", listed.entry.name)
+                },
             ));
         }
-        if found
-            .insert(listed.entry.name.clone(), parent.join(&listed.entry.name))
-            .is_some()
+        let child = if doppeldecker_core::path::is_remote_absolute(parent) && !parent.is_absolute()
         {
+            doppeldecker_core::path::join_remote_path(parent, &listed.entry.name)
+        } else {
+            parent.join(&listed.entry.name)
+        };
+        if found.insert(listed.entry.name.clone(), child).is_some() {
             return Err(AppError::new(
                 "invalid_data",
-                format!(
-                    "Ordnername {} ist im Listing nicht eindeutig",
-                    listed.entry.name
-                ),
+                if is_en() {
+                    format!(
+                        "Folder name {} is not unique in the listing",
+                        listed.entry.name
+                    )
+                } else {
+                    format!(
+                        "Ordnername {} ist im Listing nicht eindeutig",
+                        listed.entry.name
+                    )
+                },
             ));
         }
     }
     if found.len() != requested.len() {
         return Err(AppError::new(
             "plan_drift",
-            "Mindestens ein angeforderter Ordner fehlt im frischen Elternlisting",
+            tr(
+                "Mindestens ein angeforderter Ordner fehlt im frischen Elternlisting",
+                "At least one requested folder is missing from the fresh parent listing",
+            ),
         ));
     }
     let mut selected: Vec<_> = requested
@@ -318,7 +346,7 @@ fn run_measurement(
         let paths = request
             .names
             .iter()
-            .map(|name| context.parent.join(name))
+            .map(|name| doppeldecker_core::path::join_remote_path(&context.parent, name))
             .collect::<Vec<_>>();
         doppeldecker_core::sftp::validate_interactive_content_selection(&context.parent, &paths)
             .map(|_| request.names.iter().cloned().zip(paths).collect())
@@ -347,7 +375,10 @@ fn run_measurement(
                     } else {
                         AppError::new(
                             "plan_drift",
-                            "Die Remote-Sitzung wechselte während der Ordnerauswahl",
+                            tr(
+                                "Die Remote-Sitzung wechselte während der Ordnerauswahl",
+                                "The remote session changed while selecting folders",
+                            ),
                         )
                     },
                 );
@@ -367,7 +398,10 @@ fn run_measurement(
                 &parent_display,
                 AppError::new(
                     "plan_drift",
-                    "Die Remote-Sitzung wechselte während der Ordnerauswahl",
+                    tr(
+                        "Die Remote-Sitzung wechselte während der Ordnerauswahl",
+                        "The remote session changed while selecting folders",
+                    ),
                 ),
             );
         }
@@ -451,7 +485,10 @@ fn run_measurement(
             &parent_display,
             AppError::new(
                 "plan_drift",
-                "Die Remote-Sitzung wechselte während der Größenberechnung",
+                tr(
+                    "Die Remote-Sitzung wechselte während der Größenberechnung",
+                    "The remote session changed while calculating folder sizes",
+                ),
             ),
         );
         return;
@@ -529,7 +566,11 @@ pub(crate) fn start_directory_sizes(
         state.directory_sizes.finish(&key, run_id);
         return Err(AppError::new(
             "io",
-            format!("Ordnergrößen-Thread konnte nicht gestartet werden: {error}"),
+            if is_en() {
+                format!("Could not start the folder size thread: {error}")
+            } else {
+                format!("Ordnergrößen-Thread konnte nicht gestartet werden: {error}")
+            },
         ));
     }
     Ok(DirectorySizeStarted { run_id })
@@ -573,6 +614,7 @@ mod tests {
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
             safely_decoded: true,

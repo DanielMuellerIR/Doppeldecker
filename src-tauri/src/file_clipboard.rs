@@ -55,7 +55,13 @@ impl ClipboardWrites {
                 .as_ref()
                 .is_some_and(|(current, initial)| *current == request && initial != version)
             {
-                return Err(AppError::new("clipboard_copy_failed", "Die Kopierauswahl wurde nicht in die Zwischenablage übernommen. Bitte erneut kopieren; die alte Auswahl wurde nicht eingefügt."));
+                return Err(AppError::new(
+                    "clipboard_copy_failed",
+                    doppeldecker_core::i18n::tr(
+                        "Die Kopierauswahl wurde nicht in die Zwischenablage übernommen. Bitte erneut kopieren; die alte Auswahl wurde nicht eingefügt.",
+                        "The copied selection was not written to the clipboard. Please copy again; the previous selection was not pasted.",
+                    ),
+                ));
             }
         }
         Ok(())
@@ -73,7 +79,10 @@ impl ClipboardWrites {
             if started.elapsed() >= std::time::Duration::from_secs(10) {
                 return Err(AppError::new(
                     "busy",
-                    "Die Kopierauswahl wird noch vorbereitet. Es wurde nichts eingefügt.",
+                    doppeldecker_core::i18n::tr(
+                        "Die Kopierauswahl wird noch vorbereitet. Es wurde nichts eingefügt.",
+                        "The copied selection is still being prepared. Nothing was pasted.",
+                    ),
                 ));
             }
             // Kein Fenstergate und keine blockierte UI: Nur dieses Paste wartet
@@ -120,13 +129,17 @@ pub(crate) struct FileClipboard {
 }
 
 fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
+    use doppeldecker_core::i18n::tr;
     if paths.is_empty()
         || paths.len() > MAX_FILES
         || paths.iter().map(String::len).sum::<usize>() > MAX_BYTES
     {
         return Err(AppError::new(
             "invalid_input",
-            "Keine Dateien oder zu große Dateiauswahl",
+            tr(
+                "Keine Dateien oder zu große Dateiauswahl",
+                "No files or file selection is too large",
+            ),
         ));
     }
     let uris = paths
@@ -145,7 +158,7 @@ fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
             {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Ungültiger lokaler Dateipfad",
+                    tr("Ungültiger lokaler Dateipfad", "Invalid local file path"),
                 ));
             }
             url::Url::from_file_path(parsed)
@@ -153,7 +166,10 @@ fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
                 .map_err(|_| {
                     AppError::new(
                         "invalid_input",
-                        "Dateipfad ist nicht als Datei-URI darstellbar",
+                        tr(
+                            "Dateipfad ist nicht als Datei-URI darstellbar",
+                            "File path cannot be represented as a file URI",
+                        ),
                     )
                 })
         })
@@ -161,24 +177,37 @@ fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
     if uris.iter().map(String::len).sum::<usize>() > MAX_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Datei-URIs sind zu groß für die Zwischenablage",
+            tr(
+                "Datei-URIs sind zu groß für die Zwischenablage",
+                "File URIs are too large for the clipboard",
+            ),
         ));
     }
     Ok(uris)
 }
 
 fn decode_uris(uris: &[String], cut: bool, version: String) -> Result<FileClipboard, AppError> {
+    use doppeldecker_core::i18n::tr;
     if uris.len() > MAX_FILES || uris.iter().map(String::len).sum::<usize>() > MAX_BYTES {
         return Err(AppError::new(
             "invalid_input",
-            "Datei-Zwischenablage ist zu groß",
+            tr(
+                "Datei-Zwischenablage ist zu groß",
+                "File clipboard is too large",
+            ),
         ));
     }
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     for uri in uris {
         let url = url::Url::parse(uri).map_err(|_| {
-            AppError::new("invalid_input", "Ungültige Datei-URI in der Zwischenablage")
+            AppError::new(
+                "invalid_input",
+                tr(
+                    "Ungültige Datei-URI in der Zwischenablage",
+                    "Invalid file URI in the clipboard",
+                ),
+            )
         })?;
         if url.scheme() != "file"
             || url.query().is_some()
@@ -187,7 +216,10 @@ fn decode_uris(uris: &[String], cut: bool, version: String) -> Result<FileClipbo
         {
             return Err(AppError::new(
                 "invalid_input",
-                "Die Zwischenablage enthält keine lokalen Dateien",
+                tr(
+                    "Die Zwischenablage enthält keine lokalen Dateien",
+                    "The clipboard does not contain local files",
+                ),
             ));
         }
         let path = url
@@ -195,7 +227,13 @@ fn decode_uris(uris: &[String], cut: bool, version: String) -> Result<FileClipbo
             .ok()
             .and_then(|path| path.into_os_string().into_string().ok())
             .ok_or_else(|| {
-                AppError::new("invalid_input", "Dateiname ist nicht eindeutig darstellbar")
+                AppError::new(
+                    "invalid_input",
+                    tr(
+                        "Dateiname ist nicht eindeutig darstellbar",
+                        "Filename cannot be represented unambiguously",
+                    ),
+                )
             })?;
         if seen.insert(path.clone()) {
             paths.push(path);
@@ -291,8 +329,24 @@ async fn on_main<T: Send + 'static>(
         receiver.recv_timeout(std::time::Duration::from_secs(5))
     })
     .await
-    .map_err(|_| AppError::new("app", "Zwischenablage-Auftrag wurde beendet"))?
-    .map_err(|_| AppError::new("busy", "Systemzwischenablage antwortet nicht"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Zwischenablage-Auftrag wurde beendet",
+                "Clipboard job terminated",
+            ),
+        )
+    })?
+    .map_err(|_| {
+        AppError::new(
+            "busy",
+            doppeldecker_core::i18n::tr(
+                "Systemzwischenablage antwortet nicht",
+                "System clipboard is not responding",
+            ),
+        )
+    })?
 }
 
 #[cfg(target_os = "macos")]
@@ -319,7 +373,10 @@ mod native {
                 {
                     return Err(AppError::new(
                         "app",
-                        "Dateien konnten nicht in die Zwischenablage geschrieben werden",
+                        doppeldecker_core::i18n::tr(
+                            "Dateien konnten nicht in die Zwischenablage geschrieben werden",
+                            "Files could not be written to the clipboard",
+                        ),
                     ));
                 }
                 Ok(item)
@@ -333,7 +390,10 @@ mod native {
         if !board.writeObjects(&NSArray::from_slice(&refs)) {
             return Err(AppError::new(
                 "app",
-                "Systemzwischenablage hat die Dateien abgelehnt",
+                doppeldecker_core::i18n::tr(
+                    "Systemzwischenablage hat die Dateien abgelehnt",
+                    "System clipboard rejected the files",
+                ),
             ));
         }
         Ok(())
@@ -363,7 +423,10 @@ mod native {
                             .ok_or_else(|| {
                                 AppError::new(
                                     "not_found",
-                                    "Finder-Dateireferenz ist nicht mehr verfügbar",
+                                    doppeldecker_core::i18n::tr(
+                                        "Finder-Dateireferenz ist nicht mehr verfügbar",
+                                        "Finder file reference is no longer available",
+                                    ),
                                 )
                             })?
                     } else {
@@ -379,7 +442,10 @@ mod native {
         if version != board.changeCount() {
             Err(AppError::new(
                 "busy",
-                "Zwischenablage wurde während des Lesens geändert",
+                doppeldecker_core::i18n::tr(
+                    "Zwischenablage wurde während des Lesens geändert",
+                    "Clipboard changed while reading",
+                ),
             ))
         } else {
             decode_uris(&uris, cut, version.to_string())
@@ -631,7 +697,10 @@ mod native {
             }) {
                 return Err(AppError::new(
                     "app",
-                    "Systemzwischenablage hat die Dateien abgelehnt",
+                    doppeldecker_core::i18n::tr(
+                        "Systemzwischenablage hat die Dateien abgelehnt",
+                        "System clipboard rejected the files",
+                    ),
                 ));
             }
             // Ein vorhandener Clipboard-Manager darf die Übergabe beim Beenden
@@ -648,11 +717,21 @@ mod native {
         if data.len() > MAX_BYTES {
             return Err(AppError::new(
                 "invalid_input",
-                "Datei-Zwischenablage ist zu groß",
+                doppeldecker_core::i18n::tr(
+                    "Datei-Zwischenablage ist zu groß",
+                    "File clipboard is too large",
+                ),
             ));
         }
-        let text = std::str::from_utf8(data)
-            .map_err(|_| AppError::new("invalid_input", "Ungültige Datei-Zwischenablage"))?;
+        let text = std::str::from_utf8(data).map_err(|_| {
+            AppError::new(
+                "invalid_input",
+                doppeldecker_core::i18n::tr(
+                    "Ungültige Datei-Zwischenablage",
+                    "Invalid file clipboard data",
+                ),
+            )
+        })?;
         Ok(text
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -664,7 +743,10 @@ mod native {
         if length > MAX_BYTES as i32 {
             return Err(AppError::new(
                 "invalid_input",
-                "Datei-Zwischenablage ist zu groß",
+                doppeldecker_core::i18n::tr(
+                    "Datei-Zwischenablage ist zu groß",
+                    "File clipboard is too large",
+                ),
             ));
         }
         if length <= 0 {
@@ -691,7 +773,10 @@ mod native {
                         {
                             return Err(AppError::new(
                                 "invalid_input",
-                                "Ungültige Dateiaktion in der Zwischenablage",
+                                doppeldecker_core::i18n::tr(
+                                    "Ungültige Dateiaktion in der Zwischenablage",
+                                    "Invalid file action in the clipboard",
+                                ),
                             ));
                         }
                         let cut = values.remove(0) == "cut";
@@ -716,7 +801,10 @@ mod native {
         if initial != version() {
             return Err(AppError::new(
                 "busy",
-                "Zwischenablage wurde während des Lesens geändert",
+                doppeldecker_core::i18n::tr(
+                    "Zwischenablage wurde während des Lesens geändert",
+                    "Clipboard changed while reading",
+                ),
             ));
         }
         decode_uris(uris, cut, initial)
@@ -1062,5 +1150,315 @@ mod ordering_tests {
             };
         }
         assert_eq!(*writes.pending.lock_recover(), Some((request, Some(false))));
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod native {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    use windows_sys::Win32::System::Ole::CF_HDROP;
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+    };
+
+    const DROPEFFECT_COPY: u32 = 1;
+    const DROPEFFECT_MOVE: u32 = 2;
+
+    fn drop_effect_format() -> u32 {
+        let name: Vec<u16> = "Preferred DropEffect"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: name ist nullterminiertes UTF-16.
+        unsafe { RegisterClipboardFormatW(name.as_ptr()) }
+    }
+
+    struct MessageOwnerWindow(HWND);
+    impl MessageOwnerWindow {
+        fn create() -> Result<Self, AppError> {
+            let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: Eingebaute Win32-Klasse "STATIC" als unsichtbares HWND_MESSAGE-Fenster
+            // für zuverlässige Zwischenablage-Eigentümerschaft bei EmptyClipboard/SetClipboardData.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            if hwnd.is_null() {
+                return Err(AppError::new(
+                    "app",
+                    doppeldecker_core::i18n::tr(
+                        "Zwischenablage-Besitzerfenster konnte nicht angelegt werden",
+                        "Clipboard owner window could not be created",
+                    ),
+                ));
+            }
+            Ok(Self(hwnd))
+        }
+    }
+    impl Drop for MessageOwnerWindow {
+        fn drop(&mut self) {
+            // SAFETY: self.0 ist ein von CreateWindowExW erzeugtes Fensterhandle dieses Threads.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    fn open_clipboard_retry(owner: HWND) -> Result<(), AppError> {
+        for _ in 0..10 {
+            // SAFETY: owner ist entweder NULL (nur Lesen) oder ein gültiges HWND dieses Threads.
+            if unsafe { OpenClipboard(owner) } != 0 {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Err(AppError::new(
+            "busy",
+            doppeldecker_core::i18n::tr(
+                "Windows-Zwischenablage wird momentan von einer anderen Anwendung verwendet",
+                "Windows clipboard is currently in use by another application",
+            ),
+        ))
+    }
+
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            // SAFETY: Schließt die zuvor erfolgreich geöffnete Zwischenablage.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    pub(super) fn current_version() -> String {
+        // SAFETY: GetClipboardSequenceNumber hat keine Vorbedingungen.
+        unsafe { GetClipboardSequenceNumber() }.to_string()
+    }
+
+    fn alloc_global(bytes: &[u8]) -> Result<HGLOBAL, AppError> {
+        // SAFETY: Reserviert beweglichen globalen Win32-Speicher der angeforderten Größe.
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        if hmem.is_null() {
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Speicher für Windows-Zwischenablage konnte nicht reserviert werden",
+                    "Memory for Windows clipboard could not be allocated",
+                ),
+            ));
+        }
+        // SAFETY: hmem ist ein gültiges, eben reserviertes HGLOBAL.
+        let ptr = unsafe { GlobalLock(hmem) };
+        if ptr.is_null() {
+            // SAFETY: hmem konnte nicht gesperrt werden und wird sofort freigegeben.
+            unsafe { GlobalFree(hmem) };
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Zwischenablage-Speicher konnte nicht gesperrt werden",
+                    "Clipboard memory could not be locked",
+                ),
+            ));
+        }
+        // SAFETY: ptr zeigt auf bytes.len() beschreibbare Bytes; danach wird hmem entsperrt.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+            GlobalUnlock(hmem);
+        }
+        Ok(hmem)
+    }
+
+    pub(super) fn write(uris: &[String], cut: bool) -> Result<(), AppError> {
+        let decoded = decode_uris(uris, cut, String::new())?;
+        let mut wide_list: Vec<u16> = Vec::new();
+        for path in &decoded.paths {
+            let clean = doppeldecker_core::path::strip_windows_verbatim_prefix(Path::new(path));
+            wide_list.extend(clean.as_os_str().encode_wide());
+            wide_list.push(0);
+        }
+        wide_list.push(0); // Doppel-NUL-Abschluss für CF_HDROP
+
+        let header = DROPFILES {
+            pFiles: std::mem::size_of::<DROPFILES>() as u32,
+            pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+            fNC: 0,
+            fWide: 1,
+        };
+        let mut hdrop_bytes =
+            Vec::with_capacity(std::mem::size_of::<DROPFILES>() + wide_list.len() * 2);
+        // SAFETY: DROPFILES ist eine vollständig initialisierte POD-Struktur ohne Padding-Lücken.
+        let header_slice = unsafe {
+            std::slice::from_raw_parts(
+                (&header as *const DROPFILES).cast::<u8>(),
+                std::mem::size_of::<DROPFILES>(),
+            )
+        };
+        hdrop_bytes.extend_from_slice(header_slice);
+        for unit in &wide_list {
+            hdrop_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+
+        let owner = MessageOwnerWindow::create()?;
+        open_clipboard_retry(owner.0)?;
+        let _guard = ClipboardGuard;
+        // SAFETY: Die Zwischenablage ist mit gültigem Besitzerfenster geöffnet.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Windows-Zwischenablage konnte nicht geleert werden",
+                    "Windows clipboard could not be cleared",
+                ),
+            ));
+        }
+        let hdrop = alloc_global(&hdrop_bytes)?;
+        // SAFETY: Überträgt den Besitz von hdrop bei Erfolg an die geöffnete Zwischenablage.
+        if unsafe { SetClipboardData(u32::from(CF_HDROP), hdrop as HANDLE) }.is_null() {
+            // SAFETY: Bei Fehler bleibt der Besitz bei uns; hdrop wird freigegeben.
+            unsafe { GlobalFree(hdrop) };
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "CF_HDROP konnte nicht in die Windows-Zwischenablage geschrieben werden",
+                    "CF_HDROP could not be written to the Windows clipboard",
+                ),
+            ));
+        }
+        let fmt = drop_effect_format();
+        if fmt == 0 {
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Zwischenablageformat Preferred DropEffect konnte nicht registriert werden",
+                    "Preferred DropEffect clipboard format could not be registered",
+                ),
+            ));
+        }
+        let effect: u32 = if cut {
+            DROPEFFECT_MOVE
+        } else {
+            DROPEFFECT_COPY
+        };
+        let heffect = alloc_global(&effect.to_le_bytes())?;
+        // SAFETY: Überträgt den Besitz von heffect bei Erfolg an die geöffnete Zwischenablage.
+        if unsafe { SetClipboardData(fmt, heffect as HANDLE) }.is_null() {
+            // SAFETY: Bei Fehler bleibt der Besitz bei uns; heffect wird freigegeben.
+            unsafe { GlobalFree(heffect) };
+            return Err(AppError::new(
+                "app",
+                doppeldecker_core::i18n::tr(
+                    "Preferred DropEffect konnte nicht in die Windows-Zwischenablage geschrieben werden",
+                    "Preferred DropEffect could not be written to the Windows clipboard",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn read(sender: Sender<FileClipboard>) {
+        let result = (|| -> Result<FileClipboard, AppError> {
+            let version = current_version();
+            open_clipboard_retry(std::ptr::null_mut())?;
+            let _guard = ClipboardGuard;
+            // SAFETY: Zwischenablage ist geöffnet; Rückgabehandle bleibt im Besitz des Systems.
+            let raw = unsafe { GetClipboardData(u32::from(CF_HDROP)) };
+            if raw.is_null() {
+                return Ok(FileClipboard {
+                    paths: Vec::new(),
+                    cut: false,
+                    version,
+                });
+            }
+            let hdrop = raw as HDROP;
+            // SAFETY: hdrop ist ein gültiges CF_HDROP-Handle während offener Zwischenablage.
+            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+            if count as usize > MAX_FILES {
+                return Err(AppError::new(
+                    "invalid_input",
+                    doppeldecker_core::i18n::tr(
+                        "Datei-Zwischenablage enthält zu viele Einträge",
+                        "File clipboard contains too many entries",
+                    ),
+                ));
+            }
+            let mut uris = Vec::with_capacity(count as usize);
+            for idx in 0..count {
+                // SAFETY: Abfrage der Zeichenlänge für Eintrag idx ohne Pufferzugriff.
+                let len = unsafe { DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0) };
+                if len == 0 || len > 32_768 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                // SAFETY: buf besitzt len + 1 UTF-16-Einheiten für Eintrag idx samt NUL.
+                let copied =
+                    unsafe { DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32) };
+                if copied == 0 {
+                    continue;
+                }
+                let os = OsString::from_wide(&buf[..copied as usize]);
+                let path = doppeldecker_core::path::strip_windows_verbatim_prefix(Path::new(&os));
+                if let Ok(url) = url::Url::from_file_path(&path) {
+                    uris.push(url.to_string());
+                }
+            }
+            let mut cut = false;
+            let fmt = drop_effect_format();
+            if fmt != 0 {
+                // SAFETY: Liest optionales Preferred-DropEffect-Handle bei offener Zwischenablage.
+                let raw_eff = unsafe { GetClipboardData(fmt) };
+                if !raw_eff.is_null() {
+                    // SAFETY: GlobalSize prüft die tatsächlich allokierte Blockgröße vor dem Lesen.
+                    let byte_size = unsafe { GlobalSize(raw_eff as HGLOBAL) };
+                    if byte_size >= std::mem::size_of::<u32>() {
+                        // SAFETY: Sperrt das Clipboard-HGLOBAL, liest ein unaligned u32 und entsperrt sofort.
+                        let ptr = unsafe { GlobalLock(raw_eff as HGLOBAL) };
+                        if !ptr.is_null() {
+                            // SAFETY: GlobalSize >= 4 Bytes wurde unmittelbar zuvor geprüft.
+                            let effect = unsafe { std::ptr::read_unaligned(ptr as *const u32) };
+                            // SAFETY: Entspricht dem vorherigen GlobalLock.
+                            unsafe { GlobalUnlock(raw_eff as HGLOBAL) };
+                            cut =
+                                (effect & DROPEFFECT_MOVE) != 0 && (effect & DROPEFFECT_COPY) == 0;
+                        }
+                    }
+                }
+            }
+            decode_uris(&uris, cut, version)
+        })();
+        let _ = sender.send(result);
+    }
+
+    pub(super) fn clear(expected_version: &str) -> Result<bool, AppError> {
+        if current_version() != expected_version {
+            return Ok(false);
+        }
+        let owner = MessageOwnerWindow::create()?;
+        open_clipboard_retry(owner.0)?;
+        let _guard = ClipboardGuard;
+        if current_version() != expected_version {
+            return Ok(false);
+        }
+        // SAFETY: Die Zwischenablage ist durch open_clipboard_retry geöffnet.
+        Ok(unsafe { EmptyClipboard() } != 0)
     }
 }

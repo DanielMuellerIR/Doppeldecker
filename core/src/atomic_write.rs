@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
+use crate::i18n::{is_en, tr};
 use crate::vfs::{LocalVfs, Vfs};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -43,7 +44,10 @@ pub(crate) fn atomic_write_vfs_with_mode(
     if !temp_prefix.starts_with('.') || temp_prefix.contains('/') || temp_prefix.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Atomarer Temppräfix ist ungültig",
+            tr(
+                "Atomarer Temppräfix ist ungültig",
+                "Atomic temporary file prefix is invalid",
+            ),
         ));
     }
     let parent = path.parent().ok_or_else(|| invalid_path(path))?;
@@ -56,10 +60,17 @@ pub(crate) fn atomic_write_vfs_with_mode(
             let failure = coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
-                    "Das exklusive Anlegen der atomaren Temp-Datei meldete einen Fehler nach möglicher Wirkung ({error}). Der Name blieb unangetastet. Möglicher Temp-Recoverypfad: {}",
-                    temp.display(),
-                ),
+                if is_en() {
+                    format!(
+                        "Exclusive creation of the atomic temp file reported an error after a possible effect ({error}). The name was left untouched. Possible temp recovery path: {}",
+                        temp.display(),
+                    )
+                } else {
+                    format!(
+                        "Das exklusive Anlegen der atomaren Temp-Datei meldete einen Fehler nach möglicher Wirkung ({error}). Der Name blieb unangetastet. Möglicher Temp-Recoverypfad: {}",
+                        temp.display(),
+                    )
+                },
             );
             return Err(with_recovery_context(failure, &[&error], &[&temp]));
         }
@@ -69,7 +80,10 @@ pub(crate) fn atomic_write_vfs_with_mode(
         writer.flush()?;
         drop(writer);
         if let Some(file_mode) = file_mode {
+            #[cfg(unix)]
             vfs.set_mode(&temp, file_mode)?;
+            #[cfg(not(unix))]
+            let _ = file_mode;
         }
         vfs.sync_file(&temp)
     })();
@@ -99,15 +113,23 @@ pub(crate) fn atomic_write_vfs_with_mode(
             }
         }
     }
-    vfs.sync_dir(parent).map_err(|error| {
+    crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(parent)).map_err(|error| {
         let failure = coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
-                "Die Zustandsdatei wurde sichtbar nach {} committet, aber der Elternordner konnte nicht dauerhaft synchronisiert werden ({error}). Der frühere Tempname wurde nicht bereinigt: {}",
-                path.display(),
-                temp.display(),
-            ),
+            if is_en() {
+                format!(
+                    "The state file was visibly committed to {}, but the parent folder could not be durably synced ({error}). The previous temp name was not cleaned up: {}",
+                    path.display(),
+                    temp.display(),
+                )
+            } else {
+                format!(
+                    "Die Zustandsdatei wurde sichtbar nach {} committet, aber der Elternordner konnte nicht dauerhaft synchronisiert werden ({error}). Der frühere Tempname wurde nicht bereinigt: {}",
+                    path.display(),
+                    temp.display(),
+                )
+            },
         );
         with_recovery_context(failure, &[&error], &[&temp, path])
     })
@@ -123,10 +145,17 @@ fn fail_before_atomic_commit(
         let failure = coded_error(
             cause.kind(),
             error_code(&cause),
-            format!(
-                "{cause}. Die Temp-Datei besitzt keinen atomar an ihre Anlage gebundenen Entfernungsbeleg und blieb unangetastet. Temp-Recoverypfad: {}",
-                temp.display(),
-            ),
+            if is_en() {
+                format!(
+                    "{cause}. The temp file has no removal proof atomically bound to its creation and was left untouched. Temp recovery path: {}",
+                    temp.display(),
+                )
+            } else {
+                format!(
+                    "{cause}. Die Temp-Datei besitzt keinen atomar an ihre Anlage gebundenen Entfernungsbeleg und blieb unangetastet. Temp-Recoverypfad: {}",
+                    temp.display(),
+                )
+            },
         );
         return Err(with_recovery_context(failure, &[&cause], &[temp]));
     };
@@ -134,10 +163,17 @@ fn fail_before_atomic_commit(
         let failure = coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
-                "{cause}. Die Temp-Datei konnte nicht identitätsgebunden entfernt werden ({remove_error}) und blieb unangetastet. Temp-Recoverypfad: {}",
-                temp.display(),
-            ),
+            if is_en() {
+                format!(
+                    "{cause}. The temp file could not be removed with identity binding ({remove_error}) and was left untouched. Temp recovery path: {}",
+                    temp.display(),
+                )
+            } else {
+                format!(
+                    "{cause}. Die Temp-Datei konnte nicht identitätsgebunden entfernt werden ({remove_error}) und blieb unangetastet. Temp-Recoverypfad: {}",
+                    temp.display(),
+                )
+            },
         );
         return Err(with_recovery_context(
             failure,
@@ -149,10 +185,17 @@ fn fail_before_atomic_commit(
         let failure = coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
-                "{cause}. Die gebundene Temp-Datei wurde entfernt, aber ihr Elternordner konnte nicht dauerhaft synchronisiert werden ({sync_error}). Früherer Temp-Pfad: {}",
-                temp.display(),
-            ),
+            if is_en() {
+                format!(
+                    "{cause}. The bound temp file was removed, but its parent folder could not be durably synced ({sync_error}). Previous temp path: {}",
+                    temp.display(),
+                )
+            } else {
+                format!(
+                    "{cause}. Die gebundene Temp-Datei wurde entfernt, aber ihr Elternordner konnte nicht dauerhaft synchronisiert werden ({sync_error}). Früherer Temp-Pfad: {}",
+                    temp.display(),
+                )
+            },
         );
         return Err(with_recovery_context(
             failure,
@@ -167,11 +210,19 @@ fn unclear_atomic_commit(temp: &Path, path: &Path, cause: io::Error) -> io::Erro
     let failure = coded_error(
         io::ErrorKind::Other,
         ErrorCode::OutcomeUnclear,
-        format!(
-            "Das Commit-Rename der Zustandsdatei meldete einen Fehler nach möglicher Wirkung ({cause}). Es wurde kein pfadbasierter Cleanup versucht. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
-            temp.display(),
-            path.display(),
-        ),
+        if is_en() {
+            format!(
+                "The state file commit rename reported an error after a possible effect ({cause}). No path-based cleanup was attempted. Recovery paths: possible temp remnant: {}; possible target: {}",
+                temp.display(),
+                path.display(),
+            )
+        } else {
+            format!(
+                "Das Commit-Rename der Zustandsdatei meldete einen Fehler nach möglicher Wirkung ({cause}). Es wurde kein pfadbasierter Cleanup versucht. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
+                temp.display(),
+                path.display(),
+            )
+        },
     );
     with_recovery_context(failure, &[&cause], &[temp, path])
 }
@@ -220,10 +271,17 @@ fn unique_temp_path(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
 fn invalid_path(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "Zustandsdatei braucht Elternordner und Namen: {}",
-            path.display()
-        ),
+        if is_en() {
+            format!(
+                "State file requires a parent folder and name: {}",
+                path.display()
+            )
+        } else {
+            format!(
+                "Zustandsdatei braucht Elternordner und Namen: {}",
+                path.display()
+            )
+        },
     )
 }
 

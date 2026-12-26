@@ -18,7 +18,15 @@ pub(crate) async fn discover_network_services() -> Result<Vec<DiscoveredNetworkS
         doppeldecker_core::discover_network_services(DISCOVERY_WINDOW)
     })
     .await
-    .map_err(|_| AppError::new("app", "Der begrenzte LAN-Suchworker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Der begrenzte LAN-Suchworker wurde unterbrochen",
+                "The bounded LAN discovery worker was interrupted",
+            ),
+        )
+    })?
     .map_err(AppError::from)
 }
 

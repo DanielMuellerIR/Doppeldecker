@@ -1,5 +1,6 @@
 //! Laufgebundene Sparse-Temps; Capabilityproben benutzen denselben geschlossenen Writer.
 use super::{windows_dacl as wire, *};
+use crate::i18n::{is_en, tr};
 use crate::smb::named_streams::{hash_stream_handle, sparse};
 use crate::vfs::SparseWrite;
 use smb2::msg::header::ErrorResponse;
@@ -30,11 +31,19 @@ impl State {
 struct Unsupported(NtStatus);
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            out,
-            "SMB-Sparse-Wirkung ist nicht verfügbar: NTSTATUS {:#010x}",
-            self.0 .0
-        )
+        if is_en() {
+            write!(
+                out,
+                "SMB sparse operation is unavailable: NTSTATUS {:#010x}",
+                self.0 .0
+            )
+        } else {
+            write!(
+                out,
+                "SMB-Sparse-Wirkung ist nicht verfügbar: NTSTATUS {:#010x}",
+                self.0 .0
+            )
+        }
     }
 }
 impl std::error::Error for Unsupported {}
@@ -48,7 +57,10 @@ fn is_unsupported(error: &io::Error) -> bool {
 }
 fn status(frame: &smb2::client::connection::Frame, command: Command) -> io::Result<()> {
     if frame.header.command != command {
-        return Err(invalid("Falscher SMB-Sparse-Antworttyp"));
+        return Err(invalid(tr(
+            "Falscher SMB-Sparse-Antworttyp",
+            "Unexpected SMB sparse response type",
+        )));
     }
     if matches!(
         frame.header.status.0,
@@ -187,9 +199,10 @@ impl Writer {
             ))
             .and_then(|entry| {
                 if entry.file_id == 0 || entry.is_dir || entry.is_symlink || entry.size != 0 {
-                    Err(crate::real_mode::plan_drift(
+                    Err(crate::real_mode::plan_drift(tr(
                         "SMB-Sparse-CREATE ist keine neue reguläre Tempdatei",
-                    ))
+                        "SMB sparse CREATE did not produce a new regular temporary file",
+                    )))
                 } else {
                     Ok(entry.file_id)
                 }
@@ -204,7 +217,10 @@ impl Writer {
         if self.state() != State::Active {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "SMB-Sparse-Writer ist abgeschlossen",
+                tr(
+                    "SMB-Sparse-Writer ist abgeschlossen",
+                    "SMB sparse writer is closed",
+                ),
             ));
         }
         // Daten-/Lochrequests adressieren den gehaltenen Handle. Teure Pfad- und
@@ -213,16 +229,20 @@ impl Writer {
             Err(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "SMB-Sparse-Transfer abgebrochen",
+                tr(
+                    "SMB-Sparse-Transfer abgebrochen",
+                    "SMB sparse transfer cancelled",
+                ),
             ))
         } else {
             Ok(())
         })
         .and_then(|()| {
             if self.scope.provider.session_generation() != self.generation {
-                Err(crate::real_mode::plan_drift(
+                Err(crate::real_mode::plan_drift(tr(
                     "SMB-Sitzung änderte sich während des Sparse-Transfers",
-                ))
+                    "SMB session changed during the sparse transfer",
+                )))
             } else {
                 Ok(())
             }
@@ -296,9 +316,10 @@ impl Writer {
                 || response.file_id != self.inner.file_id
                 || !response.output_data.is_empty()
             {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "SMB-Sparse-IOCTL bestätigte einen anderen Handle oder Nutzdaten",
-                ));
+                    "SMB sparse IOCTL acknowledged a different handle or payload",
+                )));
             }
             Ok(())
         });
@@ -320,19 +341,21 @@ impl Writer {
             .await?;
             match ranges.issue {
                 Some(crate::metadata::SparseReadIssue::ServerStatus(code)) => {
-                    return Err(unsupported(NtStatus(code)))
+                    return Err(unsupported(NtStatus(code)));
                 }
                 Some(_) => {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "SMB-Sparse-Probe erhielt keine gültige vollständige Bereichsantwort",
-                    ))
+                        "SMB sparse probe did not receive a valid, complete range response",
+                    )));
                 }
                 None => {}
             }
             if ranges.extents.as_deref() != Some(&[]) {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "SMB-Sparse-Probe wurde nicht vollständig deallokiert",
-                ));
+                    "SMB sparse probe was not fully deallocated",
+                )));
             }
             let read = hash_stream_handle(
                 &mut self.inner.connection,
@@ -344,7 +367,10 @@ impl Writer {
             )
             .await?;
             if read.digest != *blake3::hash(&vec![0; PROBE_SIZE as usize]).as_bytes() {
-                return Err(invalid("SMB-Sparse-Probe besitzt falschen Nullinhalt"));
+                return Err(invalid(tr(
+                    "SMB-Sparse-Probe besitzt falschen Nullinhalt",
+                    "SMB sparse probe did not contain the expected zero bytes",
+                )));
             }
             Ok(())
         });
@@ -367,7 +393,11 @@ pub(super) fn combine<T>(
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Sparse-Abschluss blieb unklar: {close}"),
+                    if is_en() {
+                        format!("SMB sparse operation completion remained unclear: {close}")
+                    } else {
+                        format!("SMB-Sparse-Abschluss blieb unklar: {close}")
+                    },
                 ),
                 &causes,
                 &[path],
@@ -384,7 +414,10 @@ impl Write for Writer {
             .checked_add(bytes.len() as u64)
             .is_none_or(|end| end > i64::MAX as u64)
         {
-            return self.checked(Err(invalid("SMB-Sparse-WRITE läuft über signed64")));
+            return self.checked(Err(invalid(tr(
+                "SMB-Sparse-WRITE läuft über signed64",
+                "SMB sparse WRITE exceeds the signed 64-bit range",
+            ))));
         }
         let result = (|| {
             #[cfg(test)]
@@ -483,7 +516,10 @@ impl SparseWrite for Writer {
     fn set_len(&mut self, size: u64) -> io::Result<()> {
         self.active()?;
         if size > i64::MAX as u64 {
-            return self.checked(Err(invalid("SMB-Sparse-Größe liegt außerhalb signed64")));
+            return self.checked(Err(invalid(tr(
+                "SMB-Sparse-Größe liegt außerhalb signed64",
+                "SMB sparse size is outside the signed 64-bit range",
+            ))));
         }
         let request = SetInfoRequest {
             info_type: InfoType::File,
@@ -514,7 +550,10 @@ impl SparseWrite for Writer {
             .checked_add(length)
             .filter(|end| *end <= i64::MAX as u64)
         else {
-            return self.checked(Err(invalid("SMB-Sparse-Lochgrenze läuft über signed64")));
+            return self.checked(Err(invalid(tr(
+                "SMB-Sparse-Lochgrenze läuft über signed64",
+                "SMB sparse hole boundary exceeds the signed 64-bit range",
+            ))));
         };
         if length == 0 {
             return Ok(());
@@ -548,13 +587,18 @@ impl OrdinarySmb {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Sparse-Zielkontext ist nicht vorbereitet",
+                tr(
+                    "SMB-Sparse-Zielkontext ist nicht vorbereitet",
+                    "SMB sparse target context is not prepared",
+                ),
             ));
         }
-        let file = self
-            .file
-            .as_ref()
-            .ok_or_else(|| invalid("SMB-Sparse-Write benötigt eine eigene Tempbindung"))?;
+        let file = self.file.as_ref().ok_or_else(|| {
+            invalid(tr(
+                "SMB-Sparse-Write benötigt eine eigene Tempbindung",
+                "SMB sparse write requires a dedicated temporary file binding",
+            ))
+        })?;
         self.start_intent(path)?;
         let mut writer = Writer::new(self, path, false)?;
         self.bind_created_temp_identity(path, Ok(writer.inode))?;
@@ -603,7 +647,10 @@ impl OrdinarySmb {
                 Err(crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Die Sparse-Probe dieses Kontexts ist fehlgeschlagen und wird nicht wiederholt",
+                    tr(
+                        "Die Sparse-Probe dieses Kontexts ist fehlgeschlagen und wird nicht wiederholt",
+                        "The sparse probe for this context failed and will not be retried",
+                    ),
                 ))
             } else {
                 Ok(())
@@ -658,19 +705,27 @@ impl OrdinarySmb {
                 match observed {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => errors.push(error),
-                    Ok(_) => errors.push(io::Error::other(format!(
-                        "SMB-Sparse-Probenname ist noch sichtbar: {}",
-                        candidate.display()
-                    ))),
+                    Ok(_) => errors.push(io::Error::other(if is_en() {
+                        format!(
+                            "SMB sparse probe name is still visible: {}",
+                            candidate.display()
+                        )
+                    } else {
+                        format!(
+                            "SMB-Sparse-Probenname ist noch sichtbar: {}",
+                            candidate.display()
+                        )
+                    })),
                 }
             }
             if result
                 .as_ref()
                 .is_err_and(|error| crate::error_code(error) == crate::ErrorCode::OutcomeUnclear)
             {
-                errors.push(io::Error::other(
+                errors.push(io::Error::other(tr(
                     "Unklarer Sparse-Probenabschluss behält den Intent",
-                ));
+                    "Sparse probe completion was unclear; its intent was kept",
+                )));
             }
             crate::remote::fold_cleanup_errors(errors)?;
             intent.finish()
@@ -680,7 +735,11 @@ impl OrdinarySmb {
                 crate::coded_error(
                     io::ErrorKind::Other,
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Sparse-Probe blieb zur Prüfung erhalten: {error}"),
+                    if is_en() {
+                        format!("SMB sparse probe was kept for inspection: {error}")
+                    } else {
+                        format!("SMB-Sparse-Probe blieb zur Prüfung erhalten: {error}")
+                    },
                 ),
                 &[&error],
                 &[&path, intent.path()],
@@ -738,9 +797,10 @@ async fn restore_sparse_attribute(
     let response = IoctlResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
     if response.ctl_code != SET_SPARSE || response.file_id != id || !response.output_data.is_empty()
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Sparse-Abschluss erhielt einen fremden IOCTL-Abschluss",
-        ));
+            "Sparse completion received a result for a different IOCTL",
+        )));
     }
     Ok(())
 }
@@ -846,20 +906,25 @@ impl CommitGuard {
             self.scope.check(target, true)?;
             let entry = self.scope.provider.stat(target)?;
             if entry.inode != Some(self.inode) || !entry.is_file || entry.is_symlink {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Sparse-Commit adressiert nicht die erzeugte Tempidentität",
-                ));
+                    "Sparse commit does not address the created temporary file identity",
+                )));
             }
-            let id = self
-                .id
-                .ok_or_else(|| invalid("Sparse-Commit-Handle wurde bereits verbraucht"))?;
+            let id = self.id.ok_or_else(|| {
+                invalid(tr(
+                    "Sparse-Commit-Handle wurde bereits verbraucht",
+                    "Sparse commit handle has already been consumed",
+                ))
+            })?;
             self.scope.provider.runtime.block_on(async {
                 let before =
                     query_handle_entry(&mut self.connection, &self.tree, id, String::new()).await?;
                 if before.file_id != self.inode || before.is_dir || before.is_symlink {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Sparse-Commit-Handle änderte seine Identität",
-                    ));
+                        "Sparse commit handle changed identity",
+                    )));
                 }
                 #[cfg(test)]
                 {
@@ -882,9 +947,10 @@ impl CommitGuard {
                     || before.size != after.size
                     || before.mtime != after.mtime
                 {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "Sparse-Commit änderte Identität, Größe oder Dateizeit",
-                    ));
+                        "Sparse commit changed identity, size, or file timestamp",
+                    )));
                 }
                 Ok(())
             })
@@ -916,7 +982,10 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("Gemeinsamer Sparse-/DACL-Temp ist nicht mehr für Metadaten freigegeben"),
+                invalid(tr(
+                    "Gemeinsamer Sparse-/DACL-Temp ist nicht mehr für Metadaten freigegeben",
+                    "Shared sparse and DACL temporary file no longer accepts metadata writes",
+                )),
             ));
         }
         let guard = lock(&file.sparse_commit);
@@ -924,7 +993,10 @@ impl OrdinarySmb {
             self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("Gemeinsamer Sparse-/DACL-Abschlusshandle fehlt"),
+                invalid(tr(
+                    "Gemeinsamer Sparse-/DACL-Abschlusshandle fehlt",
+                    "Shared sparse and DACL completion handle is missing",
+                )),
             )
         })?;
         if !self.sparse_dacl.load(Ordering::SeqCst)
@@ -934,13 +1006,17 @@ impl OrdinarySmb {
                 .as_ref()
                 .is_none_or(|(_, inode)| *inode != guard.inode)
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Gemeinsamer Sparse-/DACL-Handle ist nicht an diesen Temp gebunden",
-            ));
+                "Shared sparse and DACL handle is not bound to this temporary file",
+            )));
         }
-        let id = guard
-            .id
-            .ok_or_else(|| invalid("Sparse-/DACL-Handle wurde bereits verbraucht"))?;
+        let id = guard.id.ok_or_else(|| {
+            invalid(tr(
+                "Sparse-/DACL-Handle wurde bereits verbraucht",
+                "Sparse and DACL handle has already been consumed",
+            ))
+        })?;
         Ok(Some((guard.tree.clone(), guard.connection.clone(), id)))
     }
     pub(super) fn sparse_temp_mtime_identity(&self, path: &Path) -> io::Result<Option<u64>> {
@@ -961,7 +1037,10 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("Sparse-Dateizeit ist nach dem Metadatenabschluss nicht erneut schreibbar"),
+                invalid(tr(
+                    "Sparse-Dateizeit ist nach dem Metadatenabschluss nicht erneut schreibbar",
+                    "Sparse file timestamp cannot be rewritten after metadata completion",
+                )),
             ));
         }
         Ok(Some(guard.as_ref().expect("Offener Guard geprüft").inode))
@@ -990,24 +1069,34 @@ impl OrdinarySmb {
             return Err(self.dacl_unclear(
                 path,
                 self.staging_recovery_path(),
-                invalid("Sparse-Metadatenabschluss ist fehlgeschlagen"),
+                invalid(tr(
+                    "Sparse-Metadatenabschluss ist fehlgeschlagen",
+                    "Sparse metadata completion failed",
+                )),
             ));
         }
-        let mut guard = lock(&file.sparse_commit)
-            .take()
-            .ok_or_else(|| invalid("Sparse-Metadatenabschluss ist bereits verbraucht"))?;
+        let mut guard = lock(&file.sparse_commit).take().ok_or_else(|| {
+            invalid(tr(
+                "Sparse-Metadatenabschluss ist bereits verbraucht",
+                "Sparse metadata completion has already been consumed",
+            ))
+        })?;
         let result = (|| {
             if guard.path != path {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Sparse-Metadatenabschluss liegt auf einem anderen Temp",
-                ));
+                    "Sparse metadata completion refers to a different temporary file",
+                )));
             }
             self.check(path, true)?;
             if !guard.metadata_flushed {
                 guard.metadata_flushed = true;
-                let id = guard
-                    .id
-                    .ok_or_else(|| invalid("Sparse-Metadatenhandle ist verbraucht"))?;
+                let id = guard.id.ok_or_else(|| {
+                    invalid(tr(
+                        "Sparse-Metadatenhandle ist verbraucht",
+                        "Sparse metadata handle has been consumed",
+                    ))
+                })?;
                 self.provider.runtime.block_on(async {
                     wire::identity(&mut guard.connection, &guard.tree, id, guard.inode).await?;
                     let before = if self.sparse_metadata_restore.load(Ordering::SeqCst) {
@@ -1047,7 +1136,7 @@ impl OrdinarySmb {
                             || before.mtime != after.mtime
                         {
                             return Err(crate::real_mode::plan_drift(
-                                "Sparse-Metadatenabschluss änderte Identität, Größe oder Dateizeit",
+                                tr("Sparse-Metadatenabschluss änderte Identität, Größe oder Dateizeit", "Sparse metadata completion changed identity, size, or file timestamp"),
                             ));
                         }
                     }
@@ -1075,7 +1164,10 @@ impl OrdinarySmb {
                 return Err(self.dacl_unclear(
                     path,
                     self.staging_recovery_path(),
-                    invalid("Sparse-Metadaten sind nicht abgeschlossen"),
+                    invalid(tr(
+                        "Sparse-Metadaten sind nicht abgeschlossen",
+                        "Sparse metadata is incomplete",
+                    )),
                 ));
             }
         }
@@ -1101,7 +1193,12 @@ impl OrdinarySmb {
             if lock(&file.sparse).is_some() {
                 file.intent
                     .get()
-                    .ok_or_else(|| invalid("Sparse-Commit besitzt keinen Intent"))?
+                    .ok_or_else(|| {
+                        invalid(tr(
+                            "Sparse-Commit besitzt keinen Intent",
+                            "Sparse commit has no intent",
+                        ))
+                    })?
                     .smb_commit_pending()?;
             }
         }
@@ -1114,13 +1211,19 @@ impl OrdinarySmb {
                     .as_ref()
                     .is_none_or(|(path, _)| path != from)
                 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "Abgelehnter Sparse-Commit gehört nicht zum eigenen Temp",
-                    ));
+                        "Rejected sparse commit does not belong to its own temporary file",
+                    )));
                 }
                 file.intent
                     .get()
-                    .ok_or_else(|| invalid("Sparse-Commit besitzt keinen Intent"))?
+                    .ok_or_else(|| {
+                        invalid(tr(
+                            "Sparse-Commit besitzt keinen Intent",
+                            "Sparse commit has no intent",
+                        ))
+                    })?
                     .smb_commit_rejected(from)?;
             }
         }
@@ -1139,7 +1242,10 @@ impl OrdinarySmb {
                 return Err(self.dacl_unclear(
                     target,
                     self.staging_recovery_path(),
-                    invalid("Sparse-Commitziel weicht vom Stagingziel ab"),
+                    invalid(tr(
+                        "Sparse-Commitziel weicht vom Stagingziel ab",
+                        "Sparse commit target differs from the staging target",
+                    )),
                 ));
             }
             guard

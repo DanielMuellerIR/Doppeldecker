@@ -1,5 +1,6 @@
 // @ts-check
 
+import { t } from "./i18n.js";
 import { paneEndpoint } from "./pane-endpoint.js";
 import { directorySizeEligible } from "./pane-rows.js";
 import { invoke } from "./tauri-api.js";
@@ -84,7 +85,7 @@ export function createPaneDirectorySizes({
       for (const entry of entries) entry.directorySize = { status: "failed", error };
       renderDirectorySizeChange(side);
       for (const entry of entries) onDirectorySizeChange(side, entry);
-      showError(automatic ? "Automatische Ordnergrößen" : "Ordnergröße", error);
+      showError(automatic ? t("ws.dirSize.autoError") : t("ws.dirSize.error"), error);
     }
   }
 
@@ -162,7 +163,7 @@ export function createPaneDirectorySizes({
   /** @param {DirectorySizeEvent & {error: unknown}} payload */
   function onDirectorySizeError(payload) {
     if (!finishDirectorySizeRun(payload, { status: "failed", error: payload.error })) return;
-    showError("Ordnergröße", payload.error);
+    showError(t("ws.dirSize.error"), payload.error);
   }
 
   return {

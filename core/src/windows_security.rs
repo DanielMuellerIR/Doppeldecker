@@ -13,6 +13,7 @@
 //! - [ACL-Ausrichtung und Freiraum](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-acl)
 //! - [SMB2-QUERY_INFO-Antwort](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/3b1b3598-a898-44ca-bfac-2dcae065247f)
 
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{fmt, io, ops::Range};
 
@@ -70,12 +71,18 @@ impl TryFrom<SidData> for WindowsSid {
 impl WindowsSid {
     pub fn validate(&self) -> io::Result<()> {
         if self.revision != 1 || self.authority > 0xffff_ffff_ffff {
-            return Err(invalid("Ungültige SID-Revision oder IdentifierAuthority"));
+            return Err(invalid(tr(
+                "Ungültige SID-Revision oder IdentifierAuthority",
+                "Invalid SID revision or IdentifierAuthority",
+            )));
         }
         // Die binäre Form erlaubt auch null Subauthorities (MS-DTYP 2.4.2.2).
         // Die engere Stringgrammatik darf eine beobachtete binäre SID nicht verlieren.
         if self.sub_authorities.len() > 15 {
-            return Err(invalid("Eine SID erlaubt höchstens 15 Subauthorities"));
+            return Err(invalid(tr(
+                "Eine SID erlaubt höchstens 15 Subauthorities",
+                "A SID can contain at most 15 subauthorities",
+            )));
         }
         Ok(())
     }
@@ -173,9 +180,12 @@ impl WindowsAce {
                 let size = data
                     .len()
                     .checked_add(ACE_HEADER_SIZE)
-                    .ok_or_else(|| invalid("ACE-Länge läuft über"))?;
+                    .ok_or_else(|| invalid(tr("ACE-Länge läuft über", "ACE length overflowed")))?;
                 if size > u16::MAX as usize || !size.is_multiple_of(4) {
-                    return Err(invalid("Ungültige opaque ACE-Länge"));
+                    return Err(invalid(tr(
+                        "Ungültige opaque ACE-Länge",
+                        "Invalid opaque ACE length",
+                    )));
                 }
                 if matches!(ace_type, 0 | 1) {
                     simple_ace_sid(data)?;
@@ -240,11 +250,14 @@ impl WindowsDaclState {
                 validate_dacl_type(ace.ace_type(), *revision)?;
                 size = size
                     .checked_add(ace.wire_size())
-                    .ok_or_else(|| invalid("ACL-Länge läuft über"))?;
+                    .ok_or_else(|| invalid(tr("ACL-Länge läuft über", "ACL length overflowed")))?;
             }
             // Durch die Größenbegrenzung ist auch die Anzahl kleiner als u16::MAX.
             if size > u16::MAX as usize {
-                return Err(invalid("ACL überschreitet das 16-Bit-Längenfeld"));
+                return Err(invalid(tr(
+                    "ACL überschreitet das 16-Bit-Längenfeld",
+                    "ACL exceeds the 16-bit length field",
+                )));
             }
         }
         Ok(())
@@ -286,22 +299,70 @@ pub enum WindowsDaclWriteIssue {
 impl WindowsDaclWriteIssue {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::InvalidDacl => "Das DACL-Modell ist strukturell ungültig",
-            Self::InvalidTargetOwner => "Die beobachtete Owner-SID des Zielobjekts ist ungültig",
-            Self::NamespaceMismatch => "Quell- und Ziel-DACL gehören nicht zum selben SID-Namensraum",
-            Self::AbsentDacl => "Eine fehlende DACL wird nicht auf das Zielobjekt übertragen",
-            Self::NullDacl => "Eine NULL-DACL wird nicht auf das Zielobjekt übertragen",
-            Self::EmptyDacl => "Eine leere DACL wird nicht auf das Zielobjekt übertragen",
-            Self::UnsupportedRevision => "Der DACL-Encoder unterstützt nur ACL-Revision 2",
-            Self::UnsupportedControl => "Die DACL muss ausschließlich present und protected sein",
-            Self::UnsupportedAceType => "Der DACL-Encoder unterstützt nur einfache Allow- und Deny-ACEs",
-            Self::UnsupportedAceFlags => "Der DACL-Encoder unterstützt keine ACE-Flags oder Vererbung",
-            Self::UnsupportedMask => "Ein Allow-ACE enthält generische oder nicht unterstützte Objektrechte",
-            Self::RelativeAceSid => "Eine ACE enthält eine objekt- oder ownerabhängige SID",
-            Self::RelativeTargetOwner => "Die Owner-SID des Zielobjekts ist objekt- oder ownerabhängig",
-            Self::MissingOwnerAccess => "Der Ziel-Owner braucht einen expliziten Allow-ACE für alle benötigten Objektzugriffe",
-            Self::UnsafeDeny => "Ein Deny-ACE verweigert im gewählten Schreibvertrag benötigte oder nicht freigegebene Rechte",
-            Self::DescriptorTooLarge => "Der codierte Security-Descriptor überschreitet 64 KiB",
+            Self::InvalidDacl => tr(
+                "Das DACL-Modell ist strukturell ungültig",
+                "The DACL model is structurally invalid",
+            ),
+            Self::InvalidTargetOwner => tr(
+                "Die beobachtete Owner-SID des Zielobjekts ist ungültig",
+                "The observed owner SID of the target object is invalid",
+            ),
+            Self::NamespaceMismatch => tr(
+                "Quell- und Ziel-DACL gehören nicht zum selben SID-Namensraum",
+                "Source and target DACLs belong to different SID namespaces",
+            ),
+            Self::AbsentDacl => tr(
+                "Eine fehlende DACL wird nicht auf das Zielobjekt übertragen",
+                "An absent DACL is not transferred to the target object",
+            ),
+            Self::NullDacl => tr(
+                "Eine NULL-DACL wird nicht auf das Zielobjekt übertragen",
+                "A NULL DACL is not transferred to the target object",
+            ),
+            Self::EmptyDacl => tr(
+                "Eine leere DACL wird nicht auf das Zielobjekt übertragen",
+                "An empty DACL is not transferred to the target object",
+            ),
+            Self::UnsupportedRevision => tr(
+                "Der DACL-Encoder unterstützt nur ACL-Revision 2",
+                "The DACL encoder supports only ACL revision 2",
+            ),
+            Self::UnsupportedControl => tr(
+                "Die DACL muss ausschließlich present und protected sein",
+                "The DACL must have only the present and protected flags set",
+            ),
+            Self::UnsupportedAceType => tr(
+                "Der DACL-Encoder unterstützt nur einfache Allow- und Deny-ACEs",
+                "The DACL encoder supports only basic allow and deny ACEs",
+            ),
+            Self::UnsupportedAceFlags => tr(
+                "Der DACL-Encoder unterstützt keine ACE-Flags oder Vererbung",
+                "The DACL encoder does not support ACE flags or inheritance",
+            ),
+            Self::UnsupportedMask => tr(
+                "Ein Allow-ACE enthält generische oder nicht unterstützte Objektrechte",
+                "An allow ACE contains generic or unsupported object permissions",
+            ),
+            Self::RelativeAceSid => tr(
+                "Eine ACE enthält eine objekt- oder ownerabhängige SID",
+                "An ACE contains an object-relative or owner-relative SID",
+            ),
+            Self::RelativeTargetOwner => tr(
+                "Die Owner-SID des Zielobjekts ist objekt- oder ownerabhängig",
+                "The target object's owner SID is object-relative or owner-relative",
+            ),
+            Self::MissingOwnerAccess => tr(
+                "Der Ziel-Owner braucht einen expliziten Allow-ACE für alle benötigten Objektzugriffe",
+                "The target owner needs an explicit allow ACE covering all required object access",
+            ),
+            Self::UnsafeDeny => tr(
+                "Ein Deny-ACE verweigert im gewählten Schreibvertrag benötigte oder nicht freigegebene Rechte",
+                "A deny ACE denies access that is required or outside the scope of the selected write rules",
+            ),
+            Self::DescriptorTooLarge => tr(
+                "Der codierte Security-Descriptor überschreitet 64 KiB",
+                "The encoded security descriptor exceeds 64 KiB",
+            ),
         }
     }
 }
@@ -330,17 +391,22 @@ impl TryFrom<DaclData> for WindowsDacl {
 impl WindowsDacl {
     pub fn validate(&self) -> io::Result<()> {
         if self.namespace == [0; 16] {
-            return Err(invalid("Eine DACL braucht einen belegten SID-Namensraum"));
+            return Err(invalid(tr(
+                "Eine DACL braucht einen belegten SID-Namensraum",
+                "A DACL requires a verified SID namespace",
+            )));
         }
         if self.control & !WINDOWS_DACL_CONTROL_MASK != 0 {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "DACL enthält fremde Security-Descriptor-Controlbits",
-            ));
+                "DACL contains unrelated security descriptor control bits",
+            )));
         }
         if matches!(self.state, WindowsDaclState::Absent) != (self.control & DACL_PRESENT == 0) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "DACL-Present-Bit und DACL-Zustand widersprechen sich",
-            ));
+                "The DACL present bit disagrees with the DACL state",
+            )));
         }
         self.state.validate()
     }
@@ -529,12 +595,12 @@ impl WindowsDacl {
         bytes.extend_from_slice(&[*revision, 0]);
         bytes.extend_from_slice(
             &u16::try_from(acl_size)
-                .map_err(|_| invalid("ACL zu groß"))?
+                .map_err(|_| invalid(tr("ACL zu groß", "ACL is too large")))?
                 .to_le_bytes(),
         );
         bytes.extend_from_slice(
             &u16::try_from(aces.len())
-                .map_err(|_| invalid("Zu viele ACEs"))?
+                .map_err(|_| invalid(tr("Zu viele ACEs", "Too many ACEs")))?
                 .to_le_bytes(),
         );
         bytes.extend_from_slice(&[0, 0]);
@@ -544,13 +610,13 @@ impl WindowsDacl {
                     (flags, mask, sid)
                 }
                 WindowsAce::Opaque { .. } => {
-                    return Err(invalid(WindowsDaclWriteIssue::UnsupportedAceType.reason()))
+                    return Err(invalid(WindowsDaclWriteIssue::UnsupportedAceType.reason()));
                 }
             };
             bytes.extend_from_slice(&[ace.ace_type(), *flags]);
             bytes.extend_from_slice(
                 &u16::try_from(ace.wire_size())
-                    .map_err(|_| invalid("ACE zu groß"))?
+                    .map_err(|_| invalid(tr("ACE zu groß", "ACE is too large")))?
                     .to_le_bytes(),
             );
             bytes.extend_from_slice(&mask.to_le_bytes());
@@ -591,16 +657,23 @@ pub fn parse_security_descriptor(
     namespace: [u8; 16],
 ) -> io::Result<WindowsSecurityDescriptor> {
     if !(DESCRIPTOR_HEADER_SIZE..=MAX_DESCRIPTOR_SIZE).contains(&bytes.len()) {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Security-Descriptor außerhalb der 20- bis 65536-Byte-Grenze",
-        ));
+            "Security descriptor is outside the 20 to 65,536 byte range",
+        )));
     }
     if bytes[0] != 1 {
-        return Err(invalid("Unbekannte Security-Descriptor-Revision"));
+        return Err(invalid(tr(
+            "Unbekannte Security-Descriptor-Revision",
+            "Unknown security descriptor revision",
+        )));
     }
     let control = read_u16(bytes, 2)?;
     if control & SELF_RELATIVE == 0 {
-        return Err(invalid("Security-Descriptor ist nicht selbstrelativ"));
+        return Err(invalid(tr(
+            "Security-Descriptor ist nicht selbstrelativ",
+            "Security descriptor is not self-relative",
+        )));
     }
     // MS-DTYP definiert alle 16 Controlbits. Sbz1 besitzt ohne RM keine Bedeutung;
     // mit RM gehört es dem Resource Manager. Beides wird nicht zur DACL umgedeutet.
@@ -611,7 +684,10 @@ pub fn parse_security_descriptor(
     if control & SACL_PRESENT == 0 && sacl_offset.is_some()
         || control & DACL_PRESENT == 0 && dacl_offset.is_some()
     {
-        return Err(invalid("ACL-Offset ohne zugehöriges Present-Bit"));
+        return Err(invalid(tr(
+            "ACL-Offset ohne zugehöriges Present-Bit",
+            "ACL offset has no corresponding present bit",
+        )));
     }
     let mut components: Vec<(Range<usize>, bool)> = Vec::new();
     let owner = parse_component_sid(bytes, owner_offset, &mut components)?;
@@ -648,9 +724,9 @@ fn read_u16(bytes: &[u8], offset: usize) -> io::Result<u16> {
             offset
                 ..offset
                     .checked_add(2)
-                    .ok_or_else(|| invalid("Offset läuft über"))?,
+                    .ok_or_else(|| invalid(tr("Offset läuft über", "Offset overflowed")))?,
         )
-        .ok_or_else(|| invalid("Abgeschnittenes 16-Bit-Feld"))?;
+        .ok_or_else(|| invalid(tr("Abgeschnittenes 16-Bit-Feld", "Truncated 16-bit field")))?;
     Ok(u16::from_le_bytes([value[0], value[1]]))
 }
 
@@ -660,9 +736,9 @@ fn read_u32(bytes: &[u8], offset: usize) -> io::Result<u32> {
             offset
                 ..offset
                     .checked_add(4)
-                    .ok_or_else(|| invalid("Offset läuft über"))?,
+                    .ok_or_else(|| invalid(tr("Offset läuft über", "Offset overflowed")))?,
         )
-        .ok_or_else(|| invalid("Abgeschnittenes 32-Bit-Feld"))?;
+        .ok_or_else(|| invalid(tr("Abgeschnittenes 32-Bit-Feld", "Truncated 32-bit field")))?;
     Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
 }
 
@@ -671,12 +747,17 @@ fn component_offset(bytes: &[u8], field: usize) -> io::Result<Option<usize>> {
     if raw == 0 {
         return Ok(None);
     }
-    let offset =
-        usize::try_from(raw).map_err(|_| invalid("Offset passt nicht in den Adressraum"))?;
+    let offset = usize::try_from(raw).map_err(|_| {
+        invalid(tr(
+            "Offset passt nicht in den Adressraum",
+            "Offset does not fit in the address space",
+        ))
+    })?;
     if offset < DESCRIPTOR_HEADER_SIZE || offset >= bytes.len() {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Komponentenoffset verweist auf Header oder außerhalb des Puffers",
-        ));
+            "Component offset points into the header or beyond the buffer",
+        )));
     }
     Ok(Some(offset))
 }
@@ -684,15 +765,21 @@ fn component_offset(bytes: &[u8], field: usize) -> io::Result<Option<usize>> {
 fn parse_sid(bytes: &[u8]) -> io::Result<(WindowsSid, usize)> {
     let header = bytes
         .get(..8)
-        .ok_or_else(|| invalid("Abgeschnittener SID-Header"))?;
+        .ok_or_else(|| invalid(tr("Abgeschnittener SID-Header", "Truncated SID header")))?;
     let count = usize::from(header[1]);
     if count > 15 {
-        return Err(invalid("Ungültige SID-Subauthority-Anzahl"));
+        return Err(invalid(tr(
+            "Ungültige SID-Subauthority-Anzahl",
+            "Invalid SID subauthority count",
+        )));
     }
     let size = 8 + count * 4;
-    let bytes = bytes
-        .get(..size)
-        .ok_or_else(|| invalid("Abgeschnittene SID-Subauthorities"))?;
+    let bytes = bytes.get(..size).ok_or_else(|| {
+        invalid(tr(
+            "Abgeschnittene SID-Subauthorities",
+            "Truncated SID subauthorities",
+        ))
+    })?;
     let authority = header[2..8]
         .iter()
         .fold(0_u64, |value, byte| value << 8 | u64::from(*byte));
@@ -732,7 +819,10 @@ fn register_component(
             && other.start < range.end
             && !(is_sid && *other_is_sid && range == *other)
         {
-            return Err(invalid("Security-Descriptor-Komponenten überlappen sich"));
+            return Err(invalid(tr(
+                "Security-Descriptor-Komponenten überlappen sich",
+                "Security descriptor components overlap",
+            )));
         }
     }
     components.push((range, is_sid));
@@ -741,25 +831,37 @@ fn register_component(
 
 fn validate_acl_revision(revision: u8) -> io::Result<()> {
     if !matches!(revision, 2 | 4) {
-        return Err(invalid("Unbekannte ACL-Revision"));
+        return Err(invalid(tr(
+            "Unbekannte ACL-Revision",
+            "Unknown ACL revision",
+        )));
     }
     Ok(())
 }
 
 fn validate_dacl_type(ace_type: u8, revision: u8) -> io::Result<()> {
     if matches!(ace_type, 2 | 7 | 0x0d | 0x0f | 0x11 | 0x12 | 0x13) {
-        return Err(invalid("SACL-ACE innerhalb einer DACL"));
+        return Err(invalid(tr(
+            "SACL-ACE innerhalb einer DACL",
+            "SACL ACE inside a DACL",
+        )));
     }
     if matches!(ace_type, 5..=8 | 0x0b | 0x0c | 0x0f | 0x10) && revision != 4 {
-        return Err(invalid("Object-ACE verlangt ACL-Revision 4"));
+        return Err(invalid(tr(
+            "Object-ACE verlangt ACL-Revision 4",
+            "Object ACE requires ACL revision 4",
+        )));
     }
     Ok(())
 }
 
 fn simple_ace_sid(data: &[u8]) -> io::Result<(WindowsSid, usize)> {
-    let sid_bytes = data
-        .get(4..)
-        .ok_or_else(|| invalid("Einfacher ACE ohne Zugriffsmaske"))?;
+    let sid_bytes = data.get(4..).ok_or_else(|| {
+        invalid(tr(
+            "Einfacher ACE ohne Zugriffsmaske",
+            "Basic ACE has no access mask",
+        ))
+    })?;
     let (sid, size) = parse_sid(sid_bytes)?;
     Ok((sid, 4 + size))
 }
@@ -772,56 +874,80 @@ fn parse_acl(
     // Microsoft ACL/ACE: jeder ACL- und ACE-Anfang liegt auf einer DWORD-Grenze.
     // Für separate SID-Offsets fordert das Drahtformat dagegen kein zusätzliches Padding.
     if !offset.is_multiple_of(4) {
-        return Err(invalid("ACL beginnt nicht auf einer DWORD-Grenze"));
+        return Err(invalid(tr(
+            "ACL beginnt nicht auf einer DWORD-Grenze",
+            "ACL does not start on a DWORD boundary",
+        )));
     }
     let header = bytes
         .get(offset..offset + ACL_HEADER_SIZE)
-        .ok_or_else(|| invalid("Abgeschnittener ACL-Header"))?;
+        .ok_or_else(|| invalid(tr("Abgeschnittener ACL-Header", "Truncated ACL header")))?;
     let revision = header[0];
     validate_acl_revision(revision)?;
     if header[1] != 0 || read_u16(header, 6)? != 0 {
-        return Err(invalid("Reservierte ACL-Felder sind nicht null"));
+        return Err(invalid(tr(
+            "Reservierte ACL-Felder sind nicht null",
+            "Reserved ACL fields are nonzero",
+        )));
     }
     let size = usize::from(read_u16(header, 2)?);
     if size < ACL_HEADER_SIZE {
-        return Err(invalid("ACL ist kürzer als ihr Header"));
+        return Err(invalid(tr(
+            "ACL ist kürzer als ihr Header",
+            "ACL is shorter than its header",
+        )));
     }
     let acl = bytes
         .get(
             offset
-                ..offset
-                    .checked_add(size)
-                    .ok_or_else(|| invalid("ACL-Ende läuft über"))?,
+                ..offset.checked_add(size).ok_or_else(|| {
+                    invalid(tr("ACL-Ende läuft über", "ACL end offset overflowed"))
+                })?,
         )
-        .ok_or_else(|| invalid("ACL reicht über das Pufferende"))?;
+        .ok_or_else(|| {
+            invalid(tr(
+                "ACL reicht über das Pufferende",
+                "ACL extends beyond the buffer",
+            ))
+        })?;
     let count = usize::from(read_u16(header, 4)?);
     if count > (size - ACL_HEADER_SIZE) / ACE_HEADER_SIZE {
-        return Err(invalid("ACE-Anzahl passt nicht in die ACL"));
+        return Err(invalid(tr(
+            "ACE-Anzahl passt nicht in die ACL",
+            "ACE count does not fit in the ACL",
+        )));
     }
     let mut aces = Vec::with_capacity(count);
     let mut cursor = ACL_HEADER_SIZE;
     for _ in 0..count {
         let ace_header = acl
             .get(cursor..cursor + ACE_HEADER_SIZE)
-            .ok_or_else(|| invalid("Abgeschnittener ACE-Header"))?;
+            .ok_or_else(|| invalid(tr("Abgeschnittener ACE-Header", "Truncated ACE header")))?;
         let ace_type = ace_header[0];
         if is_dacl {
             validate_dacl_type(ace_type, revision)?;
         } else if matches!(ace_type, 0 | 1 | 5 | 6 | 9..=0x0c) {
-            return Err(invalid("DACL-ACE innerhalb einer SACL"));
+            return Err(invalid(tr(
+                "DACL-ACE innerhalb einer SACL",
+                "DACL ACE inside a SACL",
+            )));
         }
         let ace_size = usize::from(read_u16(ace_header, 2)?);
         if ace_size < ACE_HEADER_SIZE || !ace_size.is_multiple_of(4) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "ACE-Länge verletzt Headergröße oder DWORD-Ausrichtung",
-            ));
+                "ACE length violates the header size or DWORD alignment requirement",
+            )));
         }
         let end = cursor
             .checked_add(ace_size)
-            .ok_or_else(|| invalid("ACE-Ende läuft über"))?;
-        let data = acl
-            .get(cursor + ACE_HEADER_SIZE..end)
-            .ok_or_else(|| invalid("ACE reicht über ihre ACL hinaus"))?;
+            .ok_or_else(|| invalid(tr("ACE-Ende läuft über", "ACE end offset overflowed")))?;
+        let data = acl.get(cursor + ACE_HEADER_SIZE..end).ok_or_else(|| {
+            invalid(tr(
+                "ACE reicht über ihre ACL hinaus",
+                "ACE extends beyond its ACL",
+            ))
+        })?;
         let flags = ace_header[1];
         let ace = if matches!(ace_type, 0 | 1) {
             let (sid, consumed) = simple_ace_sid(data)?;

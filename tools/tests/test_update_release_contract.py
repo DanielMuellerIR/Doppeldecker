@@ -170,12 +170,15 @@ PREFLIGHT_INPUTS = (
     "Cargo.lock",
     "package.json",
     "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
     "CHANGELOG.md",
     "README.md",
+    "README.de.md",
     "docs/release-plan.md",
     "src-tauri/tauri.conf.json",
     "src-tauri/Info.plist",
     "src-tauri/icons/icon.png",
+    "src-tauri/icons/icon.ico",
     "tools/check-release.py",
     "tools/build-release.py",
 )
@@ -234,6 +237,39 @@ class UpdateReleaseContractTests(unittest.TestCase):
                 "releases/latest/download/latest.json"
             ],
         )
+
+    def test_windows_sign_signiert_beide_fertigen_installer_lokal(self) -> None:
+        module = load_build_release_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installers = root / "target/release/bundle/nsis"
+            installers.mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.1.0"\n')
+            files = [installers / f"Doppeldecker_1.1.0_{arch}-setup.exe" for arch in ("arm64", "x64")]
+            for installer in files:
+                installer.write_bytes(b"MZ" + bytes(62))
+                module.updater_signature_path(installer).write_text("stale")
+            signed = []
+
+            def signer(command, **kwargs):
+                self.assertEqual(command[:-1], ("pnpm", "exec", "tauri", "signer", "sign"))
+                payload = Path(command[-1])
+                signature = module.updater_signature_path(payload)
+                self.assertFalse(signature.exists())
+                signature.write_text("test signature")
+                signed.append(payload)
+
+            with (
+                unittest.mock.patch.object(module, "ROOT", root),
+                unittest.mock.patch.object(sys, "argv", ["build-release.py", "windows-sign"]),
+                unittest.mock.patch.object(module, "release_environment", return_value={
+                    "TAURI_SIGNING_PRIVATE_KEY": "fixture",
+                    "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "fixture",
+                }),
+                unittest.mock.patch.object(module.subprocess, "run", side_effect=signer),
+            ):
+                module.main()
+            self.assertEqual(signed, files)
 
     def test_nur_der_updaterlauf_erzeugt_signierte_updater_artefakte(self) -> None:
         """Beobachtet die tatsächlich an Tauri übergebene Bundlekonfiguration."""
@@ -581,6 +617,55 @@ class UpdateReleaseContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Signaturprüfung"):
                 module.build_manifest(
                     "0.1.124", "2026-08-06T18:00:00Z", public_key=wrong_key
+                )
+
+    def test_windows_nsis_installer_werden_signiert_ins_manifest_aufgenommen(self) -> None:
+        module = load_manifest_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = self.stage_bundle(Path(temporary), "1.0.5")
+            nsis_dir = bundle / "nsis"
+            nsis_dir.mkdir(parents=True, exist_ok=True)
+            pe_header = bytearray(0x80)
+            pe_header[0:2] = b"MZ"
+            pe_header[0x3C:0x40] = (0x40).to_bytes(4, "little")
+            pe_header[0x40:0x46] = b"PE\x00\x00\x4c\x01"
+            for arch in ("arm64", "x64"):
+                installer = nsis_dir / f"Doppeldecker_1.0.5_{arch}-setup.exe"
+                installer.write_bytes(bytes(pe_header))
+                write_signature(installer.with_name(installer.name + ".sig"), installer)
+            module.BUNDLE_ROOT = bundle
+            result = module.build_manifest(
+                "1.0.5",
+                "2026-12-25T20:00:00Z",
+                public_key=test_public_key(),
+                require_windows=True,
+            )
+            self.assertIn("windows-aarch64-nsis", result["platforms"])
+            self.assertIn("windows-aarch64", result["platforms"])
+            self.assertIn("windows-x86_64-nsis", result["platforms"])
+            self.assertIn("windows-x86_64", result["platforms"])
+            self.assertEqual(
+                result["platforms"]["windows-aarch64"],
+                result["platforms"]["windows-aarch64-nsis"],
+            )
+            self.assertEqual(
+                result["platforms"]["windows-x86_64"],
+                result["platforms"]["windows-x86_64-nsis"],
+            )
+            self.assertTrue(
+                result["platforms"]["windows-aarch64-nsis"]["url"].endswith(
+                    "Doppeldecker_1.0.5_arm64-setup.exe"
+                )
+            )
+            # Fehlt eine Architektur, bricht require_windows fail-closed ab.
+            (nsis_dir / "Doppeldecker_1.0.5_x64-setup.exe").unlink()
+            (nsis_dir / "Doppeldecker_1.0.5_x64-setup.exe.sig").unlink()
+            with self.assertRaisesRegex(SystemExit, "Doppeldecker_1.0.5_x64-setup.exe"):
+                module.build_manifest(
+                    "1.0.5",
+                    "2026-12-25T20:00:00Z",
+                    public_key=test_public_key(),
+                    require_windows=True,
                 )
 
     def test_pub_date_wird_vollstaendig_als_rfc_3339_geprueft(self) -> None:

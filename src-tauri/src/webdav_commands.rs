@@ -47,7 +47,15 @@ pub(crate) fn find_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "WebDAV-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "WebDAV-Profil wurde nicht gefunden",
+                    "WebDAV profile was not found",
+                ),
+            )
+        })
 }
 
 pub(crate) fn find_versioned_profile(
@@ -58,7 +66,15 @@ pub(crate) fn find_versioned_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "WebDAV-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "WebDAV-Profil wurde nicht gefunden",
+                    "WebDAV profile was not found",
+                ),
+            )
+        })
 }
 
 fn connect_fresh_bound(
@@ -120,7 +136,15 @@ pub(crate) async fn discover_webdav_certificate(
         doppeldecker_core::discover_webdav_certificate(&origin).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -132,7 +156,15 @@ pub(crate) async fn list_webdav_profiles(
             .map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -204,7 +236,15 @@ pub(crate) async fn save_webdav_profile(
         save_result.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -259,7 +299,15 @@ pub(crate) async fn remove_webdav_profile(
         attempt.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -313,7 +361,15 @@ pub(crate) async fn connect_webdav_profile(
         Ok(status)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) type WebDavDirListing = crate::browser_commands::RemoteDirListing;
@@ -354,7 +410,15 @@ pub(crate) async fn scan_webdav_dir(
         Ok(listing)
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -431,7 +495,15 @@ pub(crate) async fn prepare_webdav_sync(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -459,7 +531,10 @@ pub(crate) async fn run_webdav_sync(
             &state,
             &window_state,
             &window_state.pending_webdav_real,
-            "Keine WebDAV-Vorbereitung vorhanden",
+            doppeldecker_core::i18n::tr(
+                "Keine WebDAV-Vorbereitung vorhanden",
+                "No WebDAV preparation available",
+            ),
             |pending| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -468,7 +543,10 @@ pub(crate) async fn run_webdav_sync(
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "WebDAV-Sync-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "WebDAV-Sync-Wirkung wurde nicht bestätigt",
+                            "WebDAV sync effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -489,7 +567,15 @@ pub(crate) async fn run_webdav_sync(
         Ok(())
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) type EnqueueWebDavRequest =
@@ -513,7 +599,15 @@ pub(crate) async fn enqueue_webdav_sync(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }
 
 /// Der Worker hält die frisch aufgebaute WebDAV-Sitzung samt Permit nur im RAM. Nach
@@ -558,7 +652,10 @@ pub(crate) fn prepare_remote_queue_entry(
                 "sync-error",
                 AppError::new(
                     "app",
-                    "WebDAV-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                    doppeldecker_core::i18n::tr(
+                        "WebDAV-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                        "WebDAV run is verified; open the queue and confirm the displayed effects",
+                    ),
                 ),
             )
         }
@@ -598,7 +695,10 @@ pub(crate) async fn approve_webdav_queue_entry(
             &state,
             &window_state,
             &window_state.pending_webdav_queue,
-            "WebDAV-Queue-Vorbereitung fehlt im RAM",
+            doppeldecker_core::i18n::tr(
+                "WebDAV-Queue-Vorbereitung fehlt im RAM",
+                "WebDAV queue preparation is missing in RAM",
+            ),
             |prepared| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -607,13 +707,19 @@ pub(crate) async fn approve_webdav_queue_entry(
                 if prepared.prepared.operation_id() != operation_id {
                     return Err(AppError::new(
                         "app",
-                        "WebDAV-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        doppeldecker_core::i18n::tr(
+                            "WebDAV-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                            "WebDAV queue preparation belongs to another entry",
+                        ),
                     ));
                 }
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "WebDAV-Queue-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "WebDAV-Queue-Wirkung wurde nicht bestätigt",
+                            "WebDAV queue effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -671,7 +777,10 @@ pub(crate) async fn approve_webdav_queue_entry(
                             "sync-error",
                             AppError::new(
                                 "app",
-                                "WebDAV-Queue lieferte einen unerwarteten Ergebnistyp",
+                                doppeldecker_core::i18n::tr(
+                                    "WebDAV-Queue lieferte einen unerwarteten Ergebnistyp",
+                                    "WebDAV queue returned an unexpected result type",
+                                ),
                             ),
                         );
                     }
@@ -698,5 +807,13 @@ pub(crate) async fn approve_webdav_queue_entry(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "WEBDAV-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "WEBDAV-Worker wurde unterbrochen",
+                "WebDAV worker was interrupted",
+            ),
+        )
+    })?
 }

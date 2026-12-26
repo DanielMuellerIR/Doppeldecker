@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 
 use crate::error::{error_code, ErrorCode};
+use crate::i18n::{is_en, tr};
 use crate::progress::Cancel;
 use crate::vfs::Vfs;
 
@@ -270,28 +271,28 @@ impl DirectorySizeSession {
                     state.bytes,
                     outcome.bytes,
                     &state.path,
-                    "Dateibytes",
+                    tr("Dateibytes", "File bytes"),
                     &mut state.issues,
                 );
                 state.files = checked_sum(
                     state.files,
                     outcome.files,
                     &state.path,
-                    "Dateianzahl",
+                    tr("Dateianzahl", "File count"),
                     &mut state.issues,
                 );
                 state.directories = checked_sum(
                     state.directories,
                     outcome.directories,
                     &state.path,
-                    "Ordneranzahl",
+                    tr("Ordneranzahl", "Folder count"),
                     &mut state.issues,
                 );
                 state.skipped = checked_sum(
                     state.skipped,
                     outcome.skipped,
                     &state.path,
-                    "ausgelassene Einträge",
+                    tr("ausgelassene Einträge", "Skipped entries"),
                     &mut state.issues,
                 );
                 if outcome.is_root && outcome.listed {
@@ -380,7 +381,11 @@ fn checked_sum(
                     entry_name: None,
                     kind: DirectorySizeIssueKind::Overflow,
                     code: ErrorCode::InvalidData,
-                    message: format!("{label} überschreiten den darstellbaren Bereich"),
+                    message: if is_en() {
+                        format!("{label} exceed the representable range")
+                    } else {
+                        format!("{label} überschreiten den darstellbaren Bereich")
+                    },
                 });
             }
             u64::MAX
@@ -499,7 +504,7 @@ impl WalkOutcome {
             self.skipped,
             1,
             path,
-            "ausgelassene Einträge",
+            tr("ausgelassene Einträge", "Skipped entries"),
             &mut self.issues,
         );
     }
@@ -572,7 +577,11 @@ fn walk_directory(vfs: &dyn Vfs, task: WalkTask, cancel: &Cancel) -> WalkOutcome
             entry_name: None,
             kind: DirectorySizeIssueKind::IncompleteListing,
             code: ErrorCode::InvalidData,
-            message: "Provider bestätigt die Vollständigkeit des Listings nicht".into(),
+            message: tr(
+                "Provider bestätigt die Vollständigkeit des Listings nicht",
+                "Provider does not confirm completeness of the listing",
+            )
+            .into(),
         });
     }
 
@@ -592,7 +601,7 @@ fn walk_directory(vfs: &dyn Vfs, task: WalkTask, cancel: &Cancel) -> WalkOutcome
                 outcome.directories,
                 1,
                 &task.path,
-                "Ordneranzahl",
+                tr("Ordneranzahl", "Folder count"),
                 &mut outcome.issues,
             );
             if !listed.safely_decoded {
@@ -602,7 +611,11 @@ fn walk_directory(vfs: &dyn Vfs, task: WalkTask, cancel: &Cancel) -> WalkOutcome
                     entry_name: Some(entry.name),
                     kind: DirectorySizeIssueKind::UnsafeDirectoryName,
                     code: ErrorCode::InvalidData,
-                    message: "Ordnername ist nicht verlustfrei als UTF-8-Pfad darstellbar".into(),
+                    message: tr(
+                        "Ordnername ist nicht verlustfrei als UTF-8-Pfad darstellbar",
+                        "Folder name cannot be losslessly represented as a UTF-8 path",
+                    )
+                    .into(),
                 });
             } else {
                 outcome.children.push(task.path.join(entry.name));
@@ -612,14 +625,14 @@ fn walk_directory(vfs: &dyn Vfs, task: WalkTask, cancel: &Cancel) -> WalkOutcome
                 outcome.files,
                 1,
                 &task.path,
-                "Dateianzahl",
+                tr("Dateianzahl", "File count"),
                 &mut outcome.issues,
             );
             outcome.bytes = checked_sum(
                 outcome.bytes,
                 entry.size,
                 &task.path,
-                "Dateibytes",
+                tr("Dateibytes", "File bytes"),
                 &mut outcome.issues,
             );
         } else {

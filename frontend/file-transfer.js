@@ -2,6 +2,7 @@
 
 // Vorschau, Konfliktentscheidung und Queuecommit für eine einzelne Übertragung.
 import { conflictChoiceModal } from "./conflict-dialog.js";
+import { t, tn } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { escapeHtml, errCode, sourceReadReport } from "./ui-utils.js";
 
@@ -19,12 +20,13 @@ function providerConflictChoices(value) {
   const canReplace = value.targetCapabilities.replace || value.targetCapabilities.replaceBestEffort;
   const bestEffort = !value.targetCapabilities.replace && value.targetCapabilities.replaceBestEffort;
   return [
-    { label: "Überspringen", value: "skip", explanation: "Vorhandene Ziele und übersprungene Move-Quellen bleiben erhalten. Nur übrige Einträge werden übertragen." },
-    ...(canReplace ? [{ label: bestEffort ? "Dauerhaft ersetzen" : "Ersetzen", value: "overwrite", danger: true,
-      explanation: bestEffort ? "Die angezeigten Zieldateien werden dauerhaft ersetzt. Doppeldecker sichert die alten Fassungen nicht. Ein unklarer Ausgang wird nicht automatisch wiederholt."
-        : "Zieldateien durch die Quelle ersetzen. Ordner werden zusammengeführt; zusätzliche Zielinhalte bleiben erhalten." }] : []),
-    { label: "Beide behalten", value: "both", wide: true, disabled: !value.keepBothPreparationId,
-      explanation: value.keepBothPreparationId ? `Neue Namen: ${value.keepBothNames.join("; ")}` : value.keepBothBlocker || "Für diese Auswahl nicht verfügbar." },
+    { label: t("ws.transfer.choice.skip"), value: "skip", explanation: t("ws.transfer.choice.skipExplainShort") },
+    ...(canReplace ? [{ label: bestEffort ? t("ws.transfer.choice.replacePermanent") : t("ws.transfer.choice.replace"), value: "overwrite", danger: true,
+      explanation: bestEffort ? t("ws.transfer.choice.replaceBestEffortExplain") : t("ws.transfer.choice.replaceExplain") }] : []),
+    { label: t("ws.transfer.choice.keepBoth"), value: "both", wide: true, disabled: !value.keepBothPreparationId,
+      explanation: value.keepBothPreparationId
+        ? t("ws.transfer.choice.newNames", { names: value.keepBothNames.join("; ") })
+        : value.keepBothBlocker || t("ws.transfer.choice.keepBothUnavailable") },
   ];
 }
 
@@ -57,7 +59,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
       && source.profileId === target.profileId
       && destDir === source.path;
     if (!generated && sameEndpoint) {
-      showDock('<span class="pill delete">Quelle und Ziel sind derselbe Ordner</span>', { closable: true });
+      showDock(`<span class="pill delete">${escapeHtml(t("ws.transfer.sameFolderPill"))}</span>`, { closable: true });
       return "skipped";
     }
 
@@ -103,15 +105,17 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
     /** @param {unknown} error */
     function preparationWasCancelled(error) {
       if (errCode(error) !== "interrupted") return false;
-      if (actionIsCurrent(action)) showDock('<span class="pill none">Abgebrochen</span>Die Datei-Vorbereitung wurde beendet.', { closable: true });
+      if (actionIsCurrent(action)) {
+        showDock(`<span class="pill none">${escapeHtml(t("ws.common.cancelled"))}</span>${escapeHtml(t("ws.transfer.prepCancelledBody"))}`, { closable: true });
+      }
       return true;
     }
     let intentAttempted = false;
     async function enqueueIntent() {
       if (!actionIsCurrent(action)) return;
-      showDock('<span class="pill copy">Weitere Übertragung</span>Die Queue prüft Verbindung, Fähigkeiten und Konflikte vor der Ausführung. Vorhandene Ziele werden nicht ersetzt. Neuanlegen kann als Best Effort ohne atomaren Kollisionsschutz erfolgen.'
-        + (source.provider === "sftp" || target.provider === "sftp" ? ' SFTP-Dateiaktionen laufen als Best Effort: Pfadbefehle sind nicht atomar an den Pane-Root gebunden. Ein unbemerkter gleichzeitiger Elternpfadtausch kann auch außerhalb des gewählten Bereichs im selben Serverkonto wirken.' : '')
-        + (kind === "move" ? ' Passende SFTP-Panes derselben Verbindung verwenden gewöhnliches Rename. Sonst wird die Quelle nach vollständiger Zielkopie und frischem Readback entfernt; die Entfernung kann dauerhaft sein.' : ''), { closable: true });
+      showDock(`<span class="pill copy">${escapeHtml(t("ws.transfer.enqueueIntentPill"))}</span>${escapeHtml(t("ws.transfer.enqueueIntentBody"))}`
+        + (source.provider === "sftp" || target.provider === "sftp" ? ` ${escapeHtml(t("ws.transfer.enqueueIntentSftp"))}` : "")
+        + (kind === "move" ? ` ${escapeHtml(t("ws.transfer.enqueueIntentMove"))}` : ""), { closable: true });
       intentAttempted = true;
       const { generatedOperationId: _, ...request } = providerOperation;
       const id = await invoke("enqueue_provider_file_intent", { request });
@@ -120,7 +124,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
     }
     try {
       if (providerTransfer && running()) {
-        if (generated) throw new Error("Ein anderer Auftrag läuft. Die offene Archivquelle bleibt erhalten; Konflikte anschließend erneut prüfen.");
+        if (generated) throw new Error(t("ws.transfer.generatedBusyError"));
         return await enqueueIntent();
       }
       let preview = providerTransfer
@@ -132,7 +136,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
       /** @param {ProviderFilePolicy} policy */
       async function prepareConflictPolicy(policy) {
         const id = preview.conflictPreparationId;
-        if (id == null) throw new Error("Die Bindung der Konfliktvorschau fehlt.");
+        if (id == null) throw new Error(t("ws.transfer.missingConflictBinding"));
         const prepared = await invoke("check_provider_file_operation", {
           request: providerOperation,
           choice: /** @satisfies {import("./file-transfer-wire.js").ProviderFileChoiceRequest} */ ({ id, policy }),
@@ -148,15 +152,15 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
         /** @type {Promise<boolean> | undefined} */
         let preparation;
         const decision = await conflictChoiceModal({
-          title: kind === "copy" ? "Konflikte beim Kopieren" : "Konflikte beim Verschieben",
+          title: kind === "copy" ? t("ws.transfer.conflictTitleCopy") : t("ws.transfer.conflictTitleMove"),
           conflicts: preview.conflictDetails,
           choices: [
-            { label: "Überspringen", value: "skip", explanation: "Vorhandene Ziele und übersprungene Move-Quellen bleiben erhalten." },
-            { label: "Ersetzen", value: "overwrite", disabled: true, explanation: "Verfügbarkeit wird geprüft …" },
-            { label: "Beide behalten", value: "both", disabled: true, wide: true, explanation: "Neue Namen werden vorbereitet …" },
+            { label: t("ws.transfer.choice.skip"), value: "skip", explanation: t("ws.transfer.choice.skipInitialExplain") },
+            { label: t("ws.transfer.choice.replace"), value: "overwrite", disabled: true, explanation: t("ws.transfer.choice.checkingAvailability") },
+            { label: t("ws.transfer.choice.keepBoth"), value: "both", disabled: true, wide: true, explanation: t("ws.transfer.choice.preparingNames") },
           ],
           sourceReadLimitations: preview.sourceReadLimitations || [],
-          note: `${preview.conflicts.length} Konflikt(e). Die Entscheidung gilt für die gesamte Auswahl.`,
+          note: tn("ws.transfer.conflictNoteShort", preview.conflicts.length, { count: preview.conflicts.length }),
           loadChoices: () => {
             preparation = prepareConflictPolicy("inspect");
             return preparation.then(current => current ? ({ choices: providerConflictChoices(preview), replacementBlockers: preview.targetCapabilities.blockers || [] }) : null);
@@ -189,7 +193,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
         if (preview && !preview.skipOnly && !preview.targetCapabilities.copyNew
           && !preview.targetCapabilities.copyNewBestEffort) {
           return blocked(
-            `<span class="pill none">Kopieren gesperrt</span>${escapeHtml(preview.targetCapabilities.blockers.join("; "))}`,
+            `<span class="pill none">${escapeHtml(t("ws.transfer.copyBlockedPill"))}</span>${escapeHtml(preview.targetCapabilities.blockers.join("; "))}`,
           );
         }
         if (preview && !preview.skipOnly && !preview.targetCapabilities.copyNew
@@ -198,7 +202,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           // in der Einreih-Meldung sichtbar, ohne eine modale Frage je Übertragung.
           addBestEffortNotes(
             preview.targetCapabilities.limitations,
-            "ohne atomaren Kollisionsschutz beim Commit",
+            t("ws.transfer.copyNewBestEffortFallback"),
           );
         }
         const selectedReplacementUnavailable = preparedConflictPolicy === "overwrite"
@@ -208,7 +212,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           if (!sourceCapabilities?.removeSource
             && !sourceCapabilities?.removeSourceBestEffort) {
             return blocked(
-              '<span class="pill none">Verschieben gesperrt</span>Die Zielkopie wäre möglich, aber die Quellentfernung ist für diese Verbindung nicht gebunden. Es erfolgt kein stiller Copy-Fallback.',
+              `<span class="pill none">${escapeHtml(t("ws.transfer.moveBlockedPill"))}</span>${escapeHtml(t("ws.transfer.moveBlockedBody"))}`,
             );
           }
           removeSourceBestEffortExpected = !sourceCapabilities.removeSource
@@ -216,12 +220,12 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           if (removeSourceBestEffortExpected) {
             addBestEffortNotes(
               sourceCapabilities.limitations,
-              "Quelle wird nach frischem Readback einzeln entfernt",
+              t("ws.transfer.removeSourceBestEffortFallback"),
             );
           }
         }
         if (kind === "move" && preview?.sourceRemovalRequired === false && !preview.skipOnly) {
-          addBestEffortNotes(["Quellbäume mit übersprungenen Einträgen bleiben vollständig erhalten."], "Quelle bleibt wegen übersprungener Einträge erhalten");
+          addBestEffortNotes([t("ws.transfer.sourceTreeRetainedNote")], t("ws.transfer.sourceRetainedFallback"));
         }
         const conflicts = preview?.conflicts
           || await invoke("check_conflicts", { items, destDir });
@@ -232,22 +236,22 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           const canReplace = preview.targetCapabilities.replace || preview.targetCapabilities.replaceBestEffort;
           const bestEffortReplace = !preview.targetCapabilities.replace && preview.targetCapabilities.replaceBestEffort;
           const choices = [
-            { label: "Überspringen", value: "skip", explanation: "Vorhandene Ziele bleiben unverändert. Nur die übrigen Einträge werden übertragen; übersprungene Move-Quellen bleiben erhalten." },
-            ...(canReplace ? [{ label: bestEffortReplace ? "Dauerhaft ersetzen" : "Ersetzen", value: "overwrite", danger: true,
+            { label: t("ws.transfer.choice.skip"), value: "skip", explanation: t("ws.transfer.choice.skipExplainFull") },
+            ...(canReplace ? [{ label: bestEffortReplace ? t("ws.transfer.choice.replacePermanent") : t("ws.transfer.choice.replace"), value: "overwrite", danger: true,
               explanation: bestEffortReplace
-                ? "Die angezeigten Zieldateien werden endgültig ersetzt. Doppeldecker kann die alten Fassungen nicht wiederherstellen. Ein unklarer Ausgang wird nicht automatisch wiederholt."
-                : "Die angezeigten Zieldateien durch die Quelle ersetzen. Ordner werden zusammengeführt; zusätzliche Zielinhalte bleiben erhalten." }] : []),
-            { label: "Beide behalten", value: "both", wide: true, disabled: !preview.keepBothPreparationId,
+                ? t("ws.transfer.choice.replaceBestEffortExplainFull")
+                : t("ws.transfer.choice.replaceExplainFull") }] : []),
+            { label: t("ws.transfer.choice.keepBoth"), value: "both", wide: true, disabled: !preview.keepBothPreparationId,
               explanation: preview.keepBothPreparationId
-                ? `Die Quelle unter den angezeigten neuen Namen übertragen. Bei Ordnern wird die vorbereitete ausgewählte Kopie daneben angelegt. Neue Namen: ${preview.keepBothNames.join("; ")}`
-                : preview.keepBothBlocker || "Für diese Auswahl ist kein kollisionsfreier Commit gebunden." },
+                ? t("ws.transfer.choice.keepBothExplainFull", { names: preview.keepBothNames.join("; ") })
+                : preview.keepBothBlocker || t("ws.transfer.choice.keepBothNoAtomic") },
           ];
           const choice = selectedConflictChoice || (preparedConflictPolicy === "skip" ? "skip" : await conflictChoiceModal({
-            title: kind === "copy" ? "Konflikte beim Kopieren" : "Konflikte beim Verschieben",
+            title: kind === "copy" ? t("ws.transfer.conflictTitleCopy") : t("ws.transfer.conflictTitleMove"),
             conflicts: preview.conflictDetails, choices,
             replacementBlockers: canReplace ? [] : (preview.targetCapabilities.blockers || []),
             sourceReadLimitations: preview.sourceReadLimitations || [],
-            note: `${conflicts.length} Konflikt(e). Die Entscheidung gilt für die gesamte Auswahl. Quelle und Ziel werden unmittelbar vor der Ausführung erneut geprüft.`,
+            note: tn("ws.transfer.conflictNoteFull", conflicts.length, { count: conflicts.length }),
           }));
           if (!actionIsCurrent(action) || !isTransferChoice(choice)) return;
           if (preparedConflictPolicy !== null && preparedConflictPolicy !== "inspect" && choice !== preparedConflictPolicy) {
@@ -257,7 +261,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
           overwrite = choice === "overwrite";
           if (choice === "both") keepBothPreparationId = preview.keepBothPreparationId;
           replaceBestEffortExpected = overwrite && bestEffortReplace;
-          if (overwrite && bestEffortReplace) addBestEffortNotes([], "Alte Fassung dauerhaft ersetzt und nicht gesichert");
+          if (overwrite && bestEffortReplace) addBestEffortNotes([], t("ws.transfer.replaceBestEffortNote"));
         }
         break;
       }
@@ -269,7 +273,7 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
         catch (enqueueError) { error = enqueueError; }
       }
       if (actionIsCurrent(action) && action.endpointOnly) return { error };
-      if (actionIsCurrent(action)) showError("Fehler", error);
+      if (actionIsCurrent(action)) showError(t("ws.common.error"), error);
       return;
     }
 
@@ -307,17 +311,20 @@ export function createFileTransfer({ paneEndpoint, actionIsCurrent, running, sho
       // melden. Dessen neuere Anzeige darf nicht wieder „Eingereiht“ werden.
       if (!actionIsCurrent(action) || dockRevision() !== presentation) return true;
       const bestEffortDetail = bestEffortNotes
-        .map(note => ` · Best Effort: ${note}`)
+        .map(note => ` · ${t("ws.transfer.bestEffortNote", { note })}`)
         .join("");
+      const lead = generated
+        ? t("ws.transfer.generatedUploadResumed", { label: generated.label })
+        : tn("ws.transfer.queuedItems", items.length, { count: items.length });
       showDock(
-        `<span class="pill copy">Eingereiht</span>${generated ? escapeHtml(generated.label) + " · Upload fortgesetzt" : items.length + " Eintrag/Einträge"} · Queue arbeitet persistent in Reihenfolge${sourceReport.summary ? ` · ${sourceReport.summary}` : ""}${escapeHtml(bestEffortDetail)}${sourceReport.details}`,
+        `<span class="pill copy">${escapeHtml(t("ws.transfer.queuedPill"))}</span>${escapeHtml(lead)} · ${escapeHtml(t("ws.transfer.queuedPersistentOrder"))}${sourceReport.summary ? ` · ${sourceReport.summary}` : ""}${escapeHtml(bestEffortDetail)}${sourceReport.details}`,
         { closable: true },
       );
       return true;
     } catch (error) {
       if (preparationWasCancelled(error)) return;
       if (actionIsCurrent(action) && action.endpointOnly) return { error };
-      if (actionIsCurrent(action)) showError("Fehler", error);
+      if (actionIsCurrent(action)) showError(t("ws.common.error"), error);
     }
   };
 }

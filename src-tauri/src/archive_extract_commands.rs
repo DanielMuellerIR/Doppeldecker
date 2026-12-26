@@ -6,6 +6,7 @@ use crate::{
 use doppeldecker_core::archive_extract::{
     ArchiveExtractBinding, ArchiveExtractOptions, ArchiveExtractRequest, PreparedArchiveExtract,
 };
+use doppeldecker_core::i18n::tr;
 use doppeldecker_core::{Cancel, QueueOperation};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -36,19 +37,28 @@ impl ArchiveExtractCache {
         if self.cancelled.iter().any(|(cancelled, _)| cancelled == &id) {
             return Err(AppError::new(
                 "interrupted",
-                "Entpackvorbereitung wurde bereits abgebrochen",
+                tr(
+                    "Entpackvorbereitung wurde bereits abgebrochen",
+                    "Extraction preparation was already cancelled",
+                ),
             ));
         }
         if self.cancelled.len() >= 1024 {
             return Err(AppError::new(
                 "resource_limit",
-                "Zu viele jüngste Entpackabbrüche; bitte später erneut versuchen",
+                tr(
+                    "Zu viele jüngste Entpackabbrüche; bitte später erneut versuchen",
+                    "Too many recent extraction cancellations; please try again later",
+                ),
             ));
         }
         if self.closed {
             return Err(AppError::new(
                 "interrupted",
-                "Archivfenster wurde geschlossen",
+                tr(
+                    "Archivfenster wurde geschlossen",
+                    "Archive window was closed",
+                ),
             ));
         }
         if let Some((_, cancel)) = self.preparing.take() {
@@ -111,14 +121,27 @@ impl ArchiveExtractCache {
         {
             return Err(AppError::new(
                 "interrupted",
-                "Entpackvorbereitung wurde abgebrochen oder durch eine neuere Auswahl ersetzt",
+                tr(
+                    "Entpackvorbereitung wurde abgebrochen oder durch eine neuere Auswahl ersetzt",
+                    "Extraction preparation was cancelled or replaced by a newer selection",
+                ),
             ));
         }
         Ok(())
     }
     fn bound(&self, id: &str) -> Result<&Pending, AppError> {
-        self.pending.as_ref().filter(|pending| pending.id == id && pending.created.elapsed() < Duration::from_secs(600))
-            .ok_or_else(|| AppError::new("plan_drift", "Entpackvorschau ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten"))
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.id == id && pending.created.elapsed() < Duration::from_secs(600))
+            .ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    tr(
+                        "Entpackvorschau ist abgelaufen oder gehört zu einem anderen Fenster; bitte erneut vorbereiten",
+                        "Extraction preview has expired or belongs to another window; please prepare again",
+                    ),
+                )
+            })
     }
 }
 #[derive(serde::Deserialize)]
@@ -149,15 +172,30 @@ pub(crate) async fn prepare_archive_extract(
     request: ArchiveExtractPrepareRequest,
 ) -> Result<ArchiveExtractPrepared, AppError> {
     if request.provider != "local" {
-        return Err(AppError::new("unsupported", "Entfernte Archive zuerst in der Archivansicht öffnen; Entpacken verwendet deren geladene Momentaufnahme."));
+        return Err(AppError::new(
+            "unsupported",
+            tr(
+                "Entfernte Archive zuerst in der Archivansicht öffnen; Entpacken verwendet deren geladene Momentaufnahme.",
+                "Open remote archives in the archive view first; extraction uses their loaded snapshot.",
+            ),
+        ));
     }
     if request.root.is_empty() || request.target_dir.is_empty() {
-        return Err(AppError::new("invalid_input", "Quelle oder Ziel zeigt keinen geöffneten Ordner. Bitte zuerst einen Ordner in beiden Panes öffnen."));
+        return Err(AppError::new(
+            "invalid_input",
+            tr(
+                "Quelle oder Ziel zeigt keinen geöffneten Ordner. Bitte zuerst einen Ordner in beiden Panes öffnen.",
+                "Source or target does not show an open folder. Please open a folder in both panes first.",
+            ),
+        ));
     }
     if request.request_id.is_empty() || request.request_id.len() > 128 {
         return Err(AppError::new(
             "invalid_input",
-            "Ungültige Entpackanfragekennung",
+            tr(
+                "Ungültige Entpackanfragekennung",
+                "Invalid extraction request ID",
+            ),
         ));
     }
     crate::archive_upload_commands::validate_target(
@@ -234,7 +272,10 @@ pub(crate) async fn prepare_archive_extract_selection(
     {
         return Err(AppError::new(
             "invalid_input",
-            "Ungültige Archivauswahl oder kein Zielordner geöffnet",
+            tr(
+                "Ungültige Archivauswahl oder kein Zielordner geöffnet",
+                "Invalid archive selection or no target folder open",
+            ),
         ));
     }
     let owner = app.state::<AppState>().window(window.label());

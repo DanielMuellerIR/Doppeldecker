@@ -1,0 +1,50 @@
+.window-head button { white-space: nowrap; flex: none; }
+.window-head.icons-only .tool-caption,
+.sync-mode .window-head .pane-tool { display: none; }
+.window-head.icons-only button { padding: 0 7px; }
+.activity-locked .window-head .pane-tool { opacity: .55; pointer-events: none; }
+/* Beim Aufruf aus dem Menü auch einen ausgeblendeten Sync schließen können. */
+.sync-mode .window-head #btn-sync-mode[hidden] { display: inline-flex !important; }
+.toolbar-settings {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.toolbar-settings summary { font-weight: 600; cursor: pointer; }
+#toolbar-editor { display: grid; gap: 8px; padding-top: 6px; }
+.toolbar-options, .toolbar-available, .toolbar-order > div, .toolbar-available button {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.toolbar-options { justify-content: space-between; }
+.toolbar-options label { font-size: 12px; }
+.toolbar-order { background: var(--control-bg); border-radius: 8px; }
+.toolbar-order > div {
+  padding: 2px 6px 2px 10px;
+  cursor: grab;
+  gap: 10px;
+  min-height: 32px;
+  touch-action: none;
+}
+.toolbar-order > div + div { border-top: 1px solid var(--border); }
+.toolbar-order > div > .glyph { color: var(--accent); }
+.toolbar-order button, .toolbar-available button {
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  height: 27px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.toolbar-order button:first-of-type { margin-left: auto; }
+.toolbar-order [data-item="queue"] { padding-right: 44px; }
+.toolbar-order button:disabled { opacity: .32; cursor: default; }
+.toolbar-order .drop-before { box-shadow: inset 0 2px var(--accent); }
+.toolbar-order .drop-after { box-shadow: inset 0 -2px var(--accent); }
+.toolbar-available { flex-wrap: wrap; }
+.toolbar-available button { background: var(--control-bg); padding: 0 8px; }
+.toolbar-available button .glyph:last-child { color: var(--accent); width: 13px; }
+.toolbar-order button:enabled:hover, .toolbar-available button:hover { background: var(--accent-soft); }

@@ -1,6 +1,7 @@
 //! SMB-Datenströme bleiben eine separate Namensklasse. Nur gebundene neue Temps
 //! dürfen beschrieben werden; die allgemeine Pfadabbildung akzeptiert keinen Colon.
 use super::*;
+use crate::i18n::{is_en, tr};
 use crate::metadata::{BlobSummary, MetadataManifest, NamedBlobSummary};
 use std::collections::BTreeMap;
 
@@ -19,9 +20,17 @@ const STREAM_INFO_LIMIT: u32 = 64 * 1024;
 
 fn stream_name(name: &[u8]) -> io::Result<&str> {
     crate::validate_named_stream_name(name)?;
-    let name = std::str::from_utf8(name).map_err(|_| invalid("SMB-Streamname ist kein UTF-8"))?;
+    let name = std::str::from_utf8(name).map_err(|_| {
+        invalid(tr(
+            "SMB-Streamname ist kein UTF-8",
+            "SMB stream name is not valid UTF-8",
+        ))
+    })?;
     if name.is_empty() || name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\0')) {
-        return Err(invalid("Ungültiger separater SMB-Streamname"));
+        return Err(invalid(tr(
+            "Ungültiger separater SMB-Streamname",
+            "Invalid separate SMB stream name",
+        )));
     }
     Ok(name)
 }
@@ -35,13 +44,17 @@ pub(crate) fn lookup_key(name: &str) -> String {
 fn stream_path(base: &str, name: &[u8]) -> io::Result<String> {
     let name = stream_name(name)?;
     if base.is_empty() || base.contains(':') {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Stream benötigt einen separat geprüften Basispfad",
-        ));
+            "SMB stream requires a separately verified base path",
+        )));
     }
     let path = format!("{base}:{name}:$DATA");
     if path.encode_utf16().count() > MAX_PATH_UTF16_UNITS {
-        return Err(invalid("SMB-Streampfad ist zu lang"));
+        return Err(invalid(tr(
+            "SMB-Streampfad ist zu lang",
+            "SMB stream path is too long",
+        )));
     }
     Ok(path)
 }
@@ -54,38 +67,65 @@ fn parse_streams(bytes: &[u8]) -> io::Result<BTreeMap<Vec<u8>, u64>> {
     let mut default_seen = false;
     let mut offset = 0usize;
     loop {
-        let remaining = bytes
-            .get(offset..)
-            .ok_or_else(|| invalid("SMB-Streamoffset außerhalb Puffer"))?;
+        let remaining = bytes.get(offset..).ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamoffset außerhalb Puffer",
+                "SMB stream offset is outside the buffer",
+            ))
+        })?;
         if remaining.len() < 24 {
-            return Err(invalid("Unvollständiger SMB-Streamheader"));
+            return Err(invalid(tr(
+                "Unvollständiger SMB-Streamheader",
+                "Incomplete SMB stream header",
+            )));
         }
         let next = read_u32(remaining, 0)? as usize;
         let length = read_u32(remaining, 4)? as usize;
         let size = read_u64(remaining, 8)?;
         let allocation = read_u64(remaining, 16)?;
-        let end = 24usize
-            .checked_add(length)
-            .ok_or_else(|| invalid("SMB-Streamlänge läuft über"))?;
+        let end = 24usize.checked_add(length).ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamlänge läuft über",
+                "SMB stream length overflowed",
+            ))
+        })?;
         if !length.is_multiple_of(2) || size > i64::MAX as u64 || allocation > i64::MAX as u64 {
-            return Err(invalid("Ungültige SMB-Streamlänge oder negative Größe"));
+            return Err(invalid(tr(
+                "Ungültige SMB-Streamlänge oder negative Größe",
+                "Invalid SMB stream length or negative size",
+            )));
         }
-        let name_bytes = remaining
-            .get(24..end)
-            .ok_or_else(|| invalid("Abgeschnittener SMB-Streamname"))?;
+        let name_bytes = remaining.get(24..end).ok_or_else(|| {
+            invalid(tr(
+                "Abgeschnittener SMB-Streamname",
+                "Truncated SMB stream name",
+            ))
+        })?;
         let units: Vec<u16> = name_bytes
             .chunks_exact(2)
             .map(|b| u16::from_le_bytes([b[0], b[1]]))
             .collect();
-        let name =
-            String::from_utf16(&units).map_err(|_| invalid("Ungültiges SMB-Stream-UTF16"))?;
+        let name = String::from_utf16(&units).map_err(|_| {
+            invalid(tr(
+                "Ungültiges SMB-Stream-UTF16",
+                "Invalid UTF-16 in SMB stream name",
+            ))
+        })?;
         let inner = name
             .strip_prefix(':')
             .and_then(|n| n.strip_suffix(":$DATA"))
-            .ok_or_else(|| invalid("Ungültige SMB-Streamnamensyntax"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Ungültige SMB-Streamnamensyntax",
+                    "Invalid SMB stream name syntax",
+                ))
+            })?;
         if inner.is_empty() {
             if default_seen {
-                return Err(invalid("Doppelter SMB-Hauptstream"));
+                return Err(invalid(tr(
+                    "Doppelter SMB-Hauptstream",
+                    "Duplicate SMB main stream",
+                )));
             }
             default_seen = true;
         } else {
@@ -93,27 +133,42 @@ fn parse_streams(bytes: &[u8]) -> io::Result<BTreeMap<Vec<u8>, u64>> {
             if !lookups.insert(lookup_key(inner))
                 || entries.insert(inner.as_bytes().to_vec(), size).is_some()
             {
-                return Err(invalid("Kollidierende SMB-Streamnamen"));
+                return Err(invalid(tr(
+                    "Kollidierende SMB-Streamnamen",
+                    "Conflicting SMB stream names",
+                )));
             }
         }
         if next == 0 {
             // MS-FSCC erlaubt beliebige Alignmentbytes. Am letzten Eintrag kann
             // höchstens dessen nächste 8-Byte-Grenze Padding enthalten.
             if remaining.len()
-                > end
-                    .checked_add((8 - end % 8) % 8)
-                    .ok_or_else(|| invalid("SMB-Streampadding läuft über"))?
+                > end.checked_add((8 - end % 8) % 8).ok_or_else(|| {
+                    invalid(tr(
+                        "SMB-Streampadding läuft über",
+                        "SMB stream padding overflowed",
+                    ))
+                })?
             {
-                return Err(invalid("Ungebundene Bytes hinter letztem SMB-Stream"));
+                return Err(invalid(tr(
+                    "Ungebundene Bytes hinter letztem SMB-Stream",
+                    "Unbound bytes after the last SMB stream",
+                )));
             }
             return Ok(entries);
         }
         if !next.is_multiple_of(8) || next < end || next >= remaining.len() {
-            return Err(invalid("Ungültiger SMB-NextEntryOffset"));
+            return Err(invalid(tr(
+                "Ungültiger SMB-NextEntryOffset",
+                "Invalid SMB NextEntryOffset",
+            )));
         }
-        offset = offset
-            .checked_add(next)
-            .ok_or_else(|| invalid("SMB-Streamoffset läuft über"))?;
+        offset = offset.checked_add(next).ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamoffset läuft über",
+                "SMB stream offset overflowed",
+            ))
+        })?;
     }
 }
 
@@ -181,28 +236,36 @@ fn stream_binding_scope(
     // Die Scopeentscheidung muss vor dem ersten Serverzugriff fallen. Der Colon
     // bleibt ausschließlich Teil der separat geprüften internen Streamadresse.
     let checked = |path: &Path| -> io::Result<String> {
-        if !path.is_absolute() {
-            return Err(invalid(
+        if !crate::path::is_remote_absolute(path) {
+            return Err(invalid(tr(
                 "SMB-Streambasis benötigt einen absoluten virtuellen Pfad",
-            ));
+                "SMB stream base requires an absolute virtual path",
+            )));
         }
         let normalized = normalize_virtual_path(path)?;
         if normalized.contains(':') {
-            return Err(invalid("SMB-Streambasis enthält einen Doppelpunkt"));
+            return Err(invalid(tr(
+                "SMB-Streambasis enthält einen Doppelpunkt",
+                "SMB stream base contains a colon",
+            )));
         }
         Ok(normalized)
     };
     let path = checked(path)?;
     let remote = map_virtual_path(canonical_root, Path::new(&path))?;
     if remote.contains(':') {
-        return Err(invalid("SMB-Profilroot enthält einen Doppelpunkt"));
+        return Err(invalid(tr(
+            "SMB-Profilroot enthält einen Doppelpunkt",
+            "SMB profile root contains a colon",
+        )));
     }
     let scope = if let Some(root) = ordinary_root {
         let root = checked(root)?;
         if !Path::new(&path).starts_with(Path::new(&root)) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Streamwirkung liegt außerhalb des gewählten Roots",
-            ));
+                "SMB stream operation is outside the selected root",
+            )));
         }
         StreamBindingScope::OrdinaryRoot(map_virtual_path(canonical_root, Path::new(&root))?)
     } else {
@@ -252,9 +315,10 @@ async fn open_base(
         .await
         .and_then(|entry| {
             if StreamBaseKind::of(&entry) != kind || entry.is_symlink || entry.file_id == 0 {
-                Err(invalid(
+                Err(invalid(tr(
                     "SMB-Streambasis entspricht nicht dem gebundenen Eintragstyp",
-                ))
+                    "SMB stream base does not match the bound entry type",
+                )))
             } else {
                 Ok(entry)
             }
@@ -333,9 +397,10 @@ async fn open_bound_base(
             parents.push(opened.file_id);
             let entry = query_handle_entry(connection, tree, opened.file_id, String::new()).await?;
             if !entry.is_dir || entry.is_symlink || entry.file_id == 0 {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Streamelternpfad ist kein gebundener echter Ordner",
-                ));
+                    "SMB stream parent path is not a bound real directory",
+                )));
             }
         }
         open_base(connection, tree, path, kind, write_stream).await
@@ -369,7 +434,19 @@ struct DirectoryStreamQueryUnsupported(NtStatus);
 
 impl std::fmt::Display for DirectoryStreamQueryUnsupported {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "SMB-Server unterstützt FileStreamInformation (Klasse 22) für diese typisierte Verzeichnisbasis nicht: NTSTATUS {:#010x}", self.0.0)
+        if is_en() {
+            write!(
+                formatter,
+                "SMB server does not support FileStreamInformation (class 22) for this typed directory base: NTSTATUS {:#010x}",
+                self.0.0
+            )
+        } else {
+            write!(
+                formatter,
+                "SMB-Server unterstützt FileStreamInformation (Klasse 22) für diese typisierte Verzeichnisbasis nicht: NTSTATUS {:#010x}",
+                self.0.0
+            )
+        }
     }
 }
 impl std::error::Error for DirectoryStreamQueryUnsupported {}
@@ -385,9 +462,10 @@ fn decode_stream_list_response(
     kind: StreamBaseKind,
 ) -> io::Result<BTreeMap<Vec<u8>, u64>> {
     if frame.header.command != Command::QueryInfo {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Streamabfrage erhielt einen anderen Antworttyp",
-        ));
+            "SMB stream query received a different response type",
+        )));
     }
     // MS-FSA FileStreamInformation nennt INVALID_INFO_CLASS für fehlende ADS-
     // Unterstützung. NOT_SUPPORTED/INVALID_DEVICE_REQUEST lehnen die konkrete
@@ -456,7 +534,10 @@ fn check_cancel(cancel: Option<&crate::Cancel>) -> io::Result<()> {
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "SMB-Streambeobachtung abgebrochen",
+            tr(
+                "SMB-Streambeobachtung abgebrochen",
+                "SMB stream observation cancelled",
+            ),
         ));
     }
     Ok(())
@@ -502,9 +583,10 @@ pub(in crate::smb) async fn hash_stream_handle(
 ) -> io::Result<BlobSummary> {
     let standard = query_info(connection, tree, id, FILE_STANDARD_INFORMATION, 24).await?;
     if read_u64(&standard, 8)? != size {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "SMB-Streamgröße stimmt nicht überein",
-        ));
+            "SMB stream size does not match",
+        )));
     }
     let mut hash = blake3::Hasher::new();
     let mut offset = 0;
@@ -537,7 +619,10 @@ pub(in crate::smb) async fn hash_stream_handle(
         if response.data.is_empty() || response.data.len() > length as usize {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "Unvollständiger SMB-Streamreadback",
+                tr(
+                    "Unvollständiger SMB-Streamreadback",
+                    "Incomplete SMB stream readback",
+                ),
             ));
         }
         offset += response.data.len() as u64;
@@ -545,9 +630,10 @@ pub(in crate::smb) async fn hash_stream_handle(
     }
     let standard = query_info(connection, tree, id, FILE_STANDARD_INFORMATION, 24).await?;
     if read_u64(&standard, 8)? != size {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "SMB-Streamgröße änderte sich beim Readback",
-        ));
+            "SMB stream size changed during readback",
+        )));
     }
     Ok(BlobSummary {
         size,
@@ -594,9 +680,10 @@ pub(super) async fn file_dacl_content_proof(
     if !same_base(&before, &after)
         || names != stream_list(connection, tree, base, StreamBaseKind::File).await?
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "SMB-Datei oder ADS änderten sich beim DACL-Inhaltsbeleg",
-        ));
+            "SMB file or alternate data streams changed while verifying DACL content",
+        )));
     }
     Ok((content, streams))
 }
@@ -625,9 +712,10 @@ async fn hash_stream(
             || opened.file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
                 != 0
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Streamgröße oder Typ änderte sich",
-            ));
+                "SMB stream size or type changed",
+            )));
         }
         hash_stream_handle(connection, tree, opened.file_id, size, max_read, cancel).await
     }
@@ -641,9 +729,10 @@ async fn hash_stream(
 
 fn target_add_file_denied(frame: &smb2::client::connection::Frame) -> io::Result<bool> {
     if frame.header.command != Command::Create {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Zielrechteabfrage erhielt einen anderen Antworttyp",
-        ));
+            "SMB target access query received a different response type",
+        )));
     }
     if frame.header.status == NtStatus::ACCESS_DENIED {
         smb2::msg::header::ErrorResponse::unpack(&mut ReadCursor::new(&frame.body))
@@ -692,9 +781,10 @@ async fn named_stream_target_access(
     let result = async {
         let entry = query_handle_entry(connection, tree, opened.file_id, String::new()).await?;
         if !entry.is_dir || entry.is_symlink || entry.file_id != expected_id {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Zielroot änderte sich während der Rechteabfrage",
-            ));
+                "SMB target root changed during the access query",
+            )));
         }
         let access =
             query_info(connection, tree, opened.file_id, FILE_ACCESS_INFORMATION, 4).await?;
@@ -766,9 +856,10 @@ impl SmbVfs {
                     query_handle_entry(&mut state.session.connection, &tree, id, String::new())
                         .await?;
                 if !entry.is_dir || entry.is_symlink || entry.file_id == 0 {
-                    return Err(invalid(
+                    return Err(invalid(tr(
                         "SMB-Streamfähigkeit benötigt einen echten gebundenen Rootordner",
-                    ));
+                        "SMB stream capability requires a real, bound root directory",
+                    )));
                 }
                 let request = QueryInfoRequest {
                     info_type: InfoType::Filesystem,
@@ -790,19 +881,28 @@ impl SmbVfs {
                     .map_err(smb_error)?
                     .output_buffer;
                 if bytes.len() < 12 {
-                    return Err(invalid("SMB-Dateisystemattribute sind unvollständig"));
+                    return Err(invalid(tr(
+                        "SMB-Dateisystemattribute sind unvollständig",
+                        "SMB file system attributes are incomplete",
+                    )));
                 }
                 let name_len = read_u32(&bytes, 8)? as usize;
                 if !name_len.is_multiple_of(2)
                     || bytes
                         .get(
-                            12..12usize
-                                .checked_add(name_len)
-                                .ok_or_else(|| invalid("SMB-Dateisystemname läuft über"))?,
+                            12..12usize.checked_add(name_len).ok_or_else(|| {
+                                invalid(tr(
+                                    "SMB-Dateisystemname läuft über",
+                                    "SMB file system name length overflowed",
+                                ))
+                            })?,
                         )
                         .is_none()
                 {
-                    return Err(invalid("SMB-Dateisystemname ist unvollständig"));
+                    return Err(invalid(tr(
+                        "SMB-Dateisystemname ist unvollständig",
+                        "SMB file system name is incomplete",
+                    )));
                 }
                 let flags = read_u32(&bytes, 0)?;
                 let sparse = if !target && flags & FILE_SUPPORTS_SPARSE_FILES != 0 {
@@ -900,7 +1000,7 @@ impl SmbVfs {
                     || write_identity.is_some_and(|expected| expected != before.file_id || before.is_dir)
                 {
                     return Err(crate::real_mode::plan_drift(
-                        "SMB-Streambasis änderte sich vor der typisierten Öffnung",
+                        tr("SMB-Streambasis änderte sich vor der typisierten Öffnung", "SMB stream base changed before it was opened with its declared type"),
                     ));
                 }
                 let namespace = state.session.identity.server_guid;
@@ -937,7 +1037,7 @@ impl SmbVfs {
                         };
                         if after_names != names {
                             return Err(crate::real_mode::plan_drift(
-                                "SMB-Streammenge änderte sich während der Metadatenbeobachtung",
+                                tr("SMB-Streammenge änderte sich während der Metadatenbeobachtung", "SMB stream set changed while reading metadata"),
                             ));
                         }
                     }
@@ -949,13 +1049,13 @@ impl SmbVfs {
                     ).await?;
                     if !same_manifest_base(&before, &after) {
                         return Err(crate::real_mode::plan_drift(
-                            "SMB-Basisdatei änderte sich während der Metadatenbeobachtung",
+                            tr("SMB-Basisdatei änderte sich während der Metadatenbeobachtung", "SMB base file changed while reading metadata"),
                         ));
                     }
                     let observed = (summaries, security, sparse);
                     if previous.as_ref().is_some_and(|previous| previous != &observed) {
                         return Err(crate::real_mode::plan_drift(
-                            "SMB-Streams, Windows-Sicherheit oder Sparse-Bereiche änderten sich während der Beobachtung",
+                            tr("SMB-Streams, Windows-Sicherheit oder Sparse-Bereiche änderten sich während der Beobachtung", "SMB streams, Windows security, or sparse ranges changed during observation"),
                         ));
                     }
                     previous = Some(observed);
@@ -965,7 +1065,7 @@ impl SmbVfs {
                     .with_windows_security(Some(security.security))?
                     .with_named_streams(streams)?
                     .with_reported_hard_links(if kind == StreamBaseKind::File {
-                        before.hard_links.map(u32::try_from).transpose().map_err(|_| invalid("SMB-Linkzahl überschreitet FileStandardInformation"))?
+                        before.hard_links.map(u32::try_from).transpose().map_err(|_| invalid(tr("SMB-Linkzahl überschreitet FileStandardInformation", "SMB link count exceeds the range of FileStandardInformation")))?
                     } else { None })?
                     .with_sparse_observation(sparse.as_ref().and_then(|value| value.extents.clone()), sparse.and_then(|value| value.issue))
             }
@@ -1036,15 +1136,19 @@ impl SmbVfs {
             if entry.file_id != before.file_id
                 || write_identity.is_some_and(|id| id != before.file_id)
             {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Streambasis änderte sich vor READ",
-                ));
+                    "SMB stream base changed before READ",
+                )));
             }
             let names = stream_list(&mut connection, &tree, base, kind).await?;
             let size = names.get(name).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "SMB-Stream fehlt unter seinem exakten Namen",
+                    tr(
+                        "SMB-Stream fehlt unter seinem exakten Namen",
+                        "SMB stream is missing under its exact name",
+                    ),
                 )
             })?;
             let opened = open_stream_handle(
@@ -1063,9 +1167,10 @@ impl SmbVfs {
                     != 0
             {
                 let _ = tree.close_handle(&mut connection, opened.file_id).await;
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Streamgröße oder Typ änderte sich vor READ",
-                ));
+                    "SMB stream size or type changed before READ",
+                )));
             }
             Ok(opened)
         });
@@ -1127,7 +1232,10 @@ impl SmbVfs {
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Verzeichnisstreams besitzen keinen Schreibvertrag",
+                tr(
+                    "SMB-Verzeichnisstreams besitzen keinen Schreibvertrag",
+                    "SMB directory streams do not support writes",
+                ),
             ));
         }
         let (base, entry, mut parents) = self.runtime.block_on(open_bound_base(
@@ -1140,9 +1248,10 @@ impl SmbVfs {
         ))?;
         let result = self.runtime.block_on(async {
             if entry.file_id != expected_inode {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Streambasis ist nicht die eigene Tempdatei",
-                ));
+                    "SMB stream base is not the temporary file created by this operation",
+                )));
             }
             let names = stream_list(&mut connection, &tree, base, StreamBaseKind::File).await?;
             let key = lookup_key(stream_name(name)?);
@@ -1152,7 +1261,10 @@ impl SmbVfs {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "SMB-Streamname ist bereits vorhanden",
+                    tr(
+                        "SMB-Streamname ist bereits vorhanden",
+                        "SMB stream name already exists",
+                    ),
                 ));
             }
             open_stream_handle(
@@ -1276,7 +1388,10 @@ impl Write for NamedWrite {
         if self.failed {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "SMB-Streamabschluss war bereits fehlgeschlagen",
+                tr(
+                    "SMB-Streamabschluss war bereits fehlgeschlagen",
+                    "SMB stream completion had already failed",
+                ),
             ));
         }
         let result = self.inner.flush();
@@ -2052,7 +2167,10 @@ mod tests {
                 .entries
                 .iter()
                 .all(|entry| entry.state == QueueState::Completed && entry.attempts == 1));
-            println!("DIRECTORY_STREAM_QUEUE_OK add_files=1 add_bytes={} noop_files=0 noop_bytes=0 noop_metadata=0 named_stream_issue_retained=1 target_streams_unchanged=1", payload.len());
+            println!(
+                "DIRECTORY_STREAM_QUEUE_OK add_files=1 add_bytes={} noop_files=0 noop_bytes=0 noop_metadata=0 named_stream_issue_retained=1 target_streams_unchanged=1",
+                payload.len()
+            );
             Ok(())
         })();
         let cleanup = vfs.remove_dir_all_unchecked(base).and_then(|()| {
@@ -2455,13 +2573,11 @@ mod tests {
                     },
                     &crate::Cancel::new(),
                 )?;
-                assert!(prepared
-                    .preview()
-                    .limitations
-                    .iter()
-                    .any(|reason| reason.contains("SMB-Quelle")
+                assert!(prepared.preview().limitations.iter().any(|reason| {
+                    reason.contains("SMB-Quelle")
                         && reason.contains("Darüberliegende Ordner")
-                        && reason.contains("Best Effort")));
+                        && reason.contains("Best Effort")
+                }));
                 queue.enqueue(prepared.queue_operation())?;
                 let entry = queue.claim_next()?.unwrap();
                 let result = execute_prepared_content_sync_queue_entry(
@@ -2501,7 +2617,9 @@ mod tests {
                     vfs.metadata_manifest(&file).is_err(),
                     "Queue hat starken Reader still herabgestuft"
                 );
-                eprintln!("SCOPED_NATIVE_QUEUE_OK files=2 bytes=32 preview_limit=true strong_reader_still_denied=true");
+                eprintln!(
+                    "SCOPED_NATIVE_QUEUE_OK files=2 bytes=32 preview_limit=true strong_reader_still_denied=true"
+                );
             }
             let reader = ordinary.open_named_stream_read(&directory, b"named")?;
             let (tree, mut foreign) = {
@@ -2531,7 +2649,9 @@ mod tests {
                 "upper-moved",
                 false,
             ));
-            eprintln!("ORDINARY_SCOPE root={selected_rename:?} base={base_rename:?} unbound_upper={upper_rename:?}");
+            eprintln!(
+                "ORDINARY_SCOPE root={selected_rename:?} base={base_rename:?} unbound_upper={upper_rename:?}"
+            );
             upper_rename?;
             assert!(
                 ordinary.metadata_manifest(&directory).is_err(),
@@ -2645,7 +2765,9 @@ mod tests {
             } else {
                 assert_ne!(granted & FileAccessMask::FILE_WRITE_DATA, 0);
             }
-            eprintln!("PARALLEL_CAP_ACCESS {label} requested={access:#010x} granted={granted:#010x} delete=false");
+            eprintln!(
+                "PARALLEL_CAP_ACCESS {label} requested={access:#010x} granted={granted:#010x} delete=false"
+            );
             second
                 .runtime
                 .block_on(tree.close_handle(&mut c, id))
@@ -2725,7 +2847,9 @@ mod tests {
                 assert!(attempt.is_err());
                 eprintln!("PARALLEL_RENAME_STILL_BLOCKED {from}: {attempt:?}");
             }
-            eprintln!("PARALLEL_SOURCE_READ_OK capabilities=ReadOnly manifest=observed native_prepared=true target_independent=true");
+            eprintln!(
+                "PARALLEL_SOURCE_READ_OK capabilities=ReadOnly manifest=observed native_prepared=true target_independent=true"
+            );
             Ok(())
         })();
         first
@@ -2773,7 +2897,10 @@ mod tests {
                 .block_on(c.execute(Command::Create, &request, Some(tree.tree_id)))
                 .map_err(smb_error)?;
             assert_eq!(frame.header.status, NtStatus::ACCESS_DENIED);
-            eprintln!("TARGET_REAL_ADD_FILE_DENIED desired=0x00100082 status={:#010x} capability=ReadOnly",frame.header.status.0);
+            eprintln!(
+                "TARGET_REAL_ADD_FILE_DENIED desired=0x00100082 status={:#010x} capability=ReadOnly",
+                frame.header.status.0
+            );
             Ok(())
         })();
         std::fs::set_permissions(root.join("denied"), std::fs::Permissions::from_mode(0o755))?;

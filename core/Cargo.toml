@@ -19,8 +19,6 @@ tar = { version = "0.4", default-features = false }
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] } # ZIP-Erzeugung; vorhandene ZIP-Archive liest rawzip
 blake3 = "1"                                         # kopierte Temp-Dateien vor dem atomaren Commit verifizieren
 getrandom = "0.3"                                    # nicht vorhersagbare Realmodus-Nonces und Probeinhalte
-rustix = { version = "1.1.4", features = ["fs", "process"] } # openat/renameat/unlinkat + echte Nutzer-ID fuer sichere Trash-Rechte
-libc = "0.2"                                          # Dateityp-Bits und lokale XDG-Loeschzeit auf macOS/Linux
 tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] } # synchrone VFS-Brücke zum asynchronen Remote-Transport
 russh = { version = "0.62.2", default-features = false, features = ["ring", "rsa"] } # SSH mit expliziter Hostkey-Prüfung, ohne OpenSSL-Systemabhängigkeit
 russh-sftp = "2.3.0"                                  # SFTP-v3-Streams und vollständige Verzeichnisauflistung
@@ -41,13 +39,44 @@ plist = "1"                                           # Finder-Seitenleisten-Fav
 
 rawzip = "=0.5.2"                                    # begrenzter ZIP-Leser mit rohen Namen und Caller-Puffern
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["fs", "process"] } # openat/renameat/unlinkat + echte Nutzer-ID fuer sichere Trash-Rechte
+libc = "0.2"                                          # Dateityp-Bits und lokale XDG-Loeschzeit auf macOS/Linux
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WNet",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+  "Win32_UI_Shell",
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
+  "Wdk_System_SystemServices",
+] }
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+] }
+
 [dev-dependencies]
 tempfile = "3"                                        # temporäre Verzeichnisse für die Sync-Tests
 proptest = "1"                                        # generative Invarianten für Plan, Ausführung und Idempotenz
-libunftp = { version = "0.23.0", default-features = false, features = ["ring", "experimental"] } # isolierter FTPS-Gegenserver
-unftp-sbe-fs = "0.4.0"                                # Gegenserver speichert nur im temporären Testroot
 rcgen = "0.14"                                        # kurzlebiges selbstsigniertes Testzertifikat
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libunftp = { version = "0.23.0", default-features = false, features = ["ring", "experimental"] } # isolierter FTPS-Gegenserver (abhängig von Unix-Crate nix)
+unftp-sbe-fs = "0.4.0"                                # Gegenserver speichert nur im temporären Testroot

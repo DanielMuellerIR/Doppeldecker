@@ -2,6 +2,7 @@
 use super::*;
 use crate::archive_upload::ArchiveGeneration;
 use crate::generated_source::GeneratedSourceStore;
+use crate::i18n::{is_en, tr};
 
 pub(super) enum GenerationResult {
     Ready(Box<QueueEntry>),
@@ -29,13 +30,14 @@ pub(super) fn generate(
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Keine Archiverzeugung",
+            tr("Keine Archiverzeugung", "Not an archive generation"),
         ));
     };
     if generation.sandbox() != &execution.sandbox {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Archiv-Testbereich hat sich geändert",
-        ));
+            "Archive test sandbox changed",
+        )));
     }
     if cancel.is_cancelled() {
         queue.mark_running(&entry.operation_id)?;
@@ -74,8 +76,11 @@ pub(super) fn generate(
             let prepared = request.prepare(cancel)?;
             let current = prepared.binding()?;
             if &current != expected.as_ref() {
-                let reason =
-                    "ZIP-Auswahl oder Auslassungen geändert; noch kein Archiv erzeugt".to_owned();
+                let reason = tr(
+                    "ZIP-Auswahl oder Auslassungen geändert; noch kein Archiv erzeugt",
+                    "ZIP selection or omissions changed; no archive created yet",
+                )
+                .to_owned();
                 queue.require_confirmation(
                     operation_id,
                     QueueAttention::ArchivePackChanged {
@@ -121,7 +126,11 @@ pub(super) fn generate(
                 return Err(crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("Archivphase unterbrochen; Zwischenstand prüfen: {error}"),
+                    if is_en() {
+                        format!("Archive phase interrupted; check intermediate state: {error}")
+                    } else {
+                        format!("Archivphase unterbrochen; Zwischenstand prüfen: {error}")
+                    },
                 ));
             }
             let generated = result.map_err(|failure| failure.error)?;
@@ -147,7 +156,10 @@ pub(super) fn generate(
                     crate::coded_error(
                         io::ErrorKind::InvalidInput,
                         crate::ErrorCode::InvalidInput,
-                        "Archivmomentaufnahme benötigt den bekannten Cache",
+                        tr(
+                            "Archivmomentaufnahme benötigt den bekannten Cache",
+                            "Archive snapshot requires the known cache",
+                        ),
                     )
                 })?;
                 request
@@ -158,17 +170,28 @@ pub(super) fn generate(
             let _snapshot = prepared.hold_snapshot();
             let current = prepared.binding()?;
             if &current != expected.as_ref() {
-                let reason =
-                    "Archivquelle oder Entpackumfang geändert; noch nichts entpackt".to_owned();
+                let reason = tr(
+                    "Archivquelle oder Entpackumfang geändert; noch nichts entpackt",
+                    "Archive source or extraction scope changed; nothing extracted yet",
+                )
+                .to_owned();
                 queue.require_confirmation(
                     operation_id,
                     QueueAttention::ArchiveExtractChanged {
                         reason: reason.clone(),
-                        confirmation: format!(
-                            "{} ENTPACKEN {}",
-                            request.format.name(),
-                            short_id(operation_id)
-                        ),
+                        confirmation: if is_en() {
+                            format!(
+                                "{} EXTRACT {}",
+                                request.format.name(),
+                                short_id(operation_id)
+                            )
+                        } else {
+                            format!(
+                                "{} ENTPACKEN {}",
+                                request.format.name(),
+                                short_id(operation_id)
+                            )
+                        },
                         current: Box::new(current),
                     },
                 )?;
@@ -214,7 +237,11 @@ pub(super) fn generate(
                 return Err(crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("Entpackphase unterbrochen; Zwischenstand prüfen: {error}"),
+                    if is_en() {
+                        format!("Extraction phase interrupted; check intermediate state: {error}")
+                    } else {
+                        format!("Entpackphase unterbrochen; Zwischenstand prüfen: {error}")
+                    },
                 ));
             }
             let generated = result.map_err(|failure| failure.error)?;
@@ -237,6 +264,8 @@ pub(super) fn generate(
                 let origin = format!("{format} · {}", snapshot.origin);
                 if origin.len() <= 8192 {
                     origin
+                } else if is_en() {
+                    format!("{format} snapshot")
                 } else {
                     format!("{format}-Momentaufnahme")
                 }
@@ -246,7 +275,13 @@ pub(super) fn generate(
                     .file_name()
                     .and_then(|name| name.to_str())
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{format}-Auswahl"))
+                    .unwrap_or_else(|| {
+                        if is_en() {
+                            format!("{format} selection")
+                        } else {
+                            format!("{format}-Auswahl")
+                        }
+                    })
             };
             work.seal_extraction(generated, label, cancel)?
         }

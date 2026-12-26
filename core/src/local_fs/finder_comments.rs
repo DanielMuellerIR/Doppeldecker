@@ -3,6 +3,7 @@ use super::*;
 use crate::file_properties::{
     validate_finder_comment, FinderCommentAccess, FinderCommentState, FinderCommentWriteError,
 };
+use crate::i18n::{is_en, tr};
 use std::os::fd::AsFd;
 use unicode_normalization::UnicodeNormalization;
 const COMMENT: &str = "com.apple.metadata:kMDItemFinderComment";
@@ -18,7 +19,7 @@ impl<'a> BoundComment<'a> {
     fn open(root: &'a RootHandle, path: &'a Path, expected: &'a Entry) -> io::Result<Self> {
         let (fd, before) = open_interactive_metadata_entry(root, path, expected)?;
         if before.st_nlink > 1 && expected.is_file {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "Finder-Kommentare sind bei mehreren Hardlinknamen nicht eindeutig einem Namen zuzuordnen; unverändert"));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, tr("Finder-Kommentare sind bei mehreren Hardlinknamen nicht eindeutig einem Namen zuzuordnen; unverändert", "A Finder comment cannot be tied to a single name when a file has multiple hard links. The comment was left unchanged.")));
         }
         Ok(Self {
             root,
@@ -41,9 +42,10 @@ impl<'a> BoundComment<'a> {
             || current.st_nlink != self.before.st_nlink
             || !self.root.is_current()?
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Objekt oder Ordner während des Kommentarzugriffs verändert",
-            ));
+                "The object or folder changed while accessing the comment",
+            )));
         }
         self.root.current_mount_identity()?;
         Ok(())
@@ -60,16 +62,20 @@ impl<'a> BoundComment<'a> {
         validate_finder_comment(&text).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Finder-Kommentar überschreitet seine Textgrenzen",
+                tr(
+                    "Finder-Kommentar überschreitet seine Textgrenzen",
+                    "The Finder comment exceeds its text limits",
+                ),
             )
         })?;
         self.check()?;
         let raw = self.raw()?;
         self.check()?;
         if self.raw()? != raw {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Kommentar-Attribut wurde während des Lesens verändert",
-            ));
+                "The comment attribute changed while being read",
+            )));
         }
         let metadata_differs = match crate::file_properties::decode_comment(raw.as_deref()) {
             Ok(value) => !same_comment(&value, &text),
@@ -108,7 +114,10 @@ pub(crate) fn edit_comment_beneath(
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Kommentaränderung vor dem Schreiben abgebrochen",
+            tr(
+                "Kommentaränderung vor dem Schreiben abgebrochen",
+                "Comment update canceled before writing",
+            ),
         ));
     }
     if same_comment(&before.text, text) && !before.metadata_differs {
@@ -116,9 +125,10 @@ pub(crate) fn edit_comment_beneath(
     }
     target.check()?;
     if target.raw()? != raw {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Kommentar wurde vor dem Schreiben verändert",
-        ));
+            "The comment changed before writing",
+        )));
     }
     match access.write(target.fd.as_fd(), text) {
         Ok(()) => {}
@@ -128,9 +138,10 @@ pub(crate) fn edit_comment_beneath(
     let result = (|| {
         let (after, _) = target.read(access)?;
         if !same_comment(&after.text, text) || after.metadata_differs {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Finder-Kommentar und Attribut nach dem Schreiben nicht übereinstimmend",
-            ));
+                "The Finder comment and its attribute differ after writing",
+            )));
         }
         Ok((after, true))
     })();
@@ -146,9 +157,13 @@ fn unclear(path: &Path, error: io::Error) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!("The comment may have changed. Check it before retrying: {error}")
+            } else {
+                format!(
                 "Kommentaränderung möglicherweise ausgeführt; vor erneutem Versuch prüfen: {error}"
-            ),
+            )
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )

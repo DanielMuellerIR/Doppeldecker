@@ -12,10 +12,22 @@ impl PreparedRemoteBatchRename {
     ) -> Option<String> {
         let Some(queue) = queue else {
             for &member in &cycle.members {
-                set_status(&mut self.rows[member], BatchRenameStatus::FailedUnchanged,
-                    "Der entfernte Dateinamenzyklus benötigt ein dauerhaftes Fensterjournal; nichts geändert");
+                set_status(
+                    &mut self.rows[member],
+                    BatchRenameStatus::FailedUnchanged,
+                    tr(
+                        "Der entfernte Dateinamenzyklus benötigt ein dauerhaftes Fensterjournal; nichts geändert",
+                        "The remote file name cycle requires a persistent window journal; nothing changed",
+                    ),
+                );
             }
-            return Some("Kein dauerhaftes Journal für den Namenstausch".into());
+            return Some(
+                tr(
+                    "Kein dauerhaftes Journal für den Namenstausch",
+                    "No persistent journal for the name swap",
+                )
+                .into(),
+            );
         };
         let mut record = RenameCycleRecord {
             id: cycle.id.clone(),
@@ -58,9 +70,10 @@ impl PreparedRemoteBatchRename {
                 | crate::EndpointBinding::WebDav(value)
                 | crate::EndpointBinding::Smb(value) => value.account_digest,
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "Namenstausch ohne gebundenes Remote-Konto",
-                    ))
+                        "Name swap without a bound remote account",
+                    )))
                 }
             };
             let registry = crate::staging_guard::KnownStagingRegistry::for_queue(queue)?;
@@ -107,7 +120,10 @@ impl PreparedRemoteBatchRename {
                         .endpoint
                         .remote_batch_source(&self.root.join(name), cancel)?;
                     if self.proofs[*member].as_ref().map(|proof| proof.1) != Some(fresh) {
-                        return Err(drift("Ein Mitglied des Dateinamenzyklus änderte sich"));
+                        return Err(drift(tr(
+                            "Ein Mitglied des Dateinamenzyklus änderte sich",
+                            "A member of the file name cycle changed",
+                        )));
                     }
                 }
                 let to = if step_index == 0 {
@@ -145,7 +161,15 @@ impl PreparedRemoteBatchRename {
                     return Err(crate::coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!("Namensänderung bestätigt, dauerhafte Teilbilanz unklar: {error}"),
+                        if is_en() {
+                            format!(
+                                "Rename confirmed, persistent partial accounting unclear: {error}"
+                            )
+                        } else {
+                            format!(
+                                "Namensänderung bestätigt, dauerhafte Teilbilanz unklar: {error}"
+                            )
+                        },
                     ));
                 }
             }
@@ -165,38 +189,85 @@ impl PreparedRemoteBatchRename {
             for intent in &intents {
                 if let Err(error) = intent.finish() {
                     recovery_needed = true;
-                    self.limitations.push(format!(
-                        "Keine Namensänderung begonnen; lokaler Prüfhinweis blieb offen: {error}"
-                    ));
+                    self.limitations.push(if is_en() {
+                        format!("No rename started; local tracking hint remained open: {error}")
+                    } else {
+                        format!(
+                            "Keine Namensänderung begonnen; lokaler Prüfhinweis blieb offen: {error}"
+                        )
+                    });
                 }
             }
             if error.is_some() && !recovery_needed {
                 if let Err(error) = queue.discard_unstarted_rename_cycle(&record) {
                     recovery_needed = true;
-                    self.limitations.push(format!(
-                        "Keine Namensänderung begonnen; Queueabschluss blieb offen: {error}"
-                    ));
+                    self.limitations.push(if is_en() {
+                        format!("No rename started; queue finalization remained open: {error}")
+                    } else {
+                        format!(
+                            "Keine Namensänderung begonnen; Queueabschluss blieb offen: {error}"
+                        )
+                    });
                 }
             }
         }
         if let Some(error) = error.as_ref().filter(|_| recovery_needed) {
-            self.limitations.push(format!("Dateinamenzyklus {} nicht vollständig abgeschlossen: {error}. Dauerhafte Queuebilanz und Zwischenname {} prüfen; keine automatische Wiederholung.", cycle.id, cycle.temp_name));
+            self.limitations.push(if is_en() {
+                format!(
+                    "File name cycle {} did not finish completely: {error}. Check persistent queue state and temporary name {}; no automatic retry.",
+                    cycle.id, cycle.temp_name
+                )
+            } else {
+                format!(
+                    "Dateinamenzyklus {} nicht vollständig abgeschlossen: {error}. Dauerhafte Queuebilanz und Zwischenname {} prüfen; keine automatische Wiederholung.",
+                    cycle.id, cycle.temp_name
+                )
+            });
         }
         for (position, &member) in cycle.members.iter().enumerate() {
             let row = &mut self.rows[member];
             if uncertain == Some(position) {
-                set_status(row, BatchRenameStatus::OutcomeUnclear,
-                    format!("Mögliche Namensänderung unklar; {} und Zwischenname {} anhand der Queuebilanz prüfen", record.root, record.temp_name));
+                set_status(
+                    row,
+                    BatchRenameStatus::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                            "Possible rename outcome unclear; check {} and temporary name {} against the queue record",
+                            record.root, record.temp_name
+                        )
+                    } else {
+                        format!(
+                            "Mögliche Namensänderung unklar; {} und Zwischenname {} anhand der Queuebilanz prüfen",
+                            record.root, record.temp_name
+                        )
+                    },
+                );
                 row.current_name = None;
             } else if record.current_names[position] == record.new_names[position] {
                 set_status(
                     row,
                     BatchRenameStatus::Renamed,
-                    "Zielname des Dateinamenzyklus bestätigt",
+                    tr(
+                        "Zielname des Dateinamenzyklus bestätigt",
+                        "Target name of file name cycle confirmed",
+                    ),
                 );
             } else if record.current_names[position] != record.old_names[position] {
-                set_status(row, BatchRenameStatus::PartiallyRenamed,
-                    format!("Teiländerung bestätigt; aktueller Name „{}“. Kein automatischer Rücktausch", record.current_names[position]));
+                set_status(
+                    row,
+                    BatchRenameStatus::PartiallyRenamed,
+                    if is_en() {
+                        format!(
+                            "Partial change confirmed; current name \"{}\". No automatic swap-back",
+                            record.current_names[position]
+                        )
+                    } else {
+                        format!(
+                            "Teiländerung bestätigt; aktueller Name „{}“. Kein automatischer Rücktausch",
+                            record.current_names[position]
+                        )
+                    },
+                );
                 row.current_name = Some(record.current_names[position].clone());
             } else {
                 set_status(
@@ -206,9 +277,10 @@ impl PreparedRemoteBatchRename {
                     } else {
                         BatchRenameStatus::FailedUnchanged
                     },
-                    error
-                        .as_ref()
-                        .map_or_else(|| "Nicht geändert".into(), |error| error.to_string()),
+                    error.as_ref().map_or_else(
+                        || tr("Nicht geändert", "Unchanged").into(),
+                        |error| error.to_string(),
+                    ),
                 );
                 if !cancel.is_cancelled() {
                     row.code = error.as_ref().map(crate::error_code);
@@ -233,14 +305,18 @@ impl PreparedRemoteBatchRename {
         if context.root_identity(&self.root)? != self.identity
             || self.endpoint.remote_batch_parents(&attempt)? != self.parents
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "Remote-Root oder Eltern änderten sich vor dem Zyklusschritt",
-            ));
+                "Remote root or parents changed before the cycle step",
+            )));
         }
         let old = self.root.join(from);
         let (_, fresh) = self.endpoint.remote_batch_source(&old, &attempt)?;
         if self.proofs[member].as_ref().map(|proof| proof.1) != Some(fresh) {
-            return Err(drift("Zyklusquelle änderte sich vor Rename"));
+            return Err(drift(tr(
+                "Zyklusquelle änderte sich vor Rename",
+                "Cycle source changed before rename",
+            )));
         }
         check_cancel(cancel)?;
         let (report, refresh) = if self.endpoint.kind() == ProviderKind::WebDav {
@@ -269,7 +345,10 @@ impl PreparedRemoteBatchRename {
             return Err(crate::coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "Zyklusschritt trifft einen inzwischen belegten Zielnamen",
+                tr(
+                    "Zyklusschritt trifft einen inzwischen belegten Zielnamen",
+                    "Cycle step encountered a now-occupied target name",
+                ),
             ));
         }
         let new = self.root.join(to);
@@ -279,7 +358,10 @@ impl PreparedRemoteBatchRename {
                 .as_ref()
                 .is_some_and(|expected| crate::batch_rename::same_source(&expected.0, &proof.0))
             {
-                return Err(drift("Zyklusziel besitzt nicht das bestätigte Objekt"));
+                return Err(drift(tr(
+                    "Zyklusziel besitzt nicht das bestätigte Objekt",
+                    "Cycle target does not contain the confirmed object",
+                )));
             }
             if let Some(refresh) = refresh {
                 self.identity = refresh.identity;
@@ -290,15 +372,17 @@ impl PreparedRemoteBatchRename {
                     (Some(old), Some(new)) if old.own_rename_refresh(new) => {}
                     (None, None) => {}
                     _ => {
-                        return Err(drift(
+                        return Err(drift(tr(
                             "Remote-Eltern änderten sich außerhalb der eigenen Zykluswirkung",
-                        ))
+                            "Remote parents changed outside our own cycle operation",
+                        )))
                     }
                 }
                 if context.root_identity(&self.root)? != self.identity {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "Remote-Identität änderte sich nach dem Zyklusschritt",
-                    ));
+                        "Remote identity changed after the cycle step",
+                    )));
                 }
                 self.parents = parents;
             }
@@ -310,7 +394,13 @@ impl PreparedRemoteBatchRename {
                 crate::coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!("Rename gemeldet, Zyklusschritt nicht abschließend bestätigt: {error}"),
+                    if is_en() {
+                        format!("Rename reported, cycle step not conclusively verified: {error}")
+                    } else {
+                        format!(
+                            "Rename gemeldet, Zyklusschritt nicht abschließend bestätigt: {error}"
+                        )
+                    },
                 ),
                 &[
                     old.to_string_lossy().into_owned(),

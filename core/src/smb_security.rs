@@ -1,5 +1,6 @@
 //! Lesende Windows-Sicherheitsbeobachtung am gehaltenen SMB-Basisobjekt.
 use super::*;
+use crate::i18n::tr;
 use crate::metadata::{Acl, WindowsSecurityObservation, WindowsSecurityReadIssue};
 
 #[cfg(test)]
@@ -72,9 +73,10 @@ fn security_status(
     command: Command,
 ) -> io::Result<Option<WindowsSecurityReadIssue>> {
     if frame.header.command != command {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Sicherheitsabfrage erhielt einen anderen Antworttyp",
-        ));
+            "SMB security query returned a different response type",
+        )));
     }
     let issue = if frame.header.status == NtStatus::ACCESS_DENIED {
         Some(WindowsSecurityReadIssue::ReadControlDenied)
@@ -108,7 +110,10 @@ pub(super) fn decode_security(
     // Der Rawtransport toleriert rückwärts gerichtete Outputoffsets. Hier ist
     // eine ungültige QUERY_INFO-Hülle ein Protokollfehler, kein ungültiger SD.
     if frame.body.len() < 8 {
-        return Err(invalid("Unvollständige SMB-Sicherheitsantwort"));
+        return Err(invalid(tr(
+            "Unvollständige SMB-Sicherheitsantwort",
+            "Incomplete SMB security response",
+        )));
     }
     let offset = usize::from(u16::from_le_bytes([frame.body[2], frame.body[3]]));
     let length = read_u32(&frame.body, 4)? as usize;
@@ -120,9 +125,10 @@ pub(super) fn decode_security(
                     .and_then(|start| start.checked_add(length))
                     .is_none_or(|end| end > frame.body.len())))
     {
-        return Err(invalid(
+        return Err(invalid(tr(
             "Ungültiger Outputbereich der SMB-Sicherheitsantwort",
-        ));
+            "Invalid output range in SMB security response",
+        )));
     }
     let response =
         QueryInfoResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
@@ -163,9 +169,10 @@ pub(super) async fn observe_security(
     namespace: [u8; 16],
 ) -> io::Result<SecurityObservation> {
     if namespace == [0; 16] {
-        return Err(invalid(
+        return Err(invalid(tr(
             "SMB-Sicherheitsbeobachtung benötigt einen Servernamensraum",
-        ));
+            "SMB security observation requires a server namespace",
+        )));
     }
     let request = CreateRequest {
         requested_oplock_level: OplockLevel::None,
@@ -198,9 +205,10 @@ pub(super) async fn observe_security(
     let result = async {
         let before = query_handle_entry(connection, tree, opened.file_id, String::new()).await?;
         if !same_security_base(expected, &before) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Sicherheitsbasis änderte sich beim Öffnen",
-            ));
+                "SMB security base object changed during open",
+            )));
         }
         let request = QueryInfoRequest {
             info_type: InfoType::Security,
@@ -220,9 +228,10 @@ pub(super) async fn observe_security(
         let observed = decode_security(&frame, namespace)?;
         let after = query_handle_entry(connection, tree, opened.file_id, String::new()).await?;
         if !same_security_base(expected, &after) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Sicherheitsbasis änderte sich während der Beobachtung",
-            ));
+                "SMB security base object changed during observation",
+            )));
         }
         Ok(observed)
     }

@@ -401,6 +401,9 @@ class VerifyMacosReleaseBehaviorTests(unittest.TestCase):
                 executable = app / "Contents/MacOS" / name
                 executable.write_text("Testbinary")
                 executable.chmod(0o755)
+            (app / "Contents/Resources").mkdir(parents=True)
+            (app / "Contents/Resources/LICENSE").write_text("MIT\n")
+            (app / "Contents/Resources/THIRD-PARTY-NOTICES.md").write_text("# Third-Party Notices\n")
             (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.123"\n')
             dmg = root / "target/release/bundle/dmg/Doppeldecker_0.1.123_aarch64.dmg"
             dmg.parent.mkdir(parents=True)

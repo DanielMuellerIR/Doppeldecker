@@ -1,5 +1,6 @@
 //! Kleiner Wiederanlaufbeleg für den laufenden Transfer einer Fensterqueue.
 
+use crate::i18n::tr;
 use std::io::Read;
 
 use super::*;
@@ -22,7 +23,7 @@ fn plan_digest(plan: &ResumeCopyPlan) -> io::Result<[u8; 32]> {
 }
 
 fn record_path(journal: &Path) -> PathBuf {
-    let name = journal.file_name().expect("validierter Journalname");
+    let name = journal.file_name().expect("validated journal name");
     let digest = blake3::hash(name.as_encoded_bytes());
     journal.with_file_name(format!(".operations-queue-resume-{digest}"))
 }
@@ -83,13 +84,19 @@ pub(super) fn recover(
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Beleg der Teilkopie hat kein gültiges Dateiformat",
+            tr(
+                "Beleg der Teilkopie hat kein gültiges Dateiformat",
+                "The partial copy record has an invalid file format",
+            ),
         ));
     }
     let record: CheckpointRecord = serde_json::from_reader(file.take(MAX_RECORD_BYTES))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if !root.is_current()? {
-        return Err(io::Error::other("Queueordner wurde ausgetauscht"));
+        return Err(io::Error::other(tr(
+            "Queueordner wurde ausgetauscht",
+            "The queue folder was replaced",
+        )));
     }
     Ok(record.apply(snapshot))
 }
@@ -107,7 +114,10 @@ impl OperationQueue {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "Queuejournal ist nicht sicher gebunden",
+                tr(
+                    "Queuejournal ist nicht sicher gebunden",
+                    "The queue journal is no longer securely bound",
+                ),
             ));
         }
         let entry = journal
@@ -115,7 +125,10 @@ impl OperationQueue {
             .iter()
             .find(|entry| entry.operation_id == operation)
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "Queue-Eintrag nicht gefunden")
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    tr("Queue-Eintrag nicht gefunden", "Queue entry not found"),
+                )
             })?;
         require_state(entry, QueueState::Running)?;
         let QueueOperation::ResumableCopy {
@@ -123,9 +136,10 @@ impl OperationQueue {
             checkpoint: Some(base),
         } = &entry.operation
         else {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Teilkopieauftrag hat sich geändert",
-            ));
+                "The partial copy operation changed",
+            )));
         };
         plan.validate(Some(&checkpoint))?;
         let mut latest = self.lock_queue_state(&self.resume_progress)?;
@@ -134,9 +148,10 @@ impl OperationQueue {
             .filter(|record| record.operation == operation && record.attempt == entry.attempts)
             .map_or(base.as_ref(), |record| &record.checkpoint);
         if current.as_ref() != plan || !same_stage_after(previous, &checkpoint) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Beleg der Teilkopie hat sich geändert",
-            ));
+                "The partial copy record changed",
+            )));
         }
         let record = CheckpointRecord {
             operation: operation.into(),
@@ -148,7 +163,10 @@ impl OperationQueue {
         if payload.len() as u64 > MAX_RECORD_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Beleg der Teilkopie ist zu groß",
+                tr(
+                    "Beleg der Teilkopie ist zu groß",
+                    "The partial copy record is too large",
+                ),
             ));
         }
         // Der Executor hat die Nutzdaten bereits synchronisiert. Erst der

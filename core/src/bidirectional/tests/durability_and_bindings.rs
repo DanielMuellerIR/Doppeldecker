@@ -650,7 +650,8 @@
             metadata_profile: MetadataProfile::Portable,
             entries: Vec::new(),
             total_file_bytes: 0,
-            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[]),
+            protected_parents: BTreeSet::new(),
+            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[], &BTreeSet::new()),
         };
         assert!(!bindings_match_same_snapshot(&first, &other_account, &snapshot).unwrap());
 
@@ -714,7 +715,8 @@
             metadata_profile: MetadataProfile::Portable,
             entries: Vec::new(),
             total_file_bytes: 0,
-            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[]),
+            protected_parents: BTreeSet::new(),
+            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[], &BTreeSet::new()),
         };
         assert!(bindings_match_same_snapshot(&legacy_ftps, &current_ftps, &ftps_snapshot).unwrap());
         assert!(bindings_match_same_snapshot(
@@ -775,7 +777,8 @@
             metadata_profile: MetadataProfile::Portable,
             entries: Vec::new(),
             total_file_bytes: 0,
-            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[]),
+            protected_parents: BTreeSet::new(),
+            snapshot_digest: snapshot_digest(MetadataProfile::Portable, &[], &BTreeSet::new()),
         };
         assert!(
             bindings_match_same_snapshot(&legacy_webdav, &current_webdav, &webdav_snapshot)

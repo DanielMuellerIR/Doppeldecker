@@ -1,6 +1,7 @@
 //! Sperrflag und ausgeblendete Endung am gehaltenen Objekt.
 use super::*;
 use crate::file_properties::FileFlagKind;
+use crate::i18n::{is_en, tr};
 const FINDER_INFO: &[u8] = b"com.apple.FinderInfo";
 const HIDDEN_EXTENSION: u8 = 0x10;
 
@@ -9,7 +10,10 @@ fn finder_info(fd: &OwnedFd) -> io::Result<Option<Vec<u8>>> {
         Ok(bytes) if bytes.len() == 32 => Ok(Some(bytes)),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Finder-Informationen haben keine gültige Länge; unverändert",
+            tr(
+                "Finder-Informationen haben keine gültige Länge; unverändert",
+                "Finder information has an invalid length and was left unchanged",
+            ),
         )),
         Err(error) if error.raw_os_error() == Some(libc::ENOATTR) => Ok(None),
         Err(error) => Err(error),
@@ -20,7 +24,11 @@ fn unclear(path: &Path, error: io::Error) -> io::Error {
         crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::OutcomeUnclear,
-            format!("Dateieigenschaft geändert, Abschluss unklar: {error}"),
+            if is_en() {
+                format!("File property changed, but the outcome is unclear: {error}")
+            } else {
+                format!("Dateieigenschaft geändert, Abschluss unklar: {error}")
+            },
         ),
         &[path.to_string_lossy().into_owned()],
     )
@@ -37,7 +45,10 @@ pub(crate) fn access(
     if kind == FileFlagKind::HiddenExtension && !expected.is_file {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Ausgeblendete Erweiterungen benötigen eine reguläre Datei",
+            tr(
+                "Ausgeblendete Erweiterungen benötigen eine reguläre Datei",
+                "Hiding extensions requires a regular file",
+            ),
         ));
     }
     let finder = if kind == FileFlagKind::HiddenExtension {
@@ -55,9 +66,10 @@ pub(crate) fn access(
     if current.st_flags != before.st_flags
         || (kind == FileFlagKind::HiddenExtension && finder_info(&fd)? != finder)
     {
-        return Err(crate::real_mode::plan_drift(
+        return Err(crate::real_mode::plan_drift(tr(
             "Dateieigenschaft während des Lesens verändert",
-        ));
+            "The file property changed while being read",
+        )));
     }
     let Some(enabled) = enabled else {
         return Ok((state, false));
@@ -66,7 +78,10 @@ pub(crate) fn access(
         return Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             crate::ErrorCode::Interrupted,
-            "Dateieigenschaft vor der ersten Wirkung abgebrochen",
+            tr(
+                "Dateieigenschaft vor der ersten Wirkung abgebrochen",
+                "The file property update was canceled before any changes were made",
+            ),
         ));
     }
     if enabled == state {
@@ -114,9 +129,10 @@ pub(crate) fn access(
         let actual = match kind {
             FileFlagKind::Locked => {
                 if after.st_flags != desired_flags {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "Dateiflags nach der Sperränderung abweichend",
-                    ));
+                        "File flags differ after changing the lock",
+                    )));
                 }
                 after.st_flags & libc::UF_IMMUTABLE != 0
             }
@@ -124,9 +140,10 @@ pub(crate) fn access(
                 if after.st_flags != before.st_flags
                     || finder_info(&fd)?.as_deref() != Some(desired_finder.as_slice())
                 {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "Finder-Informationen nach der Änderung abweichend",
-                    ));
+                        "Finder information differs after the update",
+                    )));
                 }
                 enabled
             }

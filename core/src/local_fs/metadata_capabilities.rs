@@ -1,5 +1,6 @@
 //! Nur lesende Fähigkeitsabfrage am gehaltenen Root; plan() legt keine Probe an.
 use super::*;
+use crate::i18n::tr;
 use crate::metadata::{AclModel, Capability, MetadataCapabilities};
 
 #[cfg(target_os = "macos")]
@@ -53,7 +54,10 @@ pub(super) fn volume_capabilities(
     if buffer.length as usize != std::mem::size_of::<VolumeCapabilitiesBuffer>() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Unvollständige macOS-Volume-Fähigkeitsantwort",
+            tr(
+                "Unvollständige macOS-Volume-Fähigkeitsantwort",
+                "Incomplete macOS volume capability response",
+            ),
         ));
     }
     Ok(buffer.capabilities)
@@ -198,7 +202,10 @@ pub(super) fn linux_filesystem_name(directory: &OwnedFd) -> io::Result<String> {
     if stat.stx_mask & libc::STATX_MNT_ID == 0 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Mount-ID für die Fähigkeitsabfrage fehlt",
+            tr(
+                "Mount-ID für die Fähigkeitsabfrage fehlt",
+                "Mount ID needed for the capability check is missing",
+            ),
         ));
     }
     let mut bytes = Vec::new();
@@ -208,7 +215,10 @@ pub(super) fn linux_filesystem_name(directory: &OwnedFd) -> io::Result<String> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Mounttabelle überschreitet die Lesegrenze",
+            tr(
+                "Mounttabelle überschreitet die Lesegrenze",
+                "The mount table exceeds the read limit",
+            ),
         ));
     }
     filesystem_for_mount(&bytes, stat.stx_mnt_id)
@@ -231,13 +241,17 @@ fn filesystem_for_mount(bytes: &[u8], mount_id: u64) -> io::Result<String> {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Mounttabelle enthält keinen Dateisystemnamen",
+                    tr(
+                        "Mounttabelle enthält keinen Dateisystemnamen",
+                        "The mount table does not include a file system name",
+                    ),
                 )
             });
     }
-    Err(io::Error::other(
+    Err(io::Error::other(tr(
         "Gehaltene Mount-ID fehlt in der Mounttabelle",
-    ))
+        "The mount ID of the open root is missing from the mount table",
+    )))
 }
 
 #[cfg(test)]

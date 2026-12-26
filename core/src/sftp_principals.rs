@@ -1,5 +1,6 @@
 //! Optionale OpenSSH-Namensanzeige; numerische Identitäten und Schreibverträge bleiben unberührt.
 use super::*;
+use crate::i18n::tr;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 const EXTENSION: &str = "users-groups-by-id@openssh.com";
@@ -79,13 +80,19 @@ const MAX_IDS: usize = 32;
 const MAX_REPLY_BYTES: usize = 32 * 1024;
 const MAX_NAME_BYTES: usize = 256;
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Ungültige SFTP-Namensantwort")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        tr("Ungültige SFTP-Namensantwort", "Invalid SFTP name response"),
+    )
 }
 fn encode_ids(users: &[u32], groups: &[u32]) -> io::Result<Vec<u8>> {
     if users.len() > MAX_IDS || groups.len() > MAX_IDS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Zu viele SFTP-Identitäten je Namensabfrage",
+            tr(
+                "Zu viele SFTP-Identitäten je Namensabfrage",
+                "Too many SFTP identities in one name query",
+            ),
         ));
     }
     let mut result = Vec::new();

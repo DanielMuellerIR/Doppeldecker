@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -152,10 +153,98 @@ def human(message: str, json_mode: bool) -> None:
     print(message, file=sys.stderr if json_mode else sys.stdout, flush=True)
 
 
+# Gates, deren Werkzeugkette unter windows-msvc technisch nicht verfügbar ist
+# (libfuzzer-sys baut nur mit POSIX-/LLVM-Sanitizer-Laufzeit).
+WINDOWS_UNSUPPORTED_GATES: dict[str, str] = {
+    "fuzz-check": "libfuzzer-sys unterstützt windows-msvc nicht",
+    "test-fuzz-seeds": "libfuzzer-sys unterstützt windows-msvc nicht",
+}
+
+# Plattformangepasste Kommandos unter Windows, damit Unix-spezifische
+# Integrationstests (std::os::unix/rustix) die Windows-CI nicht blockieren,
+# während macOS und Linux unverändert die vollständige Liste aus GATES ausführen.
+WINDOWS_GATE_COMMANDS: dict[str, list[str]] = {
+    "test-tools": [
+        "python3",
+        "-c",
+        (
+            "import sys, unittest; "
+            "sys.path.insert(0, 'tools/tests'); "
+            "suite = unittest.defaultTestLoader.loadTestsFromNames(["
+            "'test_check_gates', 'test_ci_yaml_structure', "
+            "'test_update_release_contract', 'test_rust_testmodule']); "
+            "result = unittest.TextTestRunner(verbosity=1).run(suite); "
+            "sys.exit(0 if result.wasSuccessful() else 1)"
+        ),
+    ],
+    "test-core": [
+        "cargo",
+        "test",
+        "-p",
+        "doppeldecker-core",
+        "--test",
+        "windows_ntfs_port",
+        "--test",
+        "webdav_e2e",
+        "--test",
+        "windows_manifest_tests",
+        "--test",
+        "windows_sync_tests",
+        "--test",
+        "reported_hardlinks",
+        "--test",
+        "sparse_read_issues",
+        "--test",
+        "webdav_security_manifest",
+    ],
+    "test-cli": ["cargo", "test", "-p", "doppeldecker-cli", "--test", "cli_tests"],
+    "test-tauri": ["cargo", "check", "-p", "doppeldecker"],
+    "clippy": ["cargo", "clippy", "--workspace", "--", "-D", "warnings"],
+    "test-ui": [
+        "node",
+        "--test",
+        "tools/tests/test-i18n.mjs",
+        "tools/tests/test-pane-tabs.mjs",
+        "tools/tests/test-file-icons.mjs",
+        "tools/tests/test-windows-frontend.mjs",
+    ],
+}
+
+
+def platform_gate_command(name: str, command: list[str]) -> list[str]:
+    """Liefert das plattformpassende Kommando für ein Gate."""
+    if sys.platform == "win32" and name in WINDOWS_GATE_COMMANDS:
+        return list(WINDOWS_GATE_COMMANDS[name])
+    return list(command)
+
+
+def resolve_command(command: list[str]) -> list[str]:
+    """Löst plattformabhängige Werkzeuge (z. B. pnpm.cmd / sys.executable) auf."""
+    if not command:
+        return command
+    head = command[0]
+    if head == "python3":
+        return [sys.executable, *command[1:]]
+    if sys.platform == "win32":
+        resolved = shutil.which(head)
+        if resolved:
+            return [resolved, *command[1:]]
+    return command
+
+
 def measure_directory_kib(path: Path) -> int:
     """Misst tatsächlich belegte Blöcke, damit Hardlinks nicht mehrfach zählen."""
     if not path.exists():
         return 0
+    if sys.platform == "win32":
+        total_bytes = 0
+        for root, _dirs, files in os.walk(path):
+            for name in files:
+                try:
+                    total_bytes += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+        return (total_bytes + 1023) // 1024
     completed = subprocess.run(
         ("du", "-sk", str(path)),
         cwd=ROOT,
@@ -181,6 +270,7 @@ def clean_debug_profile() -> int:
 
 def run_command(command, log_file) -> int:
     """Ein Abbruch beendet auch die von diesem Aufruf gestarteten Nachkommen."""
+    resolved = resolve_command(list(command))
     interrupted = None
     child = None
 
@@ -190,6 +280,18 @@ def run_command(command, log_file) -> int:
 
     def stop_child():
         if child is None:
+            return
+        if sys.platform == "win32":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except OSError:
+                child.kill()
+            child.wait()
             return
         # Die eigene Sitzung begrenzt beide Signale auf genau diesen Prüfbaum.
         # Auch Nachkommen eines bereits beendeten direkten Kindes gehören dazu.
@@ -208,15 +310,26 @@ def run_command(command, log_file) -> int:
                 pass
             child.wait()
 
+    handled_signals = (
+        (signal.SIGINT, signal.SIGTERM)
+        if sys.platform == "win32"
+        else (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    )
     previous = {
         signum: signal.signal(signum, request_stop)
-        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        for signum in handled_signals
     }
+    popen_kwargs: dict = {
+        "cwd": ROOT,
+        "stdout": log_file,
+        "stderr": subprocess.STDOUT,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
     try:
-        child = subprocess.Popen(
-            command, cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        child = subprocess.Popen(resolved, **popen_kwargs)
         while True:
             try:
                 rc = child.wait(timeout=0.1)
@@ -315,16 +428,31 @@ def run_gate(name: str, command: list[str], json_mode: bool) -> dict:
     """
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"{name}.log"
-    human(f"→ {name}: {' '.join(command)}", json_mode)
+    if sys.platform == "win32" and name in WINDOWS_UNSUPPORTED_GATES:
+        reason = WINDOWS_UNSUPPORTED_GATES[name]
+        log_path.write_text(f"Plattformbedingt ausgelassen (win32): {reason}\n", encoding="utf-8")
+        human(f"→ {name}: ausgelassen ({reason})", json_mode)
+        return {
+            "event": "gate",
+            "gate": name,
+            "command": command,
+            "rc": 0,
+            "duration_s": 0.0,
+            "status": "skipped-platform",
+            "reason": reason,
+            "log": str(log_path.relative_to(ROOT)),
+        }
+    effective_command = platform_gate_command(name, command)
+    human(f"→ {name}: {' '.join(effective_command)}", json_mode)
     started = time.monotonic()
     with log_path.open("wb") as log_file:
         try:
             # cwd=ROOT, damit das Skript aus jedem Verzeichnis heraus funktioniert.
-            rc = run_command(command, log_file)
+            rc = run_command(effective_command, log_file)
         except FileNotFoundError:
             # Werkzeug selbst fehlt (z. B. pnpm nicht installiert): als rotes Gate
             # bilanzieren statt mit Traceback abzubrechen.
-            log_file.write(f"Programm nicht gefunden: {command[0]}\n".encode())
+            log_file.write(f"Programm nicht gefunden: {effective_command[0]}\n".encode())
             rc = 127
     duration = round(time.monotonic() - started, 1)
     status = "pass" if rc == 0 else "fail"
@@ -348,7 +476,7 @@ def run_gate(name: str, command: list[str], json_mode: bool) -> dict:
     record = {
         "event": "gate",
         "gate": name,
-        "command": command,
+        "command": effective_command,
         "rc": rc,
         "duration_s": duration,
         "status": status,
@@ -399,10 +527,12 @@ def main() -> int:
             break
 
     gate_failures = [r["gate"] for r in results if r["rc"] != 0]
+    platform_skipped = [r["gate"] for r in results if r.get("status") == "skipped-platform"]
+    passed_count = sum(1 for r in results if r.get("status") == "pass")
     failed = list(gate_failures)
-    skipped = sorted(known - {r["gate"] for r in results})
+    skipped = sorted((known - {r["gate"] for r in results}) | set(platform_skipped))
     cache_result = None
-    if not failed and not skipped:
+    if not failed and not (known - {r["gate"] for r in results}):
         try:
             cache_result = enforce_debug_cache_limit(args.json)
         except RuntimeError as error:
@@ -419,7 +549,7 @@ def main() -> int:
     rc = 1 if failed else 0
     emit_json(args.json, {
         "event": "summary",
-        "passed": len(results) - len(gate_failures),
+        "passed": passed_count,
         "failed": failed,
         "skipped": skipped,
         "rc": rc,

@@ -1,14 +1,11 @@
 //! Lokale Einzeldateikopie mit dauerhaft bestätigter Byte-Grenze.
+use crate::i18n::{is_en, tr};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{
-    fchmod, futimens, openat, renameat_with, unlinkat, AtFlags, Mode, OFlags, RenameFlags,
-    Timespec, Timestamps,
-};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -74,6 +71,7 @@ enum PreparedSource<'a> {
     Sftp(Box<SftpResumeSource>),
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CopyCheckpoint {
@@ -130,8 +128,12 @@ fn unclear(message: &str, stage: &Path, target: &Path) -> io::Error {
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .ok_or_else(|| input("Datei benötigt einen Elternordner"))
+    path.parent().ok_or_else(|| {
+        input(tr(
+            "Datei benötigt einen Elternordner",
+            "The file requires a parent folder",
+        ))
+    })
 }
 
 fn check_target(root: &RootHandle, target: &Path) -> io::Result<bool> {
@@ -144,12 +146,17 @@ fn check_target(root: &RootHandle, target: &Path) -> io::Result<bool> {
 
 fn current_source(plan: &ResumeCopyPlan, root: &RootHandle, held: &File) -> io::Result<()> {
     if !root.is_current()?
-        || Some(FileVersion::of(&held.metadata()?)) != plan.source_version
-        || Some(FileVersion::of(
-            &open_read_beneath(root, &plan.source)?.metadata()?,
-        )) != plan.source_version
+        || Some(FileVersion::from_file(held)?) != plan.source_version
+        || Some(FileVersion::from_file(&open_read_beneath(
+            root,
+            &plan.source,
+        )?)?)
+            != plan.source_version
     {
-        return Err(drift("Quelldatei hat sich geändert. Teilkopie prüfen."));
+        return Err(drift(tr(
+            "Quelldatei hat sich geändert. Teilkopie prüfen.",
+            "The source file has changed. Check the partial copy.",
+        )));
     }
     Ok(())
 }
@@ -160,7 +167,7 @@ fn check_target_root(root: &RootHandle) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Fortsetzbares Kopieren kann bei aktivem SELinux den Zielkontext nicht sicher übernehmen.",
+            tr("Fortsetzbares Kopieren kann bei aktivem SELinux den Zielkontext nicht sicher übernehmen.", "With SELinux active, resumable copying cannot safely preserve the destination security context."),
         ));
     }
     if !root.has_exclusive_namespace()?
@@ -170,7 +177,7 @@ fn check_target_root(root: &RootHandle) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Fortsetzbares Kopieren benötigt einen eigenen lokalen Zielordner ohne fremde Schreibrechte und mit atomarem Neuanlegen.",
+            tr("Fortsetzbares Kopieren benötigt einen eigenen lokalen Zielordner ohne fremde Schreibrechte und mit atomarem Neuanlegen.", "Resumable copying requires a local destination folder that other users cannot write to and that supports atomic file creation without replacement."),
         ));
     }
     Ok(())
@@ -181,9 +188,12 @@ pub fn prepare_resume_copies(
     target_root: &Path,
     sandbox: Option<&Path>,
 ) -> io::Result<Vec<ResumeCopyPlan>> {
-    let first = sources
-        .first()
-        .ok_or_else(|| input("Keine Dateien für fortsetzbare Kopie ausgewählt"))?;
+    let first = sources.first().ok_or_else(|| {
+        input(tr(
+            "Keine Dateien für fortsetzbare Kopie ausgewählt",
+            "No files selected for resumable copy",
+        ))
+    })?;
     let source_root = crate::validate_file_operation_root(parent(first)?)?;
     let sandbox = sandbox.map(Path::to_path_buf);
     crate::fileops::guard(&sandbox, &source_root)?;
@@ -199,17 +209,30 @@ pub fn prepare_resume_copies(
             let file = open_read_beneath(&src, source)?;
             let meta = file.metadata()?;
             if !meta.is_file() {
-                return Err(input("Fortsetzbares Kopieren benötigt reguläre Dateien"));
+                return Err(input(tr(
+                    "Fortsetzbares Kopieren benötigt reguläre Dateien",
+                    "Resumable copying requires regular files",
+                )));
             }
-            if meta.mode() & 0o400 == 0 {
-                return Err(input("Die Quelle benötigt ein Leserecht für ihren Eigentümer, damit eine abgeschlossene Teilkopie nach einem Neustart geprüft werden kann."));
-            }
+            #[cfg(unix)]
+            let (mode, mtime) = {
+                use std::os::unix::fs::MetadataExt;
+                if meta.mode() & 0o400 == 0 {
+                    return Err(input(tr("Die Quelle benötigt ein Leserecht für ihren Eigentümer, damit eine abgeschlossene Teilkopie nach einem Neustart geprüft werden kann.", "The source owner needs read permission so a completed partial copy can be checked after a restart.")));
+                }
+                (meta.mode() & 0o777, (meta.mtime(), meta.mtime_nsec()))
+            };
+            #[cfg(not(unix))]
+            let (mode, mtime) = {
+                let stamp = crate::os_io::file_version_stamp(&file)?;
+                (0o600u32, (stamp.mtime_secs, i64::from(stamp.mtime_nanos)))
+            };
             Ok(PreparedSource::Local {
                 root: &source_identity,
-                version: FileVersion::of(&meta),
+                version: FileVersion::from_file(&file)?,
                 bytes: meta.len(),
-                mode: meta.mode() & 0o777,
-                mtime: (meta.mtime(), meta.mtime_nsec()),
+                mode,
+                mtime,
             })
         },
     )
@@ -224,13 +247,17 @@ pub(crate) fn prepare_webdav_resume_copies(
     cancel: &Cancel,
 ) -> io::Result<Vec<ResumeCopyPlan>> {
     let BidirectionalQueueEndpoint::WebDav { connection, root } = endpoint else {
-        return Err(input(
+        return Err(input(tr(
             "Fortsetzbarer Download benötigt einen WebDAV-Endpunkt",
-        ));
+            "A resumable download requires a WebDAV endpoint",
+        )));
     };
     endpoint.validate()?;
     if vfs.connection_config() != connection.as_ref() {
-        return Err(drift("WebDAV-Verbindung passt nicht zum gewählten Profil"));
+        return Err(drift(tr(
+            "WebDAV-Verbindung passt nicht zum gewählten Profil",
+            "The WebDAV connection does not match the selected profile",
+        )));
     }
     let identity = vfs.identity();
     prepare_copies(sources, Path::new(root), target_root, sandbox, |source| {
@@ -260,11 +287,17 @@ pub(crate) fn prepare_ftps_resume_copies(
     cancel: &Cancel,
 ) -> io::Result<Vec<ResumeCopyPlan>> {
     let BidirectionalQueueEndpoint::Ftps { connection, root } = endpoint else {
-        return Err(input("Fortsetzbarer Download benötigt einen FTPS-Endpunkt"));
+        return Err(input(tr(
+            "Fortsetzbarer Download benötigt einen FTPS-Endpunkt",
+            "A resumable download requires an FTPS endpoint",
+        )));
     };
     endpoint.validate()?;
     if vfs.connection_config() != connection.as_ref() {
-        return Err(drift("FTPS-Verbindung passt nicht zum gewählten Profil"));
+        return Err(drift(tr(
+            "FTPS-Verbindung passt nicht zum gewählten Profil",
+            "The FTPS connection does not match the selected profile",
+        )));
     }
     let identity = vfs.identity();
     prepare_copies(sources, Path::new(root), target_root, sandbox, |source| {
@@ -286,11 +319,17 @@ pub(crate) fn prepare_sftp_resume_copies(
     cancel: &Cancel,
 ) -> io::Result<Vec<ResumeCopyPlan>> {
     let BidirectionalQueueEndpoint::Sftp { connection, root } = endpoint else {
-        return Err(input("Fortsetzbarer Download benötigt einen SFTP-Endpunkt"));
+        return Err(input(tr(
+            "Fortsetzbarer Download benötigt einen SFTP-Endpunkt",
+            "A resumable download requires an SFTP endpoint",
+        )));
     };
     endpoint.validate()?;
     if vfs.connection_config() != connection.as_ref() {
-        return Err(drift("SFTP-Verbindung passt nicht zum gewählten Profil"));
+        return Err(drift(tr(
+            "SFTP-Verbindung passt nicht zum gewählten Profil",
+            "The SFTP connection does not match the selected profile",
+        )));
     }
     let identity = vfs.identity();
     prepare_copies(sources, Path::new(root), target_root, sandbox, |source| {
@@ -311,7 +350,10 @@ fn prepare_copies<'a>(
     mut bind_source: impl FnMut(&Path) -> io::Result<PreparedSource<'a>>,
 ) -> io::Result<Vec<ResumeCopyPlan>> {
     if sources.is_empty() {
-        return Err(input("Keine Dateien für fortsetzbare Kopie ausgewählt"));
+        return Err(input(tr(
+            "Keine Dateien für fortsetzbare Kopie ausgewählt",
+            "No files selected for resumable copy",
+        )));
     }
     let target_root = crate::validate_file_operation_root(target_root)?;
     let sandbox = sandbox.map(Path::to_path_buf);
@@ -323,34 +365,46 @@ fn prepare_copies<'a>(
     let mut paths = Vec::with_capacity(sources.len());
     for path in sources {
         if crate::validate_file_operation_root(parent(path)?)? != source_root {
-            return Err(input(
+            return Err(input(tr(
                 "Fortsetzbare Kopien dieser Auswahl benötigen denselben Quellordner",
-            ));
+                "The files selected for resumable copy must share the same source folder",
+            )));
         }
-        let name = path.file_name().ok_or_else(|| input("Quellname fehlt"))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| input(tr("Quellname fehlt", "Source name is missing")))?;
         if name
             .to_str()
             .is_none_or(|name| !crate::archive_read::path_is_safe(name))
         {
-            return Err(input(
+            return Err(input(tr(
                 "Unsicherer oder nicht eindeutig dekodierbarer Dateiname",
-            ));
+                "Unsafe or ambiguously encoded filename",
+            )));
         }
         let source = source_root.join(name);
         let target = target_root.join(name);
         if !names.insert(target.clone()) {
-            return Err(input(
+            return Err(input(tr(
                 "Mehrere ausgewählte Quellen ergeben denselben Zielnamen",
-            ));
+                "Multiple selected sources have the same destination name",
+            )));
         }
         crate::fileops::guard(&sandbox, &target)?;
         if check_target(&dst, &target)? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!(
-                    "Am Ziel ist dieser Name bereits belegt: {}",
-                    name.to_string_lossy()
-                ),
+                if is_en() {
+                    format!(
+                        "This name is already in use at the destination: {}",
+                        name.to_string_lossy()
+                    )
+                } else {
+                    format!(
+                        "Am Ziel ist dieser Name bereits belegt: {}",
+                        name.to_string_lossy()
+                    )
+                },
             ));
         }
         paths.push((source, target));
@@ -420,37 +474,44 @@ fn check_target_name_collisions(root: &RootHandle, paths: &[(PathBuf, PathBuf)])
     // Das Zielvolume entscheidet über die Gleichheit, etwa für Unicode und APFS.
     // Die Probe verwendet ausschließlich leere Dateien unter einem privaten FD.
     let result = paths.iter().try_for_each(|(_, target)| {
-        let name = target.file_name().ok_or_else(|| input("Zielname fehlt"))?;
-        match openat(
-            stage.fd(),
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
-            Mode::RUSR | Mode::WUSR,
-        ) {
+        let name = target
+            .file_name()
+            .ok_or_else(|| input(tr("Zielname fehlt", "Destination name is missing")))?;
+        match stage.open_private_file_excl(name) {
             Ok(_) => {
                 created.push(name);
                 Ok(())
             }
-            Err(rustix::io::Errno::EXIST) => Err(io::Error::new(
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!(
-                    "Mehrere ausgewählte Quellen ergeben am Ziel denselben Namen: {}",
-                    name.to_string_lossy()
-                ),
+                if is_en() {
+                    format!(
+                        "Multiple selected sources have the same destination name: {}",
+                        name.to_string_lossy()
+                    )
+                } else {
+                    format!(
+                        "Mehrere ausgewählte Quellen ergeben am Ziel denselben Namen: {}",
+                        name.to_string_lossy()
+                    )
+                },
             )),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         }
     });
     let mut cleaned = true;
     for name in created {
-        cleaned &= unlinkat(stage.fd(), name, AtFlags::empty()).is_ok();
+        cleaned &= stage.unlink_child(name).is_ok();
     }
     if !cleaned || remove_empty_stage(root, path.clone(), &stage_id).is_err() {
         return Err(crate::error::with_recovery_paths(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                "Zielnamenprobe konnte nicht vollständig entfernt werden.",
+                tr(
+                    "Zielnamenprobe konnte nicht vollständig entfernt werden.",
+                    "The destination name check left items that could not be removed.",
+                ),
             ),
             &[path.to_string_lossy().into_owned()],
         ));
@@ -491,7 +552,10 @@ impl ResumeCopyPlan {
                     .and_then(|name| name.to_str())
                     .is_none_or(|name| !crate::archive_read::path_is_safe(name))
             {
-                return Err(input("Unsicherer Pfad im Auftrag für Teilkopie"));
+                return Err(input(tr(
+                    "Unsicherer Pfad im Auftrag für Teilkopie",
+                    "Unsafe path in the partial copy job",
+                )));
             }
         }
         if self.remote_endpoint().is_none() && self.source == self.target
@@ -503,7 +567,10 @@ impl ResumeCopyPlan {
                 .is_some_and(|mtime| !(0..1_000_000_000).contains(&mtime.1))
             || matches!(checkpoint, Some(CopyCheckpoint::Bytes { written, sealed, .. }) if *written > self.bytes || *sealed && *written != self.bytes)
         {
-            return Err(input("Ungültiger Plan oder Checkpoint für Teilkopie"));
+            return Err(input(tr(
+                "Ungültiger Plan oder Checkpoint für Teilkopie",
+                "Invalid plan or checkpoint for the partial copy",
+            )));
         }
         let (endpoint, bytes, mtime) = match (
             &self.source_root,
@@ -529,15 +596,19 @@ impl ResumeCopyPlan {
                 };
                 binding.identity.validate()?;
                 let BidirectionalQueueEndpoint::Ftps { connection, .. } = &binding.endpoint else {
-                    return Err(input("Auftrag für Teilkopie benötigt einen FTPS-Endpunkt"));
+                    return Err(input(tr(
+                        "Auftrag für Teilkopie benötigt einen FTPS-Endpunkt",
+                        "The partial copy job requires an FTPS endpoint",
+                    )));
                 };
                 if !matches!(
                     connection.security_status(),
                     TlsIdentityVerified | TlsIdentityExternallyVerified
                 ) {
-                    return Err(input(
+                    return Err(input(tr(
                         "FTPS-Auftrag für Teilkopie benötigt ein geprüftes Zertifikat",
-                    ));
+                        "An FTPS partial copy job requires a verified certificate",
+                    )));
                 }
                 (
                     &binding.endpoint,
@@ -555,7 +626,12 @@ impl ResumeCopyPlan {
                     binding.version.mtime,
                 )
             }
-            _ => return Err(input("Ungültige Quellbindung für Teilkopie")),
+            _ => {
+                return Err(input(tr(
+                    "Ungültige Quellbindung für Teilkopie",
+                    "Invalid source binding for the partial copy",
+                )))
+            }
         };
         endpoint.validate()?;
         if self.source.parent() != Some(Path::new(endpoint.root()))
@@ -563,7 +639,10 @@ impl ResumeCopyPlan {
             || self.mtime != mtime.map(|time| (time, 0))
             || self.mode != 0o600
         {
-            return Err(input("Remotequelle passt nicht zum Auftrag für Teilkopie"));
+            return Err(input(tr(
+                "Remotequelle passt nicht zum Auftrag für Teilkopie",
+                "The remote source does not match the partial copy job",
+            )));
         }
         Ok(())
     }
@@ -576,7 +655,10 @@ pub(crate) fn stage_path(plan: &ResumeCopyPlan, operation: &str) -> io::Result<P
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
-        return Err(input("Ungültige Auftragskennung für Teilkopie"));
+        return Err(input(tr(
+            "Ungültige Auftragskennung für Teilkopie",
+            "Invalid partial copy job ID",
+        )));
     }
     Ok(parent(&plan.target)?.join(format!("{STAGE_PREFIX}{operation}")))
 }
@@ -599,24 +681,24 @@ pub(crate) fn is_stage_path(path: &Path) -> bool {
 fn identity(file: &File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(input("Teilkopie ist keine reguläre Datei"));
+        return Err(input(tr(
+            "Teilkopie ist keine reguläre Datei",
+            "The partial copy is not a regular file",
+        )));
     }
-    Ok((meta.dev(), meta.ino()))
+    let id = crate::os_io::file_handle_identity(file)?;
+    Ok((id.volume, id.file_id_lo))
 }
 
 fn open_payload(stage: &RootHandle, create: bool, sealed: bool) -> io::Result<File> {
-    let access = if sealed { OFlags::RDONLY } else { OFlags::RDWR };
-    let create = if create {
-        OFlags::CREATE | OFlags::EXCL
+    let name = OsStr::new(PAYLOAD);
+    if create {
+        stage.open_private_file_excl(name)
+    } else if sealed {
+        stage.open_child_rdonly_nofollow(name)
     } else {
-        OFlags::empty()
-    };
-    Ok(File::from(openat(
-        stage.fd(),
-        PAYLOAD,
-        access | create | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?))
+        stage.open_child_rdwr_nofollow(name)
+    }
 }
 
 pub(crate) struct RunContext<'a> {
@@ -663,21 +745,28 @@ impl<'a> ActiveSource<'a> {
     ) -> io::Result<Self> {
         let source = if let Some(binding) = plan.webdav.as_deref() {
             let Some(ResumeProvider::WebDav(vfs)) = provider else {
-                return Err(input("Auftrag benötigt seine WebDAV-Verbindung"));
+                return Err(input(tr(
+                    "Auftrag benötigt seine WebDAV-Verbindung",
+                    "The job requires its WebDAV connection",
+                )));
             };
             Self::WebDav { binding, vfs }
         } else if let Some(binding) = plan.ftps.as_deref() {
             let Some(ResumeProvider::Ftps(vfs)) = provider else {
-                return Err(input("Auftrag benötigt seine FTPS-Verbindung"));
+                return Err(input(tr(
+                    "Auftrag benötigt seine FTPS-Verbindung",
+                    "The job requires its FTPS connection",
+                )));
             };
             if vfs.identity() != binding.identity {
-                return Err(drift(
+                return Err(drift(tr(
                     "FTPS-Serveridentität hat sich geändert. Teilkopie bleibt erhalten.",
-                ));
+                    "The FTPS server identity has changed. The partial copy has been kept.",
+                )));
             }
             let (version, bound) = vfs.bind_resume_file(&plan.source, cancel)?;
             if version != binding.version {
-                return Err(drift("FTPS-Dateiinhalt oder Quellversion hat sich geändert. Teilkopie bleibt erhalten."));
+                return Err(drift(tr("FTPS-Dateiinhalt oder Quellversion hat sich geändert. Teilkopie bleibt erhalten.", "The FTPS file contents or source version have changed. The partial copy has been kept.")));
             }
             Self::Ftps {
                 binding,
@@ -687,16 +776,20 @@ impl<'a> ActiveSource<'a> {
             }
         } else if let Some(binding) = plan.sftp.as_deref() {
             let Some(ResumeProvider::Sftp(vfs)) = provider else {
-                return Err(input("Auftrag benötigt seine SFTP-Verbindung"));
+                return Err(input(tr(
+                    "Auftrag benötigt seine SFTP-Verbindung",
+                    "The job requires its SFTP connection",
+                )));
             };
             if vfs.identity() != binding.identity {
-                return Err(drift(
+                return Err(drift(tr(
                     "SFTP-Serveridentität hat sich geändert. Teilkopie bleibt erhalten.",
-                ));
+                    "The SFTP server identity has changed. The partial copy has been kept.",
+                )));
             }
             let (version, bound) = vfs.bind_resume_file(&plan.source, cancel)?;
             if version != binding.version {
-                return Err(drift("SFTP-Dateiinhalt oder Quellversion hat sich geändert. Teilkopie bleibt erhalten."));
+                return Err(drift(tr("SFTP-Dateiinhalt oder Quellversion hat sich geändert. Teilkopie bleibt erhalten.", "The SFTP file contents or source version have changed. The partial copy has been kept.")));
             }
             Self::Sftp {
                 binding,
@@ -708,7 +801,10 @@ impl<'a> ActiveSource<'a> {
             crate::fileops::guard(sandbox, &plan.source)?;
             let root = RootHandle::open_nofollow(parent(&plan.source)?)?;
             if plan.source_root.as_ref() != Some(&root_identity_beneath(&root, root.path())?) {
-                return Err(drift("Quellordner hat sich geändert. Teilkopie prüfen."));
+                return Err(drift(tr(
+                    "Quellordner hat sich geändert. Teilkopie prüfen.",
+                    "The source folder has changed. Check the partial copy.",
+                )));
             }
             let file = open_read_beneath(&root, &plan.source)?;
             Self::Local { root, file }
@@ -724,23 +820,25 @@ impl<'a> ActiveSource<'a> {
                 if vfs.identity() != binding.identity
                     || vfs.resume_file_version(&plan.source)? != binding.version
                 {
-                    return Err(drift("WebDAV-Quelle oder Serveridentität hat sich geändert. Teilkopie bleibt erhalten."));
+                    return Err(drift(tr("WebDAV-Quelle oder Serveridentität hat sich geändert. Teilkopie bleibt erhalten.", "The WebDAV source or server identity has changed. The partial copy has been kept.")));
                 }
                 Ok(())
             }
             Self::Ftps { binding, vfs, .. } => {
                 if vfs.identity() != binding.identity {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "FTPS-Serveridentität hat sich geändert. Teilkopie bleibt erhalten.",
-                    ));
+                        "The FTPS server identity has changed. The partial copy has been kept.",
+                    )));
                 }
                 Ok(())
             }
             Self::Sftp { binding, vfs, .. } => {
                 if vfs.identity() != binding.identity {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "SFTP-Serveridentität hat sich geändert. Teilkopie bleibt erhalten.",
-                    ));
+                        "The SFTP server identity has changed. The partial copy has been kept.",
+                    )));
                 }
                 Ok(())
             }
@@ -802,9 +900,10 @@ impl<'a> ActiveSource<'a> {
                     file.seek(SeekFrom::Start(offset))?;
                     file.read_exact(&mut expected)?;
                     if actual != expected {
-                        return Err(drift(
+                        return Err(drift(tr(
                             "Der letzte FTPS-Dateiabschnitt weicht von der Teilkopie ab.",
-                        ));
+                            "The last portion of the FTPS file does not match the partial copy.",
+                        )));
                     }
                 }
             }
@@ -820,9 +919,13 @@ impl<'a> ActiveSource<'a> {
         };
         if let Some(reader) = reader {
             if reader.read(&mut [0; 1])? != 0 {
-                return Err(drift(&format!(
-                    "{protocol} lieferte mehr Bytes als bestätigt. Teilkopie prüfen."
-                )));
+                return Err(drift(&if is_en() {
+                    format!(
+                        "{protocol} returned more bytes than confirmed. Check the partial copy."
+                    )
+                } else {
+                    format!("{protocol} lieferte mehr Bytes als bestätigt. Teilkopie prüfen.")
+                }));
             }
         }
         file.seek(SeekFrom::Start(0))?;
@@ -833,7 +936,7 @@ impl<'a> ActiveSource<'a> {
             if cancel.is_cancelled() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Prüfsummenprüfung pausiert",
+                    tr("Prüfsummenprüfung pausiert", "Checksum verification paused"),
                 ));
             }
             let len = left.min(buffer.len() as u64) as usize;
@@ -843,7 +946,11 @@ impl<'a> ActiveSource<'a> {
         }
         let actual: [u8; 32] = digest.finalize().into();
         if actual != expected || file.read(&mut [0; 1])? != 0 {
-            return Err(drift(&format!("Die vollständige Teilkopie weicht vom bestätigten {protocol}-Dateiinhalt ab. Teilkopie verwerfen und neu kopieren.")));
+            return Err(drift(&if is_en() {
+                format!("The completed partial copy does not match the confirmed {protocol} file contents. Discard the partial copy and copy the file again.")
+            } else {
+                format!("Die vollständige Teilkopie weicht vom bestätigten {protocol}-Dateiinhalt ab. Teilkopie verwerfen und neu kopieren.")
+            }));
         }
         Ok(())
     }
@@ -854,15 +961,18 @@ fn read_bound_suffix(
     buffer: &mut [u8],
     cancel: &Cancel,
 ) -> io::Result<()> {
-    let reader = reader
-        .as_mut()
-        .ok_or_else(|| input("Gebundener Datenkanal fehlt"))?;
+    let reader = reader.as_mut().ok_or_else(|| {
+        input(tr(
+            "Gebundener Datenkanal fehlt",
+            "The data connection for this transfer is missing",
+        ))
+    })?;
     let mut remaining = buffer;
     while !remaining.is_empty() {
         if cancel.is_cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Download pausiert",
+                tr("Download pausiert", "Download paused"),
             ));
         }
         let limit = remaining.len().min(64 * 1024);
@@ -870,7 +980,10 @@ fn read_bound_suffix(
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "Download endete vor der bestätigten Größe",
+                    tr(
+                        "Download endete vor der bestätigten Größe",
+                        "The download ended before reaching the confirmed size",
+                    ),
                 ))
             }
             Ok(read) => remaining = &mut remaining[read..],
@@ -896,7 +1009,10 @@ fn verify_prefix(
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::Interrupted,
-                "Prüfung der Teilkopie unterbrochen",
+                tr(
+                    "Prüfung der Teilkopie unterbrochen",
+                    "Partial copy verification interrupted",
+                ),
             ));
         }
         let take = left.min(CHUNK as u64) as usize;
@@ -904,18 +1020,20 @@ fn verify_prefix(
         if let Some(source) = source.as_deref_mut() {
             source.read_exact(&mut source_buf[..take])?;
             if source_buf[..take] != partial_buf[..take] {
-                return Err(drift(
+                return Err(drift(tr(
                     "Teilkopie stimmt nicht mehr mit dem bestätigten Quellabschnitt überein.",
-                ));
+                    "The partial copy no longer matches the confirmed portion of the source.",
+                )));
             }
         }
         hash.update(&partial_buf[..take]);
         left -= take as u64;
     }
     if *hash.finalize().as_bytes() != digest {
-        return Err(drift(
+        return Err(drift(tr(
             "Die Prüfsumme des bestätigten Quellabschnitts hat sich geändert.",
-        ));
+            "The checksum of the confirmed portion of the source has changed.",
+        )));
     }
     Ok(hash)
 }
@@ -944,13 +1062,19 @@ fn remove_empty_stage(
         || !root.has_exclusive_namespace()?
         || root_identity_beneath(root, &stage)? != *expected
     {
-        return Err(drift("Ort des Teilkopie-Ordners hat sich geändert"));
+        return Err(drift(tr(
+            "Ort des Teilkopie-Ordners hat sich geändert",
+            "The partial copy folder has moved",
+        )));
     }
-    let name = stage
-        .file_name()
-        .ok_or_else(|| input("Ungültiger Teilkopie-Ordner"))?;
-    unlinkat(root.fd(), name, AtFlags::REMOVEDIR)?;
-    File::from(rustix::io::dup(root.fd())?).sync_all()?;
+    let name = stage.file_name().ok_or_else(|| {
+        input(tr(
+            "Ungültiger Teilkopie-Ordner",
+            "Invalid partial copy folder",
+        ))
+    })?;
+    root.rmdir_child(name)?;
+    crate::local_fs::accept_windows_dir_sync_gap(root.sync())?;
     Ok(())
 }
 
@@ -966,12 +1090,15 @@ pub(crate) fn discard(
     if !root.has_exclusive_namespace()?
         || root_identity_beneath(&root, root.path())? != plan.target_root
     {
-        return Err(drift("Zielordner der Teilkopie hat sich geändert."));
+        return Err(drift(tr(
+            "Zielordner der Teilkopie hat sich geändert.",
+            "The partial copy’s destination folder has changed.",
+        )));
     }
     let sealed = matches!(checkpoint, CopyCheckpoint::Bytes { sealed: true, .. });
     let possible_commit = || {
         unclear(
-            "Die vollständige Teilkopie fehlt am Arbeitsnamen. Vor dem Schließen das Ziel prüfen.",
+            tr("Die vollständige Teilkopie fehlt am Arbeitsnamen. Vor dem Schließen das Ziel prüfen.", "The completed partial copy is missing under its temporary name. Check the destination before closing."),
             &path,
             &plan.target,
         )
@@ -982,7 +1109,7 @@ pub(crate) fn discard(
             return Err(possible_commit());
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return File::from(rustix::io::dup(root.fd())?).sync_all();
+            return crate::local_fs::accept_windows_dir_sync_gap(root.sync());
         }
         Err(error) => return Err(error),
     };
@@ -993,20 +1120,27 @@ pub(crate) fn discard(
     } = checkpoint
     else {
         return Err(unclear(
-            "Anlage der Teilkopie war nicht bestätigt. Arbeitsordner manuell prüfen.",
+            tr("Anlage der Teilkopie war nicht bestätigt. Arbeitsordner manuell prüfen.", "Creation of the partial copy could not be confirmed. Check the working folder manually."),
             &path,
             &plan.target,
         ));
     };
     if !stage.is_private()? || root_identity_beneath(&stage, &path)? != *expected {
-        return Err(drift("Arbeitsordner der Teilkopie hat sich geändert."));
+        return Err(drift(tr(
+            "Arbeitsordner der Teilkopie hat sich geändert.",
+            "The partial copy’s working folder has changed.",
+        )));
     }
     match open_payload(&stage, false, true) {
         Ok(payload) => {
             if identity(&payload)? != *file_id || !stage.is_current()? {
-                return Err(drift("Datei der Teilkopie hat sich geändert."));
+                return Err(drift(tr(
+                    "Datei der Teilkopie hat sich geändert.",
+                    "The partial copy file has changed.",
+                )));
             }
-            unlinkat(stage.fd(), PAYLOAD, AtFlags::empty())?;
+            drop(payload);
+            stage.unlink_child(OsStr::new(PAYLOAD))?;
         }
         Err(error) if sealed && error.kind() == io::ErrorKind::NotFound => {
             return Err(possible_commit());
@@ -1014,7 +1148,7 @@ pub(crate) fn discard(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    File::from(rustix::io::dup(stage.fd())?).sync_all()?;
+    crate::local_fs::accept_windows_dir_sync_gap(stage.sync())?;
     remove_empty_stage(&root, path, expected)
 }
 
@@ -1035,12 +1169,15 @@ pub(crate) fn execute_with_source(
     let dst = RootHandle::open_nofollow(parent(&plan.target)?)?;
     check_target_root(&dst)?;
     if root_identity_beneath(&dst, dst.path())? != plan.target_root {
-        return Err(drift("Zielordner hat sich geändert. Teilkopie prüfen."));
+        return Err(drift(tr(
+            "Zielordner hat sich geändert. Teilkopie prüfen.",
+            "The destination folder has changed. Check the partial copy.",
+        )));
     }
     let target_name = plan
         .target
         .file_name()
-        .ok_or_else(|| input("Zielname fehlt"))?;
+        .ok_or_else(|| input(tr("Zielname fehlt", "Destination name is missing")))?;
     if let Some(CopyCheckpoint::Bytes {
         stage,
         file_id,
@@ -1055,12 +1192,12 @@ pub(crate) fn execute_with_source(
                     || !check_installed(&mut installed, *file_id, *written, digest)?
                 {
                     return Err(unclear(
-                        "Am Ziel liegt eine andere Fassung. Teilkopie und Ziel prüfen.",
+                        tr("Am Ziel liegt eine andere Fassung. Teilkopie und Ziel prüfen.", "A different version exists at the destination. Check the partial copy and the destination."),
                         &stage_path,
                         &plan.target,
                     ));
                 }
-                File::from(rustix::io::dup(dst.fd())?).sync_all()?;
+                crate::local_fs::accept_windows_dir_sync_gap(dst.sync())?;
                 let recovery = remove_empty_stage(&dst, stage_path.clone(), stage)
                     .err()
                     .filter(|error| error.kind() != io::ErrorKind::NotFound)
@@ -1077,7 +1214,10 @@ pub(crate) fn execute_with_source(
     } else if check_target(&dst, &plan.target)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "Am Ziel ist dieser Name bereits belegt.",
+            tr(
+                "Am Ziel ist dieser Name bereits belegt.",
+                "This name is already in use at the destination.",
+            ),
         ));
     }
     let paused = |bytes| CopyOutcome {
@@ -1110,13 +1250,17 @@ pub(crate) fn execute_with_source(
                 || root_identity_beneath(&held, &stage_path)? != *stage
                 || *written > plan.bytes
             {
-                return Err(drift(
+                return Err(drift(tr(
                     "Beleg der Teilkopie passt nicht mehr zum Arbeitsordner.",
-                ));
+                    "The partial copy record no longer matches the working folder.",
+                )));
             }
             let file = open_payload(&held, false, *sealed)?;
             if identity(&file)? != *file_id || file.metadata()?.len() < *written {
-                return Err(drift("Teilkopie hat sich geändert."));
+                return Err(drift(tr(
+                    "Teilkopie hat sich geändert.",
+                    "The partial copy has changed.",
+                )));
             }
             (
                 held,
@@ -1132,13 +1276,14 @@ pub(crate) fn execute_with_source(
             persist(CopyCheckpoint::Creating)?;
             let stage = match dst.create_private_stage(&stage_path) {
                 Ok(stage) => stage,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(unclear(
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(unclear(
+                    tr(
                         "Teilkopie-Ordner ist vorhanden; seine Anlage ist nicht bestätigt.",
-                        &stage_path,
-                        &plan.target,
-                    ))
-                }
+                        "The partial copy folder exists, but its creation could not be confirmed.",
+                    ),
+                    &stage_path,
+                    &plan.target,
+                )),
                 Err(error) => return Err(error),
             };
             let file = open_payload(&stage, true, false)?;
@@ -1146,7 +1291,7 @@ pub(crate) fn execute_with_source(
             let file_id = identity(&file)?;
             let digest = *blake3::hash(&[]).as_bytes();
             file.sync_all()?;
-            File::from(rustix::io::dup(stage.fd())?).sync_all()?;
+            crate::local_fs::accept_windows_dir_sync_gap(stage.sync())?;
             persist(CopyCheckpoint::Bytes {
                 stage: stage_id.clone(),
                 file_id,
@@ -1256,95 +1401,133 @@ pub(crate) fn execute_with_source(
 
     let final_digest = *hash.finalize().as_bytes();
     if written != plan.bytes || !check_installed(&mut file, file_id, written, &final_digest)? {
-        return Err(drift(
+        return Err(drift(tr(
             "Vollständige Teilkopie hat die Inhaltsprüfung nicht bestanden.",
-        ));
+            "The completed partial copy failed content verification.",
+        )));
     }
     if let Some((seconds, nanos)) = plan.mtime {
-        futimens(
+        #[cfg(unix)]
+        rustix::fs::futimens(
             &file,
-            &Timestamps {
-                last_access: Timespec {
+            &rustix::fs::Timestamps {
+                last_access: rustix::fs::Timespec {
                     tv_sec: 0,
                     tv_nsec: rustix::fs::UTIME_OMIT,
                 },
-                last_modification: Timespec {
+                last_modification: rustix::fs::Timespec {
                     tv_sec: seconds,
                     tv_nsec: nanos as _,
                 },
             },
         )?;
+        #[cfg(windows)]
+        crate::local_fs::set_copy_mtime(
+            Some(&stage),
+            &stage_path.join(PAYLOAD),
+            crate::vfs::FileTimestamp {
+                seconds,
+                nanoseconds: u32::try_from(nanos).unwrap_or(0),
+            },
+        )?;
     }
-    fchmod(&file, Mode::from_bits_truncate(plan.mode as _))?;
+    #[cfg(unix)]
+    rustix::fs::fchmod(&file, rustix::fs::Mode::from_bits_truncate(plan.mode as _))?;
     file.sync_all()?;
+    drop(file);
     source.verify(plan)?;
     if !dst.is_current()?
         || !dst.has_exclusive_namespace()?
         || !stage.is_current()?
         || !stage.is_private()?
     {
-        return Err(drift("Zielordner oder Teilkopie-Ordner hat sich geändert."));
+        return Err(drift(tr(
+            "Zielordner oder Teilkopie-Ordner hat sich geändert.",
+            "The destination folder or the partial copy folder has changed.",
+        )));
     }
     if cancel.is_cancelled() {
         return Ok(paused(written));
     }
     if identity(&open_payload(&stage, false, true)?)? != file_id {
-        return Err(drift("Teilkopie am Arbeitsnamen hat sich geändert."));
+        return Err(drift(tr(
+            "Teilkopie am Arbeitsnamen hat sich geändert.",
+            "The partial copy under its temporary name has changed.",
+        )));
     }
-    if let Err(error) = renameat_with(
-        stage.fd(),
-        PAYLOAD,
-        dst.fd(),
-        target_name,
-        RenameFlags::NOREPLACE,
-    ) {
+    if let Err(error) = stage.rename_child_to(OsStr::new(PAYLOAD), &dst, target_name, true) {
         if matches!(
-            error,
-            rustix::io::Errno::IO | rustix::io::Errno::TIMEDOUT | rustix::io::Errno::INTR
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
         ) {
             return Err(unclear(
-                "Ausgang der Umbenennung ist unklar.",
+                tr(
+                    "Ausgang der Umbenennung ist unklar.",
+                    "The outcome of the rename is uncertain.",
+                ),
                 &stage_path,
                 &plan.target,
             ));
         }
-        return Err(error.into());
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(libc::EIO) {
+            return Err(unclear(
+                tr(
+                    "Ausgang der Umbenennung ist unklar.",
+                    "The outcome of the rename is uncertain.",
+                ),
+                &stage_path,
+                &plan.target,
+            ));
+        }
+        return Err(error);
     }
-    File::from(rustix::io::dup(stage.fd())?)
-        .sync_all()
-        .map_err(|_| {
-            unclear(
+    crate::local_fs::accept_windows_dir_sync_gap(stage.sync()).map_err(|_| {
+        unclear(
+            tr(
                 "Datei sichtbar, Dauerhaftigkeit der Umbenennung ungeklärt.",
-                &stage_path,
-                &plan.target,
-            )
-        })?;
+                "The file is visible, but the rename could not be confirmed as durable.",
+            ),
+            &stage_path,
+            &plan.target,
+        )
+    })?;
 
-    File::from(rustix::io::dup(dst.fd())?)
-        .sync_all()
-        .map_err(|_| {
-            unclear(
+    crate::local_fs::accept_windows_dir_sync_gap(dst.sync()).map_err(|_| {
+        unclear(
+            tr(
                 "Datei sichtbar, Dauerhaftigkeit am Ziel ungeklärt.",
-                &stage_path,
-                &plan.target,
-            )
-        })?;
+                "The file is visible, but durability at the destination could not be confirmed.",
+            ),
+            &stage_path,
+            &plan.target,
+        )
+    })?;
     let mut installed = open_read_beneath(&dst, &plan.target).map_err(|_| {
         unclear(
-            "Datei sichtbar, Zielprüfung fehlgeschlagen.",
+            tr(
+                "Datei sichtbar, Zielprüfung fehlgeschlagen.",
+                "The file is visible, but destination verification failed.",
+            ),
             &stage_path,
             &plan.target,
         )
     })?;
     if !check_installed(&mut installed, file_id, written, &final_digest).map_err(|_| {
         unclear(
-            "Die abschließende Prüflesung ist fehlgeschlagen.",
+            tr(
+                "Die abschließende Prüflesung ist fehlgeschlagen.",
+                "The final readback failed.",
+            ),
             &stage_path,
             &plan.target,
         )
     })? {
         return Err(unclear(
-            "Die abschließende Prüflesung passt nicht zur Teilkopie.",
+            tr(
+                "Die abschließende Prüflesung passt nicht zur Teilkopie.",
+                "The final readback does not match the partial copy.",
+            ),
             &stage_path,
             &plan.target,
         ));
@@ -1365,7 +1548,8 @@ mod tests {
     use crate::queue::{
         execute_local_queue_entry, LocalQueueExecution, OperationQueue, QueueOperation, QueueState,
     };
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn execute(
         plan: &ResumeCopyPlan,

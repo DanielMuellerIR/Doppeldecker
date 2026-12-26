@@ -188,6 +188,12 @@ fn v7_archive_and_retirement_crashes_preserve_or_retire_only_checkpointed_proofs
         assert!(i.finish(true).is_err(), "{stage}");
         TEST_FAULT.with(|f| f.set(None));
         drop(i);
+        if stage == "after_hot_commit" {
+            let path = config.path().join(StoreKind::V7.ledger());
+            let before = std::fs::read(&path).unwrap();
+            assert!(inspect_queue(&owner.queue, &config, false).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
         let recovered = recover_queue(&owner.queue, &config).unwrap();
         assert_eq!(
             recovered[0].created_directory_dacl_report.completed.len(),

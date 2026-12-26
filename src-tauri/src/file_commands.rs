@@ -130,7 +130,10 @@ fn publish_file_choices(
     if preview.conflict_metadata_only && !targets.is_empty() {
         return Err(AppError::new(
             "plan_drift",
-            "Passive Metadaten dürfen keine Aliasziele binden",
+            doppeldecker_core::i18n::tr(
+                "Passive Metadaten dürfen keine Aliasziele binden",
+                "Passive metadata must not bind alias targets",
+            ),
         ));
     }
     let mut nonce = [0_u8; 16];
@@ -161,7 +164,10 @@ fn publish_file_choices(
     if cache.generation != generation {
         return Err(AppError::new(
             "plan_drift",
-            "Eine neuere Konfliktvorschau hat diese Anfrage abgelöst",
+            doppeldecker_core::i18n::tr(
+                "Eine neuere Konfliktvorschau hat diese Anfrage abgelöst",
+                "A newer conflict preview has superseded this request",
+            ),
         ));
     }
     cache.choice = Some(FileConflictChoices {
@@ -194,9 +200,23 @@ fn bound_file_choices(
         return Ok(Vec::new());
     };
     let slot = window.file_conflict_choices.lock_recover();
-    slot.choice.as_ref().filter(|pending| pending.id == id && pending.key == key && pending.created.elapsed() < std::time::Duration::from_secs(600))
+    slot.choice
+        .as_ref()
+        .filter(|pending| {
+            pending.id == id
+                && pending.key == key
+                && pending.created.elapsed() < std::time::Duration::from_secs(600)
+        })
         .map(|pending| pending.targets.clone())
-        .ok_or_else(|| AppError::new("plan_drift", "Die Konfliktvorschau ist abgelaufen oder gehört zu einer anderen Auswahl; bitte erneut öffnen"))
+        .ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr(
+                    "Die Konfliktvorschau ist abgelaufen oder gehört zu einer anderen Auswahl; bitte erneut öffnen",
+                    "The conflict preview has expired or belongs to another selection; please reopen it",
+                ),
+            )
+        })
 }
 
 fn verify_file_choice_snapshot(
@@ -212,7 +232,10 @@ fn verify_file_choice_snapshot(
         return if fresh_tree.is_some() {
             Err(AppError::new(
                 "plan_drift",
-                "Quellbaum benötigt die zugehörige Backendvorschau",
+                doppeldecker_core::i18n::tr(
+                    "Quellbaum benötigt die zugehörige Backendvorschau",
+                    "Source tree requires the associated backend preview",
+                ),
             ))
         } else {
             Ok(())
@@ -231,11 +254,20 @@ fn verify_file_choice_snapshot(
             .ok_or_else(|| {
                 AppError::new(
                     "plan_drift",
-                    "Die Konfliktvorschau ist abgelaufen; bitte erneut öffnen",
+                    doppeldecker_core::i18n::tr(
+                        "Die Konfliktvorschau ist abgelaufen; bitte erneut öffnen",
+                        "The conflict preview has expired; please reopen it",
+                    ),
                 )
             })?;
         if pending.source_tree != fresh_tree {
-            return Err(AppError::new("plan_drift", "Quellbaum oder Auslassungen änderten sich seit der Vorschau; bitte erneut vorbereiten"));
+            return Err(AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr(
+                    "Quellbaum oder Auslassungen änderten sich seit der Vorschau; bitte erneut vorbereiten",
+                    "Source tree or omissions changed since the preview; please prepare again",
+                ),
+            ));
         }
         (
             pending.source_proofs.clone(),
@@ -280,13 +312,19 @@ fn bound_replacement_proofs(
         .ok_or_else(|| {
             AppError::new(
                 "plan_drift",
-                "Ersetzen benötigt die aktuell angezeigte Konfliktvorschau",
+                doppeldecker_core::i18n::tr(
+                    "Ersetzen benötigt die aktuell angezeigte Konfliktvorschau",
+                    "Replacing requires the currently displayed conflict preview",
+                ),
             )
         })?;
     if pending.metadata_only {
         return Err(AppError::new(
             "plan_drift",
-            "Ersetzen benötigt vollständig vorbereitete Inhaltsbelege",
+            doppeldecker_core::i18n::tr(
+                "Ersetzen benötigt vollständig vorbereitete Inhaltsbelege",
+                "Replacing requires fully prepared content proofs",
+            ),
         ));
     }
     Ok(pending.target_proofs.clone())
@@ -323,12 +361,21 @@ fn permanent_delete_confirmation(
         BidirectionalEndpointRequest::Smb { profile_id, .. } => ("SMB", profile_id.as_str()),
         BidirectionalEndpointRequest::Local { .. } => ("LOCAL", "-"),
     };
-    format!(
-        "DAUERHAFT LÖSCHEN {provider} {profile} {} {} {}",
-        plan.root,
-        plan.items.len(),
-        plan.entries
-    )
+    if doppeldecker_core::i18n::is_en() {
+        format!(
+            "DELETE PERMANENTLY {provider} {profile} {} {} {}",
+            plan.root,
+            plan.items.len(),
+            plan.entries
+        )
+    } else {
+        format!(
+            "DAUERHAFT LÖSCHEN {provider} {profile} {} {} {}",
+            plan.root,
+            plan.items.len(),
+            plan.entries
+        )
+    }
 }
 
 fn prepare_provider_delete_request(
@@ -346,7 +393,10 @@ fn prepare_provider_delete_request(
     if request.endpoint.provider_kind() == ProviderKind::Local {
         return Err(AppError::new(
             "invalid_input",
-            "Lokale Einträge verwenden weiterhin ausschließlich den Systempapierkorb",
+            doppeldecker_core::i18n::tr(
+                "Lokale Einträge verwenden weiterhin ausschließlich den Systempapierkorb",
+                "Local items continue to use only the system trash",
+            ),
         ));
     }
     let items = request.items.iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -442,7 +492,10 @@ pub(crate) async fn enqueue_provider_delete(
             if preview.mode != request.mode || preview.plan != request.expected_plan {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Remote-Löschplan oder Capability änderte sich seit der Vorschau",
+                    doppeldecker_core::i18n::tr(
+                        "Remote-Löschplan oder Capability änderte sich seit der Vorschau",
+                        "Remote delete plan or capability changed since the preview",
+                    ),
                 ));
             }
             if !request.effects_confirmed
@@ -451,7 +504,10 @@ pub(crate) async fn enqueue_provider_delete(
             {
                 return Err(AppError::new(
                     "confirmation_mismatch",
-                    "Bestätigung für das endgültige Remote-Löschen stimmt nicht exakt überein",
+                    doppeldecker_core::i18n::tr(
+                        "Bestätigung für das endgültige Remote-Löschen stimmt nicht exakt überein",
+                        "Confirmation for permanent remote deletion does not match exactly",
+                    ),
                 ));
             }
             let (queue, entry) = with_queue_extension_access(&state, &window_state, |extension| {
@@ -474,7 +530,10 @@ fn file_kind(value: &str) -> Result<FileQueueKind, AppError> {
     match value {
         "copy" => Ok(FileQueueKind::Copy),
         "move" => Ok(FileQueueKind::Move),
-        _ => Err(AppError::new("invalid_input", "Unbekannte Dateioperation")),
+        _ => Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Unbekannte Dateioperation", "Unknown file operation"),
+        )),
     }
 }
 
@@ -519,7 +578,9 @@ pub(crate) fn file_endpoint_label(
 ) -> String {
     use doppeldecker_core::BidirectionalQueueEndpoint as Endpoint;
     match endpoint {
-        Endpoint::Local { root } => format!("Lokal · {root}"),
+        Endpoint::Local { root } => {
+            format!("{} · {root}", doppeldecker_core::i18n::tr("Lokal", "Local"))
+        }
         Endpoint::Sftp { connection, root } => {
             format!("SFTP · {}:{} · {root}", connection.host, connection.port)
         }
@@ -545,7 +606,10 @@ fn file_preparation_not_cancelled(cancel: &doppeldecker_core::Cancel) -> Result<
     if cancel.is_cancelled() {
         Err(AppError::new(
             "interrupted",
-            "Dateivorbereitung wurde abgebrochen",
+            doppeldecker_core::i18n::tr(
+                "Dateivorbereitung wurde abgebrochen",
+                "File preparation was cancelled",
+            ),
         ))
     } else {
         Ok(())
@@ -567,7 +631,10 @@ fn validate_generated_file_request(request: &ProviderFileRequest) -> Result<(), 
         .as_ref()
         .is_none_or(|id| id.is_empty() || id.len() > 128)
     {
-        return Err(AppError::new("invalid_input", "Ungültige Archivupload-ID"));
+        return Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr("Ungültige Archivupload-ID", "Invalid archive upload ID"),
+        ));
     }
     if request.kind != "copy"
         || !request.items.is_empty()
@@ -583,7 +650,10 @@ fn validate_generated_file_request(request: &ProviderFileRequest) -> Result<(), 
     {
         return Err(AppError::new(
             "invalid_input",
-            "Archivupload wird ausschließlich über seine Queue-ID gebunden",
+            doppeldecker_core::i18n::tr(
+                "Archivupload wird ausschließlich über seine Queue-ID gebunden",
+                "Archive upload is bound exclusively by its queue ID",
+            ),
         ));
     }
     Ok(())
@@ -592,15 +662,18 @@ fn validate_generated_file_request(request: &ProviderFileRequest) -> Result<(), 
 fn generated_upload_source_label(
     reference: &doppeldecker_core::generated_source::GeneratedSourceReference,
 ) -> String {
+    use doppeldecker_core::i18n::tr;
     let extracted =
         reference.kind == doppeldecker_core::generated_source::GeneratedSourceKind::ZipExtraction;
     let kind = match reference.kind {
-        doppeldecker_core::generated_source::GeneratedSourceKind::Zip => "Erzeugtes ZIP",
+        doppeldecker_core::generated_source::GeneratedSourceKind::Zip => {
+            tr("Erzeugtes ZIP", "Created ZIP")
+        }
         doppeldecker_core::generated_source::GeneratedSourceKind::ZipExtraction => {
-            "Entpackte Auswahl"
+            tr("Entpackte Auswahl", "Extracted selection")
         }
         doppeldecker_core::generated_source::GeneratedSourceKind::RemoteEdit => {
-            "Bearbeitete Fassung"
+            tr("Bearbeitete Fassung", "Edited version")
         }
     };
     let label =
@@ -612,9 +685,13 @@ fn bind_generated_file_request(
     request: &ProviderFileRequest,
     prepared: &doppeldecker_core::queue::GeneratedUploadPreparation,
 ) -> Result<ProviderFileRequest, AppError> {
+    use doppeldecker_core::i18n::tr;
     validate_generated_file_request(request)?;
     let QueueOperation::ProviderFile { target, .. } = &prepared.entry.operation else {
-        return Err(AppError::new("invalid_input", "Keine Uploadphase"));
+        return Err(AppError::new(
+            "invalid_input",
+            tr("Keine Uploadphase", "Not in upload phase"),
+        ));
     };
     let protocol = match target.as_ref() {
         doppeldecker_core::BidirectionalQueueEndpoint::Sftp { .. } => {
@@ -632,7 +709,10 @@ fn bind_generated_file_request(
         _ => {
             return Err(AppError::new(
                 "invalid_input",
-                "Archivupload benötigt Remoteziel",
+                tr(
+                    "Archivupload benötigt Remoteziel",
+                    "Archive upload requires a remote target",
+                ),
             ))
         }
     };
@@ -644,7 +724,10 @@ fn bind_generated_file_request(
         .ok_or_else(|| {
             AppError::new(
                 "replan_required",
-                "Dieser Upload besitzt kein gespeichertes Zielprofil für die Oberfläche",
+                tr(
+                    "Dieser Upload besitzt kein gespeichertes Zielprofil für die Oberfläche",
+                    "This upload has no stored target profile for the UI",
+                ),
             )
         })?;
     let value = serde_json::json!({"provider":protocol.as_str(),"root":target.root(),"profileId":binding.profile_id,"profileRevision":binding.revision});
@@ -706,7 +789,10 @@ fn prepare_provider_file_request(
     if destination != Path::new(request.target.root()) {
         return Err(AppError::new(
             "invalid_input",
-            "Zielordner stimmt nicht mit dem gebundenen Ziel-Pane überein",
+            doppeldecker_core::i18n::tr(
+                "Zielordner stimmt nicht mit dem gebundenen Ziel-Pane überein",
+                "Target folder does not match the bound target pane",
+            ),
         ));
     }
     let requested_items = request.items.iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -793,7 +879,10 @@ fn prepare_provider_file_request(
     {
         return Err(AppError::new(
             "invalid_input",
-            "Auswahl verlässt den gebundenen Quell-Pane-Root",
+            doppeldecker_core::i18n::tr(
+                "Auswahl verlässt den gebundenen Quell-Pane-Root",
+                "Selection leaves the bound source pane root",
+            ),
         ));
     }
     if let Some(value) = confirmation.as_ref() {
@@ -821,9 +910,29 @@ fn prepare_provider_file_request(
     let mut targets_missing = true;
     for path in &item_paths {
         let name = path.file_name().ok_or_else(|| {
-            AppError::new("invalid_input", "Dateiquelle besitzt keinen sicheren Namen")
+            AppError::new(
+                "invalid_input",
+                doppeldecker_core::i18n::tr(
+                    "Dateiquelle besitzt keinen sicheren Namen",
+                    "File source has no safe filename",
+                ),
+            )
         })?;
-        match target_vfs.stat(&destination.join(name)) {
+        let target_child = if target_vfs.is_local() {
+            destination.join(name)
+        } else {
+            let name_str = name.to_str().ok_or_else(|| {
+                AppError::new(
+                    "invalid_input",
+                    doppeldecker_core::i18n::tr(
+                        "Dateiquelle besitzt keinen UTF-8-Namen",
+                        "File source does not have a valid UTF-8 name",
+                    ),
+                )
+            })?;
+            doppeldecker_core::path::join_remote_path(destination, name_str)
+        };
+        match target_vfs.stat(&target_child) {
             Ok(_) => targets_missing = false,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(AppError::from(error)),
@@ -877,7 +986,11 @@ fn prepare_provider_file_request(
     let target_capabilities = prepared_target.capabilities.unwrap_or_else(|| {
         same_namespace_rename_capabilities(
             target.kind(),
-            vec!["Ersetzen ist für den No-Replace-Rename-Schnellweg nicht erlaubt".into()],
+            vec![doppeldecker_core::i18n::tr(
+                "Ersetzen ist für den No-Replace-Rename-Schnellweg nicht erlaubt",
+                "Replacing is not allowed for the no-replace rename fast path",
+            )
+            .into()],
         )
     });
     let target_transfer_available =
@@ -948,7 +1061,11 @@ fn prepare_provider_file_request(
             conflict_preparation_id: None,
             keep_both_names: Vec::new(),
             keep_both_blocker: Some(
-                "Für diese Auswahl ist kein atomarer kollisionsfreier Commit gebunden.".into(),
+                doppeldecker_core::i18n::tr(
+                    "Für diese Auswahl ist kein atomarer kollisionsfreier Commit gebunden.",
+                    "No atomic collision-free commit is available for this selection.",
+                )
+                .into(),
             ),
             conflicts,
             target_capabilities: target_capabilities.into(),
@@ -1013,7 +1130,10 @@ pub(crate) async fn check_provider_file_operation(
     }) {
         return Err(AppError::new(
             "invalid_input",
-            "Unbekannte Konfliktentscheidung",
+            doppeldecker_core::i18n::tr(
+                "Unbekannte Konfliktentscheidung",
+                "Unknown conflict decision",
+            ),
         ));
     }
     let generation = if choice.is_some() {
@@ -1102,7 +1222,10 @@ fn validate_provider_file_execution_classes(
         if request.overwrite || request.keep_both_preparation_id.is_some() {
             return Err(AppError::new(
                 "invalid_input",
-                "Vollständiges Überspringen darf weder ersetzen noch neue Aliasziele binden",
+                doppeldecker_core::i18n::tr(
+                    "Vollständiges Überspringen darf weder ersetzen noch neue Aliasziele binden",
+                    "Skipping all conflicts must neither overwrite nor bind new alias targets",
+                ),
             ));
         }
         return Ok(());
@@ -1126,7 +1249,10 @@ fn validate_provider_file_execution_classes(
     {
         return Err(AppError::new(
             "plan_drift",
-            "Die bestätigte Ausführungsklasse für Neuanlegen oder Ersetzen stimmt nicht mehr mit der frischen Vorschau überein",
+            doppeldecker_core::i18n::tr(
+                "Die bestätigte Ausführungsklasse für Neuanlegen oder Ersetzen stimmt nicht mehr mit der frischen Vorschau überein",
+                "The confirmed execution class for creating or replacing no longer matches the fresh preview",
+            ),
         ));
     }
     Ok(())
@@ -1149,7 +1275,15 @@ pub(crate) async fn enqueue_provider_file_operation(
         with_provider_file_preparation(&app, &window, &window_state, doppeldecker_core::interactive_file_preparation_notice(request.operation.source.provider_kind(), request.operation.target.provider_kind(), request.operation.kind == "move"), |cancel| {
             let key = serde_json::to_string(&request.operation).map_err(|error| AppError::new("app", error.to_string()))?;
             let keep_both_targets = bound_file_choices(&window_state, &key, request.keep_both_preparation_id.as_deref())?;
-            if request.overwrite && !keep_both_targets.is_empty() { return Err(AppError::new("invalid_input", "Beide behalten darf nicht überschreiben")); }
+            if request.overwrite && !keep_both_targets.is_empty() {
+                return Err(AppError::new(
+                    "invalid_input",
+                    doppeldecker_core::i18n::tr(
+                        "Beide behalten darf nicht überschreiben",
+                        "Keep Both must not overwrite existing files",
+                    ),
+                ));
+            }
             let PreparedProviderFileRequest {
                 items, destination, generated_previous,
                 kind,
@@ -1165,7 +1299,10 @@ pub(crate) async fn enqueue_provider_file_operation(
             if preview.conflicts != expected {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Die Provider-Zielkonflikte haben sich seit der Bestätigung geändert",
+                    doppeldecker_core::i18n::tr(
+                        "Die Provider-Zielkonflikte haben sich seit der Bestätigung geändert",
+                        "Provider target conflicts have changed since confirmation",
+                    ),
                 ));
             }
             validate_provider_file_execution_classes(&request, &preview)?;
@@ -1183,7 +1320,10 @@ pub(crate) async fn enqueue_provider_file_operation(
             {
                 return Err(AppError::new(
                     "unsupported",
-                    "Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden",
+                    doppeldecker_core::i18n::tr(
+                        "Ersetzen ist für diese Zielverbindung weder mit Quarantäne noch als bestätigtes Best Effort gebunden",
+                        "Replacing is neither quarantine-backed nor confirmed as best effort for this target connection",
+                    ),
                 ));
             }
             let remove_source_best_effort_expected = if kind == FileQueueKind::Move
@@ -1192,14 +1332,20 @@ pub(crate) async fn enqueue_provider_file_operation(
                 let source_capabilities = preview.source_capabilities.as_ref().ok_or_else(|| {
                     AppError::new(
                         "unsupported",
-                        "Verschieben ist gesperrt, weil Quellfähigkeiten fehlen",
+                        doppeldecker_core::i18n::tr(
+                            "Verschieben ist gesperrt, weil Quellfähigkeiten fehlen",
+                            "Move is disabled because source capabilities are missing",
+                        ),
                     )
                 })?;
                 if !source_capabilities.remove_source && !source_capabilities.remove_source_best_effort
                 {
                     return Err(AppError::new(
                         "unsupported",
-                        "Verschieben ist gesperrt, weil die Quellentfernung nicht gebunden ist",
+                        doppeldecker_core::i18n::tr(
+                            "Verschieben ist gesperrt, weil die Quellentfernung nicht gebunden ist",
+                            "Move is disabled because source removal is not available",
+                        ),
                     ));
                 }
                 let expected =
@@ -1207,7 +1353,10 @@ pub(crate) async fn enqueue_provider_file_operation(
                 if request.remove_source_best_effort_expected != Some(expected) {
                     return Err(AppError::new(
                         "plan_drift",
-                        "Die bestätigte Ausführungsklasse der Quellentfernung stimmt nicht mehr mit der frischen Vorschau überein",
+                        doppeldecker_core::i18n::tr(
+                            "Die bestätigte Ausführungsklasse der Quellentfernung stimmt nicht mehr mit der frischen Vorschau überein",
+                            "The confirmed source removal execution class no longer matches the fresh preview",
+                        ),
                     ));
                 }
                 Some(expected)
@@ -1215,7 +1364,10 @@ pub(crate) async fn enqueue_provider_file_operation(
                 if request.remove_source_best_effort_expected.is_some() && !preview.skip_only {
                     return Err(AppError::new(
                         "invalid_input",
-                        "Diese Dateioperation darf keine Quellentfernungsklasse binden",
+                        doppeldecker_core::i18n::tr(
+                            "Diese Dateioperation darf keine Quellentfernungsklasse binden",
+                            "This file operation must not bind a source removal class",
+                        ),
                     ));
                 }
                 None
@@ -1319,7 +1471,11 @@ pub(crate) async fn check_local_file_operation(
             conflict_preparation_id: None,
             keep_both_names: Vec::new(),
             keep_both_blocker: Some(
-                "Für diese Auswahl ist kein atomarer kollisionsfreier Commit gebunden.".into(),
+                doppeldecker_core::i18n::tr(
+                    "Für diese Auswahl ist kein atomarer kollisionsfreier Commit gebunden.",
+                    "No atomic collision-free commit is available for this selection.",
+                )
+                .into(),
             ),
             target_capabilities: ProviderFileCapabilitiesPayload {
                 provider: ProviderKind::Local,
@@ -1381,7 +1537,10 @@ fn enqueue_file_operation(
     if request.overwrite && !keep_both_targets.is_empty() {
         return Err(AppError::new(
             "invalid_input",
-            "Beide behalten darf nicht überschreiben",
+            doppeldecker_core::i18n::tr(
+                "Beide behalten darf nicht überschreiben",
+                "Keep Both must not overwrite existing files",
+            ),
         ));
     }
     let item_paths: Vec<PathBuf> = request.items.iter().map(expand_home_path).collect();
@@ -1404,7 +1563,10 @@ fn enqueue_file_operation(
     if request.overwrite && current != expected_conflicts {
         return Err(AppError::new(
             "plan_drift",
-            "Die Zielkonflikte haben sich seit der Bestätigung geändert; bitte erneut prüfen",
+            doppeldecker_core::i18n::tr(
+                "Die Zielkonflikte haben sich seit der Bestätigung geändert; bitte erneut prüfen",
+                "Target conflicts have changed since confirmation; please review again",
+            ),
         ));
     }
     // `find_recursive_conflicts` liefert bereits vollständige Zielpfade.
@@ -1512,7 +1674,10 @@ impl ResumePreparationSlot {
         if self.is_active() {
             return Err(AppError::new(
                 "busy",
-                "Eine fortsetzbare Kopie wird bereits vorbereitet",
+                doppeldecker_core::i18n::tr(
+                    "Eine fortsetzbare Kopie wird bereits vorbereitet",
+                    "A resumable copy is already being prepared",
+                ),
             ));
         }
         let cancel = doppeldecker_core::Cancel::new();
@@ -1574,7 +1739,10 @@ pub(crate) async fn enqueue_resumable_copy(
                 .ok_or_else(|| {
                     AppError::new(
                         "invalid_input",
-                        "Fortsetzbarer Download benötigt eine Anfragekennung",
+                        doppeldecker_core::i18n::tr(
+                            "Fortsetzbarer Download benötigt eine Anfragekennung",
+                            "Resumable download requires a request ID",
+                        ),
                     )
                 })?,
         )
@@ -1615,7 +1783,10 @@ pub(crate) async fn enqueue_resumable_copy(
             {
                 return Err(AppError::new(
                     "invalid_input",
-                    "Fortsetzbarer Download benötigt das aktuelle WebDAV-, FTPS- oder SFTP-Pane",
+                    doppeldecker_core::i18n::tr(
+                        "Fortsetzbarer Download benötigt das aktuelle WebDAV-, FTPS- oder SFTP-Pane",
+                        "Resumable download requires the current WebDAV, FTPS, or SFTP pane",
+                    ),
                 ));
             }
             let resolved = crate::bidirectional_commands::resolve_endpoint(&app, &state, request);
@@ -1736,7 +1907,13 @@ fn ensure_resume_preparation_active(cancel: &doppeldecker_core::Cancel) -> Resul
 }
 
 fn resume_preparation_cancelled() -> AppError {
-    AppError::new("interrupted", "Downloadvorbereitung abgebrochen")
+    AppError::new(
+        "interrupted",
+        doppeldecker_core::i18n::tr(
+            "Downloadvorbereitung abgebrochen",
+            "Download preparation cancelled",
+        ),
+    )
 }
 
 #[tauri::command]
@@ -1803,11 +1980,19 @@ pub(crate) async fn trash_paths(
             if !recovery.is_clean() {
                 return Err(AppError::new(
                     "app",
-                    format!(
-                        "Papierkorb-Recovery ist noch ungeklärt: {}{}",
-                        recovery.recovery_paths.join(", "),
-                        recovery.errors.join("; ")
-                    ),
+                    if doppeldecker_core::i18n::is_en() {
+                        format!(
+                            "Trash recovery is still unresolved: {}{}",
+                            recovery.recovery_paths.join(", "),
+                            recovery.errors.join("; ")
+                        )
+                    } else {
+                        format!(
+                            "Papierkorb-Recovery ist noch ungeklärt: {}{}",
+                            recovery.recovery_paths.join(", "),
+                            recovery.errors.join("; ")
+                        )
+                    },
                 ));
             }
             trash_items(&paths, &sandbox, &journal_dir).map_err(AppError::from)
@@ -1866,7 +2051,10 @@ pub(crate) async fn create_provider_folder(
         if endpoint.provider_kind() == ProviderKind::Local {
             return Err(AppError::new(
                 "invalid_input",
-                "Lokale Ordner verwenden den descriptor-relativen lokalen Command",
+                doppeldecker_core::i18n::tr(
+                    "Lokale Ordner verwenden den descriptor-relativen lokalen Command",
+                    "Local folders use the descriptor-relative local command",
+                ),
             ));
         }
         let name =
@@ -1913,9 +2101,12 @@ pub(crate) async fn rename_path(
         with_reserved_operation(&app, label, &window_state, || {
             doppeldecker_core::fileops::rename(&vfs, &old, &new_name, &sandbox)
                 .map_err(AppError::from)?;
-            let parent = old
-                .parent()
-                .ok_or_else(|| AppError::new("app", "Kein übergeordneter Ordner"))?;
+            let parent = old.parent().ok_or_else(|| {
+                AppError::new(
+                    "app",
+                    doppeldecker_core::i18n::tr("Kein übergeordneter Ordner", "No parent folder"),
+                )
+            })?;
             Ok(parent.join(new_name.trim()).to_string_lossy().into_owned())
         })
     })
@@ -2424,7 +2615,7 @@ mod tests {
         let wire: serde_json::Value =
             serde_json::from_str(include_str!("../../tools/tests/routine-file-wire.json")).unwrap();
         let endpoint = &wire["endpoint"];
-        let limits = vec![doppeldecker_core::sftp::SFTP_WRITE_LIMITATION.to_owned()];
+        let limits = vec![doppeldecker_core::sftp::sftp_write_limitation().to_owned()];
         let plan = RemoteDeletePlan {
             root: "/".into(),
             root_identity: RootIdentity::Sftp(SftpRootIdentity {
@@ -2479,8 +2670,8 @@ mod tests {
                 quarantine: false,
                 permanent: true,
                 limitations: vec![
-                    doppeldecker_core::sftp::SFTP_WRITE_LIMITATION.into(),
-                    doppeldecker_core::sftp::SFTP_DELETE_LIMITATION.into(),
+                    doppeldecker_core::sftp::sftp_write_limitation().into(),
+                    doppeldecker_core::sftp::sftp_delete_limitation().into(),
                 ],
                 blockers: Vec::new(),
             },
@@ -2703,6 +2894,7 @@ mod tests {
             mode: None,
             device: None,
             inode: None,
+            inode_high: None,
             content_hash: None,
             parent_inheritance: None,
         };

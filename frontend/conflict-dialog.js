@@ -1,15 +1,22 @@
+import { t } from "./i18n.js";
 import { cancelOwnedModal, showOwnedModal } from "./modal.js";
 import { $, escapeHtml, fmtBytes, fmtEntryDate } from "./ui-utils.js";
 
 function entryHtml(entry, role) {
-  const kind = { file: "Datei", directory: "Ordner", symlink: "Symlink", special: "Spezialdatei" };
-  const time = entry?.mtime == null ? "Unbekannt" : (fmtEntryDate(entry.mtime) || "Unbekannt");
+  const kind = {
+    file: t("ws.conflict.kind.file"),
+    directory: t("ws.conflict.kind.directory"),
+    symlink: t("ws.conflict.kind.symlink"),
+    special: t("ws.conflict.kind.special"),
+  };
+  const unknown = t("ws.conflict.unknown");
+  const time = entry?.mtime == null ? unknown : (fmtEntryDate(entry.mtime) || unknown);
   return `<section class="conflict-endpoint"><h3>${escapeHtml(role)}</h3>` +
-    `<code class="conflict-root">${escapeHtml(entry?.endpoint ?? "Unbekannt")}</code>` +
-    `<dl><dt>Vorhanden</dt><dd>${entry?.exists ? "Ja" : "Nein"}</dd>` +
-    `<dt>Typ</dt><dd>${entry?.exists ? (kind[entry.kind] || "Unbekannt") : "—"}</dd>` +
-    `<dt>Größe</dt><dd>${entry?.exists ? (entry.size == null ? "Unbekannt" : fmtBytes(entry.size)) : "—"}</dd>` +
-    `<dt>Geändert</dt><dd>${entry?.exists ? escapeHtml(time) : "—"}</dd></dl></section>`;
+    `<code class="conflict-root">${escapeHtml(entry?.endpoint ?? unknown)}</code>` +
+    `<dl><dt>${escapeHtml(t("ws.conflict.field.exists"))}</dt><dd>${escapeHtml(entry?.exists ? t("ws.conflict.yes") : t("ws.conflict.no"))}</dd>` +
+    `<dt>${escapeHtml(t("ws.conflict.field.type"))}</dt><dd>${escapeHtml(entry?.exists ? (kind[entry.kind] || unknown) : "—")}</dd>` +
+    `<dt>${escapeHtml(t("ws.conflict.field.size"))}</dt><dd>${escapeHtml(entry?.exists ? (entry.size == null ? unknown : fmtBytes(entry.size)) : "—")}</dd>` +
+    `<dt>${escapeHtml(t("ws.conflict.field.modified"))}</dt><dd>${entry?.exists ? escapeHtml(time) : "—"}</dd></dl></section>`;
 }
 
 function limitationsHtml(title, label, values, expanded = false) {
@@ -34,7 +41,7 @@ function limitationsHtml(title, label, values, expanded = false) {
  * }} options
  * @returns {Promise<string | number | null | undefined>}
  */
-export function conflictChoiceModal({ title, conflicts, leftRole = "Quelle", rightRole = "Ziel", choices, note = "", replacementBlockers = [], sourceReadLimitations = [], loadChoices = null, signal = null }) {
+export function conflictChoiceModal({ title, conflicts, leftRole = t("ws.conflict.role.source"), rightRole = t("ws.conflict.role.target"), choices, note = "", replacementBlockers = [], sourceReadLimitations = [], loadChoices = null, signal = null }) {
   return new Promise(resolve => {
     let modalToken = null;
     let finished = false;
@@ -53,8 +60,8 @@ export function conflictChoiceModal({ title, conflicts, leftRole = "Quelle", rig
       $("#modal-title").textContent = title;
       const body = $("#modal-body");
       body.innerHTML = `<p class="modal-description">${escapeHtml(note)}</p>` +
-        limitationsHtml("Quellgrenzen und Auslassungen", "Quellgrenzen und Auslassungen", sourceReadLimitations, true) +
-        limitationsHtml("Ersetzen nicht verfügbar", "Grenzen beim Ersetzen", replacementBlockers, true) +
+        limitationsHtml(t("ws.conflict.sourceLimitations"), t("ws.conflict.sourceLimitations"), sourceReadLimitations, true) +
+        limitationsHtml(t("ws.conflict.replaceUnavailableTitle"), t("ws.conflict.replaceUnavailableAria"), replacementBlockers, true) +
         `<div class="conflict-list">${conflicts.map((conflict, index) => {
           const content = `<div class="conflict-columns">${entryHtml(conflict.left || conflict.source, leftRole)}${entryHtml(conflict.right || conflict.target, rightRole)}</div>`;
           return conflicts.length === 1
@@ -75,7 +82,7 @@ export function conflictChoiceModal({ title, conflicts, leftRole = "Quelle", rig
       bar.replaceChildren();
       const cancel = document.createElement("button");
       cancel.className = "btn ghost";
-      cancel.textContent = "Abbrechen";
+      cancel.textContent = t("ws.common.cancel");
       cancel.addEventListener("click", () => finish(null));
       bar.append(cancel);
       const renderChoices = values => {
@@ -108,7 +115,7 @@ export function conflictChoiceModal({ title, conflicts, leftRole = "Quelle", rig
         const status = document.createElement("p");
         status.className = "modal-description";
         status.setAttribute("role", "status");
-        status.textContent = "Verfügbare Aktionen und neue Namen werden geprüft …";
+        status.textContent = t("ws.conflict.checkingChoices");
         body.querySelector(".conflict-decisions").before(status);
         Promise.resolve().then(loadChoices).then(updated => {
           if (finished || !status.isConnected) return;
@@ -120,7 +127,7 @@ export function conflictChoiceModal({ title, conflicts, leftRole = "Quelle", rig
           }
         }).catch(error => {
           if (!finished && status.isConnected) {
-            status.textContent = `Prüfung fehlgeschlagen: ${error?.message || error}. Überspringen oder abbrechen bleibt möglich.`;
+            status.textContent = t("ws.conflict.checkFailed", { error: error?.message || error });
           }
         });
       }

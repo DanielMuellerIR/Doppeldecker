@@ -7,6 +7,7 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::i18n::{is_en, tr};
 use crate::vfs::CompleteDirectoryListing;
 use crate::{coded_error, error_code, Cancel, Entry, ErrorCode, SftpVfs, Vfs};
 use unicode_normalization::UnicodeNormalization;
@@ -27,7 +28,10 @@ impl NameSearchOptions {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Die Namenssuche braucht 1 bis 1024 Bytes Suchtext ohne NUL-Zeichen",
+                tr(
+                    "Die Namenssuche braucht 1 bis 1024 Bytes Suchtext ohne NUL-Zeichen",
+                    "Name search requires 1 to 1024 bytes of search text without NUL characters",
+                ),
             ));
         }
         Ok(())
@@ -171,7 +175,10 @@ impl NameSearchReader for SftpNameSearchReader<'_> {
                 Err(coded_error(
                     io::ErrorKind::Interrupted,
                     ErrorCode::PlanDrift,
-                    "SFTP-Sitzung wechselte während der Namenssuche",
+                    tr(
+                        "SFTP-Sitzung wechselte während der Namenssuche",
+                        "SFTP session changed during name search",
+                    ),
                 ))
             }
         };
@@ -225,7 +232,7 @@ pub fn search_names(
     on_update: &mut dyn FnMut(&NameSearchUpdate),
 ) -> io::Result<NameSearchStats> {
     options.validate()?;
-    if !root.is_absolute()
+    if !crate::path::is_local_or_remote_absolute(root)
         || root
             .components()
             .any(|part| matches!(part, Component::ParentDir))
@@ -239,7 +246,10 @@ pub fn search_names(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Ungültiger Suchroot oder ungültige Suchgrenze",
+            tr(
+                "Ungültiger Suchroot oder ungültige Suchgrenze",
+                "Invalid search root or search limit",
+            ),
         ));
     }
     let needle = comparable_name(&options.query, options.case_sensitive);
@@ -262,10 +272,17 @@ pub fn search_names(
             break;
         }
         if update.stats.directories >= limits.directories {
-            limited = Some(format!(
-                "Anfragegrenze von {} Verzeichnissen erreicht",
-                limits.directories
-            ));
+            limited = Some(if is_en() {
+                format!(
+                    "Request limit of {} directories reached",
+                    limits.directories
+                )
+            } else {
+                format!(
+                    "Anfragegrenze von {} Verzeichnissen erreicht",
+                    limits.directories
+                )
+            });
             break;
         }
         update.stats.directories += 1;
@@ -281,7 +298,11 @@ pub fn search_names(
                         limits.issues,
                         &directory,
                         ErrorCode::InvalidData,
-                        "Das Verzeichnislisting ist unvollständig".into(),
+                        tr(
+                            "Das Verzeichnislisting ist unvollständig",
+                            "The directory listing is incomplete",
+                        )
+                        .into(),
                     );
                 }
                 for message in listing.omissions {
@@ -300,10 +321,11 @@ pub fn search_names(
                         break;
                     }
                     if update.stats.entries >= limits.entries {
-                        limited = Some(format!(
-                            "Scanbegrenzung von {} Einträgen erreicht",
-                            limits.entries
-                        ));
+                        limited = Some(if is_en() {
+                            format!("Scan limit of {} entries reached", limits.entries)
+                        } else {
+                            format!("Scanbegrenzung von {} Einträgen erreicht", limits.entries)
+                        });
                         break;
                     }
                     update.stats.entries += 1;
@@ -315,7 +337,11 @@ pub fn search_names(
                             limits.issues,
                             &directory,
                             ErrorCode::InvalidData,
-                            format!("Nicht sicher adressierbarer Name: {}", entry.name),
+                            if is_en() {
+                                format!("Not safely addressable name: {}", entry.name)
+                            } else {
+                                format!("Nicht sicher adressierbarer Name: {}", entry.name)
+                            },
                         );
                         continue;
                     }
@@ -350,7 +376,13 @@ pub fn search_names(
                             .saturating_mul(2)
                             .saturating_add(entry.name.len().saturating_mul(2));
                         if hit_bytes.saturating_add(bytes) > limits.path_bytes {
-                            limited = Some("Pfadspeichergrenze für Suchtreffer erreicht".into());
+                            limited = Some(
+                                tr(
+                                    "Pfadspeichergrenze für Suchtreffer erreicht",
+                                    "Path memory limit for search hits reached",
+                                )
+                                .into(),
+                            );
                             break;
                         }
                         hit_bytes += bytes;
@@ -367,10 +399,11 @@ pub fn search_names(
                             is_symlink: entry.is_symlink,
                         });
                         if update.stats.hits >= limits.hits {
-                            limited = Some(format!(
-                                "Treffergrenze von {} Treffern erreicht",
-                                limits.hits
-                            ));
+                            limited = Some(if is_en() {
+                                format!("Hit limit of {} matches reached", limits.hits)
+                            } else {
+                                format!("Treffergrenze von {} Treffern erreicht", limits.hits)
+                            });
                             break;
                         }
                     }
@@ -381,7 +414,13 @@ pub fn search_names(
                             || pending.len() >= limits.pending_directories
                             || pending_bytes.saturating_add(bytes) > limits.path_bytes
                         {
-                            limited = Some("Speicher- oder Tiefengrenze der Suche erreicht".into());
+                            limited = Some(
+                                tr(
+                                    "Speicher- oder Tiefengrenze der Suche erreicht",
+                                    "Search memory or depth limit reached",
+                                )
+                                .into(),
+                            );
                             break;
                         }
                         pending_bytes += bytes;
@@ -694,6 +733,7 @@ mod tests {
             mode: None,
             device: None,
             inode: None,
+            inode_high: None,
             hard_links: None,
         }
     }

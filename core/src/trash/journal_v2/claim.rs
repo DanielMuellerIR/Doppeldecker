@@ -2,6 +2,7 @@
 //! Layouts. Die native Ankerwahl und die produktive Transfer-/Recovery-Anbindung
 //! bleiben getrennte Schritte. Kein Drop führt eine Dateiwirkung aus.
 use super::*;
+use crate::i18n::{is_en, tr};
 #[cfg(target_os = "macos")]
 use crate::local_fs::dir_flags;
 use crate::local_fs::{mount_identity_from_fd, RootHandle};
@@ -68,7 +69,10 @@ impl ClaimRun {
     ) -> io::Result<Self> {
         super::super::validate_batch(items)?;
         if selected.is_some_and(|values| values.len() != items.len()) {
-            return Err(invalid("Unvollständige Quellauswahl"));
+            return Err(invalid(tr(
+                "Unvollständige Quellauswahl",
+                "Incomplete source selection",
+            )));
         }
         let journal_parent = directory_evidence(&layout.journal, false)?;
         let anchor = directory_evidence(&layout.anchor, false)?;
@@ -83,21 +87,30 @@ impl ClaimRun {
                 .as_ref()
                 .is_some_and(|value| value.mount != files.mount)
         {
-            return Err(denied("Claim, Daten und Info brauchen denselben Mount"));
+            return Err(denied(tr(
+                "Claim, Daten und Info brauchen denselben Mount",
+                "Claim, data, and info must use the same mount",
+            )));
         }
         for root in [&layout.anchor, &layout.files, &layout.journal]
             .into_iter()
             .chain(layout.info.as_ref())
         {
             if items.iter().any(|item| root.path().starts_with(item)) {
-                return Err(denied("Hilfswurzel liegt im ausgewählten Teilbaum"));
+                return Err(denied(tr(
+                    "Hilfswurzel liegt im ausgewählten Teilbaum",
+                    "Helper root is inside the selected subtree",
+                )));
             }
             if let Some(sandbox) = &layout.sandbox {
                 let checked = RootHandle::open_beneath(sandbox, root.path())?;
                 if checked.identity() != root.identity()
                     || checked.current_mount_identity()? != root.current_mount_identity()?
                 {
-                    return Err(denied("Hilfswurzel verlässt den gehaltenen Sandbox-Root"));
+                    return Err(denied(tr(
+                        "Hilfswurzel verlässt den gehaltenen Sandbox-Root",
+                        "Helper root is outside the held sandbox root",
+                    )));
                 }
             }
         }
@@ -114,12 +127,20 @@ impl ClaimRun {
         let mut entries = Vec::new();
         let mut targets = std::collections::HashSet::new();
         for (index, item) in items.iter().enumerate() {
-            let parent = item
-                .parent()
-                .ok_or_else(|| denied("Quell-Elternordner fehlt"))?;
+            let parent = item.parent().ok_or_else(|| {
+                denied(tr(
+                    "Quell-Elternordner fehlt",
+                    "Source parent directory is missing",
+                ))
+            })?;
             let root = match selected {
                 Some(values) if values[index].0.path() == parent => values[index].0.clone(),
-                Some(_) => return Err(denied("Gehaltene Quellauswahl passt nicht zum Elternpfad")),
+                Some(_) => {
+                    return Err(denied(tr(
+                        "Gehaltene Quellauswahl passt nicht zum Elternpfad",
+                        "Held source selection does not match the parent path",
+                    )));
+                }
                 None => match &layout.sandbox {
                     Some(sandbox) => RootHandle::open_beneath(sandbox, parent)?,
                     None => RootHandle::open_nofollow(parent)?,
@@ -131,15 +152,23 @@ impl ClaimRun {
                     if checked.identity() != root.identity()
                         || checked.current_mount_identity()? != root.current_mount_identity()?
                     {
-                        return Err(denied("Gehaltene Quellauswahl verlässt die Sandboxbindung"));
+                        return Err(denied(tr(
+                            "Gehaltene Quellauswahl verlässt die Sandboxbindung",
+                            "Held source selection is outside the sandbox",
+                        )));
                     }
                 }
             }
             let source_parent = snapshot(&root)?;
             if source_parent.mount != files.mount {
-                return Err(denied("Quelle liegt auf anderem Mount"));
+                return Err(denied(tr(
+                    "Quelle liegt auf anderem Mount",
+                    "Source is on a different mount",
+                )));
             }
-            let name = item.file_name().ok_or_else(|| denied("Quellname fehlt"))?;
+            let name = item
+                .file_name()
+                .ok_or_else(|| denied(tr("Quellname fehlt", "Source name is missing")))?;
             let expected = identity(root.fd(), name)?
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
             if selected.is_some_and(|values| {
@@ -151,9 +180,10 @@ impl ClaimRun {
                         file_type: value.file_type,
                     })
             }) {
-                return Err(denied(
+                return Err(denied(tr(
                     "Quellauswahl änderte sich während der Layoutvorbereitung",
-                ));
+                    "Source selection changed while preparing the layout",
+                )));
             }
             check_entry_mount(&root, name, &expected)?;
             let limit = if layout.info.is_some() {
@@ -268,7 +298,10 @@ impl ClaimRun {
         if evidence.mount != intent.anchor.mount
             || evidence.identity.device != intent.anchor.identity.device
         {
-            return Err(denied("Neuer Bereich liegt auf anderem Mount"));
+            return Err(denied(tr(
+                "Neuer Bereich liegt auf anderem Mount",
+                "New area is on a different mount",
+            )));
         }
         self.check_layout()?;
         let marker = create_private_file(child.fd(), os_name(&intent.marker_name))?;
@@ -308,10 +341,13 @@ impl ClaimRun {
             .journal
             .entries
             .get(index)
-            .ok_or_else(|| denied("Unbekannter Claim-Eintrag"))?
+            .ok_or_else(|| denied(tr("Unbekannter Claim-Eintrag", "Unknown claim entry")))?
             .clone();
         if entry.phase != EntryPhase::Planned {
-            return Err(denied("Eintrag wurde bereits beansprucht"));
+            return Err(denied(tr(
+                "Eintrag wurde bereits beansprucht",
+                "Entry has already been claimed",
+            )));
         }
         self.check_source(index)?;
         let mut next = self.journal.clone();
@@ -367,7 +403,7 @@ impl ClaimRun {
             .journal
             .entries
             .get(index)
-            .ok_or_else(|| denied("Unbekannter Restore-Eintrag"))?
+            .ok_or_else(|| denied(tr("Unbekannter Restore-Eintrag", "Unknown restore entry")))?
             .clone();
         if !matches!(
             entry.phase,
@@ -377,17 +413,23 @@ impl ClaimRun {
                 | EntryPhase::InfoPublishIntent
                 | EntryPhase::InfoReady
         ) {
-            return Err(denied(
+            return Err(denied(tr(
                 "Eintrag besitzt keinen rücksetzbaren privaten Claim",
-            ));
+                "Entry has no restorable private claim",
+            )));
         }
-        let actual = entry
-            .claimed
-            .as_ref()
-            .ok_or_else(|| denied("Beobachtete Claim-Identität fehlt"))?;
+        let actual = entry.claimed.as_ref().ok_or_else(|| {
+            denied(tr(
+                "Beobachtete Claim-Identität fehlt",
+                "Observed claim identity is missing",
+            ))
+        })?;
         let area = self.area.as_ref().expect("area_ready").clone();
         if identity(area.fd(), os_name(&entry.private_name))?.as_ref() != Some(actual) {
-            return Err(denied("Privater Claim änderte seine Identität"));
+            return Err(denied(tr(
+                "Privater Claim änderte seine Identität",
+                "Private claim identity changed",
+            )));
         }
         let mut next = self.journal.clone();
         next.entries[index].phase = EntryPhase::RestoreIntent;
@@ -398,7 +440,10 @@ impl ClaimRun {
         self.check_source(index)?;
         let area = self.area.as_ref().expect("area_ready").clone();
         if identity(area.fd(), os_name(&entry.private_name))?.as_ref() != Some(actual) {
-            return Err(denied("Privater Claim änderte seine Identität"));
+            return Err(denied(tr(
+                "Privater Claim änderte seine Identität",
+                "Private claim identity changed",
+            )));
         }
         renameat_with(
             area.fd(),
@@ -413,7 +458,10 @@ impl ClaimRun {
                 != Some(actual)
                 || identity(area.fd(), os_name(&entry.private_name))?.is_some()
             {
-                return Err(denied("Restore-Abschluss nicht belegt"));
+                return Err(denied(tr(
+                    "Restore-Abschluss nicht belegt",
+                    "Restore completion could not be verified",
+                )));
             }
             fsync(area.fd())?;
             fsync(self.source(index)?.fd())?;
@@ -430,20 +478,31 @@ impl ClaimRun {
         self.sources
             .get(index)
             .and_then(Option::as_ref)
-            .ok_or_else(|| denied("Quell-Elternhandle für diese Phase fehlt"))
+            .ok_or_else(|| {
+                denied(tr(
+                    "Quell-Elternhandle für diese Phase fehlt",
+                    "Source parent handle is missing for this phase",
+                ))
+            })
     }
 
     fn check_source(&self, index: usize) -> io::Result<()> {
         let root = self.source(index)?;
         if snapshot(root)? != self.journal.entries[index].source_parent {
-            return Err(denied("Quell-Elternbindung änderte sich"));
+            return Err(denied(tr(
+                "Quell-Elternbindung änderte sich",
+                "Source parent binding changed",
+            )));
         }
         Ok(())
     }
 
     fn check_layout(&self) -> io::Result<()> {
         if self.poisoned {
-            return Err(denied("Ungeklärter Lauf verlangt Recovery"));
+            return Err(denied(tr(
+                "Ungeklärter Lauf verlangt Recovery",
+                "Run outcome is unclear and requires recovery",
+            )));
         }
         if directory_evidence(&self.layout.journal, false)? != self.journal.journal_parent
             || self.layout.sandbox.as_ref().map(snapshot).transpose()? != self.journal.sandbox
@@ -458,24 +517,28 @@ impl ClaimRun {
                 .transpose()?
                 != self.journal.trash.info
         {
-            return Err(denied(
+            return Err(denied(tr(
                 "Gehaltene Layoutrechte oder Identität änderten sich",
-            ));
+                "Permissions or identity of the held layout changed",
+            )));
         }
         Ok(())
     }
 
     fn check_area(&self) -> io::Result<()> {
         self.check_layout()?;
-        let expected = self
-            .journal
-            .area
-            .as_ref()
-            .ok_or_else(|| denied("Privater Bereich noch nicht dauerhaft bereit"))?;
-        let area = self
-            .area
-            .as_ref()
-            .ok_or_else(|| denied("Privater Bereich nicht gehalten"))?;
+        let expected = self.journal.area.as_ref().ok_or_else(|| {
+            denied(tr(
+                "Privater Bereich noch nicht dauerhaft bereit",
+                "Private area is not yet durably ready",
+            ))
+        })?;
+        let area = self.area.as_ref().ok_or_else(|| {
+            denied(tr(
+                "Privater Bereich nicht gehalten",
+                "No handle is held for the private area",
+            ))
+        })?;
         let observed = directory_evidence(area, true)?;
         if observed.identity != expected.identity
             || observed.owner != expected.owner
@@ -485,7 +548,10 @@ impl ClaimRun {
             || identity(self.layout.anchor.fd(), os_name(&expected.name))?.as_ref()
                 != Some(&expected.identity)
         {
-            return Err(denied("Privater Bereich wurde ausgetauscht"));
+            return Err(denied(tr(
+                "Privater Bereich wurde ausgetauscht",
+                "Private area was replaced",
+            )));
         }
         let fd = openat(
             area.fd(),
@@ -494,14 +560,20 @@ impl ClaimRun {
             Mode::empty(),
         )?;
         if from_stat(&fstat(&fd)?) != expected.marker_identity {
-            return Err(denied("Laufmarker wurde ausgetauscht"));
+            return Err(denied(tr(
+                "Laufmarker wurde ausgetauscht",
+                "Run marker was replaced",
+            )));
         }
         let mut content = Vec::new();
         File::from(fd).take(128).read_to_end(&mut content)?;
         if content != marker_content(&expected.marker_nonce, self.journal.effective_uid)
             || blake3::hash(&content).as_bytes() != &expected.marker_digest
         {
-            return Err(denied("Laufmarker stimmt nicht mehr überein"));
+            return Err(denied(tr(
+                "Laufmarker stimmt nicht mehr überein",
+                "Run marker no longer matches",
+            )));
         }
         Ok(())
     }
@@ -511,10 +583,13 @@ impl ClaimRun {
         self.check_layout()?;
         let payload = serde_json::to_vec(next).map_err(io::Error::other)?;
         if payload.len() as u64 > super::super::MAX_JOURNAL_BYTES {
-            return Err(denied("Journal ist zu groß"));
+            return Err(denied(tr("Journal ist zu groß", "Journal is too large")));
         }
         if identity(self.layout.journal.fd(), &self.journal_name)? != self.journal_identity {
-            return Err(denied("Journalname wurde ausgetauscht"));
+            return Err(denied(tr(
+                "Journalname wurde ausgetauscht",
+                "Journal name was replaced",
+            )));
         }
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
@@ -539,7 +614,10 @@ impl ClaimRun {
             if identity(self.layout.journal.fd(), &temp)?.as_ref() != Some(&created)
                 || identity(self.layout.journal.fd(), &self.journal_name)? != self.journal_identity
             {
-                return Err(denied("Journaltemp oder Zielname änderte sich"));
+                return Err(denied(tr(
+                    "Journaltemp oder Zielname änderte sich",
+                    "Temporary journal file or target name changed",
+                )));
             }
             Ok(())
         })();
@@ -632,7 +710,11 @@ impl ClaimRun {
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("Privater Papierkorblauf ist ungeklärt: {cause}"),
+                if is_en() {
+                    format!("Private trash operation has an unclear outcome: {cause}")
+                } else {
+                    format!("Privater Papierkorblauf ist ungeklärt: {cause}")
+                },
             ),
             &paths,
         )
@@ -700,13 +782,17 @@ fn directory_evidence(root: &RootHandle, private: bool) -> io::Result<DirectoryE
         || evidence.mode & if private { 0o077 } else { 0o022 } != 0
         || !acl_safe(acl.as_ref(), private)
     {
-        return Err(denied(
+        return Err(denied(tr(
             "Namensraum ist nicht belegbar privat beziehungsweise exklusiv",
-        ));
+            "Namespace could not be verified as private or exclusive",
+        )));
     }
     // Zwei Reads dürfen keinen wechselnden ACL-Stand als denselben Beleg tarnen.
     if snapshot(root)? != evidence {
-        return Err(denied("Namensraumrechte änderten sich während der Prüfung"));
+        return Err(denied(tr(
+            "Namensraumrechte änderten sich während der Prüfung",
+            "Namespace permissions changed during verification",
+        )));
     }
     Ok(evidence)
 }
@@ -749,7 +835,12 @@ fn permission_model(mount: &LocalMountIdentity) -> io::Result<()> {
     let known = {
         match std::fs::read("/sys/fs/selinux/enforce") {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(denied("SELinux benötigt einen belegten Kontextadapter")),
+            _ => {
+                return Err(denied(tr(
+                    "SELinux benötigt einen belegten Kontextadapter",
+                    "SELinux requires a verified context adapter",
+                )));
+            }
         }
         matches!(
             mount.fs_type.as_str(),
@@ -757,7 +848,10 @@ fn permission_model(mount: &LocalMountIdentity) -> io::Result<()> {
         ) && mount.mount_flags & libc::ST_RDONLY == 0
     };
     if !known {
-        return Err(denied("Unbelegtes oder nur lesbares Rechte-/Owner-Modell"));
+        return Err(denied(tr(
+            "Unbelegtes oder nur lesbares Rechte-/Owner-Modell",
+            "Permission and ownership model is unverified or read-only",
+        )));
     }
     Ok(())
 }
@@ -765,12 +859,15 @@ fn permission_model(mount: &LocalMountIdentity) -> io::Result<()> {
 fn mount_evidence(mount: &LocalMountIdentity) -> io::Result<MountEvidence> {
     #[cfg(target_os = "macos")]
     return Ok(MountEvidence::Macos {
-        fsid: mount
-            .fsid
-            .clone()
-            .try_into()
-            .map_err(|_| invalid("FSID ist nicht acht Bytes lang"))?,
-        volume_id: mount.volume_id.ok_or_else(|| invalid("Volume-ID fehlt"))?,
+        fsid: mount.fsid.clone().try_into().map_err(|_| {
+            invalid(tr(
+                "FSID ist nicht acht Bytes lang",
+                "FSID is not eight bytes long",
+            ))
+        })?,
+        volume_id: mount
+            .volume_id
+            .ok_or_else(|| invalid(tr("Volume-ID fehlt", "Volume ID is missing")))?,
         fs_type: mount.fs_type.clone(),
         mount_flags: mount.mount_flags,
     });
@@ -779,12 +876,16 @@ fn mount_evidence(mount: &LocalMountIdentity) -> io::Result<MountEvidence> {
         let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
         let compact = text.trim().replace('-', "");
         if compact.len() != 32 || !compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(invalid("Boot-ID ist ungültig"));
+            return Err(invalid(tr("Boot-ID ist ungültig", "Boot ID is invalid")));
         }
         let mut boot_id = [0; 16];
         for (index, byte) in boot_id.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&compact[index * 2..index * 2 + 2], 16)
-                .map_err(|_| invalid("Boot-ID enthält ungültige Bytes"))?;
+            *byte = u8::from_str_radix(&compact[index * 2..index * 2 + 2], 16).map_err(|_| {
+                invalid(tr(
+                    "Boot-ID enthält ungültige Bytes",
+                    "Boot ID contains invalid bytes",
+                ))
+            })?;
         }
         Ok(MountEvidence::Linux {
             boot_id,
@@ -803,7 +904,10 @@ fn check_entry_mount(
     expected: &ObjectIdentity,
 ) -> io::Result<()> {
     if expected.device != parent.identity().0 {
-        return Err(denied("Ausgewählter Eintrag liegt auf anderem Gerät"));
+        return Err(denied(tr(
+            "Ausgewählter Eintrag liegt auf anderem Gerät",
+            "Selected entry is on a different device",
+        )));
     }
     #[cfg(target_os = "linux")]
     let fd = openat(
@@ -821,7 +925,10 @@ fn check_entry_mount(
     if from_stat(&fstat(&fd)?) != *expected
         || mount_identity_from_fd(&fd)? != parent.current_mount_identity()?
     {
-        return Err(denied("Ausgewählter Eintrag ist Mountpunkt oder driftete"));
+        return Err(denied(tr(
+            "Ausgewählter Eintrag ist Mountpunkt oder driftete",
+            "Selected entry is a mount point or has changed",
+        )));
     }
     Ok(())
 }

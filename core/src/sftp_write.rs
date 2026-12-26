@@ -7,6 +7,7 @@
 use super::interactive_read::Attributes;
 use super::*;
 use crate::error::{coded_error, with_recovery_context, ErrorCode};
+use crate::i18n::{is_en, tr};
 use crate::local_staging::RemoteTempIntent;
 use crate::remote_real_mode::InteractiveFileOwner;
 use crate::vfs::{FileCommitClass, FileReplaceClass, ProofListEntry};
@@ -17,8 +18,16 @@ use std::path::PathBuf;
 
 pub const SFTP_WRITE_LIMITATION: &str = "SFTP · Best Effort: Gleichzeitige serverseitige Pfadänderungen können die Aktion auf ein anderes Ziel im selben Konto umlenken, auch außerhalb dieses Ordners.";
 
+pub fn sftp_write_limitation() -> &'static str {
+    tr(SFTP_WRITE_LIMITATION, "SFTP · Best effort: concurrent server-side path changes can redirect the operation to another target in the same account, including outside this directory.")
+}
+
 pub const SFTP_DELETE_LIMITATION: &str =
     "Die bestätigte Auswahl wird dauerhaft ohne Papierkorb oder Wiederherstellungsweg entfernt.";
+
+pub fn sftp_delete_limitation() -> &'static str {
+    tr(SFTP_DELETE_LIMITATION, "The confirmed selection will be permanently removed without Trash or any way to recover it.")
+}
 
 const CHUNK: usize = 32 * 1024;
 
@@ -113,9 +122,9 @@ impl SftpVfs {
         })
     }
     pub(crate) fn interactive_replace_limitations(&self) -> Vec<String> {
-        let mut limitations = vec!["Die bestätigten regulären Altdateien werden dauerhaft ohne Wiederherstellungsweg ersetzt.".into()];
+        let mut limitations = vec![tr("Die bestätigten regulären Altdateien werden dauerhaft ohne Wiederherstellungsweg ersetzt.", "The confirmed existing regular files will be permanently replaced without a way to recover them.").into()];
         if !lock(&self.state).connection.posix_rename {
-            limitations.push("Dieser Server bietet kein POSIX-Rename: Das Altziel wird vor dem Commit entfernt; scheitert der anschließende Rename, kann das Altziel bereits fehlen.".into());
+            limitations.push(tr("Dieser Server bietet kein POSIX-Rename: Das Altziel wird vor dem Commit entfernt; scheitert der anschließende Rename, kann das Altziel bereits fehlen.", "This server lacks POSIX rename. The old destination is removed before commit. If the subsequent rename fails, the old destination may already be gone.").into());
         }
         limitations
     }
@@ -169,9 +178,12 @@ impl SftpVfs {
             return Ok(None);
         }
         for item in items {
-            let name = item
-                .file_name()
-                .ok_or_else(|| invalid("SFTP-Movequelle ohne Namen"))?;
+            let name = item.file_name().ok_or_else(|| {
+                invalid(tr(
+                    "SFTP-Movequelle ohne Namen",
+                    "The SFTP move source has no name",
+                ))
+            })?;
             if context.optional(&target.join(name))?.is_some() {
                 return Ok(None);
             }
@@ -196,9 +208,10 @@ impl SftpVfs {
                 .map(|profile| profile.profile.id.clone())
                 .collect::<Vec<_>>();
             if !profiles.is_empty() && ids.is_empty() {
-                return Err(drift(
+                return Err(drift(tr(
                     "SFTP-Profilbindung gehört zu keiner verbundenen Konfiguration",
-                ));
+                    "The bound SFTP profile does not match any connected configuration",
+                )));
             }
             ids
         } else {
@@ -244,7 +257,10 @@ fn selection_has_omissions(
         }
         if entry.is_dir {
             let listing = vfs.list_complete(&path)?;
-            crate::fileops::require_complete_safe_listing(&listing, "SFTP-Movebestand")?;
+            crate::fileops::require_complete_safe_listing(
+                &listing,
+                tr("SFTP-Movebestand", "SFTP move listing"),
+            )?;
             pending.extend(
                 listing
                     .entries
@@ -257,23 +273,30 @@ fn selection_has_omissions(
 }
 
 fn next_offset(offset: u64, bytes: usize) -> io::Result<u64> {
-    offset
-        .checked_add(bytes as u64)
-        .ok_or_else(|| invalid("SFTP-Dateioffset überschreitet den Protokollbereich"))
+    offset.checked_add(bytes as u64).ok_or_else(|| {
+        invalid(tr(
+            "SFTP-Dateioffset überschreitet den Protokollbereich",
+            "The SFTP file offset exceeds the protocol range",
+        ))
+    })
 }
 
 pub fn validate_interactive_write_selection(root: &Path, items: &[PathBuf]) -> io::Result<()> {
     validate_write_root(root)?;
     if items.is_empty() {
-        return Err(invalid("SFTP-Dateiauswahl ist leer"));
+        return Err(invalid(tr(
+            "SFTP-Dateiauswahl ist leer",
+            "The SFTP file selection is empty",
+        )));
     }
     let mut seen = std::collections::BTreeSet::new();
     for path in items {
         validate_write_root(path)?;
         if path.parent() != Some(root) || !seen.insert(path) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-Dateiaktionen benötigen eindeutige direkte Einträge des Pane-Roots",
-            ));
+                "SFTP file operations require unique direct entries of the pane root",
+            )));
         }
     }
     Ok(())
@@ -281,10 +304,11 @@ pub fn validate_interactive_write_selection(root: &Path, items: &[PathBuf]) -> i
 
 fn validate_write_root(root: &Path) -> io::Result<PathBuf> {
     let normalized = normalize_virtual_path(root)?;
-    if !root.is_absolute() || root.to_str() != Some(normalized.as_str()) {
-        return Err(invalid(
+    if !crate::path::is_remote_absolute(root) || root.to_str() != Some(normalized.as_str()) {
+        return Err(invalid(tr(
             "SFTP-Dateiaktion benötigt einen normalisierten absoluten Pane-Root",
-        ));
+            "The SFTP file operation requires a normalized absolute pane root",
+        )));
     }
     Ok(PathBuf::from(normalized))
 }
@@ -304,11 +328,12 @@ fn owner_profiles(
     if bindings.is_empty() {
         return Ok(Vec::new());
     }
-    let config = owner
-        .staging
-        .queue
-        .parent()
-        .ok_or_else(|| drift("SFTP-Queueordner fehlt"))?;
+    let config = owner.staging.queue.parent().ok_or_else(|| {
+        drift(tr(
+            "SFTP-Queueordner fehlt",
+            "The SFTP queue directory is missing",
+        ))
+    })?;
     let profiles = crate::load_sftp_profiles_versioned(&config.join("sftp-profiles.json"))?;
     bindings
         .into_iter()
@@ -319,7 +344,12 @@ fn owner_profiles(
                     profile.profile.id == binding.profile_id && profile.revision == binding.revision
                 })
                 .cloned()
-                .ok_or_else(|| drift("SFTP-Profilrevision änderte sich während der Dateiaktion"))
+                .ok_or_else(|| {
+                    drift(tr(
+                        "SFTP-Profilrevision änderte sich während der Dateiaktion",
+                        "The SFTP profile revision changed during the file operation",
+                    ))
+                })
         })
         .collect()
 }
@@ -332,7 +362,10 @@ impl InteractiveMutations {
         check_sftp_cancel(Some(&self.cancel))?;
         let state = lock(&self.provider.state);
         if state.generation != self.generation || state.connection.identity != self.identity {
-            return Err(drift("SFTP-Sitzung änderte sich während der Dateiaktion"));
+            return Err(drift(tr(
+                "SFTP-Sitzung änderte sich während der Dateiaktion",
+                "The SFTP session changed during the file operation",
+            )));
         }
         Ok(())
     }
@@ -345,9 +378,10 @@ impl InteractiveMutations {
                 if !profiles.iter().any(|profile| {
                     profile.profile.id == *id && profile.profile.connection == self.provider.config
                 }) {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "SFTP-Konfiguration des gebundenen Profils änderte sich",
-                    ));
+                        "The configuration of the bound SFTP profile changed",
+                    )));
                 }
             }
         }
@@ -356,8 +390,11 @@ impl InteractiveMutations {
 
     fn path(&self, path: &Path, mutate: bool) -> io::Result<String> {
         let normalized = normalize_virtual_path(path)?;
-        if !path.is_absolute() || path != Path::new(&normalized) {
-            return Err(invalid("SFTP-Dateipfad ist nicht normalisiert"));
+        if !crate::path::is_remote_absolute(path) || path != Path::new(&normalized) {
+            return Err(invalid(tr(
+                "SFTP-Dateipfad ist nicht normalisiert",
+                "The SFTP file path is not normalized",
+            )));
         }
         let within_target = self
             .move_target
@@ -366,7 +403,10 @@ impl InteractiveMutations {
         if (!path.starts_with(&self.root) && !within_target)
             || (mutate && (path == self.root || self.move_target.as_deref() == Some(path)))
         {
-            return Err(invalid("SFTP-Dateiaktion verlässt den gewählten Pane-Root"));
+            return Err(invalid(tr(
+                "SFTP-Dateiaktion verlässt den gewählten Pane-Root",
+                "The SFTP file operation goes outside the selected pane root",
+            )));
         }
         let mut remote = self.identity.canonical_root.clone();
         for component in virtual_components(path)? {
@@ -396,10 +436,12 @@ impl InteractiveMutations {
 
     fn parent(&self, path: &Path) -> io::Result<String> {
         let remote = self.path(path, true)?;
-        self.directory(
-            path.parent()
-                .ok_or_else(|| invalid("SFTP-Pfad ohne Elternordner"))?,
-        )?;
+        self.directory(path.parent().ok_or_else(|| {
+            invalid(tr(
+                "SFTP-Pfad ohne Elternordner",
+                "The SFTP path has no parent directory",
+            ))
+        })?)?;
         Ok(remote)
     }
 
@@ -429,7 +471,10 @@ impl InteractiveMutations {
                 FileType::File
             } else {
                 state.observed_types.get(path).copied().ok_or_else(|| {
-                    drift("SFTP-Metadatenziel besitzt keinen gebundenen erwarteten Typ")
+                    drift(tr(
+                        "SFTP-Metadatenziel besitzt keinen gebundenen erwarteten Typ",
+                        "The SFTP metadata target has no bound expected type",
+                    ))
                 })?
             }
         };
@@ -441,9 +486,10 @@ impl InteractiveMutations {
         // zu; file_type() wertet dagegen die vollständige Typmaske aus.
         let kind = attrs.file_type();
         if kind != expected || (!kind.is_file() && !kind.is_dir()) {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Metadatenziel besitzt nicht den gebundenen Datei-/Ordnertyp",
-            ));
+                "The SFTP metadata target does not have the bound file or directory type",
+            )));
         }
         Ok(attrs)
     }
@@ -457,7 +503,10 @@ impl InteractiveMutations {
             .to_owned();
         let entry = entry_from_attributes(name.clone(), &attrs)?;
         if entry.is_file && attrs.size.is_none() {
-            return Err(drift("SFTP-Dateigröße fehlt"));
+            return Err(drift(tr(
+                "SFTP-Dateigröße fehlt",
+                "The SFTP file size is missing",
+            )));
         }
         if self.sync_metadata {
             // Spätere Stat-Aufrufe dürfen den erwarteten Typ bei einem
@@ -476,8 +525,19 @@ impl InteractiveMutations {
     }
 
     fn unclear(&self, action: &str, error: io::Error, paths: &[&Path]) -> io::Error {
-        with_recovery_context(coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-            format!("SFTP-{action} hat einen unklaren Ausgang ({error}); Bestand prüfen, nicht automatisch wiederholen")), &[&error], paths)
+        with_recovery_context(
+            coded_error(
+                io::ErrorKind::Other,
+                ErrorCode::OutcomeUnclear,
+                if is_en() {
+                    format!("The outcome of SFTP {action} is unclear ({error}). Check the current entries and do not retry automatically")
+                } else {
+                    format!("SFTP-{action} hat einen unklaren Ausgang ({error}); Bestand prüfen, nicht automatisch wiederholen")
+                },
+            ),
+            &[&error],
+            paths,
+        )
     }
 
     fn settle(&self, action: &str, result: io::Result<()>, paths: &[&Path]) -> io::Result<()> {
@@ -519,16 +579,20 @@ impl InteractiveMutations {
         let to_remote = self.parent(to)?;
         let source = self.proof(from)?;
         if source.entry.is_symlink || (!source.entry.is_dir && !source.entry.is_file) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-Rename folgt keinen Symlinks oder Spezialdateien",
-            ));
+                "SFTP rename does not follow symbolic links or special files",
+            )));
         }
         let target = self.optional(to)?;
         if target.is_some() && !replace {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "SFTP-Zielname ist belegt",
+                tr(
+                    "SFTP-Zielname ist belegt",
+                    "The SFTP destination name is already in use",
+                ),
             ));
         }
         if replace
@@ -537,7 +601,10 @@ impl InteractiveMutations {
                     .as_ref()
                     .is_none_or(|entry| !entry.is_file || entry.is_symlink))
         {
-            return Err(invalid("SFTP-Ersetzen benötigt zwei reguläre Dateien"));
+            return Err(invalid(tr(
+                "SFTP-Ersetzen benötigt zwei reguläre Dateien",
+                "SFTP replacement requires two regular files",
+            )));
         }
         // Erst unmittelbar nach allen Inhalts-/Bestandschecks die Eltern erneut prüfen.
         self.parent(from)?;
@@ -559,9 +626,10 @@ impl InteractiveMutations {
                     Packet::Status(status) => {
                         Err(sftp_error(russh_sftp::client::error::Error::Status(status)))
                     }
-                    _ => Err(io::Error::other(
+                    _ => Err(io::Error::other(tr(
                         "SFTP-POSIX-Rename lieferte unerwartete Antwort",
-                    )),
+                        "SFTP POSIX rename returned an unexpected response",
+                    ))),
                 }
             })
         } else {
@@ -570,10 +638,24 @@ impl InteractiveMutations {
                 // deshalb zunächst das Altziel; Fehler danach erhalten den Tempbestand.
                 self.remove_move_leaf_best_effort(to)?;
                 self.parent(from).map_err(|error| {
-                    self.unclear("Ersetzen nach Altzielentfernung", error, &[from, to])
+                    self.unclear(
+                        tr(
+                            "Ersetzen nach Altzielentfernung",
+                            "replacement after removing the old destination",
+                        ),
+                        error,
+                        &[from, to],
+                    )
                 })?;
                 self.parent(to).map_err(|error| {
-                    self.unclear("Ersetzen nach Altzielentfernung", error, &[from, to])
+                    self.unclear(
+                        tr(
+                            "Ersetzen nach Altzielentfernung",
+                            "replacement after removing the old destination",
+                        ),
+                        error,
+                        &[from, to],
+                    )
                 })?;
             }
             self.provider
@@ -584,30 +666,45 @@ impl InteractiveMutations {
         self.settle("Rename", result, &[from, to])?;
         let readback = (|| {
             if self.optional(from)?.is_some() {
-                return Err(drift("SFTP-Renamequelle besteht noch"));
+                return Err(drift(tr(
+                    "SFTP-Renamequelle besteht noch",
+                    "The SFTP rename source still exists",
+                )));
             }
             let current = self.stat(to)?;
             if current.is_dir != source.entry.is_dir
                 || current.is_file != source.entry.is_file
                 || current.is_symlink
             {
-                return Err(drift("SFTP-Renameziel besitzt einen anderen Typ"));
+                return Err(drift(tr(
+                    "SFTP-Renameziel besitzt einen anderen Typ",
+                    "The SFTP rename destination has a different type",
+                )));
             }
             let expected = { lock(&self.state).completed.get(from).copied() };
             if let Some(expected) = expected {
                 if current.size != expected.0 || (self.verify_content && self.hash(to)? != expected)
                 {
-                    return Err(drift("SFTP-Commitinhalt änderte sich"));
+                    return Err(drift(tr(
+                        "SFTP-Commitinhalt änderte sich",
+                        "The SFTP commit contents changed",
+                    )));
                 }
             }
             Ok(())
         })();
-        readback.map_err(|error| self.unclear("Rename-Readback", error, &[from, to]))?;
+        readback.map_err(|error| {
+            self.unclear(tr("Rename-Readback", "rename readback"), error, &[from, to])
+        })?;
         let intent = lock(&self.state).intents.remove(from);
         if let Some(intent) = intent {
-            intent
-                .finish()
-                .map_err(|error| self.unclear("Intentabschluss", error, &[from, to]))?;
+            intent.finish().map_err(|error| {
+                self.unclear(
+                    tr("Intentabschluss", "intent completion"),
+                    error,
+                    &[from, to],
+                )
+            })?;
         }
         lock(&self.state).completed.remove(from);
         Ok(())
@@ -620,11 +717,14 @@ impl InteractiveMutations {
             || (directory && !proof.entry.is_dir)
             || (!directory && !proof.entry.is_file)
         {
-            return Err(drift("SFTP-Entfernung fand einen anderen Eintragstyp"));
+            return Err(drift(tr(
+                "SFTP-Entfernung fand einen anderen Eintragstyp",
+                "SFTP removal found a different entry type",
+            )));
         }
         if directory && !self.list_complete(path)?.entries.is_empty() {
             return Err(drift(
-                "SFTP-Ordner ist nicht leer; keine rekursive Blindlöschung",
+                tr("SFTP-Ordner ist nicht leer; keine rekursive Blindlöschung", "The SFTP directory is not empty. Recursive removal without verification is blocked"),
             ));
         }
         self.parent(path)?;
@@ -639,15 +739,22 @@ impl InteractiveMutations {
                 }
             })
             .map_err(sftp_error);
-        self.settle("Entfernen", result, &[path])?;
+        self.settle(tr("Entfernen", "removal"), result, &[path])?;
         match self.optional(path) {
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(self.unclear(
-                "Entfernungs-Readback",
-                drift("SFTP-Eintrag besteht noch"),
+                tr("Entfernungs-Readback", "removal readback"),
+                drift(tr(
+                    "SFTP-Eintrag besteht noch",
+                    "The SFTP entry still exists",
+                )),
                 &[path],
             )),
-            Err(error) => Err(self.unclear("Entfernungs-Readback", error, &[path])),
+            Err(error) => Err(self.unclear(
+                tr("Entfernungs-Readback", "removal readback"),
+                error,
+                &[path],
+            )),
         }
     }
 }
@@ -663,9 +770,10 @@ impl Vfs for InteractiveMutations {
         // Der Reader hält und prüft seine FSTAT-Fakten bis zum EOF. Nur der
         // Inhaltsmodus liest die gebundene Datei zusätzlich noch einmal.
         if self.verify_content && self.hash(path)?.1 != *hash {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Quellinhalt änderte sich während der Übertragung",
-            ));
+                "The SFTP source contents changed during transfer",
+            )));
         }
         Ok(())
     }
@@ -697,9 +805,9 @@ impl Vfs for InteractiveMutations {
     }
     fn interactive_write_limitations(&self) -> Vec<String> {
         if self.sync_metadata {
-            return vec![SFTP_WRITE_LIMITATION.into(), "SFTP v3 überträgt Dateizeit und POSIX-Modus per SETSTAT mit Readback. ACL, xattrs, Resource Forks und Hardlink-/Sparse-Struktur besitzen im verwendeten SFTP-v3-Protokoll keine portable Darstellung; Owner wird nur gelesen, nicht kontenübergreifend gesetzt.".into()];
+            return vec![sftp_write_limitation().into(), tr("SFTP v3 überträgt Dateizeit und POSIX-Modus per SETSTAT mit Readback. ACL, xattrs, Resource Forks und Hardlink-/Sparse-Struktur besitzen im verwendeten SFTP-v3-Protokoll keine portable Darstellung; Owner wird nur gelesen, nicht kontenübergreifend gesetzt.", "SFTP v3 transfers file times and POSIX modes with SETSTAT and readback. The SFTP v3 protocol in use has no portable representation for ACLs, xattrs, resource forks, or hard link and sparse file structure. Ownership is read only and is never set across accounts.").into()];
         }
-        vec![SFTP_WRITE_LIMITATION.into(), "SFTP überträgt Inhalte und Ordnerstruktur; Dateizeit, Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur bleiben ausgelassen.".into()]
+        vec![sftp_write_limitation().into(), tr("SFTP überträgt Inhalte und Ordnerstruktur; Dateizeit, Rechte, Owner, ACL, xattrs, Resource Forks, Sparse- und Hardlinkstruktur bleiben ausgelassen.", "SFTP transfers content and directory structure. It skips file times, permissions, ownership, ACLs, xattrs, resource forks, and sparse file and hard link structure.").into()]
     }
     fn list(&self, path: &Path) -> io::Result<Vec<Entry>> {
         Ok(self
@@ -724,7 +832,10 @@ impl Vfs for InteractiveMutations {
             validate_remote_name(&name)?;
             let entry = entry_from_attributes(name.clone(), &attrs)?;
             if entry.is_file && attrs.size.is_none() {
-                return Err(drift("SFTP-Listing enthält keine Dateigröße"));
+                return Err(drift(tr(
+                    "SFTP-Listing enthält keine Dateigröße",
+                    "The SFTP listing does not include a file size",
+                )));
             }
             entries.push(ProofListEntry {
                 entry,
@@ -751,13 +862,23 @@ impl Vfs for InteractiveMutations {
         let mut current = self.root.clone();
         for component in path
             .strip_prefix(&self.root)
-            .map_err(|_| invalid("SFTP-Ordner außerhalb Root"))?
+            .map_err(|_| {
+                invalid(tr(
+                    "SFTP-Ordner außerhalb Root",
+                    "The SFTP directory is outside the root",
+                ))
+            })?
             .components()
         {
             current.push(component);
             match self.optional(&current)? {
                 Some(entry) if entry.is_dir && !entry.is_symlink => {}
-                Some(_) => return Err(drift("SFTP-Ordnerpfad ist belegt")),
+                Some(_) => {
+                    return Err(drift(tr(
+                        "SFTP-Ordnerpfad ist belegt",
+                        "The SFTP directory path is already in use",
+                    )))
+                }
                 None => self.create_dir(&current)?,
             }
         }
@@ -769,7 +890,12 @@ impl Vfs for InteractiveMutations {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("SFTP-Ordnername fehlt"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "SFTP-Ordnername fehlt",
+                    "The SFTP directory name is missing",
+                ))
+            })?;
         if self
             .list_complete(parent)?
             .entries
@@ -779,7 +905,10 @@ impl Vfs for InteractiveMutations {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "SFTP-Ordnername ist belegt",
+                tr(
+                    "SFTP-Ordnername ist belegt",
+                    "The SFTP directory name is already in use",
+                ),
             ));
         }
         let intent = self
@@ -801,21 +930,28 @@ impl Vfs for InteractiveMutations {
             .runtime
             .block_on(self.session.create_dir(remote))
             .map_err(sftp_error);
-        self.settle("Ordneranlage", result, &[path])?;
-        let entry = self
-            .stat(path)
-            .map_err(|error| self.unclear("Ordner-Readback", error, &[path]))?;
+        self.settle(tr("Ordneranlage", "directory creation"), result, &[path])?;
+        let entry = self.stat(path).map_err(|error| {
+            self.unclear(tr("Ordner-Readback", "directory readback"), error, &[path])
+        })?;
         if !entry.is_dir || entry.is_symlink {
             return Err(self.unclear(
-                "Ordner-Readback",
-                drift("SFTP-Ergebnis ist kein echter Ordner"),
+                tr("Ordner-Readback", "directory readback"),
+                drift(tr(
+                    "SFTP-Ergebnis ist kein echter Ordner",
+                    "The SFTP result is not a real directory",
+                )),
                 &[path],
             ));
         }
         if let Some(intent) = intent {
-            intent
-                .finish()
-                .map_err(|error| self.unclear("Ordner-Intentabschluss", error, &[path]))?;
+            intent.finish().map_err(|error| {
+                self.unclear(
+                    tr("Ordner-Intentabschluss", "directory intent completion"),
+                    error,
+                    &[path],
+                )
+            })?;
         }
         Ok(())
     }
@@ -823,9 +959,10 @@ impl Vfs for InteractiveMutations {
         let remote = self.parent(path)?;
         let attrs = self.attributes(path)?;
         if !attrs.is_regular() || attrs.size.is_none() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-Inhalt benötigt eine reguläre Datei mit bekannter Größe",
-            ));
+                "SFTP content requires a regular file with a known size",
+            )));
         }
         self.parent(path)?;
         let handle = self
@@ -849,7 +986,10 @@ impl Vfs for InteractiveMutations {
         }))
     }
     fn open_write(&self, _: &Path) -> io::Result<Box<dyn Write + Send>> {
-        Err(invalid("SFTP schreibt ausschließlich neue Tempdateien"))
+        Err(invalid(tr(
+            "SFTP schreibt ausschließlich neue Tempdateien",
+            "SFTP writes only to new temporary files",
+        )))
     }
     fn open_write_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
         let remote = self.parent(path)?;
@@ -857,7 +997,10 @@ impl Vfs for InteractiveMutations {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::AlreadyExists,
-                "SFTP-Tempname ist belegt",
+                tr(
+                    "SFTP-Tempname ist belegt",
+                    "The SFTP temporary name is already in use",
+                ),
             ));
         }
         let intent = self
@@ -888,7 +1031,9 @@ impl Vfs for InteractiveMutations {
             .map_err(sftp_error);
         let handle = self
             .record(opened)
-            .map_err(|error| self.unclear("Tempanlage", error, &[path]))?
+            .map_err(|error| {
+                self.unclear(tr("Tempanlage", "temporary file creation"), error, &[path])
+            })?
             .handle;
         if let Some(intent) = intent {
             lock(&self.state)
@@ -909,14 +1054,22 @@ impl Vfs for InteractiveMutations {
             .completed
             .get(path)
             .copied()
-            .ok_or_else(|| drift("SFTP-Tempstrom wurde nicht erfolgreich geschlossen"))?;
+            .ok_or_else(|| {
+                drift(tr(
+                    "SFTP-Tempstrom wurde nicht erfolgreich geschlossen",
+                    "The SFTP temporary stream did not close successfully",
+                ))
+            })?;
         let current = self.stat(path)?;
         if !current.is_file
             || current.is_symlink
             || current.size != expected.0
             || (self.verify_content && self.hash(path)? != expected)
         {
-            return Err(drift("SFTP-Tempinhalt stimmt im Readback nicht überein"));
+            return Err(drift(tr(
+                "SFTP-Tempinhalt stimmt im Readback nicht überein",
+                "The SFTP temporary contents did not match on readback",
+            )));
         }
         Ok(())
     }
@@ -925,11 +1078,17 @@ impl Vfs for InteractiveMutations {
     }
     fn set_mtime(&self, path: &Path, mtime: i64) -> io::Result<()> {
         if !self.sync_metadata {
-            return Err(invalid("SFTP-Inhaltsklasse setzt keine Dateizeit"));
+            return Err(invalid(tr(
+                "SFTP-Inhaltsklasse setzt keine Dateizeit",
+                "This SFTP content mode does not set file times",
+            )));
         }
         let before = self.metadata_attributes(path)?;
         let mtime = u32::try_from(mtime).map_err(|_| {
-            crate::content_sync::mtime_omission("SFTP v3 kann diese Dateizeit nicht darstellen")
+            crate::content_sync::mtime_omission(tr(
+                "SFTP v3 kann diese Dateizeit nicht darstellen",
+                "SFTP v3 cannot represent this file time",
+            ))
         })?;
         let remote = self.parent(path).and_then(|_| self.path(path, true))?;
         let attrs = FileAttributes {
@@ -947,13 +1106,19 @@ impl Vfs for InteractiveMutations {
         )?;
         let after = self.metadata_attributes(path)?;
         if after.file_type() != before.file_type() || after.mtime != Some(mtime) {
-            return Err(drift("SFTP-Dateizeit wurde nicht exakt zurückgelesen"));
+            return Err(drift(tr(
+                "SFTP-Dateizeit wurde nicht exakt zurückgelesen",
+                "The SFTP file time did not match exactly on readback",
+            )));
         }
         Ok(())
     }
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         if !self.sync_metadata {
-            return Err(invalid("SFTP-Inhaltsklasse setzt keine Rechte"));
+            return Err(invalid(tr(
+                "SFTP-Inhaltsklasse setzt keine Rechte",
+                "This SFTP content mode does not set permissions",
+            )));
         }
         let before = self.metadata_attributes(path)?;
         let remote = self.parent(path).and_then(|_| self.path(path, true))?;
@@ -975,23 +1140,34 @@ impl Vfs for InteractiveMutations {
         if after.file_type() != before.file_type()
             || after.permissions.map(|value| value & 0o7777) != Some(mode & 0o7777)
         {
-            return Err(drift("SFTP-Rechte wurden nicht exakt zurückgelesen"));
+            return Err(drift(tr(
+                "SFTP-Rechte wurden nicht exakt zurückgelesen",
+                "The SFTP permissions did not match exactly on readback",
+            )));
         }
         Ok(())
     }
     fn set_interactive_mode(&self, path: &Path, expected: &Entry, mode: u32) -> io::Result<Entry> {
         if !self.sync_metadata || mode & !0o777 != 0 {
-            return Err(invalid("Ungültige gewöhnliche SFTP-Rechteänderung"));
+            return Err(invalid(tr(
+                "Ungültige gewöhnliche SFTP-Rechteänderung",
+                "Invalid interactive SFTP permission change",
+            )));
         }
         let before = self.metadata_attributes(path)?;
         let observed = entry_from_attributes(expected.name.clone(), &before)?;
         if !crate::file_properties::same_observation(expected, &observed) {
-            return Err(drift("SFTP-Objekt änderte sich vor der Rechteänderung"));
+            return Err(drift(tr(
+                "SFTP-Objekt änderte sich vor der Rechteänderung",
+                "The SFTP object changed before the permission change",
+            )));
         }
-        let full_mode = before
-            .permissions
-            .ok_or_else(|| invalid("SFTP meldet keine lesbaren Unix-Rechte"))?
-            & 0o7777;
+        let full_mode = before.permissions.ok_or_else(|| {
+            invalid(tr(
+                "SFTP meldet keine lesbaren Unix-Rechte",
+                "SFTP does not report readable Unix permissions",
+            ))
+        })? & 0o7777;
         let requested = full_mode & 0o7000 | mode;
         let remote = self.parent(path).and_then(|_| self.path(path, true))?;
         let attempted = requested != full_mode;
@@ -1022,9 +1198,10 @@ impl Vfs for InteractiveMutations {
             if !crate::file_properties::same_observation(&changed, &actual)
                 || after.permissions.map(|value| value & 0o7777) != Some(requested)
             {
-                return Err(drift(
+                return Err(drift(tr(
                     "SFTP-Rechte oder Objektfakten nach SETSTAT abweichend",
-                ));
+                    "The SFTP permissions or object facts differ after SETSTAT",
+                )));
             }
             Ok(actual)
         })();
@@ -1077,19 +1254,22 @@ impl Vfs for InteractiveMutations {
     }
 
     fn remove_file(&self, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "SFTP-Entfernung benötigt den bestätigten Best-Effort-Vertrag",
-        ))
+            "SFTP removal requires the confirmed best-effort contract",
+        )))
     }
     fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "SFTP benötigt einen vollständigen begrenzten Löschplan",
-        ))
+            "SFTP requires a complete, bounded removal plan",
+        )))
     }
     fn remove_dir(&self, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "SFTP-Entfernung benötigt den bestätigten Best-Effort-Vertrag",
-        ))
+            "SFTP removal requires the confirmed best-effort contract",
+        )))
     }
     fn remove_move_leaf_best_effort(&self, path: &Path) -> io::Result<()> {
         self.remove_leaf(path, false)
@@ -1098,12 +1278,16 @@ impl Vfs for InteractiveMutations {
         self.remove_leaf(path, true)
     }
     fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "SFTP verwendet ausschließlich bestätigtes Best-Effort-Rename",
-        ))
+            "SFTP uses only confirmed best-effort rename",
+        )))
     }
     fn rename_noreplace(&self, _: &Path, _: &Path) -> io::Result<()> {
-        Err(invalid("SFTP behauptet kein atomares No-Replace-Rename"))
+        Err(invalid(tr(
+            "SFTP behauptet kein atomares No-Replace-Rename",
+            "SFTP does not guarantee atomic no-replace rename",
+        )))
     }
     fn rename_plain_once(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename_once(from, to, false)
@@ -1112,7 +1296,10 @@ impl Vfs for InteractiveMutations {
         self.rename_once(from, to, true)
     }
     fn available_bytes(&self, _: &Path) -> io::Result<u64> {
-        Err(invalid("SFTP-Platz ist in dieser Klasse unbekannt"))
+        Err(invalid(tr(
+            "SFTP-Platz ist in dieser Klasse unbekannt",
+            "Available space is unknown in this SFTP mode",
+        )))
     }
 }
 
@@ -1144,7 +1331,10 @@ impl Reader {
             || Attributes::from(&attrs) != self.attributes
             || Attributes::from(&path_attrs) != self.attributes
         {
-            return Err(drift("SFTP-Datei änderte ihre gebundenen Leseattribute"));
+            return Err(drift(tr(
+                "SFTP-Datei änderte ihre gebundenen Leseattribute",
+                "The bound SFTP file read attributes changed",
+            )));
         }
         Ok(())
     }
@@ -1207,7 +1397,10 @@ impl Reader {
                 .map_err(sftp_error),
         )?;
         if result.data.is_empty() || result.data.len() > count as usize {
-            return Err(drift("SFTP-Datei lieferte unerwartete Inhaltslänge"));
+            return Err(drift(tr(
+                "SFTP-Datei lieferte unerwartete Inhaltslänge",
+                "The SFTP file returned an unexpected content length",
+            )));
         }
         buffer[..result.data.len()].copy_from_slice(&result.data);
         self.offset += result.data.len() as u64;
@@ -1246,7 +1439,10 @@ impl Write for Writer {
             if count == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
-                    "SFTP-Schreibstrom nahm keine Bytes an",
+                    tr(
+                        "SFTP-Schreibstrom nahm keine Bytes an",
+                        "The SFTP write stream accepted no bytes",
+                    ),
                 ));
             }
             buffer = &buffer[count..];
@@ -1256,10 +1452,12 @@ impl Write for Writer {
 
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.context.check_session()?;
-        let handle = self
-            .handle
-            .clone()
-            .ok_or_else(|| drift("SFTP-Schreibhandle ist geschlossen"))?;
+        let handle = self.handle.clone().ok_or_else(|| {
+            drift(tr(
+                "SFTP-Schreibhandle ist geschlossen",
+                "The SFTP write handle is closed",
+            ))
+        })?;
         let count = buffer.len().min(CHUNK);
         let end_offset = next_offset(self.offset, count)?;
         let result = self
@@ -1275,7 +1473,9 @@ impl Write for Writer {
             .map_err(sftp_error);
         if let Err(error) = self.context.record(result) {
             self.failed = true;
-            return Err(self.context.unclear("Schreiben", error, &[&self.path]));
+            return Err(self
+                .context
+                .unclear(tr("Schreiben", "write"), error, &[&self.path]));
         }
         self.hash.update(&buffer[..count]);
         self.offset = end_offset;
@@ -1285,7 +1485,10 @@ impl Write for Writer {
         self.context.check()?;
         let Some(handle) = self.handle.take() else {
             return if self.failed {
-                Err(drift("SFTP-Schreibstrom ist fehlgeschlagen"))
+                Err(drift(tr(
+                    "SFTP-Schreibstrom ist fehlgeschlagen",
+                    "The SFTP write stream failed",
+                )))
             } else {
                 Ok(())
             };
@@ -1317,11 +1520,21 @@ impl Write for Writer {
         });
         if let Err(error) = self.context.record(result) {
             self.failed = true;
-            return Err(self.context.unclear("Dateiabschluss", error, &[&self.path]));
+            return Err(self.context.unclear(
+                tr("Dateiabschluss", "file completion"),
+                error,
+                &[&self.path],
+            ));
         }
         self.context.check().map_err(|error| {
-            self.context
-                .unclear("Profilprüfung nach Dateiabschluss", error, &[&self.path])
+            self.context.unclear(
+                tr(
+                    "Profilprüfung nach Dateiabschluss",
+                    "profile verification after file completion",
+                ),
+                error,
+                &[&self.path],
+            )
         })?;
         if !self.failed {
             lock(&self.context.state)

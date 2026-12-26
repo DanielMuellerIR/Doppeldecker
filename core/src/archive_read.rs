@@ -18,6 +18,7 @@
 
 mod tar_read;
 
+use crate::i18n::{is_en, tr};
 use crate::local_fs::{open_read_beneath, RootHandle};
 use crate::local_read::FileVersion;
 use crate::{coded_error, Cancel, ErrorCode};
@@ -26,7 +27,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 fn invalid(message: &str) -> io::Error {
@@ -36,7 +36,10 @@ fn drift() -> io::Error {
     coded_error(
         io::ErrorKind::Interrupted,
         ErrorCode::PlanDrift,
-        "Archivquelle wurde geändert oder ausgetauscht",
+        tr(
+            "Archivquelle wurde geändert oder ausgetauscht",
+            "Archive source was modified or replaced",
+        ),
     )
 }
 fn check_cancel(cancel: &Cancel) -> io::Result<()> {
@@ -44,7 +47,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Archivlesen abgebrochen",
+            tr("Archivlesen abgebrochen", "Archive reading cancelled"),
         ))
     } else {
         Ok(())
@@ -70,9 +73,10 @@ impl Source {
                 .components()
                 .any(|c| !matches!(c, Component::Normal(_)))
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Archivquelle benötigt einen relativen Pfad ohne Sonderkomponenten",
-            ));
+                "Archive source requires a relative path without special components",
+            )));
         }
         let root = RootHandle::open(root)?;
         let path = root.path().join(relative);
@@ -82,7 +86,10 @@ impl Source {
         let file = open_read_beneath(&parent, &path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
-            return Err(invalid("Archivquelle ist keine reguläre Datei"));
+            return Err(invalid(tr(
+                "Archivquelle ist keine reguläre Datei",
+                "Archive source is not a regular file",
+            )));
         }
         check_cancel(cancel)?;
         let verified = crate::vfs::LocalVfs::rooted(root.path())?
@@ -90,12 +97,13 @@ impl Source {
         let digest = verified
             .verified_source_binding_digest()?
             .ok_or_else(drift)?;
+        let version = FileVersion::from_file(&file)?;
         let source = Self {
             root,
             parent,
             path,
             file,
-            version: FileVersion::of(&meta),
+            version,
             length: meta.len(),
             verified: Some(verified),
             snapshot: None,
@@ -112,7 +120,7 @@ impl Source {
         check_cancel(cancel)?;
         let (root, file, name) = snapshot.source_parts()?;
         let meta = file.metadata()?;
-        let version = FileVersion::of(&meta);
+        let version = FileVersion::from_file(&file)?;
         let digest = *blake3::hash(
             &serde_json::to_vec(&(snapshot.reference(), &version)).map_err(io::Error::other)?,
         )
@@ -151,8 +159,8 @@ impl Source {
         if current_digest != Some(self.digest)
             || !self.root.is_current()?
             || !self.parent.is_current()?
-            || FileVersion::of(&self.file.metadata()?) != self.version
-            || FileVersion::of(&open_read_beneath(&self.parent, &self.path)?.metadata()?)
+            || FileVersion::from_file(&self.file)? != self.version
+            || FileVersion::from_file(&open_read_beneath(&self.parent, &self.path)?)?
                 != self.version
         {
             return Err(drift());
@@ -196,9 +204,10 @@ impl ReaderAt for BoundedReader {
             return Ok(0);
         }
         if offset > self.len() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Archiv-Lesebereich liegt außerhalb der gebundenen Quelle",
-            ));
+                "Archive read range lies outside the bound source",
+            )));
         }
         let available = self.len() - offset;
         let requested = available.min(buffer.len() as u64);
@@ -215,9 +224,7 @@ impl ReaderAt for BoundedReader {
             buffer[..count].copy_from_slice(&bytes[start..start + count]);
             count
         } else {
-            self.source
-                .file
-                .read_at(&mut buffer[..requested as usize], offset)?
+            crate::os_io::read_at(&self.source.file, &mut buffer[..requested as usize], offset)?
         };
         self.bytes.set(self.bytes.get() + read as u64);
         self.source.verify()?;
@@ -392,14 +399,21 @@ pub struct ArchiveRead {
 fn zip_error(error: rawzip::Error) -> io::Error {
     match error.into_kind() {
         rawzip::ErrorKind::IO(error) => error,
-        kind => invalid(&format!("Ungültige ZIP-Struktur: {kind}")),
+        kind => invalid(&if is_en() {
+            format!("Invalid ZIP structure: {kind}")
+        } else {
+            format!("Ungültige ZIP-Struktur: {kind}")
+        }),
     }
 }
 fn budget_error() -> io::Error {
     coded_error(
         io::ErrorKind::InvalidInput,
         ErrorCode::InvalidInput,
-        "Archiv-Ressourcenbudget erreicht",
+        tr(
+            "Archiv-Ressourcenbudget erreicht",
+            "Archive resource budget exceeded",
+        ),
     )
 }
 pub(crate) fn path_is_safe(name: &str) -> bool {
@@ -661,7 +675,11 @@ impl ArchiveRead {
         if result.stop.is_none() && result.entries.len() as u64 != archive.entries_hint() {
             result.stop = Some(ArchiveCatalogStop {
                 code: ErrorCode::InvalidData,
-                message: "ZIP-Eintragszahl stimmt nicht mit dem gelesenen Katalog überein".into(),
+                message: tr(
+                    "ZIP-Eintragszahl stimmt nicht mit dem gelesenen Katalog überein",
+                    "ZIP entry count does not match the catalog read",
+                )
+                .into(),
             });
         }
         ranges.sort_unstable();
@@ -707,9 +725,8 @@ impl ArchiveRead {
         let source = &self.storage.reader().source;
         (source.root.path(), &source.path)
     }
-    pub(crate) fn source_identity(&self) -> io::Result<(u64, u64)> {
-        let metadata = self.storage.reader().source.file.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
+    pub(crate) fn source_identity(&self) -> io::Result<crate::os_io::FileHandleIdentity> {
+        crate::os_io::file_handle_identity(&self.storage.reader().source.file)
     }
     /// Wandelt ausschließlich eine Kennung dieses Katalogs in eine persistente Dateiauswahl um.
     pub fn extract_entry_selection(
@@ -719,15 +736,21 @@ impl ArchiveRead {
     ) -> io::Result<crate::archive_extract::ArchiveExtractSelection> {
         self.verify_source(cancel)?;
         if id.session != self.session {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Archiv-Eintragskennung gehört nicht zu diesem Katalog",
-            ));
+                "Archive entry identifier does not belong to this catalog",
+            )));
         }
         let entry = self
             .entries
             .get(id.index)
             .filter(|entry| entry.id == id && entry.kind == ArchiveEntryKind::File)
-            .ok_or_else(|| invalid("Die Auswahl benötigt einen vorhandenen Dateieintrag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Die Auswahl benötigt einen vorhandenen Dateieintrag",
+                    "Selection requires an existing file entry",
+                ))
+            })?;
         Ok(crate::archive_extract::ArchiveExtractSelection::Entry {
             ordinal: id.index,
             raw_name: entry.raw_name.clone(),
@@ -760,7 +783,10 @@ impl ArchiveRead {
     /// Nicht navigierbare Namen bleiben als problematische Einträge im Wurzelkatalog.
     pub fn directory(&self, directory: &str) -> io::Result<ArchiveDirectory<'_>> {
         if !directory.is_empty() && (!path_is_safe(directory) || directory.ends_with('/')) {
-            return Err(invalid("Ungültiger virtueller Archivordner"));
+            return Err(invalid(tr(
+                "Ungültiger virtueller Archivordner",
+                "Invalid virtual archive folder",
+            )));
         }
         let prefix = if directory.is_empty() {
             String::new()
@@ -804,19 +830,25 @@ impl ArchiveRead {
     ) -> io::Result<VerifiedArchiveRead> {
         check_cancel(cancel)?;
         if id.session != self.session {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Archiv-Eintrags-ID gehört zu einer anderen Lesesitzung",
-            ));
+                "Archive entry ID belongs to a different reading session",
+            )));
         }
-        let entry = self
-            .entries
-            .get(id.index)
-            .ok_or_else(|| invalid("Unbekannte Archiv-Eintrags-ID"))?;
+        let entry = self.entries.get(id.index).ok_or_else(|| {
+            invalid(tr(
+                "Unbekannte Archiv-Eintrags-ID",
+                "Unknown archive entry ID",
+            ))
+        })?;
         if entry.kind != ArchiveEntryKind::File || !entry.issues.is_empty() {
             return Err(coded_error(
                 io::ErrorKind::Unsupported,
                 ErrorCode::Unsupported,
-                "Archiveintrag ist in dieser Lesesicht nicht ausführbar",
+                tr(
+                    "Archiveintrag ist in dieser Lesesicht nicht ausführbar",
+                    "Archive entry cannot be read in this view",
+                ),
             ));
         }
         if entry.uncompressed_bytes > budget.max_output_bytes
@@ -840,7 +872,12 @@ impl ArchiveRead {
             (ArchiveStorage::Tar(reader), BoundEntry::Tar { offset }) => {
                 return tar_read::read_payload(reader, *offset, entry.uncompressed_bytes, sink);
             }
-            _ => return Err(invalid("Archiveintrag gehört nicht zum gebundenen Format")),
+            _ => {
+                return Err(invalid(tr(
+                    "Archiveintrag gehört nicht zum gebundenen Format",
+                    "Archive entry does not match the bound format",
+                )))
+            }
         };
         let local = archive.get_entry(wayfinder).map_err(zip_error)?;
         let expected = local.reader().claim_verifier();
@@ -891,7 +928,10 @@ fn emit(
     check_cancel(cancel)?;
     let count = bytes.len() as u64;
     if count > expected.saturating_sub(*total) {
-        return Err(invalid("ZIP-Inhalt ist länger als angekündigt"));
+        return Err(invalid(tr(
+            "ZIP-Inhalt ist länger als angekündigt",
+            "ZIP content is longer than declared",
+        )));
     }
     if count > max.saturating_sub(*total) {
         return Err(budget_error());
@@ -964,7 +1004,7 @@ fn copy_deflate(
                 &mut output[..cap],
                 flate2::FlushDecompress::None,
             )
-            .map_err(|_| invalid("Deflate-Daten sind ungültig"))?;
+            .map_err(|_| invalid(tr("Deflate-Daten sind ungültig", "Deflate data is invalid")))?;
         let used = (decoder.total_in() - before_in) as usize;
         let produced = (decoder.total_out() - before_out) as usize;
         pos += used;
@@ -979,16 +1019,18 @@ fn copy_deflate(
         )?;
         if status == flate2::Status::StreamEnd {
             if decoder.total_in() != compressed {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Deflate verbraucht nicht den vollständigen gebundenen Datenbereich",
-                ));
+                    "Deflate did not consume the full bound data range",
+                )));
             }
             break;
         }
         if used == 0 && produced == 0 && (eof || pos < end) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Deflate-Strom endet unvollständig oder ohne Fortschritt",
-            ));
+                "Deflate stream ended prematurely or made no progress",
+            )));
         }
     }
     Ok(total)

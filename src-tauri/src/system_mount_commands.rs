@@ -6,8 +6,11 @@
 //! Mount-Erkennung, dass genau die gebundene ID verschwunden ist.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::process::{Child, ChildStdout, Command, Output, Stdio};
+#[cfg(unix)]
+use std::process::ChildStdout;
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -76,6 +79,7 @@ fn diskutil_info_command(path: &str) -> Command {
 /// dieser Funktion ließ deshalb den gesamten Linux-Build der App scheitern
 /// (E0425, aufgefallen 2026-09-04 beim ersten `cargo check -p doppeldecker` unter
 /// Linux).
+#[cfg(unix)]
 pub(crate) fn command_output_with_timeout(
     mut command: Command,
     timeout: Duration,
@@ -135,6 +139,7 @@ pub(crate) fn command_output_with_timeout(
     }
 }
 
+#[cfg(unix)]
 fn set_nonblocking(stdout: &ChildStdout) -> std::io::Result<()> {
     let fd = stdout.as_raw_fd();
     // SAFETY: `fd` gehört der lebenden `ChildStdout`. F_GETFL liest die
@@ -152,6 +157,7 @@ fn set_nonblocking(stdout: &ChildStdout) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn drain_available(stdout: &mut ChildStdout, bytes: &mut Vec<u8>) -> std::io::Result<()> {
     let mut chunk = [0_u8; 16 * 1024];
     // Ein absichtlich endlos schreibender Helfer darf die äußere Fristprüfung
@@ -166,13 +172,223 @@ fn drain_available(stdout: &mut ChildStdout, bytes: &mut Vec<u8>) -> std::io::Re
                     return Err(doppeldecker_core::coded_error(
                         std::io::ErrorKind::InvalidData,
                         doppeldecker_core::ErrorCode::OutcomeUnclear,
-                        "Systemhelfer überschreitet die Ausgabegrenze. Das Ergebnis ist nicht bestätigt; mögliche Wirkung vor erneutem Aufruf prüfen.",
+                        doppeldecker_core::i18n::tr(
+                            "Systemhelfer überschreitet die Ausgabegrenze. Das Ergebnis ist nicht bestätigt; mögliche Wirkung vor erneutem Aufruf prüfen.",
+                            "System helper exceeded the output limit. The result is unconfirmed; check for possible effects before retrying.",
+                        ),
                     ));
                 }
                 bytes.extend_from_slice(&chunk[..read]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
             Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn command_output_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+    use std::sync::{Arc, Mutex};
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("stdout wurde als Pipe angefordert");
+    let shared = Arc::new(Mutex::new((
+        Vec::<u8>::new(),
+        Option::<std::io::Error>::None,
+    )));
+    let reader_shared = Arc::clone(&shared);
+    let _reader = std::thread::Builder::new()
+        .name("system-command-stdout".into())
+        .spawn(move || {
+            let mut chunk = [0_u8; 16 * 1024];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        let mut guard = reader_shared.lock().unwrap_or_else(|p| p.into_inner());
+                        if read > MAX_COMMAND_OUTPUT_BYTES.saturating_sub(guard.0.len()) {
+                            guard.1 = Some(doppeldecker_core::coded_error(
+                                std::io::ErrorKind::InvalidData,
+                                doppeldecker_core::ErrorCode::OutcomeUnclear,
+                                doppeldecker_core::i18n::tr(
+                                    "Systemhelfer überschreitet die Ausgabegrenze. Das Ergebnis ist nicht bestätigt; mögliche Wirkung vor erneutem Aufruf prüfen.",
+                                    "System helper exceeded the output limit. The result is unconfirmed; check for possible effects before retrying.",
+                                ),
+                            ));
+                            break;
+                        }
+                        guard.0.extend_from_slice(&chunk[..read]);
+                    }
+                    Err(error) => {
+                        let mut guard = reader_shared.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.1 = Some(error);
+                        break;
+                    }
+                }
+            }
+        })?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if shared.lock().unwrap_or_else(|p| p.into_inner()).1.is_some() {
+            let _ = kill_and_reap(child);
+            let err = shared
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .1
+                .take()
+                .unwrap();
+            return Err(err);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Kurz auf den Lesethread warten, damit gepufferte Daten ankommen.
+                let _ = _reader.join();
+                let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(err) = guard.1.take() {
+                    return Err(err);
+                }
+                return Ok(Some(Output {
+                    status,
+                    stdout: std::mem::take(&mut guard.0),
+                    stderr: Vec::new(),
+                }));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = kill_and_reap(child);
+                return Err(error);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            kill_and_reap(child)?;
+            return Ok(None);
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn unmount_windows_volume(drive_letter: char, is_network: bool) -> Result<(), AppError> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::NetworkManagement::WNet::WNetCancelConnection2W;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::{
+        FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_EJECT_MEDIA,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    if is_network {
+        let local: Vec<u16> = format!("{drive_letter}:")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: local ist nullterminiertes UTF-16.
+        let err = unsafe { WNetCancelConnection2W(local.as_ptr(), 0, 0) };
+        if err != 0 {
+            let os_err = std::io::Error::from_raw_os_error(err as i32);
+            return Err(AppError::new(
+                "io",
+                if doppeldecker_core::i18n::is_en() {
+                    format!("Network drive {drive_letter}: could not be disconnected ({os_err})")
+                } else {
+                    format!("Netzlaufwerk {drive_letter}: konnte nicht getrennt werden ({os_err})")
+                },
+            ));
+        }
+        return Ok(());
+    }
+    let volume: Vec<u16> = format!(r"\\.\{drive_letter}:")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: volume ist nullterminiertes UTF-16; optionale Zeiger sind null.
+    let handle = unsafe {
+        CreateFileW(
+            volume.as_ptr(),
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        let os_err = std::io::Error::last_os_error();
+        return Err(AppError::new(
+            "io",
+            if doppeldecker_core::i18n::is_en() {
+                format!(
+                    "Removable drive {drive_letter}: could not be opened for ejection ({os_err})"
+                )
+            } else {
+                format!(
+                    "Wechseldatenträger {drive_letter}: konnte nicht zum Auswerfen geöffnet werden ({os_err})"
+                )
+            },
+        ));
+    }
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            // SAFETY: self.0 ist ein gültiges, von CreateFileW übernommenes Volume-Handle.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let _guard = HandleGuard(handle);
+    let mut returned = 0u32;
+    for (ioctl, label) in [
+        (
+            FSCTL_LOCK_VOLUME,
+            doppeldecker_core::i18n::tr("Volume sperren", "Lock volume"),
+        ),
+        (
+            FSCTL_DISMOUNT_VOLUME,
+            doppeldecker_core::i18n::tr("Volume aushängen", "Dismount volume"),
+        ),
+        (
+            IOCTL_STORAGE_EJECT_MEDIA,
+            doppeldecker_core::i18n::tr("Medium auswerfen", "Eject media"),
+        ),
+    ] {
+        // SAFETY: handle ist gültig und geöffnet; returned ist eine gültige Stackvariable.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                ioctl,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let os_err = std::io::Error::last_os_error();
+            return Err(AppError::new(
+                "io",
+                if doppeldecker_core::i18n::is_en() {
+                    format!("{label} for {drive_letter}: failed ({os_err})")
+                } else {
+                    format!("{label} für {drive_letter}: fehlgeschlagen ({os_err})")
+                },
+            ));
         }
     }
     Ok(())
@@ -202,6 +418,7 @@ fn kill_and_reap(mut child: Child) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn unmount_command(strategy: &SystemUnmount) -> Result<Command, AppError> {
     match strategy {
         #[cfg(target_os = "macos")]
@@ -219,7 +436,10 @@ fn unmount_command(strategy: &SystemUnmount) -> Result<Command, AppError> {
         #[allow(unreachable_patterns)]
         _ => Err(AppError::new(
             "unsupported",
-            "Auswerfen wird für diese Plattformstrategie nicht unterstützt",
+            doppeldecker_core::i18n::tr(
+                "Auswerfen wird für diese Plattformstrategie nicht unterstützt",
+                "Eject is not supported for this platform strategy",
+            ),
         )),
     }
 }
@@ -231,12 +451,21 @@ pub(crate) async fn list_system_mounts() -> Result<Vec<SystemMount>, AppError> {
     // damit selbst ein träges Volume niemals ein weißes Beachball-Fenster erzeugt.
     tauri::async_runtime::spawn_blocking(load_mounts)
         .await
-        .map_err(|_| AppError::new("io", "Mount-Erkennungsworker wurde unterbrochen"))?
+        .map_err(|_| {
+            AppError::new(
+                "io",
+                doppeldecker_core::i18n::tr(
+                    "Mount-Erkennungsworker wurde unterbrochen",
+                    "Mount detection worker was interrupted",
+                ),
+            )
+        })?
 }
 
 /// Frist für den externen Aushängebefehl. `diskutil unmount` beziehungsweise
 /// `gio mount -u` kann auf einen offenen Dateihandle oder einen trägen Bus warten;
 /// ohne Frist bliebe der Command beliebig lange stehen.
+#[cfg(not(target_os = "windows"))]
 const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[tauri::command]
@@ -247,50 +476,111 @@ pub(crate) async fn eject_system_mount(id: String) -> Result<Vec<SystemMount>, A
     // Tauri-/AppKit-Thread und liesse das Fenster weiss stehen.
     tauri::async_runtime::spawn_blocking(move || eject_system_mount_blocking(id))
         .await
-        .map_err(|_| AppError::new("io", "Auswurfworker wurde unterbrochen"))?
+        .map_err(|_| {
+            AppError::new(
+                "io",
+                doppeldecker_core::i18n::tr(
+                    "Auswurfworker wurde unterbrochen",
+                    "Eject worker was interrupted",
+                ),
+            )
+        })?
 }
 
 fn eject_system_mount_blocking(id: String) -> Result<Vec<SystemMount>, AppError> {
+    use doppeldecker_core::i18n::tr;
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(AppError::new(
             "invalid_input",
-            "Auswerfen benötigt eine gültige gebundene Mount-ID",
+            tr(
+                "Auswerfen benötigt eine gültige gebundene Mount-ID",
+                "Eject requires a valid bound mount ID",
+            ),
         ));
     }
     let mounts = load_mounts()?;
-    let mount = mounts
-        .iter()
-        .find(|mount| mount.id == id)
-        .ok_or_else(|| AppError::new("plan_drift", "Das Volume ist nicht mehr eingehängt"))?;
+    let mount = mounts.iter().find(|mount| mount.id == id).ok_or_else(|| {
+        AppError::new(
+            "plan_drift",
+            tr(
+                "Das Volume ist nicht mehr eingehängt",
+                "The volume is no longer mounted",
+            ),
+        )
+    })?;
     if !mount.ejectable {
         return Err(AppError::new(
             "permission_denied",
-            "Dieses Volume ist nicht als sicher auswerfbar belegt",
+            tr(
+                "Dieses Volume ist nicht als sicher auswerfbar belegt",
+                "This volume is not verified as safely ejectable",
+            ),
         ));
     }
     let strategy = mount.unmount.as_ref().ok_or_else(|| {
         AppError::new(
             "invalid_data",
-            "Auswerfbares Volume besitzt keine interne Plattformstrategie",
+            tr(
+                "Auswerfbares Volume besitzt keine interne Plattformstrategie",
+                "Ejectable volume has no internal platform strategy",
+            ),
         )
     })?;
-    let command = unmount_command(strategy)?;
-    let Some(output) =
-        command_output_with_timeout(command, UNMOUNT_TIMEOUT).map_err(AppError::from)?
-    else {
+    #[cfg(target_os = "windows")]
+    if let SystemUnmount::WindowsVolume {
+        mount_path,
+        is_network,
+    } = strategy
+    {
+        let drive_letter = mount_path
+            .to_string_lossy()
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .ok_or_else(|| {
+                AppError::new(
+                    "invalid_data",
+                    tr(
+                        "Windows-Volume besitzt keinen gültigen Laufwerksbuchstaben",
+                        "Windows volume has no valid drive letter",
+                    ),
+                )
+            })?;
+        unmount_windows_volume(drive_letter, *is_network)?;
+    } else {
         return Err(AppError::new(
-            "outcome_unclear",
-            "Der Aushängebefehl antwortete nicht innerhalb der Frist und wurde beendet; Mountzustand manuell prüfen",
-        ));
-    };
-    if !output.status.success() {
-        return Err(AppError::new(
-            "io",
-            format!(
-                "Volume konnte nicht ausgeworfen werden (Exit-Code {})",
-                output.status.code().unwrap_or(-1)
+            "unsupported",
+            tr(
+                "Auswerfen wird für diese Plattformstrategie nicht unterstützt",
+                "Eject is not supported for this platform strategy",
             ),
         ));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let command = unmount_command(strategy)?;
+        let Some(output) =
+            command_output_with_timeout(command, UNMOUNT_TIMEOUT).map_err(AppError::from)?
+        else {
+            return Err(AppError::new(
+                "outcome_unclear",
+                tr(
+                    "Der Aushängebefehl antwortete nicht innerhalb der Frist und wurde beendet; Mountzustand manuell prüfen",
+                    "The unmount command timed out and was terminated; check the mount state manually",
+                ),
+            ));
+        };
+        if !output.status.success() {
+            let code = output.status.code().unwrap_or(-1);
+            return Err(AppError::new(
+                "io",
+                if doppeldecker_core::i18n::is_en() {
+                    format!("Volume could not be ejected (exit code {code})")
+                } else {
+                    format!("Volume konnte nicht ausgeworfen werden (Exit-Code {code})")
+                },
+            ));
+        }
     }
 
     // diskutil/gio melden synchron Erfolg, die Kernel-Mounttabelle kann
@@ -307,7 +597,10 @@ fn eject_system_mount_blocking(id: String) -> Result<Vec<SystemMount>, AppError>
     }
     Err(AppError::new(
         "outcome_unclear",
-        "Systembefehl war erfolgreich, aber das Volume ist weiterhin eingehängt",
+        tr(
+            "Systembefehl war erfolgreich, aber das Volume ist weiterhin eingehängt",
+            "System command succeeded, but the volume is still mounted",
+        ),
     ))
 }
 

@@ -25,6 +25,7 @@
 //! Alles hier arbeitet gegen das [`Vfs`]-Trait und ist damit headless auf macOS UND
 //! Linux testbar — genau wie die Sync-Engine.
 
+use crate::i18n::{is_en, tr};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -196,10 +197,17 @@ impl FileOperationActuals {
 pub fn guard(sandbox: &Option<PathBuf>, target: &Path) -> io::Result<()> {
     if let Some(root) = sandbox {
         crate::path::reject_parent_traversal(target, || {
-            format!(
+            if is_en() {
+                format!(
+                "Security sandbox active: “{}” contains “..”, so its path is ambiguous. The operation stopped without changing anything.",
+                target.display()
+            )
+            } else {
+                format!(
                 "Sicherheits-Sandbox aktiv: „{}“ enthält „..“ und ist damit nicht eindeutig — abgebrochen, es wurde nichts verändert.",
                 target.display()
             )
+            }
         })?;
         let canon_root = crate::sync::canonical_existing(root)?;
         let canon_target = crate::sync::canonical_existing(target)?;
@@ -207,11 +215,19 @@ pub fn guard(sandbox: &Option<PathBuf>, target: &Path) -> io::Result<()> {
             return Err(crate::error::coded_error(
                 io::ErrorKind::PermissionDenied,
                 crate::error::ErrorCode::SandboxViolation,
-                format!(
+                if is_en() {
+                    format!(
+                    "Security sandbox active: “{}” is outside “{}”. The operation stopped without changing anything.",
+                    canon_target.display(),
+                    canon_root.display()
+                )
+                } else {
+                    format!(
                     "Sicherheits-Sandbox aktiv: „{}“ liegt nicht unter „{}“ — abgebrochen, es wurde nichts verändert.",
                     canon_target.display(),
                     canon_root.display()
-                ),
+                )
+                },
             ));
         }
     }
@@ -344,7 +360,7 @@ pub(crate) fn copy_items_with_targets_tracked(
     ).map_err(|error| {
         if !bindings.targets.is_empty() && error.kind() == io::ErrorKind::AlreadyExists {
             with_recovery_context(coded_error(io::ErrorKind::AlreadyExists, ErrorCode::PlanDrift,
-                format!("Ein bestätigter Konfliktkopie-Name wurde inzwischen belegt ({error}); bitte neu planen")), &[&error], &[])
+                if is_en() { format!("A confirmed conflict copy name is now in use ({error}). Please create a new plan.") } else { format!("Ein bestätigter Konfliktkopie-Name wurde inzwischen belegt ({error}); bitte neu planen") }), &[&error], &[])
         } else { error }
     })
 }
@@ -360,14 +376,17 @@ fn copy_items_inner(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Diese interaktive Zielsicht erlaubt nur additive Inhalte",
+            tr(
+                "Diese interaktive Zielsicht erlaubt nur additive Inhalte",
+                "This destination view only allows adding new content",
+            ),
         ));
     }
     if request.src.interactive_additive_only()
         && (!request.dst.is_local() || request.policy == OverwritePolicy::Overwrite)
     {
         return Err(coded_error(io::ErrorKind::Unsupported, ErrorCode::Unsupported,
-            "Diese interaktive Inhaltsquelle erlaubt ausschließlich additive lokale Kopien; Remote-Ziele, Ersetzen und Verschieben bleiben gesperrt"));
+            tr("Diese interaktive Inhaltsquelle erlaubt ausschließlich additive lokale Kopien; Remote-Ziele, Ersetzen und Verschieben bleiben gesperrt", "This source view only allows adding new local copies. Remote destinations, replacing, and moving are unavailable.")));
     }
     let FileTransferBindings {
         targets,
@@ -389,7 +408,7 @@ fn copy_items_inner(
     if duplicates_originals {
         validate_local_duplicate_selection(items, dst_dir)?;
         if policy != OverwritePolicy::Skip || targets.len() != items.len() {
-            return Err(invalid_transfer("Eine Kopie neben das Original benötigt für die vollständige Auswahl gebundene neue Namen ohne Ersetzen"));
+            return Err(invalid_transfer(tr("Eine Kopie neben das Original benötigt für die vollständige Auswahl gebundene neue Namen ohne Ersetzen", "Copying next to the original requires confirmed new names for the entire selection without replacing any items")));
         }
     }
     verify_keep_both_targets(src, dst, items, dst_dir, targets)?;
@@ -457,7 +476,10 @@ fn copy_items_inner(
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                "Konfliktkopie inzwischen belegt; bitte neu planen",
+                tr(
+                    "Konfliktkopie inzwischen belegt; bitte neu planen",
+                    "The conflict copy name is now in use. Please create a new plan.",
+                ),
             ));
         }
 
@@ -562,7 +584,10 @@ fn copy_tree(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Diese interaktive Zielsicht erlaubt nur reguläre Dateien und Ordner",
+            tr(
+                "Diese interaktive Zielsicht erlaubt nur reguläre Dateien und Ordner",
+                "This destination view only accepts regular files and folders",
+            ),
         ));
     }
 
@@ -581,7 +606,10 @@ fn copy_tree(
             return Err(coded_error(
                 io::ErrorKind::Interrupted,
                 ErrorCode::PlanDrift,
-                "Ein zum Überspringen gebundenes Ziel verschwand; kein neuer Kopierauftrag",
+                tr(
+                    "Ein zum Überspringen gebundenes Ziel verschwand; kein neuer Kopierauftrag",
+                    "A destination marked to be skipped disappeared. No new copy was scheduled.",
+                ),
             ));
         }
         stats.skipped += 1;
@@ -605,7 +633,7 @@ fn copy_tree(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::PlanDrift,
-                "Lokale Ziel-Vererbung änderte sich seit der Konfliktbestätigung",
+                tr("Lokale Ziel-Vererbung änderte sich seit der Konfliktbestätigung", "The local destination’s inheritance settings changed after the conflict was confirmed"),
             ));
         }
     }
@@ -617,7 +645,10 @@ fn copy_tree(
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::PlanDrift,
-            "Konfliktkopie inzwischen belegt; bitte neu planen",
+            tr(
+                "Konfliktkopie inzwischen belegt; bitte neu planen",
+                "The conflict copy name is now in use. Please create a new plan.",
+            ),
         ));
     }
     if policy == OverwritePolicy::Skip {
@@ -646,15 +677,18 @@ fn copy_tree(
             let source_listing = copy_source_listing(
                 src,
                 src_abs,
-                "Rekursives Quelllisting",
+                tr("Rekursives Quelllisting", "Recursive source listing"),
                 allow_name_omissions,
             )?;
             for raw in &source_listing.omitted_names {
                 stats.skipped = stats.skipped.saturating_add(1);
-                stats.source_read_limitations.push(format!(
+                stats.source_read_limitations.push(if is_en() { format!(
+                    "Source folder “{}”: skipped a child name that could not be decoded safely (raw name in hex: {})",
+                    src_abs.display(), raw.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+                ) } else { format!(
                     "Quellordner „{}“: nicht sicher dekodierbarer Kindname ausgelassen (Rohname hex: {})",
                     src_abs.display(), raw.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
-                ));
+                ) });
             }
             // Schreib-Ziel absichern, dann Ordner (ggf.) anlegen und Inhalt rekursiv kopieren.
             guard_vfs(dst, sandbox, dst_abs)?;
@@ -677,7 +711,10 @@ fn copy_tree(
                     return Err(coded_error(
                         io::ErrorKind::AlreadyExists,
                         ErrorCode::PlanDrift,
-                        "Konfliktkopie inzwischen belegt; bitte neu planen",
+                        tr(
+                            "Konfliktkopie inzwischen belegt; bitte neu planen",
+                            "The conflict copy name is now in use. Please create a new plan.",
+                        ),
                     ))
                 }
                 Ok(target) if target.is_dir && !target.is_symlink => (None, None, false, None),
@@ -752,11 +789,19 @@ fn copy_tree(
                             let failure = coded_error(
                                 io::ErrorKind::Other,
                                 ErrorCode::OutcomeUnclear,
-                                format!(
+                                if is_en() {
+                                    format!(
+                                    "Creating the destination folder reported an error after it may have taken effect ({create_error}). No path-based rollback was attempted. Recovery paths: possible new destination folder: {}; original destination moved aside: {}",
+                                    dst_abs.display(),
+                                    parked.path.display(),
+                                )
+                                } else {
+                                    format!(
                                     "Das Anlegen des Zielordners meldete erst nach möglicher Wirkung einen Fehler ({create_error}). Kein pfadbasierter Rückweg wurde versucht. Recoverypfade: möglicher neuer Zielordner: {}; geparktes Altziel: {}",
                                     dst_abs.display(),
                                     parked.path.display(),
-                                ),
+                                )
+                                },
                             );
                             return Err(with_recovery_context(
                                 failure,
@@ -796,10 +841,17 @@ fn copy_tree(
                             let failure = coded_error(
                                 io::ErrorKind::Other,
                                 ErrorCode::OutcomeUnclear,
-                                format!(
+                                if is_en() {
+                                    format!(
+                                    "Creating the destination folder reported an error after it may have taken effect ({error}). The visible name was left untouched. Recovery path: possible new destination folder: {}",
+                                    dst_abs.display(),
+                                )
+                                } else {
+                                    format!(
                                     "Das Anlegen des Zielordners meldete erst nach möglicher Wirkung einen Fehler ({error}). Der sichtbare Name blieb unangetastet. Recoverypfad: möglicher neuer Zielordner: {}",
                                     dst_abs.display(),
-                                ),
+                                )
+                                },
                             );
                             return Err(with_recovery_context(failure, &[&error], &[dst_abs]));
                         }
@@ -810,24 +862,35 @@ fn copy_tree(
             };
 
             if created_destination {
+                prog.had_effect = true;
+                on_progress(prog);
                 if let Err(sync_error) = sync_parent(dst, dst_abs) {
                     return rollback_created_target(
-                    dst,
-                    dst_abs,
-                    parked.as_deref(),
-                    verified_parked.as_ref(),
-                    created_proof.as_ref(),
-                    Some(coded_error(
-                        io::ErrorKind::Other,
-                        ErrorCode::OutcomeUnclear,
-                        format!(
+                        dst,
+                        dst_abs,
+                        parked.as_deref(),
+                        verified_parked.as_ref(),
+                        created_proof.as_ref(),
+                        Some(coded_error(
+                            io::ErrorKind::Other,
+                            ErrorCode::OutcomeUnclear,
+                            if is_en() {
+                                format!(
+                            "The new destination folder was visibly created at {}, but its parent directory could not be confirmed as durable ({sync_error}). Recovery paths: unchanged source: {}; possible destination folder: {}",
+                            dst_abs.display(),
+                            src_abs.display(),
+                            dst_abs.display(),
+                        )
+                            } else {
+                                format!(
                             "Der neue Zielordner {} wurde sichtbar angelegt, aber sein Elternordner konnte nicht bestätigt werden ({sync_error}). Recoverypfade: unveränderte Quelle: {}; möglicher Zielordner: {}",
                             dst_abs.display(),
                             src_abs.display(),
                             dst_abs.display(),
-                        ),
-                    )),
-                );
+                        )
+                            },
+                        )),
+                    );
                 }
                 if target_file_commit_class(dst, dst_abs)? == FileCommitClass::BestEffort {
                     actuals.record_target_copy_new(Some(true));
@@ -841,8 +904,16 @@ fn copy_tree(
                     }
                     copy_tree(
                         request,
-                        &src_abs.join(&child.entry.name),
-                        &dst_abs.join(&child.entry.name),
+                        &if src.is_local() {
+                            src_abs.join(&child.entry.name)
+                        } else {
+                            crate::path::join_remote_path(src_abs, &child.entry.name)
+                        },
+                        &if dst.is_local() {
+                            dst_abs.join(&child.entry.name)
+                        } else {
+                            crate::path::join_remote_path(dst_abs, &child.entry.name)
+                        },
                         stats,
                         prog,
                         on_progress,
@@ -875,7 +946,7 @@ fn copy_tree(
                 return copy_result.map_err(|error| {
                     if src.interactive_additive_only() || dst.additive_content_target_only() {
                         with_recovery_context(coded_error(error.kind(), error_code(&error),
-                            format!("{error}. Bereits ergänzte Dateien können im bestehenden Zielteilbaum erhalten sein; prüfen: {}", dst_abs.display())),
+                            if is_en() { format!("{error}. Files already added may remain in the existing destination tree. Check: {}", dst_abs.display()) } else { format!("{error}. Bereits ergänzte Dateien können im bestehenden Zielteilbaum erhalten sein; prüfen: {}", dst_abs.display()) }),
                             &[&error], &[dst_abs])
                     } else { error }
                 });
@@ -915,15 +986,16 @@ fn copy_tree(
                             || (dst.supports_mtime_write()
                                 && meta.mtime.is_some_and(|mtime| actual.mtime != Some(mtime)))
                         {
-                            return Err(io::Error::other(
+                            return Err(io::Error::other(tr(
                                 "Ordner-Metadaten stimmen im Readback nicht überein",
-                            ));
+                                "The folder metadata does not match on readback",
+                            )));
                         }
                     }
                     // Die Kinder sind bereits einzeln bestätigt. Dieser letzte Sync
                     // bindet die abschließenden Ordner-Metadaten vor einem möglichen
                     // Quellabbau an den sichtbaren Zielordner.
-                    dst.sync_dir(dst_abs)?;
+                    crate::local_fs::accept_windows_dir_sync_gap(dst.sync_dir(dst_abs))?;
                     let report = finish_copy_flags(
                         dst,
                         source_metadata.as_ref(),
@@ -955,12 +1027,21 @@ fn copy_tree(
                         Some(coded_error(
                             io::ErrorKind::Other,
                             ErrorCode::OutcomeUnclear,
-                            format!(
+                            if is_en() {
+                                format!(
+                                "The final metadata or directory sync for the destination folder {} could not be confirmed ({metadata_error}). Recovery paths: unchanged source: {}; possible destination folder: {}",
+                                dst_abs.display(),
+                                src_abs.display(),
+                                dst_abs.display(),
+                            )
+                            } else {
+                                format!(
                                 "Die abschließenden Metadaten oder der Verzeichnis-Sync des Zielordners {} konnten nicht bestätigt werden ({metadata_error}). Recoverypfade: unveränderte Quelle: {}; möglicher Zielordner: {}",
                                 dst_abs.display(),
                                 src_abs.display(),
                                 dst_abs.display(),
-                            ),
+                            )
+                            },
                         )),
                     );
                 }
@@ -1016,7 +1097,10 @@ fn copy_tree(
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::PlanDrift,
-                    "Konfliktkopie inzwischen belegt; bitte neu planen",
+                    tr(
+                        "Konfliktkopie inzwischen belegt; bitte neu planen",
+                        "The conflict copy name is now in use. Please create a new plan.",
+                    ),
                 ));
             }
             if replace_existing && policy == OverwritePolicy::Skip {
@@ -1167,7 +1251,7 @@ fn bind_move_source(
             coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                "Move-Quellbaum enthält einen nicht sicher dekodierbaren relativen Pfad",
+                tr("Move-Quellbaum enthält einen nicht sicher dekodierbaren relativen Pfad", "The source tree for the move contains a relative path that cannot be decoded safely"),
             )
         })?;
         if metadata.is_symlink || (!metadata.is_file && !metadata.is_dir) {
@@ -1227,7 +1311,10 @@ fn bind_move_source(
 
         if metadata.is_dir {
             let listing = src.list_complete(path)?;
-            require_complete_safe_listing(&listing, "Move-Quellbindung")?;
+            require_complete_safe_listing(
+                &listing,
+                tr("Move-Quellbindung", "Move source verification"),
+            )?;
             let mut children = listing.entries.iter().collect::<Vec<_>>();
             children.sort_by(|left, right| left.raw_name.cmp(&right.raw_name));
             for child in children {
@@ -1271,7 +1358,10 @@ fn bind_move_source(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Provider lieferte einen Move-Quellbeleg für einen anderen Inhaltsdigest",
+            tr(
+                "Provider lieferte einen Move-Quellbeleg für einen anderen Inhaltsdigest",
+                "The provider returned a move source record for a different content digest",
+            ),
         ));
     }
     Ok(MoveSourceBinding {
@@ -1325,10 +1415,13 @@ fn verify_move_destination(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "The copied move destination could not be read back completely ({}: {error})",
+                    path.display()
+                ) } else { format!(
                     "Das kopierte Move-Ziel konnte nicht vollständig zurückgelesen werden ({}: {error})",
                     path.display()
-                ),
+                ) },
             )
         })?;
         if actual.is_symlink
@@ -1338,10 +1431,17 @@ fn verify_move_destination(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The copied move destination does not match the bound source type or size: {}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Das kopierte Move-Ziel stimmt in Typ oder Größe nicht mit der gebundenen Quelle überein: {}",
                     path.display()
-                ),
+                )
+                },
             ));
         }
         if let Some(expected_hash) = expected.content_hash {
@@ -1349,10 +1449,17 @@ fn verify_move_destination(
                 return Err(coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
-                        "Das kopierte Move-Ziel hat nicht den gebundenen Quellinhalt: {}",
+                    if is_en() {
+                        format!(
+                        "The copied move destination does not match the bound source contents: {}",
                         path.display()
-                    ),
+                    )
+                    } else {
+                        format!(
+                            "Das kopierte Move-Ziel hat nicht den gebundenen Quellinhalt: {}",
+                            path.display()
+                        )
+                    },
                 ));
             }
         }
@@ -1361,9 +1468,10 @@ fn verify_move_destination(
                 .read_copy_metadata(&path, &actual, cancel)?
                 .and_then(|value| value.resource_digest());
             if actual_resource != Some(resource) {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "Ressourcen-Fork des Move-Ziels wurde nach dem Kopieren verändert",
-                ));
+                    "The destination resource fork changed after copying",
+                )));
             }
         }
         if dst.supports_mtime_write()
@@ -1372,9 +1480,10 @@ fn verify_move_destination(
             && expected.precise_mtime.is_some()
             && dst.read_copy_mtime(&path, &actual)? != expected.precise_mtime
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Änderungszeit des Move-Ziels nach dem Kopieren verändert",
-            ));
+                "The move destination’s modification time changed after copying",
+            )));
         }
         let mode_write = dst.supports_mode_write_at(if expected.is_dir {
             &path
@@ -1382,7 +1491,10 @@ fn verify_move_destination(
             path.parent().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Move-Ziel benötigt einen Elternordner",
+                    tr(
+                        "Move-Ziel benötigt einen Elternordner",
+                        "The move destination requires a parent folder",
+                    ),
                 )
             })?
         })?;
@@ -1413,10 +1525,17 @@ fn verify_move_destination(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The transferred metadata at the move destination does not match the bound source: {}",
+                    path.display()
+                )
+                } else {
+                    format!(
                     "Die übertragenen Metadaten des Move-Ziels stimmen nicht mit der gebundenen Quelle überein: {}",
                     path.display()
-                ),
+                )
+                },
             ));
         }
     }
@@ -1440,10 +1559,17 @@ fn verify_move_source_entry(
     {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!(
-                "Typ, Größe oder Metadaten der Move-Quelle haben sich geändert: {}",
-                source.display()
-            ),
+            if is_en() {
+                format!(
+                    "The type, size, or metadata of the move source changed: {}",
+                    source.display()
+                )
+            } else {
+                format!(
+                    "Typ, Größe oder Metadaten der Move-Quelle haben sich geändert: {}",
+                    source.display()
+                )
+            },
         ));
     }
     if let Some(version) = expected.native_version {
@@ -1452,19 +1578,24 @@ fn verify_move_source_entry(
             .map(|value| value.version_digest())
             != Some(version)
         {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Native Metadaten der Move-Quelle wurden nach dem Kopieren verändert",
-            ));
+                "The native metadata of the move source changed after copying",
+            )));
         }
     }
     if let Some(expected_hash) = expected.content_hash {
         if hash_vfs_file(src, source)?.as_bytes() != &expected_hash {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!(
-                    "Der Inhalt der Move-Quelle hat sich geändert: {}",
-                    source.display()
-                ),
+                if is_en() {
+                    format!("The move source contents changed: {}", source.display())
+                } else {
+                    format!(
+                        "Der Inhalt der Move-Quelle hat sich geändert: {}",
+                        source.display()
+                    )
+                },
             ));
         }
     }
@@ -1491,7 +1622,7 @@ fn remove_move_source_best_effort(
         verify_move_source_entry(src, &path, expected, cancel)?;
         if expected.is_dir {
             let listing = src.list_complete(&path)?;
-            require_complete_safe_listing(&listing, "Move-Quellprüfung")?;
+            require_complete_safe_listing(&listing, tr("Move-Quellprüfung", "Move source check"))?;
             let mut actual_names = listing
                 .entries
                 .iter()
@@ -1515,10 +1646,17 @@ fn remove_move_source_best_effort(
             if actual_names != expected_names {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!(
-                        "Der vollständige Move-Quellbestand hat sich geändert: {}",
-                        path.display()
-                    ),
+                    if is_en() {
+                        format!(
+                            "The complete listing of the move source changed: {}",
+                            path.display()
+                        )
+                    } else {
+                        format!(
+                            "Der vollständige Move-Quellbestand hat sich geändert: {}",
+                            path.display()
+                        )
+                    },
                 ));
             }
         }
@@ -1533,11 +1671,15 @@ fn remove_move_source_best_effort(
         };
         if expected.is_dir {
             let listing = src.list_complete(&path)?;
-            require_complete_safe_listing(&listing, "Move-Quellabbau")?;
+            require_complete_safe_listing(&listing, tr("Move-Quellabbau", "Move source removal"))?;
             if !listing.entries.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::DirectoryNotEmpty,
-                    format!("Move-Quellordner ist nicht leer: {}", path.display()),
+                    if is_en() {
+                        format!("The move source folder is not empty: {}", path.display())
+                    } else {
+                        format!("Move-Quellordner ist nicht leer: {}", path.display())
+                    },
                 ));
             }
             if let Some(mark_started) = on_first_remove.take() {
@@ -1619,7 +1761,7 @@ pub(crate) fn move_items_with_targets_tracked(
     ).map_err(|error| {
         if !bindings.targets.is_empty() && error.kind() == io::ErrorKind::AlreadyExists {
             with_recovery_context(coded_error(io::ErrorKind::AlreadyExists, ErrorCode::PlanDrift,
-                format!("Ein bestätigter Konfliktkopie-Name wurde inzwischen belegt ({error}); bitte neu planen")), &[&error], &[])
+                if is_en() { format!("A confirmed conflict copy name is now in use ({error}). Please create a new plan.") } else { format!("Ein bestätigter Konfliktkopie-Name wurde inzwischen belegt ({error}); bitte neu planen") }), &[&error], &[])
         } else { error }
     })
 }
@@ -1636,12 +1778,15 @@ fn move_items_inner(
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Die additive WebDAV-Zielsicht erlaubt keine Quellentfernung",
+            tr(
+                "Die additive WebDAV-Zielsicht erlaubt keine Quellentfernung",
+                "This WebDAV destination view allows additions only and cannot remove the source",
+            ),
         ));
     }
     if request.src.interactive_additive_only() {
         return Err(coded_error(io::ErrorKind::Unsupported, ErrorCode::Unsupported,
-            "Diese interaktive Inhaltsquelle erlaubt ausschließlich additive lokale Kopien; Remote-Ziele, Ersetzen und Verschieben bleiben gesperrt"));
+            tr("Diese interaktive Inhaltsquelle erlaubt ausschließlich additive lokale Kopien; Remote-Ziele, Ersetzen und Verschieben bleiben gesperrt", "This source view only allows adding new local copies. Remote destinations, replacing, and moving are unavailable.")));
     }
     let FileTransferBindings {
         targets,
@@ -1683,7 +1828,10 @@ fn move_items_inner(
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                "Konfliktkopie inzwischen belegt; bitte neu planen",
+                tr(
+                    "Konfliktkopie inzwischen belegt; bitte neu planen",
+                    "The conflict copy name is now in use. Please create a new plan.",
+                ),
             ));
         }
 
@@ -1705,7 +1853,7 @@ fn move_items_inner(
             // vorhandenen Zielordner komplett überspringen und nichts verschieben.
             let target = target_entry
                 .as_ref()
-                .expect("exists stammt aus demselben optionalen Stat");
+                .expect("The exists value comes from the same optional stat result");
             if !source_entry.is_dir
                 || !target.is_dir
                 || source_entry.is_symlink
@@ -1730,7 +1878,7 @@ fn move_items_inner(
         let same_vfs = std::ptr::eq::<dyn Vfs>(src, dst);
         if exists && same_vfs && src.supports_interactive_best_effort_move() {
             return Err(coded_error(io::ErrorKind::AlreadyExists, ErrorCode::PlanDrift,
-                "Das SFTP-Moveziel entstand nach der Vorbereitung; Zusammenführen benötigt eine neue Bestätigung"));
+                tr("Das SFTP-Moveziel entstand nach der Vorbereitung; Zusammenführen benötigt eine neue Bestätigung", "The SFTP move destination appeared after preparation. Merging requires a new confirmation.")));
         }
         if !exists && !exclusive && same_vfs && src.supports_interactive_best_effort_move() {
             // Beide Pane-Roots gehören derselben gehaltenen SFTP-Verbindung. Der
@@ -1752,7 +1900,7 @@ fn move_items_inner(
             stats.target_copy_new_best_effort = true;
             let (files, bytes) = subtree_totals(dst, &dst_abs, false).map_err(|error| {
                 with_recovery_context(coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                    format!("SFTP-Move wurde umbenannt, aber die nachgelagerte Bestandszählung scheiterte ({error})")), &[&error], &[src_abs, &dst_abs])
+                    if is_en() { format!("The SFTP move was performed by rename, but counting the items afterward failed ({error})") } else { format!("SFTP-Move wurde umbenannt, aber die nachgelagerte Bestandszählung scheiterte ({error})") }), &[&error], &[src_abs, &dst_abs])
             })?;
             stats.files = stats.files.saturating_add(files);
             stats.bytes = stats.bytes.saturating_add(bytes);
@@ -1781,16 +1929,22 @@ fn move_items_inner(
                         coded_error(
                             io::ErrorKind::Other,
                             ErrorCode::OutcomeUnclear,
-                            format!(
+                            if is_en() { format!(
+                                "The move source was renamed and fully synced to {}, but counting progress afterward failed ({count_error}). The move has already taken effect. Recovery paths: former source path: {}; visible destination: {}",
+                                dst_abs.display(),
+                                src_abs.display(),
+                                dst_abs.display(),
+                            ) } else { format!(
                                 "Die Move-Quelle wurde vollständig und synchronisiert nach {} umbenannt, aber die nachgelagerte Fortschrittszählung scheiterte ({count_error}). Die Move-Wirkung ist bereits vollzogen. Recoverypfade: früherer Quellpfad: {}; sichtbares Ziel: {}",
                                 dst_abs.display(),
                                 src_abs.display(),
                                 dst_abs.display(),
-                            ),
+                            ) },
                         )
                     })?;
                     stats.files = stats.files.saturating_add(f);
                     stats.bytes = stats.bytes.saturating_add(b);
+                    prog.had_effect = true;
                     prog.files_done = prog.files_done.saturating_add(f).min(prog.files_total);
                     prog.bytes_done = prog.bytes_done.saturating_add(b).min(prog.bytes_total);
                     on_progress(&prog);
@@ -1804,10 +1958,17 @@ fn move_items_inner(
                     if optional_stat(dst, &dst_abs)?.is_some() {
                         return Err(io::Error::new(
                             io::ErrorKind::AlreadyExists,
-                            format!(
+                            if is_en() {
+                                format!(
+                                "The destination “{}” appeared during the move. Nothing was overwritten ({rename_error}).",
+                                dst_abs.display()
+                            )
+                            } else {
+                                format!(
                                 "Ziel „{}“ entstand während des Verschiebens; nichts wurde überschrieben ({rename_error})",
                                 dst_abs.display()
-                            ),
+                            )
+                            },
                         ));
                     }
                     if rename_only || !rename_allows_copy_fallback(&rename_error) {
@@ -1818,23 +1979,40 @@ fn move_items_inner(
                     return Err(coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() {
+                            format!(
+                            "The move rename reported an error after it may have taken effect ({rename_error}). No rollback was attempted. Recovery paths: possible old source name: {}; possible new destination name: {}",
+                            src_abs.display(),
+                            dst_abs.display(),
+                        )
+                        } else {
+                            format!(
                             "Das Move-Rename meldete einen Fehler nach möglicher Wirkung ({rename_error}). Es wurde kein Rückweg versucht. Recoverypfade: möglicher alter Quellname: {}; möglicher neuer Zielname: {}",
                             src_abs.display(),
                             dst_abs.display(),
-                        ),
+                        )
+                        },
                     ));
                 }
                 Err(SyncedRenameFailure::Sync(sync_error)) => {
                     return Err(coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() {
+                            format!(
+                            "The move source was visibly renamed to {}, but the directory sync failed ({sync_error}). Recovery paths: former source path: {}; visible destination: {}",
+                            dst_abs.display(),
+                            src_abs.display(),
+                            dst_abs.display(),
+                        )
+                        } else {
+                            format!(
                             "Die Move-Quelle wurde sichtbar nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}). Recoverypfade: früherer Quellpfad: {}; sichtbares Ziel: {}",
                             dst_abs.display(),
                             src_abs.display(),
                             dst_abs.display(),
-                        ),
+                        )
+                        },
                     ));
                 }
             }
@@ -1845,7 +2023,7 @@ fn move_items_inner(
         // einem Beleg erlauben, der genau diesen Inhalt bis zur Wirkung bindet.
         if rename_only {
             return Err(coded_error(io::ErrorKind::AlreadyExists, ErrorCode::PlanDrift,
-                "Das bestätigte Rename-Ziel ist inzwischen belegt; Zusammenführen benötigt eine neue Copy-/Remove-Bestätigung"));
+                tr("Das bestätigte Rename-Ziel ist inzwischen belegt; Zusammenführen benötigt eine neue Copy-/Remove-Bestätigung", "The confirmed rename destination is now in use. Merging requires a new confirmation to copy and remove the source.")));
         }
         let skipped_targets = if policy == OverwritePolicy::Skip && !exclusive {
             match bound_skipped_targets {
@@ -1906,7 +2084,11 @@ fn move_items_inner(
             stats
                 .retained_source_paths
                 .push(src_abs.to_string_lossy().into_owned());
-            let note = format!("Verschieben unvollständig: Quelle wegen nicht vollständig übertragener Ressourcen-Forks behalten: {}", src_abs.display());
+            let note = if is_en() {
+                format!("Move incomplete: the source was kept because its resource forks were not fully transferred: {}", src_abs.display())
+            } else {
+                format!("Verschieben unvollständig: Quelle wegen nicht vollständig übertragener Ressourcen-Forks behalten: {}", src_abs.display())
+            };
             stats.target_write_limitations.push(note.clone());
             actuals.target_write_limitations.push(note);
             continue;
@@ -1933,11 +2115,19 @@ fn move_items_inner(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The move destination was written, but complete readback failed ({readback_error}). The source was left untouched. Recovery paths: source: {}; copied destination: {}",
+                    src_abs.display(),
+                    dst_abs.display(),
+                )
+                } else {
+                    format!(
                     "Das Move-Ziel wurde geschrieben, sein vollständiger Readback scheiterte aber ({readback_error}). Die Quelle blieb unangetastet. Recoverypfade: Quelle: {}; kopiertes Ziel: {}",
                     src_abs.display(),
                     dst_abs.display(),
-                ),
+                )
+                },
             ));
         }
         let root_is_dir = source_binding
@@ -1966,22 +2156,38 @@ fn move_items_inner(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The move destination was copied completely, but removal of the freshly verified source could not be fully confirmed ({remove_error}). Some source entries may already have been removed. Recovery paths: source or remaining source entries: {}; copied destination: {}",
+                    src_abs.display(),
+                    dst_abs.display(),
+                )
+                } else {
+                    format!(
                     "Das Move-Ziel wurde vollständig kopiert, aber der frisch geprüfte Quellabbau konnte nicht vollständig bestätigt werden ({remove_error}). Es kann bereits eine begrenzte Teilwirkung gegeben haben. Recoverypfade: Quelle beziehungsweise Quellrest: {}; kopiertes Ziel: {}",
                     src_abs.display(),
                     dst_abs.display(),
-                ),
+                )
+                },
             ));
         }
         if let Err(sync_error) = sync_parent(src, src_abs) {
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The bound move source was removed, but its parent directory could not be confirmed as durable ({sync_error}). Recovery paths: former source path: {}; copied destination: {}",
+                    src_abs.display(),
+                    dst_abs.display(),
+                )
+                } else {
+                    format!(
                     "Die gebundene Move-Quelle wurde entfernt, aber ihr Elternordner konnte nicht dauerhaft synchronisiert werden ({sync_error}). Recoverypfade: früherer Quellpfad: {}; kopiertes Ziel: {}",
                     src_abs.display(),
                     dst_abs.display(),
-                ),
+                )
+                },
             ));
         }
         // Erst nach vollständiger Entfernung samt Eltern-Sync steht fest, dass der
@@ -2013,16 +2219,31 @@ pub fn rename(
     sandbox: &Option<PathBuf>,
 ) -> io::Result<()> {
     let new_name = validate_name(new_name)?;
-    let parent = old_abs
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Kein übergeordneter Ordner"))?;
-    let new_abs = parent.join(&new_name);
+    #[cfg(windows)]
+    if vfs.is_local() {
+        crate::path::validate_windows_file_name(&new_name)?;
+    }
+    let parent = old_abs.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr("Kein übergeordneter Ordner", "No parent folder"),
+        )
+    })?;
+    let new_abs = if vfs.is_local() {
+        parent.join(&new_name)
+    } else {
+        crate::path::join_remote_path(parent, &new_name)
+    };
     guard_vfs(vfs, sandbox, old_abs)?;
     guard_vfs(vfs, sandbox, &new_abs)?;
     if optional_stat(vfs, &new_abs)?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("„{new_name}“ existiert bereits"),
+            if is_en() {
+                format!("“{new_name}” already exists")
+            } else {
+                format!("„{new_name}“ existiert bereits")
+            },
         ));
     }
     match vfs.rename_noreplace_with_removal_proof(old_abs, &new_abs) {
@@ -2032,11 +2253,19 @@ pub fn rename(
             return Err(coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The rename reported an error after it may have taken effect ({error}). No unverified rollback was attempted. Recovery paths: possible old name: {}; possible new name: {}",
+                    old_abs.display(),
+                    new_abs.display(),
+                )
+                } else {
+                    format!(
                     "Das Umbenennen meldete einen Fehler nach möglicher Wirkung ({error}). Es wurde kein blinder Rückweg versucht. Recoverypfade: möglicher alter Name: {}; möglicher neuer Name: {}",
                     old_abs.display(),
                     new_abs.display(),
-                ),
+                )
+                },
             ));
         }
     }
@@ -2044,12 +2273,17 @@ pub fn rename(
         coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The item was visibly renamed to {}, but the directory sync failed ({error}). Recovery paths: former name: {}; visible new name: {}",
+                new_abs.display(),
+                old_abs.display(),
+                new_abs.display(),
+            ) } else { format!(
                 "Der Eintrag wurde sichtbar nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error}). Recoverypfade: früherer Name: {}; sichtbarer neuer Name: {}",
                 new_abs.display(),
                 old_abs.display(),
                 new_abs.display(),
-            ),
+            ) },
         )
     })
 }
@@ -2063,12 +2297,24 @@ pub fn create_dir(
     sandbox: &Option<PathBuf>,
 ) -> io::Result<PathBuf> {
     let name = validate_name(name)?;
-    let new_abs = parent.join(&name);
+    #[cfg(windows)]
+    if vfs.is_local() {
+        crate::path::validate_windows_file_name(&name)?;
+    }
+    let new_abs = if vfs.is_local() {
+        parent.join(&name)
+    } else {
+        crate::path::join_remote_path(parent, &name)
+    };
     guard_vfs(vfs, sandbox, &new_abs)?;
     if optional_stat(vfs, &new_abs)?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("„{name}“ existiert bereits"),
+            if is_en() {
+                format!("“{name}” already exists")
+            } else {
+                format!("„{name}“ existiert bereits")
+            },
         ));
     }
     match vfs.create_dir_with_removal_proof(&new_abs) {
@@ -2078,10 +2324,17 @@ pub fn create_dir(
             return Err(coded_error(
                 error.kind(),
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "Creating the folder reported an error after it may have taken effect ({error}). The visible name was left untouched. Recovery path: possible new folder: {}",
+                    new_abs.display()
+                )
+                } else {
+                    format!(
                     "Das Anlegen des Ordners meldete einen Fehler nach möglicher Wirkung ({error}). Der sichtbare Name wurde nicht pfadbasiert entfernt. Recoverypfad: möglicher neuer Ordner: {}",
                     new_abs.display()
-                ),
+                )
+                },
             ));
         }
     }
@@ -2089,10 +2342,13 @@ pub fn create_dir(
         coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The folder was visibly created, but its parent directory could not be confirmed as durable ({error}). Recovery path: visible new folder: {}",
+                new_abs.display(),
+            ) } else { format!(
                 "Der Ordner wurde sichtbar angelegt, aber sein Elternordner konnte nicht dauerhaft synchronisiert werden ({error}). Recoverypfad: sichtbarer neuer Ordner: {}",
                 new_abs.display(),
-            ),
+            ) },
         )
     })?;
     Ok(new_abs)
@@ -2118,7 +2374,10 @@ fn undecodable_name_error() -> io::Error {
     coded_error(
         io::ErrorKind::InvalidData,
         ErrorCode::InvalidData,
-        "Auswahl enthält keinen sicher dekodierbaren Dateinamen",
+        tr(
+            "Auswahl enthält keinen sicher dekodierbaren Dateinamen",
+            "The selection contains a filename that cannot be decoded safely",
+        ),
     )
 }
 
@@ -2137,10 +2396,17 @@ pub fn path_to_utf8(path: &Path) -> io::Result<String> {
         coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!(
-                "Pfad enthält einen nicht eindeutig als UTF-8 darstellbaren Namen: {}",
+            if is_en() {
+                format!(
+                "The path contains a name that cannot be represented unambiguously in UTF-8: {}",
                 path.display()
-            ),
+            )
+            } else {
+                format!(
+                    "Pfad enthält einen nicht eindeutig als UTF-8 darstellbaren Namen: {}",
+                    path.display()
+                )
+            },
         )
     })
 }
@@ -2152,7 +2418,10 @@ pub fn validate_file_operation_paths(items: &[PathBuf], destination: &Path) -> i
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Zielordner muss absolut und lexikalisch normalisiert sein",
+            tr(
+                "Zielordner muss absolut und lexikalisch normalisiert sein",
+                "The destination folder must be an absolute, lexically normalized path",
+            ),
         ));
     }
     let mut normalized = Vec::with_capacity(items.len());
@@ -2164,10 +2433,17 @@ pub fn validate_file_operation_paths(items: &[PathBuf], destination: &Path) -> i
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                format!(
-                    "Auswahlpfad muss absolut und lexikalisch normalisiert sein: {}",
-                    item.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The selected path must be absolute and lexically normalized: {}",
+                        item.display()
+                    )
+                } else {
+                    format!(
+                        "Auswahlpfad muss absolut und lexikalisch normalisiert sein: {}",
+                        item.display()
+                    )
+                },
             ));
         }
         normalized.push(normalized_item);
@@ -2185,11 +2461,19 @@ fn validate_nonoverlapping_file_items(items: &[PathBuf]) -> io::Result<()> {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                format!(
+                if is_en() {
+                    format!(
+                    "The selection contains the same path more than once or both a folder and one of its children: {} / {}",
+                    parent.display(),
+                    candidate.display()
+                )
+                } else {
+                    format!(
                     "Die Auswahl enthält denselben Pfad mehrfach oder zugleich einen Ordner und dessen Kind: {} / {}",
                     parent.display(),
                     candidate.display()
-                ),
+                )
+                },
             ));
         }
     }
@@ -2209,7 +2493,10 @@ pub fn validate_file_operation_scope(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Dateioperation braucht mindestens einen ausgewählten Pfad",
+            tr(
+                "Dateioperation braucht mindestens einen ausgewählten Pfad",
+                "Select at least one path for this file operation",
+            ),
         ));
     }
     let mut normalized = Vec::with_capacity(items.len());
@@ -2220,11 +2507,19 @@ pub fn validate_file_operation_scope(
             return Err(coded_error(
                 io::ErrorKind::PermissionDenied,
                 ErrorCode::SandboxViolation,
-                format!(
-                    "Auswahl „{}“ verlässt den gebundenen Root „{}“",
-                    item.display(),
-                    root.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The selection “{}” leaves the bound root “{}”",
+                        item.display(),
+                        root.display()
+                    )
+                } else {
+                    format!(
+                        "Auswahl „{}“ verlässt den gebundenen Root „{}“",
+                        item.display(),
+                        root.display()
+                    )
+                },
             ));
         }
         reject_undecodable_name(&item)?;
@@ -2254,7 +2549,10 @@ pub fn bind_local_file_operation_scope(
                     coded_error(
                         io::ErrorKind::PermissionDenied,
                         ErrorCode::SandboxViolation,
-                        "Lokale Auswahl ließ sich nicht an den kanonischen Pane-Root binden",
+                        tr(
+                            "Lokale Auswahl ließ sich nicht an den kanonischen Pane-Root binden",
+                            "The local selection could not be bound to the canonical pane root",
+                        ),
                     )
                 })
         })
@@ -2309,18 +2607,26 @@ fn validate_transfer_targets_resolved(
         let name = source.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quelle besitzt keinen Dateinamen",
+                tr(
+                    "Quelle besitzt keinen Dateinamen",
+                    "The source has no filename",
+                ),
             )
         })?;
         let target = if targets.is_empty() {
-            destination.join(name)
+            if dst_vfs.is_local() {
+                destination.join(name)
+            } else {
+                crate::path::join_remote_path(&destination, &name.to_string_lossy())
+            }
         } else {
             transfer_target(&destination, &source, targets)?
         };
         if normalize_absolute(&target)? != target {
-            return Err(invalid_transfer(
+            return Err(invalid_transfer(tr(
                 "Aliasziel muss absolut und lexikalisch normalisiert sein",
-            ));
+                "The alternate destination must be an absolute, lexically normalized path",
+            )));
         }
         if same_namespace
             && items
@@ -2329,11 +2635,19 @@ fn validate_transfer_targets_resolved(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
-                    "Quelle und Ziel sind gleich oder das Ziel liegt in der Quelle: {} → {}",
+                if is_en() {
+                    format!(
+                    "The source and destination are the same, or the destination is inside the source: {} → {}",
                     source.display(),
                     target.display()
-                ),
+                )
+                } else {
+                    format!(
+                        "Quelle und Ziel sind gleich oder das Ziel liegt in der Quelle: {} → {}",
+                        source.display(),
+                        target.display()
+                    )
+                },
             ));
         }
         // Lokale Einträge tragen stabile Geräte-/Inode-IDs. Der Identitätsvergleich
@@ -2341,7 +2655,8 @@ fn validate_transfer_targets_resolved(
         // Baum unter unterschiedlichen sichtbaren Pfaden referenzieren. Remote-VFS
         // ohne solche IDs bleiben bei der obigen providerneutralen Pfadprüfung.
         let source_identity = if same_namespace {
-            optional_stat(src_vfs, &source)?.and_then(|entry| entry.device.zip(entry.inode))
+            optional_stat(src_vfs, &source)?
+                .and_then(|entry| Some((entry.device?, entry.inode?, entry.inode_high)))
         } else {
             None
         };
@@ -2349,16 +2664,24 @@ fn validate_transfer_targets_resolved(
             let mut ancestor = Some(destination.as_path());
             while let Some(path) = ancestor {
                 let matches_source = optional_stat(dst_vfs, path)?
-                    .and_then(|entry| entry.device.zip(entry.inode))
+                    .and_then(|entry| Some((entry.device?, entry.inode?, entry.inode_high)))
                     == Some(source_identity);
                 if matches_source {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!(
+                        if is_en() {
+                            format!(
+                            "The filesystem identity of the destination folder places it inside the source: {} → {}",
+                            source.display(),
+                            destination.display()
+                        )
+                        } else {
+                            format!(
                             "Zielordner liegt anhand seiner Dateisystemidentität in der Quelle: {} → {}",
                             source.display(),
                             destination.display()
-                        ),
+                        )
+                        },
                     ));
                 }
                 if dst_vfs.anchored_root() == Some(path) {
@@ -2386,13 +2709,21 @@ fn guard_transfer_scope(
         let name = source.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Quelle besitzt keinen Dateinamen",
+                tr(
+                    "Quelle besitzt keinen Dateinamen",
+                    "The source has no filename",
+                ),
             )
         })?;
         if removes_source {
             guard_vfs(src, sandbox, source)?;
         }
-        guard_vfs(dst, sandbox, &dst_dir.join(name))?;
+        let dst_target = if dst.is_local() {
+            dst_dir.join(name)
+        } else {
+            crate::path::join_remote_path(dst_dir, &name.to_string_lossy())
+        };
+        guard_vfs(dst, sandbox, &dst_target)?;
     }
     Ok(())
 }
@@ -2410,23 +2741,71 @@ pub(crate) fn optional_stat(vfs: &dyn Vfs, path: &Path) -> io::Result<Option<Ent
 fn normalize_absolute(path: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
 
+    if crate::path::is_remote_absolute(path) && !path.is_absolute() {
+        let mut segments: Vec<&str> = Vec::new();
+        let text = path.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                if is_en() {
+                    format!("The remote path is not valid UTF-8: {}", path.display())
+                } else {
+                    format!("Remote-Pfad ist kein gültiges UTF-8: {}", path.display())
+                },
+            )
+        })?;
+        for part in text.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if segments.pop().is_none() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            if is_en() {
+                                format!("The path leaves its root: {}", path.display())
+                            } else {
+                                format!("Pfad verlässt seine Wurzel: {}", path.display())
+                            },
+                        ));
+                    }
+                }
+                name => segments.push(name),
+            }
+        }
+        return Ok(if segments.is_empty() {
+            PathBuf::from("/")
+        } else {
+            PathBuf::from(format!("/{}", segments.join("/")))
+        });
+    }
+
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Dateioperation braucht absoluten Pfad: {}", path.display()),
+            if is_en() {
+                format!(
+                    "The file operation requires an absolute path: {}",
+                    path.display()
+                )
+            } else {
+                format!("Dateioperation braucht absoluten Pfad: {}", path.display())
+            },
         ));
     }
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(Path::new("/")),
+            Component::RootDir => normalized.push(component.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
                 if !normalized.pop() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        format!("Pfad verlässt seine Wurzel: {}", path.display()),
+                        if is_en() {
+                            format!("The path leaves its root: {}", path.display())
+                        } else {
+                            format!("Pfad verlässt seine Wurzel: {}", path.display())
+                        },
                     ));
                 }
             }
@@ -2453,7 +2832,7 @@ pub fn validate_file_name(name: &str) -> io::Result<String> {
     if n.is_empty() || n.contains('/') || n.contains('\0') || n == "." || n == ".." {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Ungültiger Name",
+            tr("Ungültiger Name", "Invalid name"),
         ));
     }
     Ok(n.to_string())
@@ -2471,6 +2850,8 @@ pub fn validate_interactive_rename_request(
     new_name: &str,
 ) -> io::Result<String> {
     let new_name = validate_file_name(new_name)?;
+    #[cfg(windows)]
+    crate::path::validate_windows_file_name(&new_name)?;
     path_to_utf8(root)?;
     path_to_utf8(old_abs)?;
     let normalized_root = normalize_absolute(root)?;
@@ -2486,7 +2867,10 @@ pub fn validate_interactive_rename_request(
         return Err(coded_error(
             io::ErrorKind::PermissionDenied,
             ErrorCode::SandboxViolation,
-            "Rename-Pfad verlässt den gebundenen Root oder besitzt keinen sicheren Namen",
+            tr(
+                "Rename-Pfad verlässt den gebundenen Root oder besitzt keinen sicheren Namen",
+                "The rename path leaves the bound root or does not have a safe name",
+            ),
         ));
     }
     Ok(new_name)
@@ -2533,8 +2917,12 @@ fn subtree_totals(
         Ok(m) if m.is_dir => {
             let mut files = 0_u64;
             let mut bytes = 0_u64;
-            let listing =
-                copy_source_listing(vfs, path, "Fortschritts-Quelllisting", allow_name_omissions)?;
+            let listing = copy_source_listing(
+                vfs,
+                path,
+                tr("Fortschritts-Quelllisting", "Source listing for progress"),
+                allow_name_omissions,
+            )?;
             for child in listing.entries {
                 let (f, b) =
                     subtree_totals(vfs, &path.join(&child.entry.name), allow_name_omissions)?;
@@ -2575,9 +2963,15 @@ fn park_existing_target(
                     let sync_error = coded_error(
                         sync_error.kind(),
                         error_code(&sync_error),
-                        format!(
+                        if is_en() {
+                            format!(
+                            "The conflicting item was moved aside, but the directory sync failed: {sync_error}"
+                        )
+                        } else {
+                            format!(
                             "Typkonflikt wurde geparkt, aber der Verzeichnis-Sync scheiterte: {sync_error}"
-                        ),
+                        )
+                        },
                     );
                     return Err(restore_parked_target(
                         dst,
@@ -2598,11 +2992,19 @@ fn park_existing_target(
                 let failure = coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The rename to move the item aside reported an error after it may have taken effect ({error}). No rollback without identity verification was attempted. Recovery paths: original destination name: {}; possible backup: {}",
+                        dst_path.display(),
+                        backup.display(),
+                    )
+                    } else {
+                        format!(
                         "Das Park-Rename meldete erst nach möglicher Wirkung einen Fehler ({error}). Kein ungebundener Rückweg wurde versucht. Recoverypfade: ursprünglicher Zielname: {}; mögliche Sicherung: {}",
                         dst_path.display(),
                         backup.display(),
-                    ),
+                    )
+                    },
                 );
                 return Err(with_recovery_context(
                     failure,
@@ -2614,7 +3016,10 @@ fn park_existing_target(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein freier Sicherungspfad für den Typkonflikt gefunden",
+        tr(
+            "Kein freier Sicherungspfad für den Typkonflikt gefunden",
+            "No unused backup path was found for the type conflict",
+        ),
     ))
 }
 
@@ -2633,20 +3038,38 @@ fn rollback_created_target(
     // den bloßen Pfad könnte dann fremde Daten treffen. Ohne gehaltenen Deskriptor
     // oder atomare bedingte Entfernung lassen wir deshalb beide bekannten Namen
     // stehen und geben sie für die manuelle Wiederherstellung vollständig aus.
-    let cause_text = cause
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "Operation wurde abgebrochen".to_string());
+    let cause_text = cause.as_ref().map(ToString::to_string).unwrap_or_else(|| {
+        tr("Operation wurde abgebrochen", "The operation was cancelled").to_string()
+    });
     let recovery = |detail: &str| match backup {
-        Some(backup) => format!(
-            "{detail}. Recoverypfade: sichtbarer Zielbaum: {}; geparktes Altziel: {}",
+        Some(backup) => {
+            if is_en() {
+                format!(
+            "{detail}. Recovery paths: visible destination tree: {}; original destination moved aside: {}",
             dst_path.display(),
             backup.display()
-        ),
-        None => format!(
-            "{detail}. Recoverypfad: sichtbarer Zielbaum: {}; kein Altziel wurde geparkt",
+        )
+            } else {
+                format!(
+                    "{detail}. Recoverypfade: sichtbarer Zielbaum: {}; geparktes Altziel: {}",
+                    dst_path.display(),
+                    backup.display()
+                )
+            }
+        }
+        None => {
+            if is_en() {
+                format!(
+            "{detail}. Recovery path: visible destination tree: {}. No original destination was moved aside.",
             dst_path.display()
-        ),
+        )
+            } else {
+                format!(
+                    "{detail}. Recoverypfad: sichtbarer Zielbaum: {}; kein Altziel wurde geparkt",
+                    dst_path.display()
+                )
+            }
+        }
     };
     let retained_paths = std::iter::once(dst_path).chain(backup).collect::<Vec<_>>();
     let failure = |message: String, secondary: Option<&io::Error>, paths: &[&Path]| {
@@ -2659,38 +3082,75 @@ fn rollback_created_target(
     };
     let Some(created_proof) = created_proof else {
         return Err(failure(
-            recovery(&format!(
+            recovery(&if is_en() {
+                format!(
+                "The newly created destination folder could not be bound to its identity after an error ({cause_text}) and was left untouched"
+            )
+            } else {
+                format!(
                 "Der neu angelegte Zielordner konnte nach einem Fehler nicht gebunden werden ({cause_text}) und blieb unangetastet"
-            )),
+            )
+            }),
             None,
             &retained_paths,
         ));
     };
     if let Err(remove_error) = dst.remove_if_matches(dst_path, created_proof) {
         return Err(failure(
-            recovery(&format!(
+            recovery(&if is_en() {
+                format!(
+                "The newly created destination folder could not be removed with identity verification after an error ({cause_text}; removal: {remove_error}) and was left untouched"
+            )
+            } else {
+                format!(
                 "Der neu angelegte Zielordner konnte nach einem Fehler nicht identitätsgebunden entfernt werden ({cause_text}; Entfernung: {remove_error}) und blieb unangetastet"
-            )),
+            )
+            }),
             Some(&remove_error),
             &retained_paths,
         ));
     }
     if let Err(sync_error) = sync_parent(dst, dst_path) {
         let removed_recovery = match backup {
-            Some(backup) => format!(
-                "Recoverypfade: soeben entfernter Zielpfad: {}; geparktes Altziel: {}",
+            Some(backup) => {
+                if is_en() {
+                    format!(
+                "Recovery paths: destination path just removed: {}; original destination moved aside: {}",
                 dst_path.display(),
                 backup.display()
-            ),
-            None => format!(
-                "Recoverypfad: soeben entfernter Zielpfad: {}; kein Altziel wurde geparkt",
+            )
+                } else {
+                    format!(
+                        "Recoverypfade: soeben entfernter Zielpfad: {}; geparktes Altziel: {}",
+                        dst_path.display(),
+                        backup.display()
+                    )
+                }
+            }
+            None => {
+                if is_en() {
+                    format!(
+                "Recovery path: destination path just removed: {}. No original destination was moved aside.",
                 dst_path.display()
-            ),
+            )
+                } else {
+                    format!(
+                        "Recoverypfad: soeben entfernter Zielpfad: {}; kein Altziel wurde geparkt",
+                        dst_path.display()
+                    )
+                }
+            }
         };
         return Err(failure(
-            format!(
+            if is_en() {
+                format!(
+                "The bound destination folder was removed after an error ({cause_text}), but its parent directory could not be confirmed as durable ({sync_error}). {removed_recovery}"
+            )
+            } else {
+                format!(
                 "Der gebundene Zielordner wurde nach einem Fehler entfernt ({cause_text}), aber sein Elternordner konnte nicht dauerhaft synchronisiert werden ({sync_error}). {removed_recovery}"
-            ),
+            )
+            },
             Some(&sync_error),
             &retained_paths,
         ));
@@ -2704,22 +3164,38 @@ fn rollback_created_target(
     };
     let Some(backup_proof) = backup_proof else {
         return Err(failure(
-            format!(
+            if is_en() {
+                format!(
+                "The bound new destination folder was removed ({cause_text}), but the original destination moved aside had no identity record and was left in place. Recovery paths: now free destination name: {}; original destination moved aside: {}",
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der gebundene neue Zielordner wurde entfernt ({cause_text}), aber das geparkte Altziel besitzt keinen Identitätsbeleg und wurde deshalb nicht pfadbasiert zurückbenannt. Recoverypfade: freier Zielname: {}; geparktes Altziel: {}",
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             None,
             &retained_paths,
         ));
     };
     if let Err(restore_error) = dst.rename_noreplace_if_matches(backup, dst_path, backup_proof) {
         return Err(failure(
-            format!(
+            if is_en() {
+                format!(
+                "The bound new destination folder was removed ({cause_text}), but renaming the original destination back was rejected without changes ({restore_error}). Recovery paths: now free destination name: {}; original destination moved aside: {}",
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der gebundene neue Zielordner wurde entfernt ({cause_text}), aber das identitätsgebundene Zurückbenennen des Altziels wurde mutationsfrei abgelehnt ({restore_error}). Recoverypfade: freier Zielname: {}; geparktes Altziel: {}",
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             Some(&restore_error),
             &retained_paths,
         ));
@@ -2730,12 +3206,21 @@ fn rollback_created_target(
             None => Ok(()),
         },
         Err(sync_error) => Err(failure(
-            format!(
+            if is_en() {
+                format!(
+                "The bound new destination folder was removed ({cause_text}) and the original destination was renamed back to {}, but the directory sync failed ({sync_error}). Recovery paths: visible original destination: {}; former backup path: {}",
+                dst_path.display(),
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der gebundene neue Zielordner wurde entfernt ({cause_text}) und das Altziel nach {} zurückbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}). Recoverypfade: sichtbares Altziel: {}; früherer Sicherungspfad: {}",
                 dst_path.display(),
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             Some(&sync_error),
             &[dst_path],
         )),
@@ -2758,10 +3243,13 @@ fn expected_replacement_for<'a>(
             coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                format!(
+                if is_en() { format!(
+                    "Replacement of the destination “{}” was not confirmed, so it was left untouched",
+                    path
+                ) } else { format!(
                     "Ziel „{}“ war nicht als Ersetzung bestätigt und bleibt unangetastet",
                     path
-                ),
+                ) },
             )
         })
 }
@@ -2776,7 +3264,10 @@ fn verify_expected_replacement(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Konfliktbeleg gehört zu einem anderen Zielpfad",
+            tr(
+                "Konfliktbeleg gehört zu einem anderen Zielpfad",
+                "The conflict record is for a different destination path",
+            ),
         ));
     }
     let owned_listing;
@@ -2787,18 +3278,27 @@ fn verify_expected_replacement(
                 coded_error(
                     io::ErrorKind::InvalidInput,
                     ErrorCode::InvalidInput,
-                    "Ersetzungsziel besitzt keinen Elternordner",
+                    tr(
+                        "Ersetzungsziel besitzt keinen Elternordner",
+                        "The replacement destination has no parent folder",
+                    ),
                 )
             })?;
             let name = file_name(dst_path).ok_or_else(|| {
                 coded_error(
                     io::ErrorKind::InvalidInput,
                     ErrorCode::InvalidInput,
-                    "Ersetzungsziel besitzt keinen sicheren Namen",
+                    tr(
+                        "Ersetzungsziel besitzt keinen sicheren Namen",
+                        "The replacement destination does not have a safe name",
+                    ),
                 )
             })?;
             owned_listing = dst.list_complete(parent)?;
-            require_complete_safe_listing(&owned_listing, "Ersetzungsbindung")?;
+            require_complete_safe_listing(
+                &owned_listing,
+                tr("Ersetzungsbindung", "Replacement identity verification"),
+            )?;
             unique_named_proof(&owned_listing, &name, None)?
         }
     };
@@ -2806,10 +3306,17 @@ fn verify_expected_replacement(
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::PlanDrift,
-            format!(
-                "Das bestätigte Altziel „{}“ wurde vor dem Commit ausgetauscht",
-                dst_path.display()
-            ),
+            if is_en() {
+                format!(
+                    "The confirmed original destination “{}” was switched before the commit",
+                    dst_path.display()
+                )
+            } else {
+                format!(
+                    "Das bestätigte Altziel „{}“ wurde vor dem Commit ausgetauscht",
+                    dst_path.display()
+                )
+            },
         ));
     }
     if let Some(expected_hash) = expected.content_hash {
@@ -2818,10 +3325,17 @@ fn verify_expected_replacement(
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                format!(
-                    "Der Inhalt des bestätigten Altziels „{}“ änderte sich vor dem Commit",
+                if is_en() {
+                    format!(
+                    "The contents of the confirmed original destination “{}” changed before the commit",
                     dst_path.display()
-                ),
+                )
+                } else {
+                    format!(
+                        "Der Inhalt des bestätigten Altziels „{}“ änderte sich vor dem Commit",
+                        dst_path.display()
+                    )
+                },
             ));
         }
     }
@@ -2842,6 +3356,7 @@ fn moved_proof_matches(expected: &FileConflictProof, listed: &ProofListEntry) ->
         && expected.mode == listed.entry.mode
         && expected.device == listed.entry.device
         && expected.inode == listed.entry.inode
+        && expected.inode_high == listed.entry.inode_high
 }
 
 /// Prüft den bereits geparkten Alteintrag gegen den gebundenen Nachweis.
@@ -2862,34 +3377,53 @@ fn verify_parked_replacement(
         return Err(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Konfliktbeleg gehört zu einem anderen Zielpfad",
+            tr(
+                "Konfliktbeleg gehört zu einem anderen Zielpfad",
+                "The conflict record is for a different destination path",
+            ),
         ));
     }
     let parent = parked_path.parent().ok_or_else(|| {
         coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Geparktes Altziel besitzt keinen Elternordner",
+            tr(
+                "Geparktes Altziel besitzt keinen Elternordner",
+                "The original destination moved aside has no parent folder",
+            ),
         )
     })?;
     let name = file_name(parked_path).ok_or_else(|| {
         coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Geparktes Altziel besitzt keinen sicheren Namen",
+            tr(
+                "Geparktes Altziel besitzt keinen sicheren Namen",
+                "The original destination moved aside does not have a safe name",
+            ),
         )
     })?;
     let listing = dst.list_complete(parent)?;
-    require_complete_safe_listing(&listing, "Ersetzungsbindung")?;
+    require_complete_safe_listing(
+        &listing,
+        tr("Ersetzungsbindung", "Replacement identity verification"),
+    )?;
     let listed = unique_named_proof(&listing, &name, None)?;
     if !moved_proof_matches(expected, listed) {
         return Err(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::PlanDrift,
-            format!(
-                "Das bestätigte Altziel „{}“ wurde unmittelbar vor dem Commit ausgetauscht",
+            if is_en() {
+                format!(
+                "The confirmed original destination “{}” was switched immediately before the commit",
                 bound_path.display()
-            ),
+            )
+            } else {
+                format!(
+                    "Das bestätigte Altziel „{}“ wurde unmittelbar vor dem Commit ausgetauscht",
+                    bound_path.display()
+                )
+            },
         ));
     }
     if let Some(expected_hash) = expected.content_hash {
@@ -2897,10 +3431,17 @@ fn verify_parked_replacement(
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                format!(
+                if is_en() {
+                    format!(
+                    "The contents of the confirmed original destination “{}” changed immediately before the commit",
+                    bound_path.display()
+                )
+                } else {
+                    format!(
                     "Der Inhalt des bestätigten Altziels „{}“ änderte sich unmittelbar vor dem Commit",
                     bound_path.display()
-                ),
+                )
+                },
             ));
         }
     }
@@ -2925,20 +3466,30 @@ fn remove_verified_backup(
         return Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                "The new destination was written, but the item under the backup name could not be removed with identity verification ({error}). It was left untouched. Recovery path: {}",
+                backup.display()
+            )
+            } else {
+                format!(
                 "Das neue Ziel wurde geschrieben, aber der Eintrag am Sicherungsnamen konnte nicht identitätsgebunden entfernt werden ({error}). Er blieb unangetastet. Recoverypfad: {}",
                 backup.display()
-            ),
+            )
+            },
         ));
     }
     sync_parent(dst, backup).map_err(|error| {
         coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The backup at {} was removed with identity verification, but the parent directory could not be confirmed as durable: {error}",
+                backup.display()
+            ) } else { format!(
                 "Die identitätsgebundene Entfernung der Sicherung {} wurde ausgeführt, aber der Elternordner konnte nicht bestätigt werden: {error}",
                 backup.display()
-            ),
+            ) },
         )
     })
 }
@@ -2954,10 +3505,17 @@ fn remove_bound_backup(
         return Err(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                "The new destination was written, but the backup was not atomically bound to this operation when it was moved aside. It was left untouched. Recovery path: {}",
+                backup.display()
+            )
+            } else {
+                format!(
                 "Das neue Ziel wurde geschrieben, aber die Sicherung war beim Parken nicht atomar an diese Operation gebunden. Sie blieb unangetastet. Recoverypfad: {}",
                 backup.display()
-            ),
+            )
+            },
         ));
     };
     if dst.cleanup_staged_backup(backup, removal_proof)? {
@@ -3011,7 +3569,11 @@ impl TempCommitFailure {
                 // Nur ein vollständiges, sicher dekodiertes Listing belegt die
                 // Abwesenheit des Tempnamens. Sonst bleibt auch dieser Prüfpfad nötig.
                 if temp_path.parent() != dst_path.parent()
-                    || require_complete_safe_listing(listing, "Commit-Recovery").is_err()
+                    || require_complete_safe_listing(
+                        listing,
+                        tr("Commit-Recovery", "Commit recovery"),
+                    )
+                    .is_err()
                     || listing.entries.iter().any(|item| {
                         Some(item.entry.name.as_str())
                             == temp_path.file_name().and_then(|n| n.to_str())
@@ -3062,11 +3624,19 @@ fn restore_exchanged_target(
     let failure = coded_error(
         io::ErrorKind::Other,
         ErrorCode::OutcomeUnclear,
-        format!(
+        if is_en() {
+            format!(
+            "The file exchange became visible, but subsequent verification failed ({cause}). No path-based rollback was attempted without an atomic identity check on both files. Recovery paths: new file at the destination: {}; original destination retained at the temporary path: {}",
+            dst_path.display(),
+            temp_path.display(),
+        )
+        } else {
+            format!(
             "Der Dateitausch wurde sichtbar ausgeführt, der anschließende Beleg scheiterte ({cause}). Ohne atomare beidseitige Identitätsbedingung wurde kein pfadbasierter Rücktausch versucht. Recoverypfade: neue Datei am Ziel: {}; festgehaltenes Altziel am Temp-Pfad: {}",
             dst_path.display(),
             temp_path.display(),
-        ),
+        )
+        },
     );
     TempCommitFailure::TempMovedOrUnclear(with_recovery_context(
         failure,
@@ -3097,39 +3667,72 @@ fn restore_parked_target(
     };
     let Some(expected_backup) = expected_backup else {
         return failure(
-            format!(
+            if is_en() {
+                format!(
+                "The previous operation failed ({cause}). The backup had no identity binding and was left in place. Recovery paths: destination name: {}; original destination moved aside: {}",
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der vorherige Vorgang scheiterte ({cause}). Die Sicherungsquelle war nicht identitätsgebunden und wurde deshalb nicht pfadbasiert zurückbenannt. Recoverypfade: Zielname: {}; geparktes Altziel: {}",
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             None,
             &[dst_path, backup],
         );
     };
     match dst.restore_staged_backup(backup, dst_path, expected_backup) {
-        Ok(true) => return match sync_rename_parents(dst, backup, dst_path) {
-            Ok(()) => cause,
-            Err(error) => failure(
-                format!("Altziel zurückbenannt, Verzeichnis-Sync unklar ({error}); Ziel: {}; Sicherung: {}",
-                    dst_path.display(), backup.display()), Some(&error), &[dst_path]),
-        },
-        Ok(false) => {},
+        Ok(true) => {
+            return match sync_rename_parents(dst, backup, dst_path) {
+                Ok(()) => cause,
+                Err(error) => failure(
+                    if is_en() {
+                        format!("The original destination was renamed back, but directory sync is uncertain ({error}). Destination: {}. Backup: {}.",
+                    dst_path.display(), backup.display())
+                    } else {
+                        format!("Altziel zurückbenannt, Verzeichnis-Sync unklar ({error}); Ziel: {}; Sicherung: {}",
+                    dst_path.display(), backup.display())
+                    },
+                    Some(&error),
+                    &[dst_path],
+                ),
+            }
+        }
+        Ok(false) => {}
         Err(error) => {
-            let message = format!(
+            let message = if is_en() {
+                format!(
+                "The operation failed ({cause}). The private rollback could not be confirmed ({error:?}). Destination: {}. Backup: {}.",
+                dst_path.display(), backup.display()
+            )
+            } else {
+                format!(
                 "Vorgang scheiterte ({cause}); privater Rückweg nicht bestätigt ({error:?}); Ziel: {}; Sicherung: {}",
                 dst_path.display(), backup.display()
-            );
+            )
+            };
             let error = error.into_error();
             return failure(message, Some(&error), &[dst_path, backup]);
-        },
+        }
     }
     if let Err(restore_error) = dst.rename_noreplace_if_matches(backup, dst_path, expected_backup) {
         return failure(
-            format!(
+            if is_en() {
+                format!(
+                "The previous operation failed ({cause}). The rename back was rejected without changes ({restore_error}). No unrelated backup entry was moved. Recovery paths: destination name: {}; original destination moved aside: {}",
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der vorherige Vorgang scheiterte ({cause}). Das identitätsgebundene Zurückbenennen wurde mutationsfrei abgelehnt ({restore_error}); kein fremder Sicherungseintrag wurde bewegt. Recoverypfade: Zielname: {}; geparktes Altziel: {}",
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             Some(&restore_error),
             &[dst_path, backup],
         );
@@ -3137,12 +3740,21 @@ fn restore_parked_target(
     match sync_rename_parents(dst, backup, dst_path) {
         Ok(()) => cause,
         Err(sync_error) => failure(
-            format!(
+            if is_en() {
+                format!(
+                "The previous operation failed ({cause}). The bound original destination was renamed back to {}, but the directory sync failed ({sync_error}). Recovery paths: visible original destination: {}; former backup path: {}",
+                dst_path.display(),
+                dst_path.display(),
+                backup.display(),
+            )
+            } else {
+                format!(
                 "Der vorherige Vorgang scheiterte ({cause}). Das gebundene Altziel wurde nach {} zurückbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}). Recoverypfade: sichtbares Altziel: {}; früherer Sicherungspfad: {}",
                 dst_path.display(),
                 dst_path.display(),
                 backup.display(),
-            ),
+            )
+            },
             Some(&sync_error),
             &[dst_path],
         ),
@@ -3175,7 +3787,10 @@ fn exchange_assured_replacement(
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Konfliktbeleg gehört zu einem anderen Zielpfad",
+            tr(
+                "Konfliktbeleg gehört zu einem anderen Zielpfad",
+                "The conflict record is for a different destination path",
+            ),
         )));
     }
     dst.rename_exchange(temp_path, dst_path)
@@ -3189,27 +3804,46 @@ fn exchange_assured_replacement(
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Temporäre Ersetzungsdatei besitzt keinen Elternordner",
+                tr(
+                    "Temporäre Ersetzungsdatei besitzt keinen Elternordner",
+                    "The temporary replacement file has no parent folder",
+                ),
             )
         })?;
         let temp_name = file_name(temp_path).ok_or_else(|| {
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Temporäre Ersetzungsdatei besitzt keinen sicheren Namen",
+                tr(
+                    "Temporäre Ersetzungsdatei besitzt keinen sicheren Namen",
+                    "The temporary replacement file does not have a safe name",
+                ),
             )
         })?;
         let listing = dst.list_complete(parent)?;
-        require_complete_safe_listing(&listing, "Atomare Ersetzungsbindung")?;
+        require_complete_safe_listing(
+            &listing,
+            tr(
+                "Atomare Ersetzungsbindung",
+                "Atomic replacement identity verification",
+            ),
+        )?;
         let old = unique_named_proof(&listing, &temp_name, None)?;
         if !moved_proof_matches(expected, old) {
             return Err(coded_error(
                 io::ErrorKind::AlreadyExists,
                 ErrorCode::PlanDrift,
-                format!(
-                    "Das bestätigte Altziel „{}“ wurde unmittelbar vor dem Commit ausgetauscht",
+                if is_en() {
+                    format!(
+                    "The confirmed original destination “{}” was switched immediately before the commit",
                     dst_path.display()
-                ),
+                )
+                } else {
+                    format!(
+                        "Das bestätigte Altziel „{}“ wurde unmittelbar vor dem Commit ausgetauscht",
+                        dst_path.display()
+                    )
+                },
             ));
         }
         if let Some(expected_hash) = expected.content_hash {
@@ -3217,10 +3851,17 @@ fn exchange_assured_replacement(
                 return Err(coded_error(
                     io::ErrorKind::AlreadyExists,
                     ErrorCode::PlanDrift,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The contents of the confirmed original destination “{}” changed immediately before the commit",
+                        dst_path.display()
+                    )
+                    } else {
+                        format!(
                         "Der Inhalt des bestätigten Altziels „{}“ änderte sich unmittelbar vor dem Commit",
                         dst_path.display()
-                    ),
+                    )
+                    },
                 ));
             }
         }
@@ -3335,30 +3976,62 @@ pub(crate) fn commit_temp_file_with_phase(
                     )));
                 }
                 Err(SyncedRenameFailure::RenameOutcomeUnclear(commit_error)) => {
-                    return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-                        io::ErrorKind::Other,
-                        ErrorCode::OutcomeUnclear,
-                        format!(
+                    return Err(TempCommitFailure::TempMovedOrUnclear(
+                        with_recovery_context(
+                            coded_error(
+                                io::ErrorKind::Other,
+                                ErrorCode::OutcomeUnclear,
+                                if is_en() {
+                                    format!(
+                            "The commit rename reported an error after it may have taken effect ({commit_error}). No path-based rollback was attempted. Recovery paths: possible new destination name: {}; possible temporary file: {}; original destination moved aside: {}",
+                            dst_path.display(),
+                            temp_path.display(),
+                            parked.path.display(),
+                        )
+                                } else {
+                                    format!(
                             "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({commit_error}). Es wurde kein pfadbasierter Rückweg versucht. Recoverypfade: möglicher neuer Zielname: {}; möglicher Tempbestand: {}; geparktes Altziel: {}",
                             dst_path.display(),
                             temp_path.display(),
                             parked.path.display(),
+                        )
+                                },
+                            ),
+                            &[&commit_error],
+                            &[temp_path, dst_path, &parked.path],
                         ),
-                    ), &[&commit_error], &[temp_path, dst_path, &parked.path])));
+                    ));
                 }
                 Err(SyncedRenameFailure::Sync(sync_error)) => {
-                    return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-                        io::ErrorKind::Other,
-                        ErrorCode::OutcomeUnclear,
-                        format!(
+                    return Err(TempCommitFailure::TempMovedOrUnclear(
+                        with_recovery_context(
+                            coded_error(
+                                io::ErrorKind::Other,
+                                ErrorCode::OutcomeUnclear,
+                                if is_en() {
+                                    format!(
+                            "The new file was renamed to {}, but the directory sync failed ({sync_error}). The new file is now visible at {} and the original destination remains at {}. Recovery paths: new file: {}; original destination moved aside: {}",
+                            dst_path.display(),
+                            dst_path.display(),
+                            parked.path.display(),
+                            dst_path.display(),
+                            parked.path.display(),
+                        )
+                                } else {
+                                    format!(
                             "Die neue Datei wurde nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}). Die neue Datei ist jetzt sichtbar unter {}; das geparkte Altziel blieb unter {}. Recoverypfade: neue Datei: {}; geparktes Altziel: {}",
                             dst_path.display(),
                             dst_path.display(),
                             parked.path.display(),
                             dst_path.display(),
                             parked.path.display(),
+                        )
+                                },
+                            ),
+                            &[&sync_error],
+                            &[dst_path, &parked.path],
                         ),
-                    ), &[&sync_error], &[dst_path, &parked.path])));
+                    ));
                 }
             }
             if dst.has_private_staging() {
@@ -3373,14 +4046,17 @@ pub(crate) fn commit_temp_file_with_phase(
                         })
                     {
                         return Err(io::Error::other(
-                            "Neues Ziel stimmt nach dem Commit nicht mit dem Tempinhalt überein",
+                            tr("Neues Ziel stimmt nach dem Commit nicht mit dem Tempinhalt überein", "The new destination does not match the temporary file contents after the commit"),
                         ));
                     }
                     if private_metadata.as_ref().is_some_and(|expected| {
                         dst.metadata_manifest(dst_path)
                             .map_or(true, |actual| &actual != expected)
                     }) {
-                        return Err(io::Error::other("Zielmetadaten änderten sich beim Commit"));
+                        return Err(io::Error::other(tr(
+                            "Zielmetadaten änderten sich beim Commit",
+                            "Destination metadata changed during the commit",
+                        )));
                     }
                     Ok(())
                 })();
@@ -3389,9 +4065,15 @@ pub(crate) fn commit_temp_file_with_phase(
                         coded_error(
                             io::ErrorKind::Other,
                             ErrorCode::OutcomeUnclear,
-                            format!(
+                            if is_en() {
+                                format!(
+                                "The destination commit could not be verified ({error}). The old version was kept."
+                            )
+                            } else {
+                                format!(
                                 "Zielcommit nicht bewiesen ({error}); Altversion blieb erhalten"
-                            ),
+                            )
+                            },
                         ),
                         parked.path.to_string_lossy().into_owned(),
                     ));
@@ -3407,8 +4089,15 @@ pub(crate) fn commit_temp_file_with_phase(
                     ));
                 }
                 return Err(TempCommitFailure::ParkedBackupCleanup(
-                    coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                        format!("Ziel geschrieben, Sicherungs-Cleanup oder Erhaltung nicht bestätigt ({error})")),
+                    coded_error(
+                        io::ErrorKind::Other,
+                        ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!("The destination was written, but backup cleanup or retention could not be confirmed ({error})")
+                        } else {
+                            format!("Ziel geschrieben, Sicherungs-Cleanup oder Erhaltung nicht bestätigt ({error})")
+                        },
+                    ),
                     parked.path.to_string_lossy().into_owned(),
                 ));
             }
@@ -3429,12 +4118,17 @@ pub(crate) fn commit_temp_file_with_phase(
                             TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
                                 io::ErrorKind::Other,
                                 ErrorCode::OutcomeUnclear,
-                                format!(
+                                if is_en() { format!(
+                                    "The new file was renamed to {}, but the directory sync failed ({error}). Recovery paths: visible new file: {}; former temporary path, now free: {}",
+                                    dst_path.display(),
+                                    dst_path.display(),
+                                    temp_path.display(),
+                                ) } else { format!(
                                     "Die neue Datei wurde nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({error}). Recoverypfad: sichtbare neue Datei: {}; der frühere Temp-Pfad ist jetzt frei: {}",
                                     dst_path.display(),
                                     dst_path.display(),
                                     temp_path.display(),
-                                ),
+                                ) },
                             ), &[&error], &[dst_path]))
                         }),
                     }?
@@ -3507,28 +4201,40 @@ fn best_effort_replace_file_with_phase(
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Ersetzen benötigt einen Elternordner",
+            tr(
+                "Ersetzen benötigt einen Elternordner",
+                "Replacement requires a parent folder",
+            ),
         ))
     })?;
     let dst_name = file_name(dst_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Zielname ist nicht sicher dekodierbar",
+            tr(
+                "Zielname ist nicht sicher dekodierbar",
+                "The destination name cannot be decoded safely",
+            ),
         ))
     })?;
     let temp_name = file_name(temp_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Tempname ist nicht sicher dekodierbar",
+            tr(
+                "Tempname ist nicht sicher dekodierbar",
+                "The temporary name cannot be decoded safely",
+            ),
         ))
     })?;
     let listing = dst
         .list_complete(parent)
         .map_err(TempCommitFailure::TempStillOwned)?;
-    require_complete_safe_listing(&listing, "Best-Effort-Ersetzen")
-        .map_err(TempCommitFailure::TempStillOwned)?;
+    require_complete_safe_listing(
+        &listing,
+        tr("Best-Effort-Ersetzen", "Best-effort replacement"),
+    )
+    .map_err(TempCommitFailure::TempStillOwned)?;
     let same_parent = temp_path.parent() == Some(parent);
     let excluded = same_parent.then_some(temp_name.as_str());
     let old_target = unique_named_proof(&listing, &dst_name, excluded)
@@ -3537,7 +4243,7 @@ fn best_effort_replace_file_with_phase(
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
-            "Best-Effort-Ersetzen ist ausschließlich für eine vorhandene reguläre Datei oder einen bestätigten Symlink erlaubt",
+            tr("Best-Effort-Ersetzen ist ausschließlich für eine vorhandene reguläre Datei oder einen bestätigten Symlink erlaubt", "Best-effort replacement requires an existing regular file or a confirmed symlink"),
         )));
     }
     if let Some(expected) = expected_replacement {
@@ -3558,14 +4264,20 @@ fn best_effort_replace_file_with_phase(
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Best-Effort-Ersetzen fand keine reguläre Temp-Datei",
+            tr(
+                "Best-Effort-Ersetzen fand keine reguläre Temp-Datei",
+                "Best-effort replacement found no regular temporary file",
+            ),
         )));
     }
     if expected_size.is_some_and(|expected| temp.entry.size != expected) {
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Die Temp-Dateigröße driftete vor dem Best-Effort-Ersetzen",
+            tr(
+                "Die Temp-Dateigröße driftete vor dem Best-Effort-Ersetzen",
+                "The temporary file size changed before best-effort replacement",
+            ),
         )));
     }
 
@@ -3582,7 +4294,7 @@ fn best_effort_replace_file_with_phase(
         _ => None,
     };
     if name_neighbors.is_some() {
-        let cancel = name_verification.expect("Namensbeleg besitzt Abbruchkanal");
+        let cancel = name_verification.expect("The name verification has a cancellation handle");
         if let Some(hash) = expected_replacement.and_then(|proof| proof.content_hash) {
             if hash_replace_name_neighbor(dst, dst_path, old_target.entry.size, cancel)
                 .map_err(TempCommitFailure::TempStillOwned)?
@@ -3596,7 +4308,10 @@ fn best_effort_replace_file_with_phase(
         if cancel.is_cancelled() {
             return Err(TempCommitFailure::TempStillOwned(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Ersetzen wurde vor dem Commit abgebrochen",
+                tr(
+                    "Ersetzen wurde vor dem Commit abgebrochen",
+                    "Replacement was cancelled before the commit",
+                ),
             )));
         }
     }
@@ -3622,15 +4337,29 @@ fn best_effort_replace_file_with_phase(
             );
         }
         Err(error) => {
-            return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-                io::ErrorKind::Other,
-                ErrorCode::OutcomeUnclear,
-                format!(
+            return Err(TempCommitFailure::TempMovedOrUnclear(
+                with_recovery_context(
+                    coded_error(
+                        io::ErrorKind::Other,
+                        ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!(
+                    "Best-effort replacement reported an error ({error}) and may have made changes. Recovery paths: possible temporary file: {}; possible destination: {}",
+                    temp_path.display(),
+                    dst_path.display(),
+                )
+                        } else {
+                            format!(
                     "Das Best-Effort-Ersetzen meldete einen Fehler ({error}); seine Wirkung ist nicht sicher mutationsfrei. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                     temp_path.display(),
                     dst_path.display(),
+                )
+                        },
+                    ),
+                    &[&error],
+                    &[temp_path, dst_path],
                 ),
-            ), &[&error], &[temp_path, dst_path])))
+            ))
         }
     }
 
@@ -3639,7 +4368,13 @@ fn best_effort_replace_file_with_phase(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!("Die Datei wurde ersetzt, aber der Eltern-Sync scheiterte ({error})"),
+                if is_en() {
+                    format!(
+                        "The file was replaced, but syncing its parent directory failed ({error})"
+                    )
+                } else {
+                    format!("Die Datei wurde ersetzt, aber der Eltern-Sync scheiterte ({error})")
+                },
             ),
             &[&error],
             &[dst_path],
@@ -3650,11 +4385,15 @@ fn best_effort_replace_file_with_phase(
         TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The server confirmed the replacement, but readback verification failed ({error}). Recovery paths: possible temporary file: {}; possible destination: {}",
+                temp_path.display(),
+                dst_path.display(),
+            ) } else { format!(
                 "Der Server bestätigte das Ersetzen, der Rücklese-Beleg scheiterte aber ({error}). Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                 temp_path.display(),
                 dst_path.display(),
-            ),
+            ) },
         ), &[&error], &[temp_path, dst_path]))
     })?;
     let mut exact_names = dst.has_exact_names();
@@ -3667,7 +4406,13 @@ fn best_effort_replace_file_with_phase(
                 coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!("Der zusätzliche Namensbeleg des Ersetzens scheiterte: {error}"),
+                    if is_en() {
+                        format!(
+                            "The additional name verification for the replacement failed: {error}"
+                        )
+                    } else {
+                        format!("Der zusätzliche Namensbeleg des Ersetzens scheiterte: {error}")
+                    },
                 ),
                 &[&error],
                 &[temp_path, dst_path],
@@ -3710,10 +4455,17 @@ fn verify_replaced_content(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
-                    "Die Zieldatei „{}“ konnte nicht inhaltlich rückgelesen werden: {error}",
-                    dst_path.display()
-                ),
+                if is_en() {
+                    format!(
+                        "The contents of the destination file “{}” could not be read back: {error}",
+                        dst_path.display()
+                    )
+                } else {
+                    format!(
+                        "Die Zieldatei „{}“ konnte nicht inhaltlich rückgelesen werden: {error}",
+                        dst_path.display()
+                    )
+                },
             ),
             &[&error],
             &[dst_path],
@@ -3724,10 +4476,17 @@ fn verify_replaced_content(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() {
+                    format!(
+                    "The destination file “{}” does not match the hash of the fully transferred temporary file",
+                    dst_path.display()
+                )
+                } else {
+                    format!(
                     "Die Zieldatei „{}“ hat nicht den Hash der vollständig übertragenen Temp-Datei",
                     dst_path.display()
-                ),
+                )
+                },
             ),
             &[],
             &[dst_path],
@@ -3752,7 +4511,11 @@ fn require_complete_source_listing(
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!("{action} benötigt ein nachweislich vollständiges Elternlisting"),
+            if is_en() {
+                format!("{action} requires a parent listing whose completeness can be verified")
+            } else {
+                format!("{action} benötigt ein nachweislich vollständiges Elternlisting")
+            },
         ));
     }
     validate_copy_source_names(&listing.entries, action, allow_name_omissions)
@@ -3813,14 +4576,22 @@ fn validate_copy_source_names(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("{action} traf einen ungültigen oder doppelten rohen Kindnamen"),
+                if is_en() {
+                    format!("{action} found an invalid or duplicate raw child name")
+                } else {
+                    format!("{action} traf einen ungültigen oder doppelten rohen Kindnamen")
+                },
             ));
         }
         if item.safely_decoded && !is_safe_source_name(item) {
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("{action} traf einen ungültigen oder mehrdeutigen Kindnamen"),
+                if is_en() {
+                    format!("{action} found an invalid or ambiguous child name")
+                } else {
+                    format!("{action} traf einen ungültigen oder mehrdeutigen Kindnamen")
+                },
             ));
         }
     }
@@ -3834,16 +4605,26 @@ fn require_safe_source_names(entries: &[ProofListEntry], action: &str) -> io::Re
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!(
+                if is_en() {
+                    format!(
+                    "{action} found an invalid or ambiguous child name, or a child name that could not be decoded safely"
+                )
+                } else {
+                    format!(
                     "{action} traf einen ungültigen, mehrdeutigen oder nicht sicher dekodierbaren Kindnamen"
-                ),
+                )
+                },
             ));
         }
         if !raw_names.insert(item.raw_name.as_slice()) {
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("{action} traf einen doppelten rohen Kindnamen"),
+                if is_en() {
+                    format!("{action} found a duplicate raw child name")
+                } else {
+                    format!("{action} traf einen doppelten rohen Kindnamen")
+                },
             ));
         }
     }
@@ -3891,7 +4672,11 @@ fn unique_named_proof<'a>(
             return Err(coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                format!("Der Name „{name}“ kommt im Providerbestand doppelt vor"),
+                if is_en() {
+                    format!("The name “{name}” appears twice in the provider listing")
+                } else {
+                    format!("Der Name „{name}“ kommt im Providerbestand doppelt vor")
+                },
             ));
         }
         return Ok(first);
@@ -3903,14 +4688,22 @@ fn unique_named_proof<'a>(
         coded_error(
             io::ErrorKind::NotFound,
             ErrorCode::PlanDrift,
-            format!("Der bestätigte Name „{name}“ fehlt unmittelbar vor der Mutation"),
+            if is_en() {
+                format!("The confirmed name “{name}” is missing immediately before the operation")
+            } else {
+                format!("Der bestätigte Name „{name}“ fehlt unmittelbar vor der Mutation")
+            },
         )
     })?;
     if matches.next().is_some() {
         return Err(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            format!("Der Name „{name}“ ist im Providerbestand nicht eindeutig"),
+            if is_en() {
+                format!("The name “{name}” is ambiguous in the provider listing")
+            } else {
+                format!("Der Name „{name}“ ist im Providerbestand nicht eindeutig")
+            },
         ));
     }
     Ok(first)
@@ -3928,6 +4721,7 @@ fn same_proof(left: &ProofListEntry, right: &ProofListEntry) -> bool {
         && left.entry.mode == right.entry.mode
         && left.entry.device == right.entry.device
         && left.entry.inode == right.entry.inode
+        && left.entry.inode_high == right.entry.inode_high
 }
 
 struct ReplaceNameNeighbor {
@@ -3940,10 +4734,17 @@ fn replace_name_changed(path: &Path) -> io::Error {
         coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::PlanDrift,
-            format!(
-                "Der Namens- oder Inhaltsbeleg änderte sich: {}",
-                path.display()
-            ),
+            if is_en() {
+                format!(
+                    "The name or content verification record changed: {}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Der Namens- oder Inhaltsbeleg änderte sich: {}",
+                    path.display()
+                )
+            },
         ),
         &[],
         &[path],
@@ -3965,7 +4766,7 @@ fn hash_replace_name_neighbor(
         if cancel.is_cancelled() {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "Namensprüfung abgebrochen",
+                tr("Namensprüfung abgebrochen", "Name verification cancelled"),
             ));
         }
         let mut reader = vfs.open_read(path)?.take(limit);
@@ -3976,7 +4777,7 @@ fn hash_replace_name_neighbor(
             if cancel.is_cancelled() {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
-                    "Namensprüfung abgebrochen",
+                    tr("Namensprüfung abgebrochen", "Name verification cancelled"),
                 ));
             }
             let count = reader.read(&mut buffer)?;
@@ -3995,7 +4796,11 @@ fn hash_replace_name_neighbor(
         with_recovery_context(
             crate::error::with_context(
                 error,
-                format!("Inhaltsbeleg für kollidierenden Namen {}", path.display()),
+                if is_en() {
+                    format!("Content record for colliding name {}", path.display())
+                } else {
+                    format!("Inhaltsbeleg für kollidierenden Namen {}", path.display())
+                },
             ),
             &[],
             &[path],
@@ -4010,7 +4815,10 @@ fn verify_replace_name_neighbors(
     excluded: Option<&str>,
     neighbors: &[ReplaceNameNeighbor],
 ) -> io::Result<()> {
-    require_complete_safe_listing(listing, "Namensbeleg des Ersetzens")?;
+    require_complete_safe_listing(
+        listing,
+        tr("Namensbeleg des Ersetzens", "Replacement name verification"),
+    )?;
     let current: std::collections::BTreeMap<_, _> = listing
         .entries
         .iter()
@@ -4038,7 +4846,10 @@ fn verify_replace_name_neighbors(
             coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::PlanDrift,
-                "Äquivalente Nachbarnamen änderten sich während des Ersetzens",
+                tr(
+                    "Äquivalente Nachbarnamen änderten sich während des Ersetzens",
+                    "Equivalent neighboring names changed during replacement",
+                ),
             ),
             &paths,
         ));
@@ -4184,7 +4995,14 @@ fn classify_replace_readback(
     lost: Option<&io::Error>,
     exact_names: bool,
 ) -> Result<(), TempCommitFailure> {
-    require_complete_safe_listing(listing, "Rücklese-Beleg des Ersetzens").map_err(|error| {
+    require_complete_safe_listing(
+        listing,
+        tr(
+            "Rücklese-Beleg des Ersetzens",
+            "Replacement readback verification",
+        ),
+    )
+    .map_err(|error| {
         TempCommitFailure::TempMovedOrUnclear(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
@@ -4200,7 +5018,10 @@ fn classify_replace_readback(
         return Err(TempCommitFailure::TempMovedOrUnclear(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Der Zielname ist im Rücklese-Listing nicht eindeutig",
+            tr(
+                "Der Zielname ist im Rücklese-Listing nicht eindeutig",
+                "The destination name is ambiguous in the readback listing",
+            ),
         )));
     }
     match (temp_present, target) {
@@ -4209,7 +5030,7 @@ fn classify_replace_readback(
                 return Err(TempCommitFailure::TempMovedOrUnclear(coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    "Die ersetzte Zieldatei meldet eine unerwartete Größe",
+                    tr("Die ersetzte Zieldatei meldet eine unerwartete Größe", "The replaced destination file reports an unexpected size"),
                 )));
             }
             Ok(())
@@ -4219,21 +5040,23 @@ fn classify_replace_readback(
                 Some(lost) => coded_error(
                 io::ErrorKind::ConnectionAborted,
                 ErrorCode::ConnectionLost,
-                format!(
+                if is_en() { format!(
+                    "The connection dropped before the replacement took effect. The temporary file and bound original destination are unchanged ({lost})."
+                ) } else { format!(
                     "Verbindung brach ab, bevor das Ersetzen wirkte; Temp-Datei und gebundenes Altziel sind unverändert ({lost})"
-                ),
+                ) },
             ),
                 None => coded_error(
                 io::ErrorKind::InvalidData,
                 ErrorCode::InvalidData,
-                "Der Server meldete Erfolg, Temp-Datei und Altziel blieben aber unverändert",
+                tr("Der Server meldete Erfolg, Temp-Datei und Altziel blieben aber unverändert", "The server reported success, but the temporary file and original destination were unchanged"),
             ),
             }))
         }
         _ => Err(TempCommitFailure::TempMovedOrUnclear(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Temp- und Zielzustand erlauben keinen eindeutigen Beleg des Ersetzens",
+            tr("Temp- und Zielzustand erlauben keinen eindeutigen Beleg des Ersetzens", "The state of the temporary file and destination cannot establish whether the replacement took effect"),
         ))),
     }
 }
@@ -4257,22 +5080,36 @@ fn classify_replace_after_connection_loss(
     lost: io::Error,
 ) -> Result<(), TempCommitFailure> {
     if let Err(reclaim_error) = dst.reclaim_verification_session() {
-        return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-            io::ErrorKind::Other,
-            ErrorCode::OutcomeUnclear,
-            format!(
+        return Err(TempCommitFailure::TempMovedOrUnclear(
+            with_recovery_context(
+                coded_error(
+                    io::ErrorKind::Other,
+                    ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                "The connection dropped during replacement ({lost}), and the outcome could not be determined ({reclaim_error}). Recovery paths: possible temporary file: {}; possible destination: {}",
+                context.temp_path.display(),
+                context.dst_path.display(),
+            )
+                    } else {
+                        format!(
                 "Verbindung brach während des Ersetzens ab ({lost}); die Zustandsklärung scheiterte ({reclaim_error}). Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                 context.temp_path.display(),
                 context.dst_path.display(),
+            )
+                    },
+                ),
+                &[&lost, &reclaim_error],
+                &[context.temp_path, context.dst_path],
             ),
-        ), &[&lost, &reclaim_error], &[context.temp_path, context.dst_path])));
+        ));
     }
     let mut listing = dst.list_complete(context.parent).map_err(|listing_error| {
         TempCommitFailure::TempMovedOrUnclear(with_recovery_context(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!("Verbindung brach während des Commits ab ({lost}); das klärende Listing scheiterte ({listing_error})"),
+                if is_en() { format!("The connection dropped during the commit ({lost}), and the listing to determine the outcome failed ({listing_error})") } else { format!("Verbindung brach während des Commits ab ({lost}); das klärende Listing scheiterte ({listing_error})") },
             ),
             &[&lost, &listing_error],
             &[context.temp_path, context.dst_path],
@@ -4286,7 +5123,7 @@ fn classify_replace_after_connection_loss(
             neighbors, cancel,
         ).map_err(|error| TempCommitFailure::TempMovedOrUnclear(with_recovery_context(
             coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                format!("Der zusätzliche Namensbeleg nach dem Verbindungsabbruch scheiterte: {error}")),
+                if is_en() { format!("The additional name verification after the connection dropped failed: {error}") } else { format!("Der zusätzliche Namensbeleg nach dem Verbindungsabbruch scheiterte: {error}") }),
             &[&lost, &error], &[context.temp_path, context.dst_path],
         )))?;
         exact_names = true;
@@ -4327,7 +5164,10 @@ fn target_file_commit_class(dst: &dyn Vfs, target: &Path) -> io::Result<FileComm
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Ziel benötigt einen Elternordner",
+            tr(
+                "Ziel benötigt einen Elternordner",
+                "The destination requires a parent folder",
+            ),
         )
     })?;
     dst.file_commit_class_at(parent)
@@ -4345,7 +5185,10 @@ pub(crate) fn commit_new_name(
     let parent = dst_path.parent().ok_or_else(|| {
         TempCommitFailure::TempStillOwned(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Commit benötigt einen Elternordner",
+            tr(
+                "Commit benötigt einen Elternordner",
+                "The commit requires a parent folder",
+            ),
         ))
     })?;
     match dst
@@ -4361,11 +5204,19 @@ pub(crate) fn commit_new_name(
                 let failure = coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The commit rename reported an error after it may have taken effect ({error}). No rollback was attempted. Recovery paths: possible temporary file: {}; possible destination: {}",
+                        temp_path.display(),
+                        dst_path.display(),
+                    )
+                    } else {
+                        format!(
                         "Das Commit-Rename meldete einen Fehler nach möglicher Wirkung ({error}). Es wurde kein Rückweg versucht. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                         temp_path.display(),
                         dst_path.display(),
-                    ),
+                    )
+                    },
                 );
                 Err(TempCommitFailure::TempMovedOrUnclear(
                     with_recovery_context(failure, &[&error], &[temp_path, dst_path]),
@@ -4375,12 +5226,21 @@ pub(crate) fn commit_new_name(
                 let failure = coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "The new file was renamed to {}, but the directory sync failed ({sync_error}). Recovery paths: visible new file: {}; former temporary path, now free: {}",
+                        dst_path.display(),
+                        dst_path.display(),
+                        temp_path.display(),
+                    )
+                    } else {
+                        format!(
                         "Die neue Datei wurde nach {} umbenannt, aber der Verzeichnis-Sync scheiterte ({sync_error}). Recoverypfad: sichtbare neue Datei: {}; der frühere Temp-Pfad ist jetzt frei: {}",
                         dst_path.display(),
                         dst_path.display(),
                         temp_path.display(),
-                    ),
+                    )
+                    },
                 );
                 Err(TempCommitFailure::TempMovedOrUnclear(
                     with_recovery_context(failure, &[&sync_error], &[dst_path]),
@@ -4436,10 +5296,22 @@ fn commit_temp_listing(
     temp_path: &Path,
 ) -> io::Result<crate::vfs::CompleteDirectoryListing> {
     let parent = temp_path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "Tempdatei ohne Elternordner")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            tr(
+                "Tempdatei ohne Elternordner",
+                "The temporary file has no parent folder",
+            ),
+        )
     })?;
     let listing = dst.list_complete(parent)?;
-    require_complete_safe_listing(&listing, "Temp-Elternbestand des Commits")?;
+    require_complete_safe_listing(
+        &listing,
+        tr(
+            "Temp-Elternbestand des Commits",
+            "Temporary file’s parent listing for commit",
+        ),
+    )?;
     Ok(listing)
 }
 
@@ -4457,12 +5329,24 @@ fn commit_temp_present(
             owned = commit_temp_listing(dst, temp_path)?;
             &owned
         };
-        require_complete_safe_listing(listing, "Temp-Readback des Commits")?;
+        require_complete_safe_listing(
+            listing,
+            tr(
+                "Temp-Readback des Commits",
+                "Temporary file readback for commit",
+            ),
+        )?;
         let name = temp_path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Tempname ist nicht UTF-8")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr(
+                        "Tempname ist nicht UTF-8",
+                        "The temporary name is not UTF-8",
+                    ),
+                )
             })?;
         if listing.entries.iter().any(|item| item.entry.name == name) {
             return Ok(true);
@@ -4470,7 +5354,7 @@ fn commit_temp_present(
         if !dst.has_exact_names() {
             let parent = temp_path
                 .parent()
-                .expect("Temp-Listing besitzt Elternordner");
+                .expect("The temporary file listing has a parent folder");
             let possible: Vec<_> = listing
                 .entries
                 .iter()
@@ -4483,7 +5367,7 @@ fn commit_temp_present(
                 return Err(crate::error::with_recovery_paths(coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    "Der Tempname blieb möglicherweise unter normalisierter Schreibweise erhalten",
+                    tr("Der Tempname blieb möglicherweise unter normalisierter Schreibweise erhalten", "The temporary name may still exist in a normalized spelling"),
                 ), &possible));
             }
         }
@@ -4530,14 +5414,20 @@ fn best_effort_commit_new_with_phase(
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Commit benötigt einen Elternordner",
+            tr(
+                "Commit benötigt einen Elternordner",
+                "The commit requires a parent folder",
+            ),
         ))
     })?;
     let dst_name = file_name(dst_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Zielname ist nicht sicher dekodierbar",
+            tr(
+                "Zielname ist nicht sicher dekodierbar",
+                "The destination name cannot be decoded safely",
+            ),
         ))
     })?;
     // Die Anwesenheitsprüfung muss den wirklichen Tempnamen in dessen eigenem
@@ -4546,7 +5436,10 @@ fn best_effort_commit_new_with_phase(
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
-            "Tempname ist nicht sicher dekodierbar",
+            tr(
+                "Tempname ist nicht sicher dekodierbar",
+                "The temporary name cannot be decoded safely",
+            ),
         ))
     })?;
 
@@ -4555,8 +5448,14 @@ fn best_effort_commit_new_with_phase(
     let listing = dst
         .list_complete(parent)
         .map_err(TempCommitFailure::TempStillOwned)?;
-    require_complete_safe_listing(&listing, "Best-Effort-Neunamencommit")
-        .map_err(TempCommitFailure::TempStillOwned)?;
+    require_complete_safe_listing(
+        &listing,
+        tr(
+            "Best-Effort-Neunamencommit",
+            "Best-effort commit under a new name",
+        ),
+    )
+    .map_err(TempCommitFailure::TempStillOwned)?;
     let same_parent = temp_path.parent() == Some(parent);
     let temp_listing;
     let temp_listing = if same_parent {
@@ -4575,7 +5474,10 @@ fn best_effort_commit_new_with_phase(
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidData,
             ErrorCode::InvalidData,
-            "Die reguläre Tempdatei fehlt oder ihre Größe driftete vor dem Commit",
+            tr(
+                "Die reguläre Tempdatei fehlt oder ihre Größe driftete vor dem Commit",
+                "The regular temporary file is missing or its size changed before the commit",
+            ),
         )));
     }
     if let Some(existing) = listing.entries.iter().find(|item| {
@@ -4587,22 +5489,36 @@ fn best_effort_commit_new_with_phase(
         return Err(TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::AlreadyExists,
             ErrorCode::AlreadyExists,
-            format!(
-                "„{}“ ist inzwischen belegt ({}); die neue Datei wurde nicht committet",
-                dst_name,
-                if existing.entry.is_dir {
-                    "ein vorhandener Ordner"
-                } else {
-                    "eine vorhandene Datei"
-                }
-            ),
+            if is_en() {
+                format!(
+                    "“{}” is now in use ({}). The new file was not committed.",
+                    dst_name,
+                    if existing.entry.is_dir {
+                        tr("ein vorhandener Ordner", "an existing folder")
+                    } else {
+                        tr("eine vorhandene Datei", "an existing file")
+                    }
+                )
+            } else {
+                format!(
+                    "„{}“ ist inzwischen belegt ({}); die neue Datei wurde nicht committet",
+                    dst_name,
+                    if existing.entry.is_dir {
+                        tr("ein vorhandener Ordner", "an existing folder")
+                    } else {
+                        tr("eine vorhandene Datei", "an existing file")
+                    }
+                )
+            },
         )));
     }
 
     // Genau eine Mutation — niemals ein blinder Wiederholversuch.
     match dst.rename_plain_once_with_phase(temp_path, dst_path) {
         Ok(()) => {}
-        Err(MutationFailure::OutcomeUnclear(error)) if error_code(&error) == ErrorCode::ConnectionLost => {
+        Err(MutationFailure::OutcomeUnclear(error))
+            if error_code(&error) == ErrorCode::ConnectionLost =>
+        {
             return classify_commit_after_connection_loss(
                 dst,
                 NewCommitReadbackContext {
@@ -4621,15 +5537,29 @@ fn best_effort_commit_new_with_phase(
             return Err(TempCommitFailure::TempStillOwned(error))
         }
         Err(MutationFailure::OutcomeUnclear(error)) => {
-            return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-                io::ErrorKind::Other,
-                ErrorCode::OutcomeUnclear,
-                format!(
+            return Err(TempCommitFailure::TempMovedOrUnclear(
+                with_recovery_context(
+                    coded_error(
+                        io::ErrorKind::Other,
+                        ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!(
+                    "The best-effort commit reported an error ({error}) and may have made changes. Recovery paths: possible temporary file: {}; possible destination: {}",
+                    temp_path.display(),
+                    dst_path.display(),
+                )
+                        } else {
+                            format!(
                     "Der Best-Effort-Commit meldete einen Fehler ({error}); seine Wirkung ist nicht sicher mutationsfrei. Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                     temp_path.display(),
                     dst_path.display(),
+                )
+                        },
+                    ),
+                    &[&error],
+                    &[temp_path, dst_path],
                 ),
-            ), &[&error], &[temp_path, dst_path])))
+            ))
         }
     }
 
@@ -4638,11 +5568,15 @@ fn best_effort_commit_new_with_phase(
         TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "The server confirmed the commit, but readback verification failed ({error}). Recovery paths: possible temporary file: {}; possible destination: {}",
+                temp_path.display(),
+                dst_path.display(),
+            ) } else { format!(
                 "Der Server bestätigte den Commit, der Rücklese-Beleg scheiterte aber ({error}). Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                 temp_path.display(),
                 dst_path.display(),
-            ),
+            ) },
         ), &[&error], &[temp_path, dst_path]))
     })?;
     let temp_present =
@@ -4677,15 +5611,20 @@ fn classify_commit_readback(
     lost: Option<&io::Error>,
     exact_names: bool,
 ) -> Result<(), TempCommitFailure> {
-    require_complete_safe_listing(listing, "Rücklese-Beleg des Neunamencommits").map_err(
-        |error| {
-            TempCommitFailure::TempMovedOrUnclear(coded_error(
-                io::ErrorKind::Other,
-                ErrorCode::OutcomeUnclear,
-                error.to_string(),
-            ))
-        },
-    )?;
+    require_complete_safe_listing(
+        listing,
+        tr(
+            "Rücklese-Beleg des Neunamencommits",
+            "Readback verification after committing under a new name",
+        ),
+    )
+    .map_err(|error| {
+        TempCommitFailure::TempMovedOrUnclear(coded_error(
+            io::ErrorKind::Other,
+            ErrorCode::OutcomeUnclear,
+            error.to_string(),
+        ))
+    })?;
     let (target, target_is_unique) = readback_target(listing, temp_name, dst_name, exact_names);
     match (temp_present, target, target_is_unique) {
         (false, Some(target), true) if target.entry.is_file && !target.entry.is_symlink => {
@@ -4697,10 +5636,13 @@ fn classify_commit_readback(
                     return Err(TempCommitFailure::TempMovedOrUnclear(coded_error(
                         io::ErrorKind::Other,
                         ErrorCode::OutcomeUnclear,
-                        format!(
+                        if is_en() { format!(
+                            "The destination name exists, but reports {} bytes instead of {}. Check the listing.",
+                            target.entry.size, expected
+                        ) } else { format!(
                             "Der Zielname existiert, meldet aber {} statt {} Byte; der Bestand muss geprüft werden",
                             target.entry.size, expected
-                        ),
+                        ) },
                     )));
                 }
             }
@@ -4713,21 +5655,23 @@ fn classify_commit_readback(
                 Some(lost) => coded_error(
                     io::ErrorKind::ConnectionAborted,
                     ErrorCode::ConnectionLost,
-                    format!(
+                    if is_en() { format!(
+                        "The connection dropped before the commit took effect. The fresh listing confirms that nothing changed ({lost})."
+                    ) } else { format!(
                         "Verbindung brach ab, bevor der Commit wirkte; das frische Listing bestätigt den unveränderten Bestand ({lost})"
-                    ),
+                    ) },
                 ),
                 None => coded_error(
                     io::ErrorKind::InvalidData,
                     ErrorCode::InvalidData,
-                    "Das frische Listing zeigt den unveränderten Bestand — der Commit wurde nicht ausgeführt",
+                    tr("Das frische Listing zeigt den unveränderten Bestand — der Commit wurde nicht ausgeführt", "The fresh listing shows that nothing changed. The commit did not take place."),
                 ),
             }))
         }
         _ => Err(TempCommitFailure::TempMovedOrUnclear(coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            "Temp- und Zielname erlauben keinen eindeutigen Commit-Beleg; der Bestand muss geprüft werden",
+            tr("Temp- und Zielname erlauben keinen eindeutigen Commit-Beleg; der Bestand muss geprüft werden", "The temporary and destination names cannot establish whether the commit took effect. Check the listing."),
         ))),
     }
 }
@@ -4751,22 +5695,36 @@ fn classify_commit_after_connection_loss(
     // Höchstens ein identitätsgeprüfter Neuaufbau, ausschließlich für das
     // klärende Listing. Scheitert er, bleibt der Ausgang ehrlich unklar.
     if let Err(reclaim_error) = dst.reclaim_verification_session() {
-        return Err(TempCommitFailure::TempMovedOrUnclear(with_recovery_context(coded_error(
-            io::ErrorKind::Other,
-            ErrorCode::OutcomeUnclear,
-            format!(
+        return Err(TempCommitFailure::TempMovedOrUnclear(
+            with_recovery_context(
+                coded_error(
+                    io::ErrorKind::Other,
+                    ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!(
+                "The connection dropped during the commit ({lost}), and the outcome could not be determined ({reclaim_error}). Recovery paths: possible temporary file: {}; possible destination: {}",
+                context.temp_path.display(),
+                context.parent.join(context.dst_name).display(),
+            )
+                    } else {
+                        format!(
                 "Verbindung brach während des Commits ab ({lost}); die Zustandsklärung scheiterte ({reclaim_error}). Recoverypfade: möglicher Tempbestand: {}; mögliches Ziel: {}",
                 context.temp_path.display(),
                 context.parent.join(context.dst_name).display(),
+            )
+                    },
+                ),
+                &[&lost, &reclaim_error],
+                &[context.temp_path, context.dst_path],
             ),
-        ), &[&lost, &reclaim_error], &[context.temp_path, context.dst_path])));
+        ));
     }
     let listing = dst.list_complete(context.parent).map_err(|listing_error| {
         TempCommitFailure::TempMovedOrUnclear(with_recovery_context(
             coded_error(
                 io::ErrorKind::Other,
                 ErrorCode::OutcomeUnclear,
-                format!("Verbindung brach während des Commits ab ({lost}); das klärende Listing scheiterte ({listing_error})"),
+                if is_en() { format!("The connection dropped during the commit ({lost}), and the listing to determine the outcome failed ({listing_error})") } else { format!("Verbindung brach während des Commits ab ({lost}); das klärende Listing scheiterte ({listing_error})") },
             ),
             &[&lost, &listing_error],
             &[context.temp_path, context.dst_path],
@@ -4861,7 +5819,7 @@ fn cancelled_copy_outcome(temp_recovery_path: Option<String>) -> FileCopyOutcome
 }
 
 fn record_creation_time_omission(stats: &mut OpStats, actuals: &mut FileOperationActuals) {
-    let note = "Erstellungszeiten werden am Ziel nicht vollständig übernommen; ein bestätigter Schreibweg fehlt.";
+    let note = tr("Erstellungszeiten werden am Ziel nicht vollständig übernommen; ein bestätigter Schreibweg fehlt.", "Creation times are not fully preserved at the destination because no verified write method is available.");
     for notes in [
         &mut stats.target_write_limitations,
         &mut actuals.target_write_limitations,
@@ -4894,17 +5852,23 @@ fn apply_copy_mtime(
         match dst.set_copy_mtime(path, time) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                report.limitations.push(format!(
-                    "Änderungszeit am Ziel nicht vollständig übernommen: {error}"
-                ));
+                report.limitations.push(if is_en() {
+                    format!("The destination modification time was not fully preserved: {error}")
+                } else {
+                    format!("Änderungszeit am Ziel nicht vollständig übernommen: {error}")
+                });
                 return Ok(());
             }
             Err(error) => return Err(error),
         }
         if time.nanoseconds != 0 && !dst.supports_precise_copy_mtime() {
-            report
-                .limitations
-                .push("Änderungszeit am Ziel nur sekundengenau übernommen".into());
+            report.limitations.push(
+                tr(
+                    "Änderungszeit am Ziel nur sekundengenau übernommen",
+                    "The destination modification time was preserved only to the nearest second",
+                )
+                .into(),
+            );
         }
     }
     Ok(())
@@ -4976,10 +5940,17 @@ fn create_fileop_temp_with_metadata(
                 let failure = coded_error(
                     io::ErrorKind::Other,
                     ErrorCode::OutcomeUnclear,
-                    format!(
+                    if is_en() {
+                        format!(
+                        "Exclusive creation of the temporary file reported an error after it may have taken effect ({error}). Without identity verification, the name was left untouched. Temporary recovery path: {}",
+                        candidate.display(),
+                    )
+                    } else {
+                        format!(
                         "Das exklusive Anlegen der Temp-Datei meldete erst nach möglicher Wirkung einen Fehler ({error}). Ohne gebundenen Beleg blieb der Name unangetastet. Temp-Recoverypfad: {}",
                         candidate.display(),
-                    ),
+                    )
+                    },
                 );
                 return Err(FileCopyFailure {
                     error: with_recovery_context(failure, &[&error], &[&candidate]),
@@ -4991,7 +5962,10 @@ fn create_fileop_temp_with_metadata(
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Kein freier temporärer Dateiname gefunden",
+        tr(
+            "Kein freier temporärer Dateiname gefunden",
+            "No unused temporary filename was found",
+        ),
     )
     .into())
 }
@@ -5028,10 +6002,17 @@ pub(crate) fn cleanup_fileop_temp(
         let failure = coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() {
+                format!(
+                "{reason}. The temporary file’s identity could not be verified through removal ({remove_error}), so it was left untouched. Temporary recovery path: {}",
+                temp_path.display()
+            )
+            } else {
+                format!(
                 "{reason}. Die Tempdatei konnte nicht bis zur Entfernung identitätsgebunden werden ({remove_error}) und blieb unangetastet. Temp-Recoverypfad: {}",
                 temp_path.display()
-            ),
+            )
+            },
         );
         return Err(FileCopyFailure {
             error: with_recovery_context(failure, &[&remove_error], &[temp_path]),
@@ -5043,10 +6024,13 @@ pub(crate) fn cleanup_fileop_temp(
         let failure = coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
+            if is_en() { format!(
+                "{reason}. The operation’s temporary file was removed, but the parent directory could not be confirmed as durable ({sync_error}). Former temporary path: {}",
+                temp_path.display()
+            ) } else { format!(
                 "{reason}. Die eigene Tempdatei wurde entfernt, aber der Elternordner konnte nicht dauerhaft synchronisiert werden ({sync_error}). Früherer Temp-Pfad: {}",
                 temp_path.display()
-            ),
+            ) },
         );
         FileCopyFailure::from(with_recovery_context(failure, &[&sync_error], &[temp_path]))
     })?;
@@ -5088,9 +6072,15 @@ fn with_temp_recovery(error: io::Error, recovery_path: Option<&str>) -> io::Erro
     let failure = coded_error(
         error.kind(),
         error_code(&error),
-        format!(
+        if is_en() {
+            format!(
+            "{error}. The confirmed destination was unchanged. The unverified temporary name was left in place and may now refer to an unrelated item. Possible temporary recovery path: {recovery_path}"
+        )
+        } else {
+            format!(
             "{error}. Das bestätigte Ziel blieb unverändert; der unbelegte Tempname wurde nicht pfadbasiert entfernt und kann inzwischen einen fremden Eintrag bezeichnen. Möglicher Temp-Recoverypfad: {recovery_path}"
-        ),
+        )
+        },
     );
     with_recovery_context(failure, &[&error], &[Path::new(recovery_path)])
 }
@@ -5193,7 +6183,10 @@ fn copy_file_stream(
                 dst,
                 &temp_path,
                 temp_removal_proof.as_ref(),
-                "Die Dateiübertragung wurde abgebrochen",
+                tr(
+                    "Die Dateiübertragung wurde abgebrochen",
+                    "The file transfer was cancelled",
+                ),
             )?;
             return Ok(FileCopyOutcome {
                 complete: false,
@@ -5212,7 +6205,10 @@ fn copy_file_stream(
                 &temp_path,
                 temp_removal_proof.as_ref(),
                 error,
-                "Die Dateiübertragung scheiterte",
+                tr(
+                    "Die Dateiübertragung scheiterte",
+                    "The file transfer failed",
+                ),
             ));
         }
     };
@@ -5224,16 +6220,20 @@ fn copy_file_stream(
     let mut metadata_report = Default::default();
     let prepare = (|| -> io::Result<()> {
         if !verify_content && transferred_bytes != source_entry.size {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Die Quellgröße änderte sich während des Kopierens",
-            ));
+                "The source size changed during copying",
+            )));
         }
         metadata_report =
             apply_copy_metadata(source_metadata.as_ref(), target_metadata.as_ref(), cancel)?;
         let mode_write = dst.supports_mode_write_at(temp_path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Tempdatei benötigt einen Elternordner",
+                tr(
+                    "Tempdatei benötigt einen Elternordner",
+                    "The temporary file requires a parent folder",
+                ),
             )
         })?)?;
         apply_copy_mtime(dst, &temp_path, source_mtime, &mut metadata_report)?;
@@ -5244,7 +6244,10 @@ fn copy_file_stream(
         if verify_content && hash_vfs_file(dst, &temp_path)? != transferred_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Kopierprüfung der temporären Zieldatei ist fehlgeschlagen",
+                tr(
+                    "Kopierprüfung der temporären Zieldatei ist fehlgeschlagen",
+                    "Verification of the temporary destination file failed",
+                ),
             ));
         }
         // Erst nach dem Sync schreibschützende/ausführbare Rechte setzen; danach wird
@@ -5260,16 +6263,18 @@ fn copy_file_stream(
                 || (dst.supports_mtime_write()
                     && source_mtime.is_some_and(|mtime| actual.mtime != Some(mtime.seconds)))
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Temp-Metadaten stimmen im Readback nicht überein",
-                ));
+                    "Temporary file metadata does not match on readback",
+                )));
             }
         }
         src.verify_transferred_source(src_path, &transferred_hash)?;
         if src.read_copy_mtime(src_path, source_entry)? != source_mtime {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Änderungszeit der Quelle während des Kopierens verändert",
-            ));
+                "The source modification time changed during copying",
+            )));
         }
         // Auch die zuletzt gesetzten Rechte müssen vor dem Rename bestätigt sein.
         // Sonst könnte ein Move die Quelle schon entfernen, obwohl am Ziel nur der
@@ -5283,7 +6288,10 @@ fn copy_file_stream(
                 dst,
                 &temp_path,
                 temp_removal_proof.as_ref(),
-                "Metadatenübertragung abgebrochen",
+                tr(
+                    "Metadatenübertragung abgebrochen",
+                    "Metadata transfer cancelled",
+                ),
             )?;
             return Ok(cancelled_copy_outcome(recovery));
         }
@@ -5292,7 +6300,10 @@ fn copy_file_stream(
             &temp_path,
             temp_removal_proof.as_ref(),
             error,
-            "Die Vorbereitung der Temp-Datei scheiterte",
+            tr(
+                "Die Vorbereitung der Temp-Datei scheiterte",
+                "Preparing the temporary file failed",
+            ),
         ));
     }
 
@@ -5301,7 +6312,10 @@ fn copy_file_stream(
             dst,
             &temp_path,
             temp_removal_proof.as_ref(),
-            "Die Dateiübertragung wurde vor dem Commit abgebrochen",
+            tr(
+                "Die Dateiübertragung wurde vor dem Commit abgebrochen",
+                "The file transfer was cancelled before the commit",
+            ),
         )?;
         return Ok(FileCopyOutcome {
             complete: false,
@@ -5342,8 +6356,13 @@ fn copy_file_stream(
                 }
                 Err(error) => {
                     let failure = coded_error(
-                        io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                        format!("Dateiinhalt nach {} übertragen, aber der abschließende Sperrstatus konnte nicht bestätigt werden: {error}", dst_path.display()),
+                        io::ErrorKind::Other,
+                        ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!("The file contents were transferred to {}, but the final lock status could not be confirmed: {error}", dst_path.display())
+                        } else {
+                            format!("Dateiinhalt nach {} übertragen, aber der abschließende Sperrstatus konnte nicht bestätigt werden: {error}", dst_path.display())
+                        },
                     );
                     Some(with_recovery_context(failure, &[&error], &[dst_path]))
                 }
@@ -5370,7 +6389,7 @@ fn copy_file_stream(
                 &temp_path,
                 temp_removal_proof.as_ref(),
                 error,
-                "Die Dateioperation scheiterte",
+                tr("Die Dateioperation scheiterte", "The file operation failed"),
             ))
         }
         Err(TempCommitFailure::TempMovedOrUnclear(error)) => {

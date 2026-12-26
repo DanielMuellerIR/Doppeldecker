@@ -168,7 +168,7 @@ def extract_member(bundle: tarfile.TarFile, archive: Path, name: str) -> bytes:
 
 def updater_public_key() -> str:
     """Liest exakt den in der ausgelieferten App konfigurierten Schlüssel."""
-    config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
+    config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
     encoded = config.get("plugins", {}).get("updater", {}).get("pubkey", "")
     try:
         return base64.b64decode(encoded, validate=True).decode("ascii")
@@ -245,7 +245,7 @@ def verify_signature(
     """Prüft Nutzlastsignatur, Schlüssel-ID und signierten Trusted Comment."""
     if not signature_path.is_file():
         raise SystemExit(f"Signatur fehlt: {signature_path.relative_to(ROOT)}")
-    encoded_signature = signature_path.read_text().strip()
+    encoded_signature = signature_path.read_text(encoding="utf-8").strip()
     if not encoded_signature:
         raise SystemExit(f"Signatur ist leer: {signature_path.relative_to(ROOT)}")
     try:
@@ -384,7 +384,7 @@ def verify_appimage(artifact: Path, version: str, public_key: str) -> Path:
         public_key,
     )
     try:
-        document = json.loads(attestation.read_text())
+        document = json.loads(attestation.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise SystemExit(f"{attestation.name} ist kein gültiges JSON") from error
     expected = {
@@ -426,6 +426,52 @@ def linux_platforms(appimage: Path, deb: Path, version: str, public_key: str) ->
     }
 
 
+WINDOWS_NSIS_TARGETS = (
+    (("windows-aarch64-nsis", "windows-aarch64"), "arm64"),
+    (("windows-x86_64-nsis", "windows-x86_64"), "x64"),
+)
+
+
+def verify_windows_pe(artifact: Path) -> None:
+    data = artifact.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise SystemExit(f"{artifact.name} ist keine gültige Windows-PE-Datei")
+    pe_offset = int.from_bytes(data[0x3C:0x40], "little")
+    if pe_offset + 6 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        raise SystemExit(f"{artifact.name}: PE-Signatur fehlt")
+
+
+def windows_nsis_artifacts(
+    version: str, *, require_windows: bool = False
+) -> list[tuple[tuple[str, ...], Path]]:
+    """Sammelt signierte Windows-NSIS-Installer für ARM64 und x64.
+
+    Mit `require_windows=True` bricht der Release fail-closed ab, sobald eine
+    der beiden Architekturen fehlt.
+    """
+    nsis_dir = BUNDLE_ROOT / "nsis"
+    if not nsis_dir.is_dir():
+        if require_windows:
+            raise SystemExit(
+                f"Update-Manifest verlangt Windows-NSIS-Installer unter {nsis_dir}"
+            )
+        return []
+    found: list[tuple[tuple[str, ...], Path]] = []
+    missing: list[str] = []
+    for platform_keys, arch in WINDOWS_NSIS_TARGETS:
+        expected = nsis_dir / f"Doppeldecker_{version}_{arch}-setup.exe"
+        if expected.is_file():
+            verify_windows_pe(expected)
+            found.append((platform_keys, expected))
+        else:
+            missing.append(expected.name)
+    if require_windows and missing:
+        raise SystemExit(
+            f"Update-Manifest vermisst Windows-NSIS-Installer: {', '.join(missing)}"
+        )
+    return found
+
+
 def verify_signature_inventory(*artifacts: Path) -> None:
     expected_signatures = {
         artifact.with_name(artifact.name + ".sig") for artifact in artifacts
@@ -433,7 +479,7 @@ def verify_signature_inventory(*artifacts: Path) -> None:
     actual_signatures = set(BUNDLE_ROOT.rglob("*.sig"))
     unexpected = sorted(actual_signatures - expected_signatures)
     if unexpected:
-        names = ", ".join(str(path.relative_to(BUNDLE_ROOT)) for path in unexpected)
+        names = ", ".join(path.relative_to(BUNDLE_ROOT).as_posix() for path in unexpected)
         raise SystemExit(f"Unerwartete, ungeprüfte Signaturdatei(en): {names}")
 
 
@@ -443,18 +489,34 @@ def build_manifest(
     *,
     public_key: str | None = None,
     linux_only: bool = False,
+    require_windows: bool = False,
 ) -> dict[str, object]:
     public_key = public_key or updater_public_key()
     macos = None if linux_only else macos_archive(version)
     linux, deb, attestation = linux_artifacts(version, public_key)
+    windows_entries = (
+        [] if linux_only else windows_nsis_artifacts(version, require_windows=require_windows)
+    )
     if macos is None:
         verify_signature_inventory(linux, deb, attestation)
         platforms = linux_platforms(linux, deb, version, public_key)
     else:
-        verify_signature_inventory(macos, linux, deb, attestation)
+        verify_signature_inventory(
+            macos,
+            linux,
+            deb,
+            attestation,
+            *(artifact for _, artifact in windows_entries),
+        )
+        windows_platforms: dict[str, dict[str, str]] = {}
+        for platform_keys, artifact in windows_entries:
+            entry = platform_entry(artifact, version, public_key)
+            for key in platform_keys:
+                windows_platforms[key] = entry
         platforms = {
             "darwin-aarch64-app": platform_entry(macos, version, public_key),
             **linux_platforms(linux, deb, version, public_key),
+            **windows_platforms,
         }
     return {
         "version": version,
@@ -513,6 +575,11 @@ def main() -> None:
         ),
     )
     parser.add_argument("--linux-only", action="store_true", help="Linux-Kanal aus geprüften Linux-Paketen allein erzeugen")
+    parser.add_argument(
+        "--require-windows",
+        action="store_true",
+        help="Beide signierten Windows-NSIS-Installer (ARM64 und x64) verbindlich verlangen",
+    )
     args = parser.parse_args()
     if not args.pub_date:
         parser.error(
@@ -521,7 +588,12 @@ def main() -> None:
     pub_date = canonical_pub_date(args.pub_date)
     version = workspace_version()
     BUNDLE_ROOT.mkdir(parents=True, exist_ok=True)
-    manifest = build_manifest(version, pub_date, linux_only=args.linux_only)
+    manifest = build_manifest(
+        version,
+        pub_date,
+        linux_only=args.linux_only,
+        require_windows=args.require_windows,
+    )
     linux = dict(manifest, platforms={target: entry for target, entry in manifest["platforms"].items()
                                      if target.startswith("linux-")})
     write_linux_feed(version, linux)
@@ -531,7 +603,7 @@ def main() -> None:
     for name, value in outputs.items():
         output = BUNDLE_ROOT / name
         temporary = output.with_suffix(".tmp")
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary, output)
         print(f"Update-Manifest geschrieben: {output.relative_to(ROOT)}")
 

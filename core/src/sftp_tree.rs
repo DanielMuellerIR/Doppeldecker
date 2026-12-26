@@ -2,6 +2,7 @@
 //! bleibt wirkungsbezogen und erzeugt keinen vollständigen Plannerbeleg.
 
 use super::*;
+use crate::i18n::tr;
 use crate::vfs::{InteractiveSourceTree, SourceReadOmission};
 #[derive(Clone)]
 pub(super) struct DirectoryProof {
@@ -92,7 +93,12 @@ pub(super) async fn prepare(
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("SFTP-Auswahlname ist nicht UTF-8"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "SFTP-Auswahlname ist nicht UTF-8",
+                        "The selected SFTP name is not UTF-8",
+                    ))
+                })?;
             *direct_counts
                 .entry(crate::remote_rename::folded_name(name))
                 .or_default() += 1;
@@ -130,9 +136,13 @@ pub(super) async fn prepare(
             cancel,
             true,
             purpose,
+            if listed.is_some() {
+                crate::i18n::UiLang::De
+            } else {
+                crate::i18n::active_language()
+            },
         )
-        .await
-        .map_err(|error| at_path(&path, error));
+        .await;
         let node = match node {
             Ok(node) => node,
             Err(error)
@@ -140,19 +150,22 @@ pub(super) async fn prepare(
             {
                 omitted.push(SourceReadOmission {
                     path: path_to_text(&path)?,
-                    reason: error.to_string(),
+                    // Der alte Baumdigest bindet auch die Auslassungsgründe.
+                    // Die übersetzte Fassung bleibt auf die Anzeige beschränkt.
+                    reason: format!("SFTP-Baum {}: {error}", path.display()),
                 });
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(at_path(&path, error)),
         };
         if listed
             .as_ref()
             .is_some_and(|attributes| !attributes.agrees_with(&node.attributes))
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Kindattribute änderten sich zwischen READDIR und LSTAT",
-            ));
+                "SFTP child attributes changed between READDIR and LSTAT",
+            )));
         }
         if grouped_paths.contains(&path) {
             omitted.push(SourceReadOmission {
@@ -163,9 +176,12 @@ pub(super) async fn prepare(
             continue;
         }
         if node.entry.is_file {
-            total_bytes = total_bytes
-                .checked_add(node.entry.size)
-                .ok_or_else(|| invalid("SFTP-Gesamtgröße ist nicht darstellbar"))?;
+            total_bytes = total_bytes.checked_add(node.entry.size).ok_or_else(|| {
+                invalid(tr(
+                    "SFTP-Gesamtgröße ist nicht darstellbar",
+                    "The total SFTP size cannot be represented",
+                ))
+            })?;
             files.insert(path, node);
         } else {
             let observed = read_directory(context, raw, &node.remote, cancel)
@@ -178,10 +194,14 @@ pub(super) async fn prepare(
                 cancel,
                 true,
                 purpose,
+                crate::i18n::active_language(),
             )
             .await?;
             if fresh.attributes != node.attributes || fresh.chain != node.chain {
-                return Err(drift("SFTP-Ordner änderte sich während READDIR"));
+                return Err(drift(tr(
+                    "SFTP-Ordner änderte sich während READDIR",
+                    "The SFTP directory changed during READDIR",
+                )));
             }
             let mut name_counts = BTreeMap::<String, usize>::new();
             if purpose == ReadPurpose::Contents {
@@ -324,9 +344,10 @@ pub(super) async fn verify_directory(
             || after.attributes != directory.node.attributes
             || attributes != directory.observed
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Baum oder Ordnerbestand änderte sich seit der Vorbereitung",
-            ));
+                "The SFTP tree or directory contents changed after preparation",
+            )));
         }
         files.check_session()
     }
@@ -338,12 +359,19 @@ fn at_path(path: &Path, error: io::Error) -> io::Error {
     coded_error(
         error.kind(),
         crate::error_code(&error),
-        format!("SFTP-Baum {}: {error}", path.display()),
+        format!(
+            "{} {}: {error}",
+            tr("SFTP-Baum", "SFTP tree"),
+            path.display()
+        ),
     )
 }
 
 fn path_to_text(path: &Path) -> io::Result<String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| invalid("SFTP-Baumpfad ist nicht UTF-8"))
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        invalid(tr(
+            "SFTP-Baumpfad ist nicht UTF-8",
+            "The SFTP tree path is not UTF-8",
+        ))
+    })
 }

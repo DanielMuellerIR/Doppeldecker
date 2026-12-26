@@ -1,18 +1,17 @@
 # Signierte Updatekanäle
 
-Stand: 2026-11-07. „Auto-Update“ bezeichnet die technische Aktualisierung der
-installierten App. Vor Version 1.0 prüft und installiert Doppeldecker ausschließlich
-auf ausdrücklichen Auftrag über das Menü.
+Stand: 2026-12-26. Die automatische Suche meldet verfügbare Versionen.
+Download und Installation erfordern eine eigene Bestätigung.
 
 ## Bedienvertrag
 
 1. **Doppeldecker → Nach Updates suchen …** startet überall einen HTTPS-Abruf.
-   Linux prüft zusätzlich beim Start und höchstens täglich im Hintergrund.
+   Linux und Windows prüfen zusätzlich beim Start und höchstens täglich im Hintergrund.
    Die automatische Prüfung lässt sich in den Einstellungen abschalten.
 2. Ein gefundener Release wird mit Version und Hinweisen gezeigt. „Später“ lädt nichts.
 3. Erst **Herunterladen und installieren** startet den Download. Unter Linux
    prüft die App Paketidentität, Größe, SHA-256 und Minisign-Signatur gegen
-   den zuvor signierten Feed. macOS verwendet die Tauri-Paketsignaturprüfung.
+   den zuvor signierten Feed. macOS und Windows verwenden die Tauri-Paketsignaturprüfung. Unter Windows startet danach der passende NSIS-Installer für ARM64 oder x64 im passiven Modus.
    DEB-Installationen laufen über den System-Paketmanager.
 4. macOS und Linux verwenden die neue Version beim nächsten Start. Doppeldecker beendet
    oder startet sich nicht ungefragt neu.
@@ -36,7 +35,10 @@ endet als `plan_drift`.
 Download und Installation reservieren dieselbe Single-Flight-Schranke wie Datei- und
 Sync-Operationen dieses Fensters. Dadurch kann kein Queue-Lauf während des Austauschs
 beginnen; ein laufender Queue-Lauf gewinnt umgekehrt zuerst. Andere Doppeldecker-Fenster
-behalten ihre eigene Schranke und bleiben unabhängig. Fortschritt wird nur an das
+bleiben während des Downloads bedienbar. Unter Windows beendet der NSIS-Start
+den gesamten Prozess. Deshalb prüft die App nach der Signaturprüfung alle Fenster
+und ausstehende Sitzungsschreibvorgänge unter der Beenden-Sperre. Bei laufender
+Arbeit bleibt die App geöffnet und die Updateprüfung kann wiederholt werden. Fortschritt wird nur an das
 auslösende `WebviewWindow` gesendet. Vorbereitete Werte werden nie persistiert.
 
 Updateprüfung und Installation sind zusätzlich appweit gegeneinander gesperrt,
@@ -102,7 +104,8 @@ GitHubs „Latest“. Ein separates Linux-Release kann ohne diesen Marker ersche
 Die Veröffentlichungszeit kommt dabei über die Umgebung, nicht über ein Argument:
 
 ```bash
-DOPPELDECKER_PUB_DATE=2026-08-06T18:00:00Z pnpm release:update-manifest
+python3 tools/write-update-manifest.py --require-windows --pub-date "$(date -u +%FT%TZ)"
+python3 tools/write-release-checksums.py
 ```
 
 npm und pnpm hängen zusätzliche Argumente ans **Ende** der Kommandozeichenkette, also

@@ -1,5 +1,7 @@
 use super::*;
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 thread_local! {static SCAN_HOOK:RefCell<Option<Box<dyn FnOnce()>>>=const {RefCell::new(None)};}
 pub(super) fn take_scan_hook() -> Option<Box<dyn FnOnce()>> {

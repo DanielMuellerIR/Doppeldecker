@@ -1,12 +1,14 @@
 //! Private, laufgebundene Zwischenstände. Sichtbare Pfade sind nur Recoveryhinweise;
 //! jede Wirkung verwendet die während der Vorbereitung gehaltenen Deskriptoren.
 
+use crate::i18n::{is_en, tr};
 use crate::local_fs::RootHandle;
-use crate::metadata::{Acl, PosixAcl, PosixAclTag};
-use rustix::fs::{fchmod, fchown, fstat, openat, renameat, Gid, Mode, OFlags};
+use crate::metadata::Acl;
+#[cfg(unix)]
+use crate::metadata::{PosixAcl, PosixAclTag};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
-use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -89,7 +91,10 @@ impl DirectoryDaclIntentBinding {
             || self.namespace == [0; 16]
             || self.before_digest == self.after_digest
         {
-            return Err(io::Error::other("Ungültige Verzeichnis-DACL-Intentbindung"));
+            return Err(io::Error::other(tr(
+                "Ungültige Verzeichnis-DACL-Intentbindung",
+                "Invalid directory DACL intent binding",
+            )));
         }
         Ok(())
     }
@@ -125,18 +130,19 @@ impl RemoteDirectoryDaclIntent {
         account_digest: [u8; 32],
     ) -> io::Result<Self> {
         if binding.phase != DirectoryDaclIntentPhase::Prepared {
-            return Err(io::Error::other("Neuer DACL-Intent muss Prepared sein"));
+            return Err(io::Error::other(tr(
+                "Neuer DACL-Intent muss Prepared sein",
+                "A new DACL intent must be in the Prepared phase",
+            )));
         }
-        let config = RootHandle::open_nofollow(
-            owner
-                .queue
-                .parent()
-                .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-        )?;
+        let config = RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+            io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+        })?)?;
         if !config.is_current()? || !config.has_exclusive_namespace()? {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "DACL-Intent benötigt privaten Queueordner",
-            ));
+                "DACL intent needs a private queue folder",
+            )));
         }
         let record = NeighborRecord {
             version: 5,
@@ -159,17 +165,16 @@ impl RemoteDirectoryDaclIntent {
                 .into_os_string();
         name.push(".recovery.json");
         let index = PathBuf::from(name);
-        let lease = File::from(openat(
-            config.fd(),
-            intent_lease_path(&index).file_name().unwrap(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?);
-        rustix::fs::flock(&lease, rustix::fs::FlockOperation::LockExclusive)?;
+        let lease =
+            config.open_private_file_excl(intent_lease_path(&index).file_name().unwrap())?;
+        crate::os_lock::lock_exclusive(&lease)?;
         lease.sync_all()?;
         let vfs = crate::LocalVfs::rooted(config.path())?;
         if crate::Vfs::anchored_identity(&vfs) != Some(config.identity()) {
-            return Err(io::Error::other("DACL-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "DACL-Intentordner wurde ausgetauscht",
+                "DACL intent folder was replaced",
+            )));
         }
         crate::atomic_write::atomic_write_vfs_with_mode(
             &vfs,
@@ -191,19 +196,22 @@ impl RemoteDirectoryDaclIntent {
         let mut record = self
             .record
             .lock()
-            .map_err(|_| io::Error::other("DACL-Intent gesperrt"))?;
+            .map_err(|_| io::Error::other(tr("DACL-Intent gesperrt", "DACL intent is locked")))?;
         let mut next = record.clone();
         let binding = next
             .directory_dacl
             .as_mut()
-            .ok_or_else(|| io::Error::other("DACL-Intent fehlt"))?;
+            .ok_or_else(|| io::Error::other(tr("DACL-Intent fehlt", "DACL intent is missing")))?;
         use DirectoryDaclIntentPhase::*;
         if !matches!(
             (binding.phase, phase),
             (Prepared, Applying) | (Applying, Applied)
         ) && binding.phase != phase
         {
-            return Err(io::Error::other("Ungültiger DACL-Phasenwechsel"));
+            return Err(io::Error::other(tr(
+                "Ungültiger DACL-Phasenwechsel",
+                "Invalid DACL phase transition",
+            )));
         }
         binding.phase = phase;
         validate_neighbor(&next, self.config.path())?;
@@ -215,7 +223,10 @@ impl RemoteDirectoryDaclIntent {
         append_intent_event_locked(&self.config, &record, "update")?;
         let vfs = crate::LocalVfs::rooted(self.config.path())?;
         if crate::Vfs::anchored_identity(&vfs) != Some(self.config.identity()) {
-            return Err(io::Error::other("DACL-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "DACL-Intentordner wurde ausgetauscht",
+                "DACL intent folder was replaced",
+            )));
         }
         crate::atomic_write::atomic_write_vfs_with_mode(
             &vfs,
@@ -243,7 +254,10 @@ impl RemoteDirectoryDaclIntent {
     }
     fn ensure_current(&self) -> io::Result<()> {
         if !self.config.is_current()? || !self.config.has_exclusive_namespace()? {
-            return Err(io::Error::other("DACL-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "DACL-Intentordner wurde ausgetauscht",
+                "DACL intent folder was replaced",
+            )));
         }
         Ok(())
     }
@@ -258,15 +272,16 @@ impl RemoteDirectoryDaclIntent {
         let record = self
             .record
             .lock()
-            .map_err(|_| io::Error::other("DACL-Intent gesperrt"))?;
+            .map_err(|_| io::Error::other(tr("DACL-Intent gesperrt", "DACL intent is locked")))?;
         if record
             .directory_dacl
             .as_ref()
             .is_none_or(|binding| binding.phase != expected)
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "DACL-Intentphase erlaubt keinen Abschluss",
-            ));
+                "The current DACL intent phase does not allow completion",
+            )));
         }
         let _lock = lock_intent_events(&self.config)?;
         // Der vollständige Applied-Datensatz bleibt im fsync-bestätigten WAL,
@@ -282,7 +297,10 @@ fn remove_directory_dacl_index(config: &RootHandle, index: &Path) -> io::Result<
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    crate::local_fs::sync_dir_beneath(config, config.path())
+    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+        config,
+        config.path(),
+    ))
 }
 struct DirectoryDaclJournalState {
     record: NeighborRecord,
@@ -293,7 +311,7 @@ fn directory_dacl_key(record: &NeighborRecord) -> io::Result<Vec<u8>> {
     let binding = record
         .directory_dacl
         .as_ref()
-        .ok_or_else(|| io::Error::other("Kein DACL-Intent"))?;
+        .ok_or_else(|| io::Error::other(tr("Kein DACL-Intent", "No DACL intent")))?;
     serde_json::to_vec(&(
         &record.owner,
         &record.endpoint,
@@ -325,7 +343,10 @@ fn directory_dacl_journal(
             break;
         }
         if !line.ends_with(b"\n") {
-            return Err(io::Error::other("DACL-Ereignisjournal ist unvollständig"));
+            return Err(io::Error::other(tr(
+                "DACL-Ereignisjournal ist unvollständig",
+                "DACL event journal is incomplete",
+            )));
         }
         let IntentEvent::Record((phase, record)) = decode_intent_event(&line)? else {
             continue;
@@ -396,19 +417,24 @@ pub(crate) fn has_open_directory_dacl_intent_beneath(
         || !config.is_current()?
         || !config.has_exclusive_namespace()?
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "DACL-Owner und gehaltener Queueordner sind nicht sicher gebunden",
-        ));
+            "The DACL owner and the open queue folder are not securely bound",
+        )));
     }
-    let lock =
-        match crate::local_fs::open_read_beneath(config, &config.path().join(INTENT_EVENTS_LOCK)) {
-            Ok(file) => {
-                rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
-                Some(file)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+    #[cfg(unix)]
+    let lock_open =
+        crate::local_fs::open_read_beneath(config, &config.path().join(INTENT_EVENTS_LOCK));
+    #[cfg(windows)]
+    let lock_open = config.open_child_rdwr_nofollow(OsStr::new(INTENT_EVENTS_LOCK));
+    let lock = match lock_open {
+        Ok(file) => {
+            crate::os_lock::lock_exclusive(&file)?;
+            Some(file)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let states = directory_dacl_journal(config)?;
     let mut open = states
         .values()
@@ -424,16 +450,20 @@ pub(crate) fn has_open_directory_dacl_intent_beneath(
             continue;
         }
         if lock.is_none() {
-            return Err(io::Error::other("DACL-Index ohne Registrylock"));
+            return Err(io::Error::other(tr(
+                "DACL-Index ohne Registrylock",
+                "DACL index has no registry lock",
+            )));
         }
         open |= !states
             .get(&directory_dacl_key(&record)?)
             .is_some_and(|state| state.closed);
     }
     if !config.is_current()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "DACL-Queueordner änderte sich während der Prüfung",
-        ));
+            "The DACL queue folder changed during verification",
+        )));
     }
     Ok(open)
 }
@@ -447,12 +477,9 @@ pub(crate) fn finish_directory_dacl_recovery(
     root: &Path,
     account: [u8; 32],
 ) -> io::Result<crate::directory_dacl::DirectoryDaclReport> {
-    let config = RootHandle::open_nofollow(
-        owner
-            .queue
-            .parent()
-            .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-    )?;
+    let config = RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+        io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+    })?)?;
     Ok(finish_directory_dacl_recovery_beneath(owner, vfs, root, account, &config)?.report)
 }
 
@@ -469,12 +496,16 @@ pub(crate) fn finish_directory_dacl_recovery_beneath(
     config: &RootHandle,
 ) -> io::Result<DirectoryDaclAcknowledgement> {
     if owner.queue.parent() != Some(config.path()) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "DACL-Owner und gehaltener Queueordner unterscheiden sich",
-        ));
+            "The DACL owner and the open queue folder differ",
+        )));
     }
     if !config.is_current()? || !config.has_exclusive_namespace()? {
-        return Err(io::Error::other("DACL-Recoveryordner wurde ausgetauscht"));
+        return Err(io::Error::other(tr(
+            "DACL-Recoveryordner wurde ausgetauscht",
+            "DACL recovery folder was replaced",
+        )));
     }
     let _lock = lock_intent_events(config)?;
     repair_intent_tail(config)?;
@@ -499,9 +530,10 @@ pub(crate) fn finish_directory_dacl_recovery_beneath(
         let binding = record.directory_dacl.as_ref().unwrap();
         let check = || -> io::Result<bool> {
             if writer_active(config, &index, &record)? {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "DACL-Intent besitzt noch einen aktiven Writer",
-                ));
+                    "The DACL intent still has an active writer",
+                )));
             }
             if record.endpoint.as_ref() != Some(&endpoint)
                 || record
@@ -509,9 +541,10 @@ pub(crate) fn finish_directory_dacl_recovery_beneath(
                     .as_ref()
                     .is_none_or(|old| !same_recovery_root(old, &identity))
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "DACL-Recovery-Endpunkt oder Root änderte sich",
-                ));
+                    "DACL recovery endpoint or root changed",
+                )));
             }
             // ID, Owner/Group und DACL müssen aus demselben gehaltenen
             // Directoryhandle stammen. Getrennte Stat-/Manifest-Reads erlauben
@@ -521,34 +554,38 @@ pub(crate) fn finish_directory_dacl_recovery_beneath(
             observed.context.validate()?;
             observed.dacl.validate()?;
             if observed.base_id != binding.base_id {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "DACL-Recovery-Basisidentität änderte sich",
-                ));
+                    "The identity of the DACL recovery base changed",
+                )));
             }
             if observed.context.namespace != binding.namespace
                 || observed.context.owner != binding.owner
                 || observed.context.group != binding.group
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "DACL-Recovery-Owner oder Gruppe änderte sich",
-                ));
+                    "The DACL recovery owner or group changed",
+                )));
             }
             let digest = crate::directory_dacl::dacl_digest(&observed.dacl)?;
             let after = digest == binding.after_digest;
             if digest != binding.before_digest && !after {
                 return Err(io::Error::other(
-                    "DACL-Recovery beobachtet einen dritten DACL-Wert",
+                    tr("DACL-Recovery beobachtet einen dritten DACL-Wert", "DACL recovery found a DACL that matches neither the original nor the intended value"),
                 ));
             }
             if binding.phase == DirectoryDaclIntentPhase::Prepared && after {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Prepared-DACL entspricht nicht mehr dem Vorzustand",
-                ));
+                    "The prepared DACL no longer matches the original value",
+                )));
             }
             if vfs.root_identity(root)? != identity {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "DACL-Recovery-Bindung änderte sich beim Readback",
-                ));
+                    "DACL recovery binding changed during readback",
+                )));
             }
             Ok(after)
         };
@@ -577,7 +614,7 @@ pub(crate) fn finish_directory_dacl_recovery_beneath(
             })
         {
             return Err(crate::error::with_recovery_paths(crate::coded_error(io::ErrorKind::WouldBlock, crate::ErrorCode::OutcomeUnclear,
-                "Offener DACL-WAL-Beleg besitzt keinen prüfbaren Recoveryindex und keine prüfbare Writerlease"), &[state.record.target.to_string_lossy().into_owned()]));
+                tr("Offener DACL-WAL-Beleg besitzt keinen prüfbaren Recoveryindex und keine prüfbare Writerlease", "An open DACL write-ahead log record has no verifiable recovery index or writer lease")), &[state.record.target.to_string_lossy().into_owned()]));
         }
     }
     let mut paths = Vec::new();
@@ -670,9 +707,10 @@ impl NamedStreamIntentBinding {
             || (remove && matches!(self.phase, Committing | Committed))
             || (!remove && matches!(self.phase, Removing | Removed))
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Ungültige Verzeichnisstream-Intentbindung",
-            ));
+                "Invalid directory stream intent binding",
+            )));
         }
         Ok(())
     }
@@ -732,14 +770,19 @@ impl StagingObject {
     pub(crate) fn recovery_hint(&self) -> String {
         match self {
             Self::Path(path) => path.to_string_lossy().into_owned(),
-            Self::DirectoryDacl(path) => format!("{} [Verzeichnis-DACL]", path.display()),
+            Self::DirectoryDacl(path) => format!(
+                "{} [{}]",
+                path.display(),
+                tr("Verzeichnis-DACL", "directory DACL"),
+            ),
             Self::NamedStream {
                 base_directory,
                 name,
             } => format!(
-                "{} [Datenstrom {:?}]",
+                "{} [{} {:?}]",
                 base_directory.display(),
-                String::from_utf8_lossy(name)
+                tr("Datenstrom", "data stream"),
+                String::from_utf8_lossy(name),
             ),
         }
     }
@@ -757,7 +800,10 @@ impl StagingObject {
         match self {
             Self::DirectoryDacl(_) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Verzeichnis-DACL benötigt bewussten frischen Recoveryabschluss",
+                tr(
+                    "Verzeichnis-DACL benötigt bewussten frischen Recoveryabschluss",
+                    "Directory DACL recovery must be deliberately finalized again",
+                ),
             )),
             Self::Path(path) => match vfs.stat(path) {
                 Ok(_) => Ok(false),
@@ -773,20 +819,27 @@ impl StagingObject {
                     Err(error) => return Err(error),
                     Ok(entry) if entry.is_dir && !entry.is_symlink && !entry.is_file => {}
                     Ok(_) => {
-                        return Err(io::Error::other(
+                        return Err(io::Error::other(tr(
                             "Verzeichnisstream-Basis ist kein echter Ordner",
-                        ))
+                            "The directory stream base is not a real folder",
+                        )))
                     }
                 }
                 let manifest = vfs.metadata_manifest(base_directory)?;
                 manifest.validate()?;
                 let streams = manifest.named_streams.ok_or_else(|| {
-                    io::Error::other("Verzeichnisstreammenge wurde nicht vollständig beobachtet")
+                    io::Error::other(tr(
+                        "Verzeichnisstreammenge wurde nicht vollständig beobachtet",
+                        "The full set of directory streams could not be verified",
+                    ))
                 })?;
                 let name = std::str::from_utf8(name).map_err(|_| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Streamlocator besitzt kein UTF-8",
+                        tr(
+                            "Streamlocator besitzt kein UTF-8",
+                            "The stream locator is not valid UTF-8",
+                        ),
                     )
                 })?;
                 let key = crate::smb::named_stream_lookup_key(name);
@@ -802,9 +855,10 @@ impl StagingObject {
 fn encode_neighbor_record(record: &NeighborRecord) -> io::Result<Vec<u8>> {
     let data = serde_json::to_vec(record).map_err(io::Error::other)?;
     if data.len() > 64 * 1024 {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Recoveryindex überschreitet Größenlimit",
-        ));
+            "The temporary file recovery index exceeds the size limit",
+        )));
     }
     Ok(data)
 }
@@ -832,14 +886,20 @@ fn validate_ftps_intent(binding: &FtpsIntentBinding, target: &Path) -> io::Resul
         || binding.paths.is_empty()
         || binding.paths.len() > 16
     {
-        return Err(io::Error::other("Ungültige FTPS-Intentbindung"));
+        return Err(io::Error::other(tr(
+            "Ungültige FTPS-Intentbindung",
+            "Invalid FTPS intent binding",
+        )));
     }
     for root in &binding.roots {
         root.validate()?;
         if root.server != binding.roots[0].server
             || root.session_generation != binding.roots[0].session_generation
         {
-            return Err(io::Error::other("FTPS-Intent vermischt Sitzungen"));
+            return Err(io::Error::other(tr(
+                "FTPS-Intent vermischt Sitzungen",
+                "The FTPS intent combines different sessions",
+            )));
         }
     }
     for path in std::iter::once(target).chain(binding.paths.iter().map(PathBuf::as_path)) {
@@ -859,9 +919,10 @@ fn validate_ftps_intent(binding: &FtpsIntentBinding, target: &Path) -> io::Resul
                 path.starts_with(scope)
             })
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "FTPS-Intentpfad verlässt die gebundenen Roots",
-            ));
+                "FTPS intent path is outside the bound roots",
+            )));
         }
     }
     Ok(())
@@ -881,19 +942,19 @@ impl RemoteTempIntent {
     /// die Intents; nach manueller Prüfung bleibt der konkrete Zwischenname gesperrt.
     pub(crate) fn rename_cycle_pending(&self) -> io::Result<()> {
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Rename-Intent gesperrt"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr("Rename-Intent gesperrt", "Rename intent is locked"))
+            })?;
             if record.version != 3
                 || record.endpoint.is_none()
                 || record.ftps.is_some()
                 || record.named_stream.is_some()
                 || record.directory_dacl.is_some()
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Namenstausch benötigt einen gebundenen Remote-Intent",
-                ));
+                    "Exchanging names requires a bound remote intent",
+                )));
             }
             record.candidate = None;
         }
@@ -934,16 +995,16 @@ impl RemoteTempIntent {
     /// für einen neuen Lauf nicht mehr. Erst nach dauerhaftem Save darf Rename starten.
     pub(crate) fn smb_commit_pending(&self) -> io::Result<()> {
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+            })?;
             if record.version != 3
                 || !matches!(record.endpoint, Some(crate::EndpointBinding::Smb(_)))
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Sparse-Commit benötigt einen gebundenen SMB-Tempintent",
-                ));
+                    "Sparse commit requires a bound SMB temporary file intent",
+                )));
             }
             record.candidate = None;
         }
@@ -954,19 +1015,19 @@ impl RemoteTempIntent {
     /// hält weiterhin genau den eigenen Temp; eine verlorene Antwort reicht nicht.
     pub(crate) fn smb_commit_rejected(&self, candidate: &Path) -> io::Result<()> {
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+            })?;
             if record.version != 3
                 || !matches!(record.endpoint, Some(crate::EndpointBinding::Smb(_)))
                 || record.candidate.is_some()
                 || candidate.parent() != record.target.parent()
                 || candidate == record.target
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Abgelehnter SMB-Commit besitzt keinen passenden Tempintent",
-                ));
+                    "The rejected SMB commit has no matching temporary file intent",
+                )));
             }
             record.candidate = Some(candidate.to_path_buf());
         }
@@ -981,14 +1042,18 @@ impl RemoteTempIntent {
     ) -> io::Result<Self> {
         binding.validate()?;
         if !matches!(identity, crate::RootIdentity::Smb(_)) {
-            return Err(io::Error::other("Verzeichnisstream-Intent benötigt SMB"));
+            return Err(io::Error::other(tr(
+                "Verzeichnisstream-Intent benötigt SMB",
+                "Directory stream intent requires SMB",
+            )));
         }
         if let crate::RootIdentity::Smb(root) = identity {
             root.validate()?;
             if !binding.base_directory.starts_with(&root.virtual_root) {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Verzeichnisstream-Basis verlässt den gewählten Root",
-                ));
+                    "Directory stream base is outside the selected root",
+                )));
             }
         }
         let endpoint = crate::EndpointBinding::remote(identity, account)?;
@@ -1007,23 +1072,25 @@ impl RemoteTempIntent {
 
     pub(crate) fn named_stream_phase(&self, phase: NamedStreamIntentPhase) -> io::Result<()> {
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
-            let mut binding = record
-                .named_stream
-                .clone()
-                .ok_or_else(|| io::Error::other("Kein Verzeichnisstream-Intent"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+            })?;
+            let mut binding = record.named_stream.clone().ok_or_else(|| {
+                io::Error::other(tr(
+                    "Kein Verzeichnisstream-Intent",
+                    "No directory stream intent",
+                ))
+            })?;
             use NamedStreamIntentPhase::*;
             if !matches!(
                 (binding.phase, phase),
                 (Prepared, Committing | Removing) | (Committing, Committed) | (Removing, Removed)
             ) && binding.phase != phase
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Ungültiger Verzeichnisstream-Phasenwechsel",
-                ));
+                    "Invalid directory stream phase transition",
+                )));
             }
             binding.phase = phase;
             binding.validate()?;
@@ -1043,16 +1110,16 @@ impl RemoteTempIntent {
         endpoint_root: Option<crate::RootIdentity>,
         named_stream: Option<NamedStreamIntentBinding>,
     ) -> io::Result<Self> {
-        let parent = owner
-            .queue
-            .parent()
-            .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?;
+        let parent = owner.queue.parent().ok_or_else(|| {
+            io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+        })?;
         let config = match held_config {
             Some(config) if config.path() == parent => config.clone(),
             Some(_) => {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "FTPS-Intent und Queueordner unterscheiden sich",
-                ))
+                    "FTPS intent and queue folder differ",
+                )))
             }
             None => RootHandle::open_nofollow(parent)?,
         };
@@ -1060,7 +1127,7 @@ impl RemoteTempIntent {
             || !config.has_exclusive_namespace()?
             || candidate.is_some_and(|candidate| candidate.parent() != target.parent())
         {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Remote-Tempintent benötigt einen privaten gehaltenen Queueordner und genau einen Zielordner"));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr("Remote-Tempintent benötigt einen privaten gehaltenen Queueordner und genau einen Zielordner", "Remote temporary file intent requires an open private queue folder and exactly one destination folder")));
         }
         // Kein neuer Owner darf zwischen Tailprüfung und Startevent in einen
         // Reparatursnapshot eines älteren Teilwrites geraten.
@@ -1096,16 +1163,14 @@ impl RemoteTempIntent {
         };
         let vfs = crate::LocalVfs::rooted(config.path())?;
         if crate::Vfs::anchored_identity(&vfs) != Some(config.identity()) {
-            return Err(io::Error::other("Remote-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Remote-Intentordner wurde ausgetauscht",
+                "Remote intent folder was replaced",
+            )));
         }
         let lease_path = intent_lease_path(&index);
-        let lease = File::from(openat(
-            config.fd(),
-            lease_path.file_name().unwrap(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?);
-        rustix::fs::flock(&lease, rustix::fs::FlockOperation::LockExclusive)?;
+        let lease = config.open_private_file_excl(lease_path.file_name().unwrap())?;
+        crate::os_lock::lock_exclusive(&lease)?;
         lease.sync_all()?;
         crate::atomic_write::atomic_write_vfs_with_mode(
             &vfs,
@@ -1161,15 +1226,14 @@ impl RemoteTempIntent {
 
     fn update_ftps(&self, update: impl FnOnce(&mut FtpsIntentBinding)) -> io::Result<()> {
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+            })?;
             let target = record.target.clone();
             let mut binding = record
                 .ftps
                 .clone()
-                .ok_or_else(|| io::Error::other("Kein FTPS-Intent"))?;
+                .ok_or_else(|| io::Error::other(tr("Kein FTPS-Intent", "No FTPS intent")))?;
             update(&mut binding);
             validate_ftps_intent(&binding, &target)?;
             record.ftps = Some(binding);
@@ -1179,16 +1243,21 @@ impl RemoteTempIntent {
 
     fn save(&self) -> io::Result<()> {
         if !self.config.is_current()? || !self.config.has_exclusive_namespace()? {
-            return Err(io::Error::other("Remote-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Remote-Intentordner wurde ausgetauscht",
+                "Remote intent folder was replaced",
+            )));
         }
         let vfs = crate::LocalVfs::rooted(self.config.path())?;
         if crate::Vfs::anchored_identity(&vfs) != Some(self.config.identity()) {
-            return Err(io::Error::other("Remote-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Remote-Intentordner wurde ausgetauscht",
+                "Remote intent folder was replaced",
+            )));
         }
-        let record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
+        let record = self.record.lock().map_err(|_| {
+            io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+        })?;
         let _lock = lock_intent_events(&self.config)?;
         append_intent_event_locked(&self.config, &record, "update")?;
         crate::atomic_write::atomic_write_vfs_with_mode(
@@ -1203,17 +1272,22 @@ impl RemoteTempIntent {
 
     pub(crate) fn finish(&self) -> io::Result<()> {
         if !self.config.is_current()? || !self.config.has_exclusive_namespace()? {
-            return Err(io::Error::other("Remote-Intentordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Remote-Intentordner wurde ausgetauscht",
+                "Remote intent folder was replaced",
+            )));
         }
-        let record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Remote-Intent gesperrt"))?;
+        let record = self.record.lock().map_err(|_| {
+            io::Error::other(tr("Remote-Intent gesperrt", "Remote intent is locked"))
+        })?;
         let _lock = lock_intent_events(&self.config)?;
         append_intent_event_locked(&self.config, &record, "finish")?;
         crate::local_fs::remove_file_beneath(&self.config, &self.index)?;
         crate::local_fs::remove_file_beneath(&self.config, &intent_lease_path(&self.index))?;
-        crate::local_fs::sync_dir_beneath(&self.config, self.config.path())
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            &self.config,
+            self.config.path(),
+        ))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -1258,9 +1332,10 @@ pub(crate) fn acknowledge_rename_cycle_intents_after_review(
         || !config.is_current()?
         || !config.has_exclusive_namespace()?
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Namenstausch-Recoveryordner ist nicht privat gebunden",
-        ));
+            "The name exchange recovery folder is not privately bound",
+        )));
     }
     let _lock = lock_intent_events(config)?;
     repair_intent_tail(config)?;
@@ -1284,14 +1359,18 @@ pub(crate) fn acknowledge_rename_cycle_intents_after_review(
             || record.directory_dacl.is_some()
             || candidate.parent() != record.target.parent()
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Namenstausch enthält einen anderen Intentvertrag",
-            ));
+                "The name exchange has a different intent contract",
+            )));
         }
         if writer_active(config, &index, &record)? {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Der Namenstausch läuft noch",
+                tr(
+                    "Der Namenstausch läuft noch",
+                    "The name exchange is still in progress",
+                ),
             ));
         }
         record.candidate = Some(candidate.to_path_buf());
@@ -1319,19 +1398,19 @@ impl NeighborStaging {
         target: &Path,
         root: Option<&RootHandle>,
     ) -> io::Result<Option<Self>> {
-        let parent_path = target
-            .parent()
-            .ok_or_else(|| io::Error::other("Tempziel ohne Elternordner"))?;
+        let parent_path = target.parent().ok_or_else(|| {
+            io::Error::other(tr(
+                "Tempziel ohne Elternordner",
+                "Temporary destination has no parent folder",
+            ))
+        })?;
         let parent = match root {
             Some(root) => RootHandle::open_beneath(root, parent_path)?,
             None => RootHandle::open_nofollow(parent_path)?,
         };
-        let config = RootHandle::open_nofollow(
-            owner
-                .queue
-                .parent()
-                .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-        )?;
+        let config = RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+            io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+        })?)?;
         if !config.has_exclusive_namespace()? {
             return Ok(None);
         }
@@ -1359,13 +1438,9 @@ impl NeighborStaging {
             named_stream: None,
             directory_dacl: None,
         };
-        let lease = File::from(openat(
-            config.fd(),
-            intent_lease_path(&index).file_name().unwrap(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?);
-        rustix::fs::flock(&lease, rustix::fs::FlockOperation::LockExclusive)?;
+        let lease =
+            config.open_private_file_excl(intent_lease_path(&index).file_name().unwrap())?;
+        crate::os_lock::lock_exclusive(&lease)?;
         let value = Self {
             config,
             parent,
@@ -1374,20 +1449,24 @@ impl NeighborStaging {
             _lease: lease,
         };
         {
-            let record = value
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Temp-Recovery gesperrt"))?;
+            let record = value.record.lock().map_err(|_| {
+                io::Error::other(tr(
+                    "Temp-Recovery gesperrt",
+                    "Temporary file recovery is locked",
+                ))
+            })?;
             value.save_locked(crate::atomic_write::AtomicWriteMode::Create, &record)?;
         }
         Ok(Some(value))
     }
 
     fn save(&self, mode: crate::atomic_write::AtomicWriteMode) -> io::Result<()> {
-        let record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Temp-Recovery gesperrt"))?;
+        let record = self.record.lock().map_err(|_| {
+            io::Error::other(tr(
+                "Temp-Recovery gesperrt",
+                "Temporary file recovery is locked",
+            ))
+        })?;
         let _lock = lock_intent_events(&self.config)?;
         repair_intent_tail(&self.config)?;
         self.save_locked(mode, &record)
@@ -1399,14 +1478,18 @@ impl NeighborStaging {
         record: &NeighborRecord,
     ) -> io::Result<()> {
         if !self.config.is_current()? || !self.config.has_exclusive_namespace()? {
-            return Err(io::Error::other("Temp-Recoveryordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Temp-Recoveryordner wurde ausgetauscht",
+                "Temporary file recovery folder was replaced",
+            )));
         }
         let data = encode_neighbor_record(record)?;
         let vfs = crate::LocalVfs::rooted(self.config.path())?;
         if crate::Vfs::anchored_identity(&vfs) != Some(self.config.identity()) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Recoveryordner wurde vor dem Journalschreiben ausgetauscht",
-            ));
+                "Temporary file recovery folder was replaced before writing the journal",
+            )));
         }
         crate::atomic_write::atomic_write_vfs_with_mode(
             &vfs,
@@ -1423,7 +1506,12 @@ impl NeighborStaging {
         self.verify_parent()?;
         self.record
             .lock()
-            .map_err(|_| io::Error::other("Temp-Recovery gesperrt"))?
+            .map_err(|_| {
+                io::Error::other(tr(
+                    "Temp-Recovery gesperrt",
+                    "Temporary file recovery is locked",
+                ))
+            })?
             .candidate = Some(path.to_path_buf());
         self.save(crate::atomic_write::AtomicWriteMode::Replace)
     }
@@ -1431,10 +1519,12 @@ impl NeighborStaging {
     fn stage_candidate(&self, path: &Path) -> io::Result<()> {
         self.verify_parent()?;
         {
-            let mut record = self
-                .record
-                .lock()
-                .map_err(|_| io::Error::other("Temp-Recovery gesperrt"))?;
+            let mut record = self.record.lock().map_err(|_| {
+                io::Error::other(tr(
+                    "Temp-Recovery gesperrt",
+                    "Temporary file recovery is locked",
+                ))
+            })?;
             record.stage_guard = true;
             record.candidate = Some(path.to_path_buf());
         }
@@ -1447,26 +1537,32 @@ impl NeighborStaging {
 
     fn verify_parent(&self) -> io::Result<()> {
         if !self.parent.is_current()? {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Ziel-Elternordner des Nachbartemps wurde ausgetauscht",
-            ));
+                "The destination parent folder for the adjacent temporary file was replaced",
+            )));
         }
         Ok(())
     }
 
     pub(crate) fn finish(&self) -> io::Result<()> {
         self.verify_parent()?;
-        let record = self
-            .record
-            .lock()
-            .map_err(|_| io::Error::other("Temp-Recovery gesperrt"))?;
+        let record = self.record.lock().map_err(|_| {
+            io::Error::other(tr(
+                "Temp-Recovery gesperrt",
+                "Temporary file recovery is locked",
+            ))
+        })?;
         if let Some(candidate) = &record.candidate {
             for path in [candidate.to_path_buf(), apple_double(candidate)] {
                 match crate::local_fs::stat_beneath(&self.parent, &path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Ok(_) => {
                         return Err(crate::error::with_recovery_paths(
-                            io::Error::other("Tempbestand blieb zur manuellen Prüfung erhalten"),
+                            io::Error::other(tr(
+                                "Tempbestand blieb zur manuellen Prüfung erhalten",
+                                "Temporary files were kept for manual inspection",
+                            )),
                             &[path.to_string_lossy().into_owned()],
                         ))
                     }
@@ -1475,13 +1571,19 @@ impl NeighborStaging {
             }
         }
         if !self.config.is_current()? || !self.config.has_exclusive_namespace()? {
-            return Err(io::Error::other("Temp-Recoveryordner wurde ausgetauscht"));
+            return Err(io::Error::other(tr(
+                "Temp-Recoveryordner wurde ausgetauscht",
+                "Temporary file recovery folder was replaced",
+            )));
         }
         let _lock = lock_intent_events(&self.config)?;
         append_intent_event_locked(&self.config, &record, "finish")?;
         crate::local_fs::remove_file_beneath(&self.config, &self.index)?;
         crate::local_fs::remove_file_beneath(&self.config, &intent_lease_path(&self.index))?;
-        crate::local_fs::sync_dir_beneath(&self.config, self.config.path())
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            &self.config,
+            self.config.path(),
+        ))
     }
 }
 
@@ -1556,9 +1658,12 @@ impl LocalStaging {
         if std::fs::read("/sys/fs/selinux/enforce").is_ok() {
             return Ok(None);
         }
-        let parent_path = target
-            .parent()
-            .ok_or_else(|| io::Error::other("Ziel ohne Elternordner"))?;
+        let parent_path = target.parent().ok_or_else(|| {
+            io::Error::other(tr(
+                "Ziel ohne Elternordner",
+                "Destination has no parent folder",
+            ))
+        })?;
         let outer = match root {
             Some(root) => Some(root.clone()),
             None => sandbox.map(RootHandle::open_nofollow).transpose()?,
@@ -1600,12 +1705,12 @@ impl LocalStaging {
         }
         let config = owner
             .map(|owner| {
-                RootHandle::open_nofollow(
-                    owner
-                        .queue
-                        .parent()
-                        .ok_or_else(|| io::Error::other("Queue ohne Konfigurationsordner"))?,
-                )
+                RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+                    io::Error::other(tr(
+                        "Queue ohne Konfigurationsordner",
+                        "Queue has no configuration folder",
+                    ))
+                })?)
             })
             .transpose()?;
         if let Some(config) = &config {
@@ -1613,7 +1718,7 @@ impl LocalStaging {
                 return Ok(None);
             }
         }
-        let inheritance = Inheritance::read(parent.fd())?;
+        let inheritance = Inheritance::read(&parent)?;
         let name = crate::atomic_file::sibling_candidate(&anchor.path().join("stage"), "stage")?;
         // Der sichtbare Stagebaum entsteht erst nach einem dauerhaft bekannten
         // lokalen Intent. Dessen Lease bleibt bis zur wirklichen Entfernung gehalten.
@@ -1621,7 +1726,10 @@ impl LocalStaging {
             .map(|owner| -> io::Result<NeighborStaging> {
                 let guard =
                     NeighborStaging::create(owner, &name, Some(&anchor))?.ok_or_else(|| {
-                        io::Error::other("Privates Staging benötigt registrierten Creationguard")
+                        io::Error::other(tr(
+                            "Privates Staging benötigt registrierten Creationguard",
+                            "Private staging requires a registered creation guard",
+                        ))
                     })?;
                 guard.stage_candidate(&name)?;
                 Ok(guard)
@@ -1631,21 +1739,27 @@ impl LocalStaging {
             let unclear = crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!(
+                if is_en() { format!(
+                    "Private staging creation could not be confirmed ({error}). Possible recovery path: {}",
+                    name.display()
+                ) } else { format!(
                     "Private Staging-Anlage nicht bestätigt ({error}); möglicher Recoverypfad: {}",
                     name.display()
-                ),
+                ) },
             );
             crate::error::with_recovery_paths(unclear, &[name.to_string_lossy().into_owned()])
         })?;
         let mut stage = prepare_with_recovery(&name, || {
-            let lease = File::from(openat(
-                directory.fd(),
-                "lease",
-                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_raw_mode(0o600),
-            )?);
-            rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            let lease = directory.open_private_file_excl(OsStr::new("lease"))?;
+            if !crate::os_lock::try_lock_exclusive(&lease)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    tr(
+                        "Staging-Lease bereits gesperrt",
+                        "The staging lease is already locked",
+                    ),
+                ));
+            }
             let journal = Journal {
                 version: 1,
                 process: std::process::id(),
@@ -1680,7 +1794,7 @@ impl LocalStaging {
                 if !config.has_exclusive_namespace()? {
                     return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Staging-Recoveryindex verlangt einen gegen fremdes Schreiben geschützten Queueordner",
+                    tr("Staging-Recoveryindex verlangt einen gegen fremdes Schreiben geschützten Queueordner", "The staging recovery index requires a queue folder protected from other users’ writes"),
                 ));
                 }
                 let name = stage
@@ -1691,25 +1805,21 @@ impl LocalStaging {
                     .to_string_lossy();
                 let index = config.path().join(format!("{name}.recovery.json"));
                 let next = index.with_extension("next");
-                let mut file = File::from(openat(
-                    config.fd(),
-                    next.file_name().unwrap(),
-                    OFlags::WRONLY
-                        | OFlags::CREATE
-                        | OFlags::EXCL
-                        | OFlags::NOFOLLOW
-                        | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(0o600),
-                )?);
-                let journal = stage
-                    .journal
-                    .lock()
-                    .map_err(|_| io::Error::other("Stagingjournal gesperrt"))?;
+                let mut file = config.open_private_file_excl(next.file_name().unwrap())?;
+                let journal = stage.journal.lock().map_err(|_| {
+                    io::Error::other(tr(
+                        "Stagingjournal gesperrt",
+                        "The staging journal is locked",
+                    ))
+                })?;
                 serde_json::to_writer(&mut file, &*journal)?;
                 file.sync_all()?;
                 crate::local_fs::rename_noreplace_beneath(&config, &next, &index)?;
                 stage.registry = Some((config.clone(), index));
-                crate::local_fs::sync_dir_beneath(&config, config.path())?;
+                crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+                    &config,
+                    config.path(),
+                ))?;
                 drop(journal);
                 Ok(())
             })();
@@ -1738,11 +1848,12 @@ impl LocalStaging {
 
     pub(crate) fn candidate(&self, target: &Path, role: &str) -> io::Result<PathBuf> {
         let path = crate::atomic_file::sibling_candidate(
-            &self.directory.path().join(
-                target
-                    .file_name()
-                    .ok_or_else(|| io::Error::other("Ziel ohne Namen"))?,
-            ),
+            &self
+                .directory
+                .path()
+                .join(target.file_name().ok_or_else(|| {
+                    io::Error::other(tr("Ziel ohne Namen", "Destination has no name"))
+                })?),
             role,
         )?;
         self.record("create_intent", &path, Some(target))?;
@@ -1788,15 +1899,19 @@ impl LocalStaging {
         if !self.anchor.is_private()? || !self.directory.is_private()? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Staging-Namensraum verlor seine privaten Rechte",
+                tr(
+                    "Staging-Namensraum verlor seine privaten Rechte",
+                    "The staging namespace lost its private permissions",
+                ),
             ));
         }
         let visible = crate::local_fs::root_identity_beneath(&self.anchor, self.directory.path())?;
         let held = crate::local_fs::root_identity_beneath(&self.directory, self.directory.path())?;
         if visible != held {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Stagingname wurde ausgetauscht; Journal blieb erhalten",
-            ));
+                "The staging name was replaced. The journal was kept.",
+            )));
         }
         for name in ["journal.json", "lease"] {
             crate::local_fs::remove_file_beneath(
@@ -1806,11 +1921,17 @@ impl LocalStaging {
         }
         self.lease.sync_all()?;
         crate::local_fs::remove_dir_beneath(&self.anchor, self.directory.path())?;
-        crate::local_fs::sync_dir_beneath(&self.anchor, self.anchor.path())?;
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+            &self.anchor,
+            self.anchor.path(),
+        ))?;
         if let Some((config, index)) = &self.registry {
             let _lock = lock_intent_events(config)?;
             crate::local_fs::remove_file_beneath(config, index)?;
-            crate::local_fs::sync_dir_beneath(config, config.path())?;
+            crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+                config,
+                config.path(),
+            ))?;
         }
         if let Some(guard) = &self.creation_guard {
             guard.finish()?;
@@ -1826,32 +1947,39 @@ impl LocalStaging {
 
     pub(crate) fn inherit_file(&self, file: &File) -> io::Result<()> {
         self.verify_parent()?;
-        let fd = rustix::io::dup(file)?;
-        let actual = fstat(&fd)?;
-        #[cfg(target_os = "macos")]
-        let gid = self.inheritance.gid;
-        #[cfg(target_os = "linux")]
-        let gid = if self.inheritance.mode & 0o2000 != 0 {
-            self.inheritance.gid
-        } else {
-            actual.st_gid
-        };
-        fchown(file, None, Some(Gid::from_raw(gid)))?;
-        #[cfg(target_os = "macos")]
-        let ordinary_mode = u32::from(actual.st_mode & 0o777);
-        #[cfg(target_os = "linux")]
-        let ordinary_mode = actual.st_mode & 0o777;
-        let (acl, mode) = inherited_file_acl(self.inheritance.acl.as_ref(), ordinary_mode);
-        crate::acl::write_fd_exact(&fd, acl.as_ref())?;
-        #[cfg(target_os = "macos")]
-        let mode = mode as u16;
-        fchmod(file, Mode::from_raw_mode(mode))?;
-        // Ein exakter Readback verhindert still verlorene ACLs auf fremden Mounts.
-        if crate::acl::read_fd(&fd)? != acl {
-            return Err(io::Error::other(
-                "ACL-Vererbung der Tempdatei stimmt im Readback nicht überein",
-            ));
+        #[cfg(unix)]
+        {
+            use rustix::fs::{fchmod, fchown, fstat, Gid, Mode};
+            let fd = rustix::io::dup(file)?;
+            let actual = fstat(&fd)?;
+            #[cfg(target_os = "macos")]
+            let gid = self.inheritance.gid;
+            #[cfg(target_os = "linux")]
+            let gid = if self.inheritance.mode & 0o2000 != 0 {
+                self.inheritance.gid
+            } else {
+                actual.st_gid
+            };
+            fchown(file, None, Some(Gid::from_raw(gid)))?;
+            #[cfg(target_os = "macos")]
+            let ordinary_mode = u32::from(actual.st_mode & 0o777);
+            #[cfg(target_os = "linux")]
+            let ordinary_mode = actual.st_mode & 0o777;
+            let (acl, mode) = inherited_file_acl(self.inheritance.acl.as_ref(), ordinary_mode);
+            crate::acl::write_fd_exact(&fd, acl.as_ref())?;
+            #[cfg(target_os = "macos")]
+            let mode = mode as u16;
+            fchmod(file, Mode::from_raw_mode(mode))?;
+            // Ein exakter Readback verhindert still verlorene ACLs auf fremden Mounts.
+            if crate::acl::read_fd(&fd)? != acl {
+                return Err(io::Error::other(tr(
+                    "ACL-Vererbung der Tempdatei stimmt im Readback nicht überein",
+                    "Reading back the temporary file’s ACL found different inherited permissions",
+                )));
+            }
         }
+        #[cfg(not(unix))]
+        let _ = file;
         Ok(())
     }
 
@@ -1860,24 +1988,32 @@ impl LocalStaging {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::PlanDrift,
-                "Ziel-Elternordner wurde umbenannt oder ausgetauscht",
+                tr(
+                    "Ziel-Elternordner wurde umbenannt oder ausgetauscht",
+                    "The destination parent folder was renamed or replaced",
+                ),
             ));
         }
-        if Inheritance::read(self.parent.fd())? != self.inheritance {
+        if Inheritance::read(&self.parent)? != self.inheritance {
             return Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::PlanDrift,
-                "Ziel-ACL, Gruppe oder Rechte änderten sich während der Übertragung",
+                tr(
+                    "Ziel-ACL, Gruppe oder Rechte änderten sich während der Übertragung",
+                    "The destination ACL, group, or permissions changed during transfer",
+                ),
             ));
         }
         Ok(())
     }
 
     pub(crate) fn record(&self, phase: &str, from: &Path, to: Option<&Path>) -> io::Result<()> {
-        let mut journal = self
-            .journal
-            .lock()
-            .map_err(|_| io::Error::other("Stagingjournal gesperrt"))?;
+        let mut journal = self.journal.lock().map_err(|_| {
+            io::Error::other(tr(
+                "Stagingjournal gesperrt",
+                "The staging journal is locked",
+            ))
+        })?;
         journal.actions.push(Action {
             phase: phase.into(),
             from: from.into(),
@@ -1890,28 +2026,28 @@ impl LocalStaging {
         });
         // Der feste Schreibname liegt im nachweislich privaten Namensraum. Kein
         // fremder Prozess kann ihn dort zwischen Schreiben und Rename austauschen.
-        let fd = openat(
-            self.directory.fd(),
-            "journal.next",
-            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?;
-        let mut file = File::from(fd);
+        let mut file = self
+            .directory
+            .open_child_write_trunc_private(OsStr::new("journal.next"))?;
         serde_json::to_writer(&mut file, &*journal)?;
         file.flush()?;
         file.sync_all()?;
-        renameat(
-            self.directory.fd(),
-            "journal.next",
-            self.directory.fd(),
-            "journal.json",
+        drop(file);
+        self.directory.rename_child_to(
+            OsStr::new("journal.next"),
+            &self.directory,
+            OsStr::new("journal.json"),
+            false,
         )?;
-        File::from(rustix::io::dup(self.directory.fd())?).sync_all()
+        crate::local_fs::accept_windows_dir_sync_gap(self.directory.sync())
     }
 }
 
 impl Inheritance {
-    fn read(fd: &OwnedFd) -> io::Result<Self> {
+    #[cfg(unix)]
+    fn read(parent: &RootHandle) -> io::Result<Self> {
+        use rustix::fs::fstat;
+        let fd = parent.fd();
         for _ in 0..3 {
             let before = fstat(fd)?;
             let acl = crate::acl::read_fd(fd)?;
@@ -1937,11 +2073,26 @@ impl Inheritance {
         Err(crate::coded_error(
             io::ErrorKind::Other,
             crate::ErrorCode::PlanDrift,
-            "Ziel-Vererbung änderte sich während der Vorbereitung",
+            tr(
+                "Ziel-Vererbung änderte sich während der Vorbereitung",
+                "The destination inheritance settings changed during preparation",
+            ),
         ))
+    }
+
+    #[cfg(windows)]
+    fn read(parent: &RootHandle) -> io::Result<Self> {
+        let acl = crate::acl::read_handle(parent.handle())?;
+        Ok(Self {
+            uid: 0,
+            mode: 0,
+            gid: 0,
+            acl,
+        })
     }
 }
 
+#[cfg(unix)]
 fn inherited_file_acl(parent: Option<&Acl>, ordinary_mode: u32) -> (Option<Acl>, u32) {
     match parent {
         Some(Acl::Nfs4(parent)) => {
@@ -2010,7 +2161,7 @@ pub(crate) fn parent_inheritance(
         Some(root) => RootHandle::open_beneath(root, path)?,
         None => RootHandle::open_nofollow(path)?,
     };
-    let snapshot = Inheritance::read(parent.fd())?;
+    let snapshot = Inheritance::read(&parent)?;
     Ok(crate::metadata::LocalParentInheritance {
         identity: crate::local_fs::root_identity_beneath(&parent, parent.path())?,
         uid: snapshot.uid,
@@ -2056,24 +2207,21 @@ fn intent_lease_path(index: &Path) -> PathBuf {
 
 fn lock_intent_events(config: &RootHandle) -> io::Result<File> {
     if !config.is_current()? || !config.has_exclusive_namespace()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Registry verlor ihren privaten Namensraum",
-        ));
+            "The temporary file registry lost its private namespace",
+        )));
     }
     // Das Lock lebt auf einem stabilen Inode: Eine Tail-Reparatur ersetzt das
     // Journal atomar und darf wartende Fenster nicht auf den alten Inode lassen.
-    let lock = File::from(openat(
-        config.fd(),
-        INTENT_EVENTS_LOCK,
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::from_raw_mode(0o600),
-    )?);
+    let lock = config.open_or_create_private_lock_file(OsStr::new(INTENT_EVENTS_LOCK))?;
     if !lock.metadata()?.is_file() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Registrylock ist keine reguläre Datei",
-        ));
+            "The temporary file registry lock is not a regular file",
+        )));
     }
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    crate::os_lock::lock_exclusive(&lock)?;
     Ok(lock)
 }
 
@@ -2083,7 +2231,10 @@ fn read_intent_line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
         .take(RECOVERY_EVENT_LIMIT as u64 + 1)
         .read_until(b'\n', &mut line)?;
     if line.len() > RECOVERY_EVENT_LIMIT {
-        return Err(io::Error::other("Temp-Ereignis überschreitet Größenlimit"));
+        return Err(io::Error::other(tr(
+            "Temp-Ereignis überschreitet Größenlimit",
+            "The temporary file event exceeds the size limit",
+        )));
     }
     Ok(line)
 }
@@ -2103,7 +2254,12 @@ fn decode_intent_event(line: &[u8]) -> io::Result<IntentEvent> {
                     && matches!(phase.as_str(), "recovery_before" | "recovery_after") => {}
         IntentEvent::Recovery { interrupted_tail }
             if !interrupted_tail.is_empty() && interrupted_tail.len() <= INTENT_EVENT_LIMIT => {}
-        _ => return Err(io::Error::other("Ungültiges Temp-Ereignis")),
+        _ => {
+            return Err(io::Error::other(tr(
+                "Ungültiges Temp-Ereignis",
+                "Invalid temporary file event",
+            )))
+        }
     }
     Ok(event)
 }
@@ -2116,9 +2272,10 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
             Err(error) => return Err(error),
         };
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Ereignisjournal ist keine reguläre Datei",
-        ));
+            "The temporary file event journal is not a regular file",
+        )));
     }
     if file.metadata()?.len() == 0 {
         return Ok(());
@@ -2142,7 +2299,12 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
         let line = match preceding {
             Some(position) => &end[position + 1..],
             None if start == 0 => &end,
-            None => return Err(io::Error::other("Temp-Ereignis überschreitet Größenlimit")),
+            None => {
+                return Err(io::Error::other(tr(
+                    "Temp-Ereignis überschreitet Größenlimit",
+                    "The temporary file event exceeds the size limit",
+                )))
+            }
         };
         decode_intent_event(line)?;
         return Ok(());
@@ -2160,9 +2322,10 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
         prefix_len += line.len() as u64;
     };
     if tail.is_empty() || tail.len() > INTENT_EVENT_LIMIT || tail.first() != Some(&b'[') {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Ereignisjournal besitzt keinen reparierbaren Tail",
-        ));
+            "The temporary file event journal has no repairable tail",
+        )));
     }
     if ![
         b"[\"start\",".as_slice(),
@@ -2175,9 +2338,10 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
     .iter()
     .any(|prefix| tail.starts_with(prefix) || prefix.starts_with(&tail))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Ereignisjournal besitzt einen fremden Tail",
-        ));
+            "The temporary file event journal has an unrelated tail",
+        )));
     }
     let complete_owner = match serde_json::from_slice::<(String, NeighborRecord)>(&tail) {
         Ok((phase, record))
@@ -2190,27 +2354,24 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
         }
         Err(error) if error.is_eof() => None,
         _ => {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Ereignisjournal besitzt einen korrupten Tail",
-            ))
+                "The temporary file event journal has a corrupt tail",
+            )))
         }
     };
     let mut source = reader.into_inner();
     source.rewind()?;
     let temp = crate::atomic_file::sibling_candidate(&config.path().join("temp-events"), "repair")?;
-    let mut repaired = File::from(openat(
-        config.fd(),
-        temp.file_name().unwrap(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?);
+    let mut repaired = config.open_private_file_excl(temp.file_name().unwrap())?;
     let repair = (|| {
         // Die Historie bleibt unbegrenzt, der Arbeitspuffer dagegen nicht:
         // validierten Präfix streamen und jeden Index einzeln übernehmen.
         if io::copy(&mut source.take(prefix_len), &mut repaired)? != prefix_len {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Ereignisjournal änderte seinen gültigen Präfix",
-            ));
+                "The valid prefix of the temporary file event journal changed",
+            )));
         }
         let mut found = false;
         let mut owner_found = complete_owner.is_none();
@@ -2232,9 +2393,10 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
             }
         }
         if !found || !owner_found {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Abgebrochener Temp-Intent besitzt keinen erhaltenen Index",
-            ));
+                "The aborted temporary file intent has no retained index",
+            )));
         }
         serde_json::to_writer(
             &mut repaired,
@@ -2246,21 +2408,26 @@ fn repair_intent_tail(config: &RootHandle) -> io::Result<()> {
         repaired.write_all(b"\n")?;
         repaired.sync_all()?;
         if !config.is_current()? || !config.has_exclusive_namespace()? {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Registry wurde vor der Tail-Reparatur ausgetauscht",
-            ));
+                "The temporary file registry was replaced before repairing the tail",
+            )));
         }
-        renameat(
-            config.fd(),
+        drop(repaired);
+        config.rename_child_to(
             temp.file_name().unwrap(),
-            config.fd(),
-            INTENT_EVENTS,
+            config,
+            OsStr::new(INTENT_EVENTS),
+            false,
         )?;
-        crate::local_fs::sync_dir_beneath(config, config.path()).map_err(|error| {
+        crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+        config,
+        config.path(),
+    )).map_err(|error| {
             crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                format!("Das reparierte Temp-Ereignisjournal wurde bereits sichtbar ersetzt, aber sein Elternordner konnte nicht dauerhaft synchronisiert werden ({error})"),
+                if is_en() { format!("The repaired temporary file event journal was already replaced in the directory, but its parent folder could not be durably synced ({error})") } else { format!("Das reparierte Temp-Ereignisjournal wurde bereits sichtbar ersetzt, aber sein Elternordner konnte nicht dauerhaft synchronisiert werden ({error})") },
             )
         })
     })();
@@ -2287,30 +2454,27 @@ fn append_intent_event_locked(
     phase: &str,
 ) -> io::Result<()> {
     repair_intent_tail(config)?;
-    let mut file = File::from(openat(
-        config.fd(),
-        INTENT_EVENTS,
-        OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::APPEND
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC
-            | OFlags::NONBLOCK,
-        Mode::from_raw_mode(0o600),
-    )?);
+    let mut file = config.open_child_append_private(OsStr::new(INTENT_EVENTS))?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Ereignisjournal ist keine reguläre Datei",
-        ));
+            "The temporary file event journal is not a regular file",
+        )));
     }
     let mut data = serde_json::to_vec(&(phase, record)).map_err(io::Error::other)?;
     if data.len() > 64 * 1024 {
-        return Err(io::Error::other("Temp-Ereignis überschreitet Größenlimit"));
+        return Err(io::Error::other(tr(
+            "Temp-Ereignis überschreitet Größenlimit",
+            "The temporary file event exceeds the size limit",
+        )));
     }
     data.push(b'\n');
     file.write_all(&data)?;
     file.sync_all()?;
-    crate::local_fs::sync_dir_beneath(config, config.path())
+    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+        config,
+        config.path(),
+    ))
 }
 fn same_namespace(left: &crate::EndpointBinding, right: &crate::EndpointBinding) -> bool {
     use crate::EndpointBinding::*;
@@ -2396,24 +2560,33 @@ fn record_paths(
 ) -> io::Result<Vec<(StagingObject, bool)>> {
     let mut paths = Vec::new();
     if let Some(identity) = &record.endpoint_root {
-        let endpoint = record
-            .endpoint
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Temp-Namespace besitzt keine Kontobindung"))?;
-        let account = remote_account(endpoint)
-            .ok_or_else(|| io::Error::other("Remote-Temp besitzt keine Remote-Kontobindung"))?;
+        let endpoint = record.endpoint.as_ref().ok_or_else(|| {
+            io::Error::other(tr(
+                "Temp-Namespace besitzt keine Kontobindung",
+                "The temporary file namespace has no account binding",
+            ))
+        })?;
+        let account = remote_account(endpoint).ok_or_else(|| {
+            io::Error::other(tr(
+                "Remote-Temp besitzt keine Remote-Kontobindung",
+                "The remote temporary file has no remote account binding",
+            ))
+        })?;
         if crate::EndpointBinding::remote(identity, account)? != *endpoint {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Root und Kontobindung unterscheiden sich",
-            ));
+                "The temporary file root and account binding differ",
+            )));
         }
     }
     if let Some(dacl) = &record.directory_dacl {
         dacl.validate()?;
-        let endpoint = record
-            .endpoint
-            .as_ref()
-            .ok_or_else(|| io::Error::other("DACL-Intent ohne Endpunkt"))?;
+        let endpoint = record.endpoint.as_ref().ok_or_else(|| {
+            io::Error::other(tr(
+                "DACL-Intent ohne Endpunkt",
+                "DACL intent has no endpoint",
+            ))
+        })?;
         if remote_account(endpoint) != remote_account(binding) {
             return Ok(paths);
         }
@@ -2433,10 +2606,12 @@ fn record_paths(
     }
     if let Some(stream) = &record.named_stream {
         stream.validate()?;
-        let endpoint = record
-            .endpoint
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Streamintent ohne Endpunkt"))?;
+        let endpoint = record.endpoint.as_ref().ok_or_else(|| {
+            io::Error::other(tr(
+                "Streamintent ohne Endpunkt",
+                "Stream intent has no endpoint",
+            ))
+        })?;
         if remote_account(endpoint) != remote_account(binding) {
             return Ok(paths);
         }
@@ -2477,7 +2652,12 @@ fn record_paths(
             for path in &ftps.paths {
                 let virtual_path = Path::new("/").join(
                     path.strip_prefix(&namespace.server.canonical_root)
-                        .map_err(|_| io::Error::other("FTPS-Intentpfad verlässt Namespace"))?,
+                        .map_err(|_| {
+                            io::Error::other(tr(
+                                "FTPS-Intentpfad verlässt Namespace",
+                                "FTPS intent path is outside its namespace",
+                            ))
+                        })?,
                 );
                 let translated = target_identity.and_then(|target| {
                     translate_namespace_path(
@@ -2521,7 +2701,12 @@ fn record_paths(
                     crate::RootIdentity::Ftps(value) => &value.virtual_root,
                     crate::RootIdentity::WebDav(value) => &value.virtual_root,
                     crate::RootIdentity::Smb(value) => &value.virtual_root,
-                    _ => return Err(io::Error::other("Remote-Intent ohne Remote-Namensraum")),
+                    _ => {
+                        return Err(io::Error::other(tr(
+                            "Remote-Intent ohne Remote-Namensraum",
+                            "Remote intent has no remote namespace",
+                        )))
+                    }
                 };
                 if translate_namespace_path(target, root, identity, Path::new(original_root))
                     .is_some_and(|translated_root| translated_root.starts_with(candidate))
@@ -2604,9 +2789,10 @@ fn read_neighbor(config: &RootHandle, path: &Path) -> io::Result<(NeighborRecord
         .take(64 * 1024 + 1)
         .read_to_end(&mut data)?;
     if data.len() > 64 * 1024 {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Recoveryindex überschreitet Größenlimit",
-        ));
+            "The temporary file recovery index exceeds the size limit",
+        )));
     }
     let record: NeighborRecord = serde_json::from_slice(&data).map_err(io::Error::other)?;
     validate_neighbor(&record, config.path())?;
@@ -2649,9 +2835,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
         || (record.version == 3
             && (!record.remote || record.endpoint.is_none() || record.ftps.is_some()))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Ungültiger gebundener Temp-Recoveryvertrag",
-        ));
+            "Invalid bound temporary file recovery contract",
+        )));
     }
     if let Some(ftps) = &record.ftps {
         validate_ftps_intent(ftps, &record.target)?;
@@ -2661,7 +2848,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
         let (Some(endpoint), Some(crate::RootIdentity::Smb(root))) =
             (&record.endpoint, &record.endpoint_root)
         else {
-            return Err(io::Error::other("Verzeichnis-DACL ohne SMB-Namespace"));
+            return Err(io::Error::other(tr(
+                "Verzeichnis-DACL ohne SMB-Namespace",
+                "Directory DACL has no SMB namespace",
+            )));
         };
         root.validate()?;
         if crate::EndpointBinding::remote(
@@ -2673,9 +2863,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
             || binding.directory == Path::new(&root.virtual_root)
             || binding.directory != record.target
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Verzeichnis-DACL verlässt ihre gebundene Basis",
-            ));
+                "The directory DACL is outside its bound base",
+            )));
         }
     }
     if let Some(binding) = &record.named_stream {
@@ -2683,9 +2874,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
         let (Some(endpoint), Some(crate::RootIdentity::Smb(root))) =
             (&record.endpoint, &record.endpoint_root)
         else {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Verzeichnisstream-Intent ohne SMB-Namespace",
-            ));
+                "Directory stream intent has no SMB namespace",
+            )));
         };
         root.validate()?;
         if crate::EndpointBinding::remote(
@@ -2695,9 +2887,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
             || !binding.base_directory.starts_with(&root.virtual_root)
             || binding.base_directory != record.target
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Verzeichnisstream-Basis und Intentziel unterscheiden sich",
-            ));
+                "Directory stream base and intent destination differ",
+            )));
         }
     }
     Ok(())
@@ -2710,7 +2903,7 @@ fn named_stream_key(record: &NeighborRecord) -> io::Result<Vec<u8>> {
     let binding = record
         .named_stream
         .as_ref()
-        .ok_or_else(|| io::Error::other("Kein Streamintent"))?;
+        .ok_or_else(|| io::Error::other(tr("Kein Streamintent", "No stream intent")))?;
     serde_json::to_vec(&(
         &record.owner,
         &record.endpoint,
@@ -2739,7 +2932,10 @@ fn named_stream_journal(
             break;
         }
         if !line.ends_with(b"\n") {
-            return Err(io::Error::other("Temp-Ereignisjournal ist unvollständig"));
+            return Err(io::Error::other(tr(
+                "Temp-Ereignisjournal ist unvollständig",
+                "The temporary file event journal is incomplete",
+            )));
         }
         let IntentEvent::Record((phase, record)) = decode_intent_event(&line)? else {
             continue;
@@ -2798,14 +2994,12 @@ fn record_stamp(record: &NeighborRecord, data: &[u8]) -> io::Result<[u8; 32]> {
     }
 }
 fn writer_active(config: &RootHandle, index: &Path, record: &NeighborRecord) -> io::Result<bool> {
-    match crate::local_fs::open_read_beneath(config, &intent_lease_path(index)) {
-        Ok(lease) => {
-            match rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(false),
-                Err(error) if error == rustix::io::Errno::WOULDBLOCK => Ok(true),
-                Err(error) => Err(error.into()),
-            }
-        }
+    #[cfg(unix)]
+    let lease_open = crate::local_fs::open_read_beneath(config, &intent_lease_path(index));
+    #[cfg(windows)]
+    let lease_open = config.open_child_rdwr_nofollow(intent_lease_path(index).file_name().unwrap());
+    match lease_open {
+        Ok(lease) => Ok(!crate::os_lock::try_lock_exclusive(&lease)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Nur Legacy-Indizes dürfen ohne Lease existieren. Keine fremde
             // Fensterqueue öffnen: deren gespeicherten Zustand ausschließlich lesen.
@@ -2817,9 +3011,10 @@ fn writer_active(config: &RootHandle, index: &Path, record: &NeighborRecord) -> 
                 .take(32 * 1024 * 1024 + 1)
                 .read_to_end(&mut data)?;
             if data.len() > 32 * 1024 * 1024 {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Queue-Recoveryprüfung überschreitet Größenlimit",
-                ));
+                    "Queue recovery check exceeds the size limit",
+                )));
             }
             let queue: serde_json::Value =
                 serde_json::from_slice(&data).map_err(io::Error::other)?;
@@ -2863,20 +3058,25 @@ fn stage_registry_state(
                 != index.anchor_identity
             || path.parent() != Some(anchor.path())
         {
-            return Err(io::Error::other("Stage-Ankeridentität änderte sich"));
+            return Err(io::Error::other(tr(
+                "Stage-Ankeridentität änderte sich",
+                "The staging anchor identity changed",
+            )));
         }
         let stage = RootHandle::open_beneath(&anchor, path)?;
         if !stage.is_private()?
             || crate::local_fs::root_identity_beneath(&stage, path)? != index.staging_identity
         {
-            return Err(io::Error::other("Stage-Objektidentität änderte sich"));
+            return Err(io::Error::other(tr(
+                "Stage-Objektidentität änderte sich",
+                "The staging object identity changed",
+            )));
         }
+        #[cfg(unix)]
         let lease = crate::local_fs::open_read_beneath(&stage, &path.join("lease"))?;
-        match rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(false),
-            Err(error) if error == rustix::io::Errno::WOULDBLOCK => Ok(true),
-            Err(error) => Err(error.into()),
-        }
+        #[cfg(windows)]
+        let lease = stage.open_child_rdwr_nofollow(OsStr::new("lease"))?;
+        Ok(!crate::os_lock::try_lock_exclusive(&lease)?)
     };
     match inspect() {
         Ok(active) => Ok((active || twin_active.unwrap_or(false), false)),
@@ -2888,10 +3088,9 @@ fn stage_registry_state(
             let active = match twin_active {
                 Some(active) => active,
                 None => {
-                    let owner = index
-                        .owner
-                        .as_ref()
-                        .ok_or_else(|| io::Error::other("Stage-Owner fehlt"))?;
+                    let owner = index.owner.as_ref().ok_or_else(|| {
+                        io::Error::other(tr("Stage-Owner fehlt", "Staging owner is missing"))
+                    })?;
                     let hint = NeighborRecord {
                         version: 1,
                         owner: owner.clone(),
@@ -2957,7 +3156,10 @@ pub(crate) fn namespace_staging_view_excluding_scope(
 ) -> io::Result<NamespaceStagingView> {
     let config = RootHandle::open_nofollow(config_path)?;
     if !config.is_current()? || !config.has_exclusive_namespace()? {
-        return Err(io::Error::other("Temp-Registry ist nicht privat gebunden"));
+        return Err(io::Error::other(tr(
+            "Temp-Registry ist nicht privat gebunden",
+            "The temporary file registry is not privately bound",
+        )));
     }
     let _lock = lock_intent_events(&config)?;
     repair_intent_tail(&config)?;
@@ -2989,9 +3191,10 @@ pub(crate) fn namespace_staging_view_excluding_scope(
             continue;
         }
         if !entry.is_file || entry.is_symlink {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Registryindex ist keine reguläre Datei",
-            ));
+                "The temporary file registry index is not a regular file",
+            )));
         }
         let index = config.path().join(&entry.name);
         let (mut record, data) = read_neighbor(&config, &index)?;
@@ -3076,9 +3279,10 @@ pub(crate) fn namespace_staging_view_excluding_scope(
             continue;
         }
         if !entry.is_file || entry.is_symlink {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Stage-Registryindex ist keine reguläre Datei",
-            ));
+                "The staging registry index is not a regular file",
+            )));
         }
         let index_path = config.path().join(&entry.name);
         let mut data = Vec::new();
@@ -3086,20 +3290,26 @@ pub(crate) fn namespace_staging_view_excluding_scope(
             .take(64 * 1024 + 1)
             .read_to_end(&mut data)?;
         if data.len() > 64 * 1024 {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Stage-Registryindex überschreitet Größenlimit",
-            ));
+                "The staging registry index exceeds the size limit",
+            )));
         }
         let index: Journal = serde_json::from_slice(&data).map_err(io::Error::other)?;
-        let owner = index
-            .owner
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Stage-Registryindex besitzt keinen Owner"))?;
+        let owner = index.owner.as_ref().ok_or_else(|| {
+            io::Error::other(tr(
+                "Stage-Registryindex besitzt keinen Owner",
+                "The staging registry index has no owner",
+            ))
+        })?;
         if index.version != 1
             || owner.queue.parent() != Some(config.path())
             || owner.operation.is_empty()
         {
-            return Err(io::Error::other("Ungültiger Stage-Registryvertrag"));
+            return Err(io::Error::other(tr(
+                "Ungültiger Stage-Registryvertrag",
+                "Invalid staging registry contract",
+            )));
         }
         let path = &index.staging_identity.display_path;
         for (side, (binding, _, root)) in endpoints.iter().enumerate() {
@@ -3138,7 +3348,10 @@ pub(crate) fn namespace_staging_view_excluding_scope(
                     break;
                 }
                 if !line.ends_with(b"\n") {
-                    return Err(io::Error::other("Temp-Ereignisjournal ist unvollständig"));
+                    return Err(io::Error::other(tr(
+                        "Temp-Ereignisjournal ist unvollständig",
+                        "The temporary file event journal is incomplete",
+                    )));
                 }
                 let (phase, record) = match decode_intent_event(&line)? {
                     IntentEvent::Record(event) => event,
@@ -3220,9 +3433,10 @@ pub(crate) fn namespace_staging_view_excluding_scope(
         Err(error) => return Err(error),
     }
     if !config.is_current()? {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Temp-Registry wurde während des Lesens ausgetauscht",
-        ));
+            "The temporary file registry was replaced while being read",
+        )));
     }
     Ok(NamespaceStagingView {
         candidates,
@@ -3247,12 +3461,9 @@ pub(crate) struct ForwardStagingCandidate {
 pub(crate) fn forward_staging_candidates(
     owner: &StagingOwner,
 ) -> io::Result<Vec<ForwardStagingCandidate>> {
-    let config = RootHandle::open_nofollow(
-        owner
-            .queue
-            .parent()
-            .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-    )?;
+    let config = RootHandle::open_nofollow(owner.queue.parent().ok_or_else(|| {
+        io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+    })?)?;
     // Bestehenden Parser samt Privatheits-, Versions- und Pfadprüfung verwenden.
     recover_queue_beneath(&owner.queue, &config)?;
     let _lock = lock_intent_events(&config)?;
@@ -3267,7 +3478,10 @@ pub(crate) fn forward_staging_candidates(
             crate::coded_error(
                 io::ErrorKind::WouldBlock,
                 crate::ErrorCode::OutcomeUnclear,
-                "Verzeichnis-DACL benötigt ihren eigenen Recoveryabschluss",
+                tr(
+                    "Verzeichnis-DACL benötigt ihren eigenen Recoveryabschluss",
+                    "Directory DACL needs its own recovery completion step",
+                ),
             ),
             &[state.record.target.to_string_lossy().into_owned()],
         ));
@@ -3284,9 +3498,10 @@ pub(crate) fn forward_staging_candidates(
             .take(64 * 1024 + 1)
             .read_to_end(&mut data)?;
         if data.len() > 64 * 1024 {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Temp-Recoveryindex überschreitet Größenlimit",
-            ));
+                "The temporary file recovery index exceeds the size limit",
+            )));
         }
         let mut record: NeighborRecord = serde_json::from_slice(&data).map_err(io::Error::other)?;
         validate_neighbor(&record, config.path())?;
@@ -3308,7 +3523,10 @@ pub(crate) fn forward_staging_candidates(
                 crate::coded_error(
                     io::ErrorKind::WouldBlock,
                     crate::ErrorCode::OutcomeUnclear,
-                    "Verzeichnis-DACL benötigt ihren eigenen Recoveryabschluss",
+                    tr(
+                        "Verzeichnis-DACL benötigt ihren eigenen Recoveryabschluss",
+                        "Directory DACL needs its own recovery completion step",
+                    ),
                 ),
                 &[
                     binding.directory.to_string_lossy().into_owned(),
@@ -3406,11 +3624,9 @@ pub(crate) struct StagingRecovery {
 /// anderes Fenster hält seine zusätzliche Staging-Sperre und bleibt ausgeschlossen.
 #[cfg(test)]
 pub(crate) fn recover_queue(queue: &Path) -> io::Result<Vec<StagingRecovery>> {
-    let config = RootHandle::open_nofollow(
-        queue
-            .parent()
-            .ok_or_else(|| io::Error::other("Queue ohne Elternordner"))?,
-    )?;
+    let config = RootHandle::open_nofollow(queue.parent().ok_or_else(|| {
+        io::Error::other(tr("Queue ohne Elternordner", "Queue has no parent folder"))
+    })?)?;
     recover_queue_beneath(queue, &config)
 }
 
@@ -3418,8 +3634,20 @@ pub(crate) fn recover_queue_beneath(
     queue: &Path,
     config: &RootHandle,
 ) -> io::Result<Vec<StagingRecovery>> {
+    inspect_queue_indices(queue, config, true)
+}
+
+/// Eine Meldung zu schließen darf keinen abgebrochenen Indexeintrag reparieren.
+pub(crate) fn inspect_queue_indices(
+    queue: &Path,
+    config: &RootHandle,
+    repair: bool,
+) -> io::Result<Vec<StagingRecovery>> {
     if queue.parent() != Some(config.path()) || !config.is_current()? {
-        return Err(io::Error::other("Queue-Recoveryordner wurde ausgetauscht"));
+        return Err(io::Error::other(tr(
+            "Queue-Recoveryordner wurde ausgetauscht",
+            "The queue recovery folder was replaced",
+        )));
     }
     if !config.has_exclusive_namespace()? {
         if crate::local_fs::list_beneath(config, config.path())?
@@ -3437,13 +3665,18 @@ pub(crate) fn recover_queue_beneath(
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Recoveryindex verlor seinen gegen fremdes Schreiben geschützten Namensraum",
+                tr(
+                    "Recoveryindex verlor seinen gegen fremdes Schreiben geschützten Namensraum",
+                    "The recovery index lost its namespace protected from other users’ writes",
+                ),
             ));
         }
         return Ok(Vec::new());
     }
     let _lock = lock_intent_events(config)?;
-    repair_intent_tail(config)?;
+    if repair {
+        repair_intent_tail(config)?;
+    }
     let named_stream_states = named_stream_journal(config)?;
     let directory_dacl_states = directory_dacl_journal(config)?;
     let mut recovered = Vec::new();
@@ -3454,18 +3687,20 @@ pub(crate) fn recover_queue_beneath(
             && entry.name.ends_with(".recovery.json")
         {
             if !entry.is_file || entry.is_symlink {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Temp-Recoveryindex ist keine reguläre Datei",
-                ));
+                    "The temporary file recovery index is not a regular file",
+                )));
             }
             let mut data = Vec::new();
             crate::local_fs::open_read_beneath(config, &config.path().join(&entry.name))?
                 .take(64 * 1024 + 1)
                 .read_to_end(&mut data)?;
             if data.len() > 64 * 1024 {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Temp-Recoveryindex überschreitet Größenlimit",
-                ));
+                    "The temporary file recovery index exceeds the size limit",
+                )));
             }
             let mut record: NeighborRecord =
                 serde_json::from_slice(&data).map_err(io::Error::other)?;
@@ -3476,18 +3711,28 @@ pub(crate) fn recover_queue_beneath(
             apply_named_stream_journal(&mut record, &named_stream_states)?;
             apply_directory_dacl_journal(&mut record, &directory_dacl_states)?;
             if record.stage_guard {
-                let candidate = record
-                    .candidate
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Stage-Creationguard ohne Kandidat"))?;
-                let name = candidate
-                    .file_name()
-                    .ok_or_else(|| io::Error::other("Stage-Creationguard ohne Namen"))?;
+                let candidate = record.candidate.as_ref().ok_or_else(|| {
+                    io::Error::other(tr(
+                        "Stage-Creationguard ohne Kandidat",
+                        "The staging creation guard has no candidate",
+                    ))
+                })?;
+                let name = candidate.file_name().ok_or_else(|| {
+                    io::Error::other(tr(
+                        "Stage-Creationguard ohne Namen",
+                        "The staging creation guard has no name",
+                    ))
+                })?;
                 let mut index_name = name.to_os_string();
                 index_name.push(".recovery.json");
                 match crate::local_fs::stat_beneath(config, &config.path().join(index_name)) {
                     Ok(entry) if entry.is_file && !entry.is_symlink => continue,
-                    Ok(_) => return Err(io::Error::other("Stageindex wurde ausgetauscht")),
+                    Ok(_) => {
+                        return Err(io::Error::other(tr(
+                            "Stageindex wurde ausgetauscht",
+                            "The staging index was replaced",
+                        )))
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         if writer_active(config, &config.path().join(&entry.name), &record)? {
                             continue;
@@ -3587,7 +3832,10 @@ pub(crate) fn recover_queue_beneath(
                         .bytes()
                         .all(|byte| byte.is_ascii_hexdigit())
                 {
-                    return Err(io::Error::other("Ungültiger FTPS-Intentowner"));
+                    return Err(io::Error::other(tr(
+                        "Ungültiger FTPS-Intentowner",
+                        "Invalid FTPS intent owner",
+                    )));
                 }
                 let mut paths = binding.paths;
                 paths.push(config.path().join(&entry.name));
@@ -3667,9 +3915,10 @@ pub(crate) fn recover_queue_beneath(
             .take(64 * 1024 + 1)
             .read_to_end(&mut data)?;
         if data.len() > 64 * 1024 {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Staging-Recoveryindex überschreitet Größenlimit",
-            ));
+                "The staging recovery index exceeds the size limit",
+            )));
         }
         let index: Journal = serde_json::from_slice(&data).map_err(io::Error::other)?;
         let Some(owner) = &index.owner else {
@@ -3679,7 +3928,10 @@ pub(crate) fn recover_queue_beneath(
             continue;
         }
         if index.version != 1 || owner.operation.is_empty() {
-            return Err(io::Error::other("Unbekannter Staging-Recoveryvertrag"));
+            return Err(io::Error::other(tr(
+                "Unbekannter Staging-Recoveryvertrag",
+                "Unknown staging recovery contract",
+            )));
         }
         let stage_path = &index.staging_identity.display_path;
         let mut recovery = StagingRecovery {
@@ -3709,19 +3961,26 @@ pub(crate) fn recover_queue_beneath(
                 || crate::local_fs::root_identity_beneath(&anchor, anchor.path())?
                     != index.anchor_identity
             {
-                return Err(io::Error::other("Staging-Ankeridentität änderte sich"));
+                return Err(io::Error::other(tr(
+                    "Staging-Ankeridentität änderte sich",
+                    "The staging anchor identity changed",
+                )));
             }
             if stage_path.parent() != Some(anchor.path()) {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Staging liegt außerhalb des manifestierten Ankers",
-                ));
+                    "The staging area is outside the anchor recorded in the manifest",
+                )));
             }
             let stage = RootHandle::open_beneath(&anchor, stage_path)?;
             if !stage.is_private()?
                 || crate::local_fs::root_identity_beneath(&stage, stage_path)?
                     != index.staging_identity
             {
-                return Err(io::Error::other("Staging-Identität änderte sich"));
+                return Err(io::Error::other(tr(
+                    "Staging-Identität änderte sich",
+                    "The staging identity changed",
+                )));
             }
             Ok(stage)
         })();
@@ -3735,13 +3994,8 @@ pub(crate) fn recover_queue_beneath(
                 continue;
             }
         };
-        let lease = match openat(
-            stage.fd(),
-            "lease",
-            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => File::from(fd),
+        let lease = match stage.open_child_rdwr_nofollow(OsStr::new("lease")) {
+            Ok(file) => file,
             Err(_) => {
                 // Ein Abbruch beim abschließenden Entfernen darf weder blindes
                 // Aufräumen noch den Verlust des privaten Recoveryhinweises bewirken.
@@ -3752,10 +4006,8 @@ pub(crate) fn recover_queue_beneath(
                 continue;
             }
         };
-        match rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
-            Err(error) if error == rustix::io::Errno::WOULDBLOCK => continue,
-            Err(error) => return Err(error.into()),
+        if !crate::os_lock::try_lock_exclusive(&lease)? {
+            continue;
         }
         let mut data = Vec::new();
         let journal_file =
@@ -3771,7 +4023,10 @@ pub(crate) fn recover_queue_beneath(
             };
         journal_file.take(1024 * 1024 + 1).read_to_end(&mut data)?;
         if data.len() > 1024 * 1024 {
-            return Err(io::Error::other("Stagingjournal überschreitet Größenlimit"));
+            return Err(io::Error::other(tr(
+                "Stagingjournal überschreitet Größenlimit",
+                "The staging journal exceeds the size limit",
+            )));
         }
         let journal: Journal = serde_json::from_slice(&data).map_err(io::Error::other)?;
         if journal.version != index.version
@@ -3785,9 +4040,10 @@ pub(crate) fn recover_queue_beneath(
                     .as_ref()
                     .map(|owner| (&owner.queue, &owner.operation))
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Stagingjournal passt nicht zum Recoveryindex",
-            ));
+                "The staging journal does not match the recovery index",
+            )));
         }
         for item in crate::local_fs::list_beneath(&stage, stage_path)? {
             if !matches!(
@@ -3884,10 +4140,19 @@ pub(crate) fn recover_queue_beneath(
             directory_dacl_acknowledged_paths,
         });
     }
-    recovered.extend(crate::file_dacl_registry::recover_queue(queue, config)?);
-    recovered.extend(crate::created_directory_dacl_registry::recover_queue(
-        queue, config,
-    )?);
+    if repair {
+        recovered.extend(crate::file_dacl_registry::recover_queue(queue, config)?);
+        recovered.extend(crate::created_directory_dacl_registry::recover_queue(
+            queue, config,
+        )?);
+    } else {
+        recovered.extend(crate::file_dacl_registry::inspect_queue(
+            queue, config, false,
+        )?);
+        recovered.extend(crate::created_directory_dacl_registry::inspect_queue(
+            queue, config, false,
+        )?);
+    }
     Ok(recovered)
 }
 

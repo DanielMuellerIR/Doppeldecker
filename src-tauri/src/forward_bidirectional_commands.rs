@@ -122,7 +122,15 @@ pub(crate) async fn register_forward_bidirectional_pair(
         )?
     })
     .await
-    .map_err(|_| AppError::new("app", "Paarregistrierung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Paarregistrierung wurde unterbrochen",
+                "Pair registration was interrupted",
+            ),
+        )
+    })?
 }
 struct Resolved {
     left: ProviderEndpoint,
@@ -145,7 +153,10 @@ fn resolve_registered(
     if left != request.left || right != request.right {
         return Err(AppError::new(
             "plan_drift",
-            "Die Paarwurzeln wurden inzwischen geändert",
+            doppeldecker_core::i18n::tr(
+                "Die Paarwurzeln wurden inzwischen geändert",
+                "The root folders of the pair have changed",
+            ),
         ));
     }
     let sandbox = crate::content_sync_commands::validate_sandbox_endpoints(
@@ -207,7 +218,10 @@ fn check_test_bindings(
     if crate::sandbox_root()? != *sandbox {
         return Err(AppError::new(
             "sandbox_violation",
-            "Der markierte Testbereich änderte sich seit der Vorschau",
+            doppeldecker_core::i18n::tr(
+                "Der markierte Testbereich änderte sich seit der Vorschau",
+                "The marked test sandbox changed since the preview",
+            ),
         ));
     }
     for binding in bindings {
@@ -224,27 +238,28 @@ pub(crate) async fn prepare_forward_bidirectional_sync(
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<AppState>();let label=window.label();let ws=state.window(label);
         crate::queue_runtime::with_reserved_cancellable_operation(&app,label,&ws,|cancel|{
-            if ws.pending_forward_bidirectional.lock_recover().is_some(){return Err(AppError::new("busy","Eine bidirektionale Vorbereitung ist noch vorhanden"));}
+            use doppeldecker_core::i18n::tr;
+            if ws.pending_forward_bidirectional.lock_recover().is_some(){return Err(AppError::new("busy",tr("Eine bidirektionale Vorbereitung ist noch vorhanden","A bidirectional preparation is still pending")));}
             ws.forward_bidirectional_preparing.store(true,std::sync::atomic::Ordering::SeqCst);
             let generation=ws.forward_bidirectional_generation.fetch_add(1,std::sync::atomic::Ordering::SeqCst)+1;
-            let _=crate::emit_to_window(&window,"sync-preparation-started","Bidirektionalen Bestand und Wirkungen beider Seiten prüfen");
+            let _=crate::emit_to_window(&window,"sync-preparation-started",tr("Bidirektionalen Bestand und Wirkungen beider Seiten prüfen","Checking bidirectional state and effects on both sides"));
             let result=(||{
                 let r=resolve_registered(&app,&state,&request.request,cancel)?;
                 let queue=operation_queue(&app,&ws,label)?;
                 let left=queue.bind_provider_preparation(&r.left).map_err(AppError::from)?;let right=queue.bind_provider_preparation(&r.right).map_err(AppError::from)?;
                 let prepared=doppeldecker_core::bidirectional::forward::prepare_forward_bidirectional_for_queue(&queue,request.request.pair_id,left,right,&r.baseline,&request.request.resolutions,request.recovery,request.request.expected_unresolved_digest,cancel).map_err(AppError::from)?;
                 let preview=prepared.preview().clone();
-                if cancel.is_cancelled()||ws.forward_bidirectional_generation.load(std::sync::atomic::Ordering::SeqCst)!=generation{prepared.discard().map_err(AppError::from)?;return Err(AppError::new("interrupted","Bidirektionale Vorbereitung wurde verworfen"));}
+                if cancel.is_cancelled()||ws.forward_bidirectional_generation.load(std::sync::atomic::Ordering::SeqCst)!=generation{prepared.discard().map_err(AppError::from)?;return Err(AppError::new("interrupted",tr("Bidirektionale Vorbereitung wurde verworfen","Bidirectional preparation was discarded")));}
                 let operation=QueueOperation::BidirectionalForward{pair_id:request.request.pair_id,pair_name:request.request.pair_name,left:r.left_queue,right:r.right_queue,baseline_path:r.baseline.to_string_lossy().into_owned(),resolutions:request.request.resolutions,expected_baseline_digest:preview.plan.baseline_digest,expected_plan_digest:preview.plan.plan_digest,expected_unresolved_digest:preview.unresolved_digest,expected_preview_digest:preview.digest};
                 let _profiles=state.profile_secret_guard.lock_recover();if let Err(error)=crate::queue_runtime::ensure_profile_bindings_current(&app,&r.bindings){prepared.discard().map_err(AppError::from)?;return Err(error);}
                 let mut slot=ws.pending_forward_bidirectional.lock_recover();
-                if ws.forward_bidirectional_generation.load(std::sync::atomic::Ordering::SeqCst)!=generation{prepared.discard().map_err(AppError::from)?;return Err(AppError::new("plan_drift","Die Vorbereitung wurde inzwischen verworfen"));}
+                if ws.forward_bidirectional_generation.load(std::sync::atomic::Ordering::SeqCst)!=generation{prepared.discard().map_err(AppError::from)?;return Err(AppError::new("plan_drift",tr("Die Vorbereitung wurde inzwischen verworfen","The preparation has since been discarded")));}
                 *slot=Some(PendingForwardRun{prepared,operation,sandbox:r.sandbox,test_bindings:r.test_bindings,profile_bindings:r.bindings});Ok(preview)
             })();
             ws.forward_bidirectional_preparing.store(false,std::sync::atomic::Ordering::SeqCst);
             let _=crate::emit_to_window(&window,"sync-preparation-done",());result
         },|_|{})?
-    }).await.map_err(|_|AppError::new("app","Bidirektionale Vorbereitung wurde unterbrochen"))?
+    }).await.map_err(|_|AppError::new("app",doppeldecker_core::i18n::tr("Bidirektionale Vorbereitung wurde unterbrochen","Bidirectional preparation was interrupted")))?
 }
 #[tauri::command]
 pub(crate) fn discard_forward_bidirectional_sync(
@@ -293,13 +308,19 @@ fn check_confirmation(
     if preview.digest != digest {
         return Err(AppError::new(
             "plan_drift",
-            "Eine neuere bidirektionale Vorschau muss bestätigt werden",
+            doppeldecker_core::i18n::tr(
+                "Eine neuere bidirektionale Vorschau muss bestätigt werden",
+                "A newer bidirectional preview must be confirmed",
+            ),
         ));
     }
     if !confirmed {
         return Err(AppError::new(
             "confirmation_mismatch",
-            "Die Wirkung beider Seiten wurde nicht bestätigt",
+            doppeldecker_core::i18n::tr(
+                "Die Wirkung beider Seiten wurde nicht bestätigt",
+                "Effects on both sides were not confirmed",
+            ),
         ));
     }
     Ok(())
@@ -318,9 +339,15 @@ pub(crate) async fn enqueue_forward_bidirectional_sync(
         let ws = state.window(label);
         let (queue, id) = with_queue_extension_access(&state, &ws, |extension| {
             let mut slot = ws.pending_forward_bidirectional.lock_recover();
-            let pending = slot
-                .as_ref()
-                .ok_or_else(|| AppError::new("plan_drift", "Bidirektionale Vorbereitung fehlt"))?;
+            let pending = slot.as_ref().ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    doppeldecker_core::i18n::tr(
+                        "Bidirektionale Vorbereitung fehlt",
+                        "Bidirectional preparation is missing",
+                    ),
+                )
+            })?;
             crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
             check_test_bindings(&pending.sandbox, &pending.test_bindings, &Cancel::new())?;
             check_confirmation(
@@ -355,7 +382,15 @@ pub(crate) async fn enqueue_forward_bidirectional_sync(
         Ok(id)
     })
     .await
-    .map_err(|_| AppError::new("app", "Bidirektionaler Queueübergang wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Bidirektionaler Queueübergang wurde unterbrochen",
+                "Bidirectional queue handoff was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn preview_forward_bidirectional_conflicts(
@@ -369,9 +404,15 @@ pub(crate) fn preview_forward_bidirectional_conflicts(
     let ws = state.window(window.label());
     if let Some(id) = operation_id {
         let runs = ws.forward_bidirectional_runs.lock_recover();
-        let p = runs
-            .get(&id)
-            .ok_or_else(|| AppError::new("plan_drift", "Queue-Konfliktvorbereitung fehlt"))?;
+        let p = runs.get(&id).ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr(
+                    "Queue-Konfliktvorbereitung fehlt",
+                    "Queue conflict preparation is missing",
+                ),
+            )
+        })?;
         match &p.prepared {
             QueuePreparation::Initial(v) => {
                 v.conflict_choices_after_decisions(&resolutions, expected_unresolved_digest)
@@ -385,7 +426,15 @@ pub(crate) fn preview_forward_bidirectional_conflicts(
         let pending = ws.pending_forward_bidirectional.lock_recover();
         pending
             .as_ref()
-            .ok_or_else(|| AppError::new("plan_drift", "Konfliktvorbereitung fehlt"))?
+            .ok_or_else(|| {
+                AppError::new(
+                    "plan_drift",
+                    doppeldecker_core::i18n::tr(
+                        "Konfliktvorbereitung fehlt",
+                        "Conflict preparation is missing",
+                    ),
+                )
+            })?
             .prepared
             .conflict_choices_after_decisions(&resolutions, expected_unresolved_digest)
             .map_err(AppError::from)
@@ -421,7 +470,15 @@ pub(crate) async fn finish_forward_bidirectional_pair_completion(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "Baselineabschluss wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Baselineabschluss wurde unterbrochen",
+                "Baseline completion was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn forward_bidirectional_queue_preview(
@@ -435,7 +492,10 @@ pub(crate) fn forward_bidirectional_queue_preview(
     let pending = runs.get(&operation_id).ok_or_else(|| {
         AppError::new(
             "plan_drift",
-            "Bidirektionale Queuevorbereitung fehlt; neu abgleichen",
+            doppeldecker_core::i18n::tr(
+                "Bidirektionale Queuevorbereitung fehlt; neu abgleichen",
+                "Bidirectional queue preparation is missing; please re-sync",
+            ),
         )
     })?;
     crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
@@ -453,18 +513,19 @@ pub(crate) async fn prepare_forward_bidirectional_queue_recovery(
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<AppState>();let label=window.label();let ws=state.window(label);
         crate::queue_runtime::with_reserved_cancellable_operation(&app,label,&ws,|cancel|{
-            let queue=operation_queue(&app,&ws,label)?;let entry=queue.snapshot().entries.into_iter().find(|e|e.operation_id==operation_id).ok_or_else(||AppError::new("plan_drift","Queueeintrag fehlt"))?;
+            use doppeldecker_core::i18n::tr;
+            let queue=operation_queue(&app,&ws,label)?;let entry=queue.snapshot().entries.into_iter().find(|e|e.operation_id==operation_id).ok_or_else(||AppError::new("plan_drift",tr("Queueeintrag fehlt","Queue entry is missing")))?;
             crate::queue_runtime::ensure_profile_bindings_current(&app,&entry.profile_bindings)?;
             check_operation_sandbox(&entry.operation)?;
             if let Some(previous)=ws.forward_bidirectional_runs.lock_recover().remove(&operation_id){
                 match previous.prepared{QueuePreparation::Initial(p)=>p.discard().map_err(AppError::from)?,QueuePreparation::Ready(p)=>doppeldecker_core::queue::discard_prepared_bidirectional_forward_queue_entry(&queue,*p).map_err(AppError::from)?};
             }
-            let _=crate::emit_to_window(&window,"sync-preparation-started","Beide Seiten gegen die letzte gemeinsame Baseline frisch abgleichen; alte Entscheidungen werden verworfen");
+            let _=crate::emit_to_window(&window,"sync-preparation-started",tr("Beide Seiten gegen die letzte gemeinsame Baseline frisch abgleichen; alte Entscheidungen werden verworfen","Re-checking both sides against the last common baseline; previous decisions will be discarded"));
             let result=(||{
                 let prepared=if let Some(digest)=expected_unresolved_digest{
                     doppeldecker_core::queue::reprepare_bidirectional_forward_queue_entry_decisions(&queue,&operation_id,&resolutions,digest,Arc::new(crate::sftp_commands::KeyringResolver),cancel)
                 }else{
-                    if !resolutions.is_empty(){return Err(AppError::new("plan_drift","Frische Konfliktentscheidungen brauchen den Digest ihrer Vorschau"));}
+                    if !resolutions.is_empty(){return Err(AppError::new("plan_drift",tr("Frische Konfliktentscheidungen brauchen den Digest ihrer Vorschau","Fresh conflict decisions require their preview digest")));}
                     doppeldecker_core::queue::prepare_bidirectional_forward_queue_recovery(&queue,&operation_id,&resolutions,None,Arc::new(crate::sftp_commands::KeyringResolver),cancel)
                 }.map_err(AppError::from)?;
                 let preview=prepared.preview().clone();store_ready(&app,&state,&ws,&queue,&entry,prepared,cancel)?;Ok(preview)
@@ -473,7 +534,7 @@ pub(crate) async fn prepare_forward_bidirectional_queue_recovery(
             if let Err(error)=&result{let io=backend_error(error.clone());let _=queue.interrupt_bidirectional_forward(&operation_id,Progress::default(),&io);}
             emit_queue_snapshot(&app,label,&queue);result
         },|_|{})?
-    }).await.map_err(|_|AppError::new("app","Bidirektionaler Neuabgleich wurde unterbrochen"))?
+    }).await.map_err(|_|AppError::new("app",doppeldecker_core::i18n::tr("Bidirektionaler Neuabgleich wurde unterbrochen","Bidirectional re-sync was interrupted")))?
 }
 #[tauri::command]
 pub(crate) async fn approve_forward_bidirectional_queue_entry(
@@ -492,7 +553,13 @@ pub(crate) async fn approve_forward_bidirectional_queue_entry(
         with_queue_extension(&state, &ws, || {
             let mut runs = ws.forward_bidirectional_runs.lock_recover();
             let pending = runs.get_mut(&operation_id).ok_or_else(|| {
-                AppError::new("plan_drift", "Bidirektionale Queuevorbereitung fehlt")
+                AppError::new(
+                    "plan_drift",
+                    doppeldecker_core::i18n::tr(
+                        "Bidirektionale Queuevorbereitung fehlt",
+                        "Bidirectional queue preparation is missing",
+                    ),
+                )
             })?;
             crate::queue_runtime::ensure_profile_bindings_current(&app, &pending.profile_bindings)?;
             check_test_bindings(&pending.sandbox, &pending.test_bindings, &Cancel::new())?;
@@ -500,7 +567,10 @@ pub(crate) async fn approve_forward_bidirectional_queue_entry(
             let QueuePreparation::Ready(prepared) = &pending.prepared else {
                 return Err(AppError::new(
                     "plan_drift",
-                    "Dieser Lauf ist noch nicht frisch für die Queue vorbereitet",
+                    doppeldecker_core::i18n::tr(
+                        "Dieser Lauf ist noch nicht frisch für die Queue vorbereitet",
+                        "This run is not freshly prepared for the queue yet",
+                    ),
                 ));
             };
             queue
@@ -515,7 +585,15 @@ pub(crate) async fn approve_forward_bidirectional_queue_entry(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "Bidirektionale Zustimmung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Bidirektionale Zustimmung wurde unterbrochen",
+                "Bidirectional approval was interrupted",
+            ),
+        )
+    })?
 }
 #[tauri::command]
 pub(crate) fn discard_forward_bidirectional_queue_preparation(
@@ -553,7 +631,7 @@ fn check_operation_sandbox(operation: &QueueOperation) -> Result<Option<PathBuf>
     let QueueOperation::BidirectionalForward { left, right, .. } = operation else {
         return Err(AppError::new(
             "invalid_input",
-            "Kein bidirektionaler Auftrag",
+            doppeldecker_core::i18n::tr("Kein bidirektionaler Auftrag", "Not a bidirectional job"),
         ));
     };
     crate::content_sync_commands::validate_sandbox_endpoints(
@@ -630,7 +708,14 @@ pub(crate) fn execute_queue_entry(
             queue.interrupt_bidirectional_forward(&entry.operation_id, Progress::default(), &io)?;
             return Err(io);
         }
-        return Ok(QueueExecutionResult::AwaitingConfirmation{class:QueueOperationClass::Sync,reason:"Beide Seiten wurden frisch geprüft; die neue bidirektionale Wirkung in der Queue bestätigen".into()});
+        return Ok(QueueExecutionResult::AwaitingConfirmation {
+            class: QueueOperationClass::Sync,
+            reason: doppeldecker_core::i18n::tr(
+                "Beide Seiten wurden frisch geprüft; die neue bidirektionale Wirkung in der Queue bestätigen",
+                "Both sides were freshly checked; confirm the new bidirectional effects in the queue",
+            )
+            .into(),
+        });
     };
     crate::queue_runtime::ensure_profile_bindings_current(app, &pending.profile_bindings)
         .map_err(backend_error)?;
@@ -711,7 +796,10 @@ pub(crate) fn invalidate_profile(
                     } else {
                         Err(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
-                            "Fensterqueue fehlt",
+                            doppeldecker_core::i18n::tr(
+                                "Fensterqueue fehlt",
+                                "Window queue is missing",
+                            ),
                         ))
                     }
                 }
@@ -723,7 +811,14 @@ pub(crate) fn invalidate_profile(
                     .into_iter()
                     .find(|entry| entry.operation_id == id)
                 {
-                    let drift = doppeldecker_core::coded_error(std::io::ErrorKind::Other,doppeldecker_core::ErrorCode::PlanDrift,"Das Profil änderte sich; die bidirektionale Wirkung muss neu vorbereitet werden");
+                    let drift = doppeldecker_core::coded_error(
+                        std::io::ErrorKind::Other,
+                        doppeldecker_core::ErrorCode::PlanDrift,
+                        doppeldecker_core::i18n::tr(
+                            "Das Profil änderte sich; die bidirektionale Wirkung muss neu vorbereitet werden",
+                            "The profile changed; bidirectional effects must be prepared again",
+                        ),
+                    );
                     if let Err(error) =
                         queue.interrupt_bidirectional_forward(&id, entry.progress, &drift)
                     {
@@ -762,7 +857,12 @@ pub(crate) fn discard_queue_slot(
         .entries
         .into_iter()
         .find(|entry| entry.operation_id == id)
-        .ok_or_else(|| AppError::new("plan_drift", "Queueeintrag fehlt"))?;
+        .ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr("Queueeintrag fehlt", "Queue entry is missing"),
+            )
+        })?;
     if !matches!(entry.operation, QueueOperation::BidirectionalForward { .. }) {
         return Ok(());
     }
@@ -781,7 +881,10 @@ pub(crate) fn discard_queue_slot(
             let error = doppeldecker_core::coded_error(
                 std::io::ErrorKind::Other,
                 doppeldecker_core::ErrorCode::ReplanRequired,
-                "Die bidirektionale Vorbereitung fehlt; den belegten Bestand zuerst neu abgleichen",
+                doppeldecker_core::i18n::tr(
+                    "Die bidirektionale Vorbereitung fehlt; den belegten Bestand zuerst neu abgleichen",
+                    "Bidirectional preparation is missing; re-sync the recorded state first",
+                ),
             );
             queue
                 .interrupt_bidirectional_forward(id, entry.progress, &error)
@@ -814,7 +917,14 @@ pub(crate) fn discard_queue_slot(
                 .map_err(AppError::from)?
                 .is_some();
             if active {
-                let error=doppeldecker_core::coded_error(std::io::ErrorKind::Other,doppeldecker_core::ErrorCode::ReplanRequired,"Vorhandene Teilwirkungen bleiben erhalten; den bidirektionalen Bestand neu abgleichen");
+                let error = doppeldecker_core::coded_error(
+                    std::io::ErrorKind::Other,
+                    doppeldecker_core::ErrorCode::ReplanRequired,
+                    doppeldecker_core::i18n::tr(
+                        "Vorhandene Teilwirkungen bleiben erhalten; den bidirektionalen Bestand neu abgleichen",
+                        "Existing partial effects remain preserved; re-sync the bidirectional state",
+                    ),
+                );
                 queue
                     .interrupt_bidirectional_forward(id, entry.progress, &error)
                     .map_err(AppError::from)?;

@@ -19,7 +19,10 @@ pub(crate) fn measure_entry(vfs: &dyn Vfs, path: &Path, entry: &Entry) -> io::Re
     let mut count = 1_u64;
     let mut bytes = 0_u64;
     let listing = vfs.list_complete(path)?;
-    crate::real_mode::require_complete_safe_listing(&listing, "Rekursive Mengenbilanz")?;
+    crate::real_mode::require_complete_safe_listing(
+        &listing,
+        crate::i18n::tr("Rekursive Mengenbilanz", "Recursive count and size check"),
+    )?;
     for child in listing.entries {
         let child = child.entry;
         let (child_count, child_bytes) = measure_entry(vfs, &path.join(&child.name), &child)?;

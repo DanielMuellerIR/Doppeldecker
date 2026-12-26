@@ -2,25 +2,22 @@ import {
   addLocalFavorite, addRemoteFavorite, importFinderFavorites, listFavorites, moveFavorite, removeFavorite,
 } from "./favorites-api.js";
 import { openMenu } from "./context-menu.js";
-import { $, escapeHtml } from "./ui-utils.js";
+import { t } from "./i18n.js";
+import { $, baseName, escapeHtml, isWindowsLocalPath, pathSegments } from "./ui-utils.js";
 
 /** MIME-Typ für Ordner, die aus einer Pane in die Seitenleiste gezogen werden. */
 export const FOLDER_DRAG_TYPE = "application/x-doppeldecker-folder";
 /** MIME-Typ für das Umsortieren innerhalb der Favoritenliste. */
 const FAVORITE_DRAG_TYPE = "application/x-doppeldecker-favorite";
 
-function baseName(path) {
-  const parts = path.split("/").filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : path;
-}
-
 /** Leitet die Icon-Art rein aus dem Pfad ab (nur Darstellung, keine Logik):
  * bekannte Systemordner erhalten ein vertrautes, plattformgerechtes Symbol. */
 export function favoriteIconKind(path) {
-  const clean = path.replace(/\/+$/, "");
-  const segments = clean.split("/").filter(Boolean);
+  const windows = isWindowsLocalPath(path);
+  const segments = pathSegments(path).map(({ name }) => name);
+  if (windows) segments.shift(); // Laufwerk bzw. Freigabe ist kein Ordnername.
   // Direkt unter /Users bzw. /home liegt der Benutzerordner selbst.
-  if (segments.length === 2 && (segments[0] === "Users" || segments[0] === "home")) {
+  if (segments.length === 2 && (windows ? segments[0].toLowerCase() === "users" : ["Users", "home"].includes(segments[0]))) {
     return "home";
   }
   switch (segments[segments.length - 1]) {
@@ -62,7 +59,7 @@ export function createFavoritesUi({
   function render() {
     const list = $("#fav-list");
     if (!favorites.length) {
-      list.innerHTML = `<li class="fav-empty">Noch keine Favoriten. Ordner aus einer Pane hierher ziehen oder mit „+" ablegen.</li>`;
+      list.innerHTML = `<li class="fav-empty">${escapeHtml(t("ws.favorites.empty"))}</li>`;
       return;
     }
     list.innerHTML = favorites.map((favorite, index) => {
@@ -75,7 +72,7 @@ export function createFavoritesUi({
       <li class="fav-item" data-i="${index}" draggable="true" title="${escapeHtml(title)}">
         <span class="side-icon ${icon}" aria-hidden="true"></span>
         <span class="fav-name">${escapeHtml(favorite.name)}</span>
-        <button class="fav-del icon-btn" data-del="${index}" title="Aus Favoriten entfernen">×</button>
+        <button class="fav-del icon-btn" data-del="${index}" title="${escapeHtml(t("ws.favorites.remove"))}">×</button>
       </li>`;
     }).join("");
   }
@@ -90,13 +87,13 @@ export function createFavoritesUi({
     } catch (error) {
       if (request !== loadGeneration) return;
       render();
-      showError(afterChange ? "Favoriten geändert, Ansicht nicht aktualisiert" : "Favoriten laden", error);
+      showError(afterChange ? t("ws.favorites.changedNotRefreshed") : t("ws.favorites.loadError"), error);
     }
   }
 
   async function add(path, name, endpoint = { provider: "local" }) {
     if (!path) return;
-    const displayName = (name || baseName(path) || path).trim();
+    const displayName = (name || baseName(path, endpoint.provider) || path).trim();
     try {
       if ((endpoint.provider || "local") === "local") {
         await addLocalFavorite({ name: displayName, path });
@@ -113,7 +110,7 @@ export function createFavoritesUi({
       // ein frischer Read nach dem Abschluss, ebenso bei Entfernen und Umsortieren.
       await load({ afterChange: true });
     } catch (error) {
-      showError("Fehler", error);
+      showError(t("ws.common.error"), error);
     }
   }
 
@@ -123,7 +120,7 @@ export function createFavoritesUi({
       await removeFavorite(endpoint);
       await load({ afterChange: true });
     } catch (error) {
-      showError("Fehler", error);
+      showError(t("ws.common.error"), error);
     }
   }
 
@@ -133,7 +130,7 @@ export function createFavoritesUi({
       await moveFavorite({ ...endpoint, index });
       await load({ afterChange: true });
     } catch (error) {
-      showError("Fehler", error);
+      showError(t("ws.common.error"), error);
     }
   }
 
@@ -144,15 +141,15 @@ export function createFavoritesUi({
     try {
       const summary = await importFinderFavorites();
       const skipped = [];
-      if (summary.skipped_existing) skipped.push(`${summary.skipped_existing} bereits vorhanden`);
-      if (summary.skipped_missing) skipped.push(`${summary.skipped_missing} kein (vorhandener) Ordner`);
-      if (summary.skipped_hidden) skipped.push(`${summary.skipped_hidden} im Finder ausgeblendet`);
-      if (summary.skipped_unreadable) skipped.push(`${summary.skipped_unreadable} nicht lesbar`);
-      const detail = skipped.length ? ` · übersprungen: ${skipped.join(", ")}` : "";
-      showDock(`<span class="pill ok">Finder-Favoriten</span>${summary.added} übernommen${detail}`, { closable: true });
+      if (summary.skipped_existing) skipped.push(t("ws.favorites.finderSkippedExisting", { count: summary.skipped_existing }));
+      if (summary.skipped_missing) skipped.push(t("ws.favorites.finderSkippedMissing", { count: summary.skipped_missing }));
+      if (summary.skipped_hidden) skipped.push(t("ws.favorites.finderSkippedHidden", { count: summary.skipped_hidden }));
+      if (summary.skipped_unreadable) skipped.push(t("ws.favorites.finderSkippedUnreadable", { count: summary.skipped_unreadable }));
+      const detail = skipped.length ? ` · ${t("ws.favorites.finderSkippedList", { list: skipped.join(", ") })}` : "";
+      showDock(`<span class="pill ok">${escapeHtml(t("ws.favorites.finderTitle"))}</span>${escapeHtml(t("ws.favorites.finderAdded", { count: summary.added }) + detail)}`, { closable: true });
       await load({ afterChange: true });
     } catch (error) {
-      showError("Finder-Favoriten", error);
+      showError(t("ws.favorites.finderTitle"), error);
     }
   }
 
@@ -293,13 +290,13 @@ export function createFavoritesUi({
           ? {}
           : resolveProfile(endpoint.provider, endpoint.profileId);
         if (profile?.unavailable) {
-          showDock('<span class="pill">Profil wird aktualisiert</span>Der Favorit bleibt unverändert.');
+          showDock(`<span class="pill">${escapeHtml(t("ws.favorites.profileUpdatingPill"))}</span>${escapeHtml(t("ws.favorites.profileUpdatingBody"))}`);
           return;
         }
         if (!profile) {
-          showError("Favorit öffnen", {
+          showError(t("ws.favorites.openError"), {
             code: "not_found",
-            message: "Das zugehörige Remote-Profil ist nicht mehr vorhanden.",
+            message: t("ws.favorites.profileMissing"),
           });
           return;
         }
@@ -323,8 +320,8 @@ export function createFavoritesUi({
       openMenu({
         x: event.clientX,
         y: event.clientY,
-        ariaLabel: "Favorit",
-        items: [{ label: "Aus Favoriten entfernen", action: () => remove(favorite) }],
+        ariaLabel: t("ws.favorites.menuAria"),
+        items: [{ label: t("ws.favorites.remove"), action: () => remove(favorite) }],
       });
     });
 

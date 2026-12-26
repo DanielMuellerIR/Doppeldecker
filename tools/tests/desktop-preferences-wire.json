@@ -1,14 +1,19 @@
 {
   "enums": {
+    "UiLanguage": ["auto", "de", "en"],
+    "ResolvedLanguage": ["de", "en"],
     "IconChoice": ["blue", "sunset", "aurora", "turquoise", "rose", "storm"],
+    "Palette": ["graphite", "atlantic", "copper", "petrol"],
     "Theme": ["auto", "light", "dark"],
     "ByteUnits": ["decimal", "binary"],
     "DiffTool": ["xcode", "fastra", "bbedit"],
     "ProjectPage": ["support", "imprint", "privacy"]
   },
   "patch": {
+    "language": "en",
     "icon": "aurora",
     "theme": "dark",
+    "palette": "copper",
     "byteUnits": "binary",
     "localFolderSizes": true,
     "networkDiscovery": false,
@@ -18,8 +23,10 @@
   },
   "failedSnapshot": {
     "preferences": {
+      "language": "auto",
       "icon": "blue",
       "theme": "auto",
+      "palette": "graphite",
       "byteUnits": "decimal",
       "localFolderSizes": false,
       "networkDiscovery": true,
@@ -32,7 +39,10 @@
     "loadError": {
       "code": "invalid_input",
       "message": "Einstellungsdatei ist keine reguläre Datei"
-    }
+    },
+    "activeLanguage": "de",
+    "regionalLocale": "de-DE",
+    "languageRestartRequired": false
   },
   "diffToolStatus": [
     { "id": "xcode", "available": true, "detail": "Xcode FileMerge ist verfügbar." },

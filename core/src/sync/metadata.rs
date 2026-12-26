@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use crate::atomic_file::COPY_BUFFER_BYTES;
+use crate::i18n::{is_en, tr};
 use crate::metadata::{BlobSummary, ForkKind, NamedBlobSummary, XattrValue};
 use crate::path::checked_join;
 use crate::progress::{Cancel, Progress};
@@ -32,7 +33,10 @@ pub(super) fn verify_planned_metadata(
         if current.digest != expected.source.digest {
             return Err(plan_changed(
                 &src_path.to_string_lossy(),
-                "Metadaten-Planbindung der Hardlink-Quelle wurde verletzt",
+                tr(
+                    "Metadaten-Planbindung der Hardlink-Quelle wurde verletzt",
+                    "Metadata plan binding of the hardlink source was violated",
+                ),
             ));
         }
     } else {
@@ -46,7 +50,10 @@ pub(super) fn verify_planned_metadata(
         None => match optional_stat(dst, dst_path)? {
             Some(_) => Err(plan_changed(
                 &dst_path.to_string_lossy(),
-                "Metadaten-Ziel entstand seit der Vorschau",
+                tr(
+                    "Metadaten-Ziel entstand seit der Vorschau",
+                    "Metadata target appeared since the preview",
+                ),
             )),
             None => Ok(()),
         },
@@ -108,7 +115,10 @@ pub(super) fn transfer_planned_metadata(
         let streams = expected.source.named_streams.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Stream-Transfer benötigt eine beobachtete vollständige Quellmenge",
+                tr(
+                    "Stream-Transfer benötigt eine beobachtete vollständige Quellmenge",
+                    "Stream transfer requires an observed complete source set",
+                ),
             )
         })?;
         for stream in streams {
@@ -138,7 +148,10 @@ pub(super) fn transfer_planned_metadata(
         let owner = expected.source.owner.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Owner-Transfer benötigt numerischen Nutzer und Gruppe",
+                tr(
+                    "Owner-Transfer benötigt numerischen Nutzer und Gruppe",
+                    "Owner transfer requires numeric user and group",
+                ),
             )
         })?;
         dst.set_metadata_owner(temp_path, owner)?;
@@ -154,7 +167,10 @@ pub(super) fn transfer_planned_metadata(
             let Some(crate::metadata::Acl::WindowsDacl(acl)) = &expected.source.acl else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Exakter Windows-DACL-Transfer ohne Quell-DACL",
+                    tr(
+                        "Exakter Windows-DACL-Transfer ohne Quell-DACL",
+                        "Exact Windows DACL transfer without source DACL",
+                    ),
                 ));
             };
             if let Err(error) = dst.write_windows_dacl_exact(temp_path, acl, context) {
@@ -179,7 +195,10 @@ pub(super) fn transfer_planned_metadata(
         if summarize_xattrs(&values) != expected.source.xattrs {
             return Err(plan_changed(
                 &src_path.to_string_lossy(),
-                "Quell-xattrs änderten sich seit der Vorschau",
+                tr(
+                    "Quell-xattrs änderten sich seit der Vorschau",
+                    "Source xattrs changed since the preview",
+                ),
             ));
         }
         dst.write_xattrs_exact(temp_path, &values)?;
@@ -225,7 +244,10 @@ pub(super) fn transfer_stream(
     {
         return Err(plan_changed(
             &src_path.to_string_lossy(),
-            "Metadatenstrom änderte sich seit der Vorschau",
+            tr(
+                "Metadatenstrom änderte sich seit der Vorschau",
+                "Metadata stream changed since the preview",
+            ),
         ));
     }
     writer.flush()?;
@@ -252,27 +274,39 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
     if transfer.sparse_extents && transfer.source.sparse_extents.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Sparse-Transfer benötigt vollständige beobachtete Quellbereiche",
+            tr(
+                "Sparse-Transfer benötigt vollständige beobachtete Quellbereiche",
+                "Sparse transfer requires complete observed source extents",
+            ),
         ));
     }
     if transfer.named_streams && transfer.source.named_streams.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Stream-Transfer enthält keine beobachtete vollständige Quellmenge",
+            tr(
+                "Stream-Transfer enthält keine beobachtete vollständige Quellmenge",
+                "Stream transfer contains no observed complete source set",
+            ),
         ));
     }
     if let Some(plan) = &transfer.directory_streams {
         let source = transfer.source.named_streams.as_deref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ordnerstreamplan benötigt eine vollständige Quellmenge",
+                tr(
+                    "Ordnerstreamplan benötigt eine vollständige Quellmenge",
+                    "Directory stream plan requires a complete source set",
+                ),
             )
         })?;
         let target = match transfer.target.as_ref() {
             Some(target) => target.named_streams.as_deref().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Ordnerstreamplan benötigt eine vollständige Zielmenge",
+                    tr(
+                        "Ordnerstreamplan benötigt eine vollständige Zielmenge",
+                        "Directory stream plan requires a complete target set",
+                    ),
                 )
             })?,
             None => &[],
@@ -285,7 +319,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ordnerstreamwirkungen widersprechen dem bestätigten Manifest",
+                tr(
+                    "Ordnerstreamwirkungen widersprechen dem bestätigten Manifest",
+                    "Directory stream effects contradict the confirmed manifest",
+                ),
             ));
         }
         for effect in &plan.effects {
@@ -295,13 +332,19 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
     if transfer.owner && transfer.source.owner.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Owner-Transfer enthält keinen numerischen Quell-Owner",
+            tr(
+                "Owner-Transfer enthält keinen numerischen Quell-Owner",
+                "Owner transfer contains no numeric source owner",
+            ),
         ));
     }
     if transfer.special_mode_bits && !transfer.normal_mode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Sonderbit-Transfer benötigt die vorgelagerte normale Rechtephase",
+            tr(
+                "Sonderbit-Transfer benötigt die vorgelagerte normale Rechtephase",
+                "Special mode bits transfer requires the preceding normal permissions phase",
+            ),
         ));
     }
     let windows_exact = match &transfer.windows_dacl {
@@ -310,7 +353,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
             let Some(crate::metadata::Acl::WindowsDacl(acl)) = &transfer.source.acl else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Windows-DACL-Kontext benötigt eine beobachtete Quell-DACL",
+                    tr(
+                        "Windows-DACL-Kontext benötigt eine beobachtete Quell-DACL",
+                        "Windows DACL context requires an observed source DACL",
+                    ),
                 ));
             };
             if !transfer.acl
@@ -320,7 +366,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Windows-DACL-Transfer widerspricht seinem exakten Zielkontext",
+                    tr(
+                        "Windows-DACL-Transfer widerspricht seinem exakten Zielkontext",
+                        "Windows DACL transfer contradicts its exact target context",
+                    ),
                 ));
             }
             true
@@ -337,9 +386,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
                     .as_ref()
                     .is_some_and(Vec::is_empty)
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "V7 widerspricht dem bestätigten Quellmanifest",
-                ));
+                    "V7 contradicts the confirmed source manifest",
+                )));
             }
             true
         }
@@ -357,9 +407,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
                     .as_ref()
                     .is_some_and(Vec::is_empty)
             {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "V8 widerspricht dem bestätigten Quellmanifest",
-                ));
+                    "V8 contradicts the confirmed source manifest",
+                )));
             }
             true
         }
@@ -368,13 +419,19 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
             let target = transfer.target.as_ref().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Verzeichnis-DACL benötigt ein Zielmanifest",
+                    tr(
+                        "Verzeichnis-DACL benötigt ein Zielmanifest",
+                        "Directory DACL requires a target manifest",
+                    ),
                 )
             })?;
             let security = target.windows_security.as_ref().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Verzeichnis-DACL benötigt Ziel-Owner und Gruppe",
+                    tr(
+                        "Verzeichnis-DACL benötigt Ziel-Owner und Gruppe",
+                        "Directory DACL requires target owner and group",
+                    ),
                 )
             })?;
             if !transfer.acl
@@ -390,7 +447,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Verzeichnis-DACL widerspricht ihrem Manifest oder Owner-Kontext",
+                    tr(
+                        "Verzeichnis-DACL widerspricht ihrem Manifest oder Owner-Kontext",
+                        "Directory DACL contradicts its manifest or owner context",
+                    ),
                 ));
             }
             true
@@ -398,7 +458,10 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
         Some(crate::windows_dacl::WindowsDaclTransfer::Omitted(_)) if transfer.acl => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Ausgelassene Windows-DACL ist als Transfer aktiviert",
+                tr(
+                    "Ausgelassene Windows-DACL ist als Transfer aktiviert",
+                    "Omitted Windows DACL is enabled as a transfer",
+                ),
             ));
         }
         _ => false,
@@ -413,13 +476,19 @@ pub(super) fn validate_metadata_transfer(transfer: &MetadataTransfer) -> io::Res
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Windows-DACL-Schreiben benötigt einen exakten Zielkontext",
+            tr(
+                "Windows-DACL-Schreiben benötigt einen exakten Zielkontext",
+                "Writing a Windows DACL requires an exact target context",
+            ),
         ));
     }
     if transfer.acl && !windows_exact && !transfer.normal_mode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "ACL-Transfer benötigt die gekoppelte normale Rechtephase",
+            tr(
+                "ACL-Transfer benötigt die gekoppelte normale Rechtephase",
+                "ACL transfer requires the coupled normal permissions phase",
+            ),
         ));
     }
     Ok(())
@@ -445,20 +514,34 @@ pub(super) fn verify_selected_metadata(
             && actual.named_streams != expected.source.named_streams)
         || (expected.sparse_extents && actual.sparse_extents != expected.source.sparse_extents);
     if mismatch {
+        let sparse_detail = if expected.sparse_extents {
+            if is_en() {
+                format!(
+                    " (Sparse expected {:?}, read {:?})",
+                    expected.source.sparse_extents, actual.sparse_extents
+                )
+            } else {
+                format!(
+                    " (Sparse erwartet {:?}, gelesen {:?})",
+                    expected.source.sparse_extents, actual.sparse_extents
+                )
+            }
+        } else {
+            String::new()
+        };
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "Native Metadaten stimmen nach dem Schreiben nicht exakt überein: {}{}",
-                path.display(),
-                if expected.sparse_extents {
-                    format!(
-                        " (Sparse erwartet {:?}, gelesen {:?})",
-                        expected.source.sparse_extents, actual.sparse_extents
-                    )
-                } else {
-                    String::new()
-                }
-            ),
+            if is_en() {
+                format!(
+                    "Native metadata does not match exactly after writing: {}{sparse_detail}",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Native Metadaten stimmen nach dem Schreiben nicht exakt überein: {}{sparse_detail}",
+                    path.display()
+                )
+            },
         ));
     }
     Ok(())
@@ -490,7 +573,13 @@ pub(crate) fn verify_metadata_observations(
         let target_path = checked_join(dst_root, &expected.path)?;
         let source = src.metadata_manifest(&source_path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                plan_changed(&expected.path, "Beobachtete Quelle fehlt seit der Vorschau")
+                plan_changed(
+                    &expected.path,
+                    tr(
+                        "Beobachtete Quelle fehlt seit der Vorschau",
+                        "Observed source is missing since the preview",
+                    ),
+                )
             } else {
                 error
             }
@@ -498,7 +587,13 @@ pub(crate) fn verify_metadata_observations(
         source.validate()?;
         let target = dst.metadata_manifest(&target_path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                plan_changed(&expected.path, "Beobachtetes Ziel fehlt seit der Vorschau")
+                plan_changed(
+                    &expected.path,
+                    tr(
+                        "Beobachtetes Ziel fehlt seit der Vorschau",
+                        "Observed target is missing since the preview",
+                    ),
+                )
             } else {
                 error
             }
@@ -508,7 +603,10 @@ pub(crate) fn verify_metadata_observations(
         {
             return Err(plan_changed(
                 &expected.path,
-                "Beobachtete Sicherheitsmetadaten änderten sich seit der Vorschau",
+                tr(
+                    "Beobachtete Sicherheitsmetadaten änderten sich seit der Vorschau",
+                    "Observed security metadata changed since the preview",
+                ),
             ));
         }
     }

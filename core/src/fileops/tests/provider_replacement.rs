@@ -14,6 +14,7 @@
                 mode: None,
                 device: None,
                 inode: None,
+                inode_high: None,
                 hard_links: None,
             },
             raw_name: name.as_bytes().to_vec(),
@@ -449,6 +450,7 @@
             mode: None,
             device: None,
             inode: None,
+            inode_high: None,
             content_hash: None,
             parent_inheritance: None,
         };

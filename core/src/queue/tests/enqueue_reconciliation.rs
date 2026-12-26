@@ -50,6 +50,7 @@
             // Ein bereits persistierter Altstand wird unmittelbar vor der
             // Ausführung erneut geprüft. Auch hier darf kein Secretresolver laufen.
             let entry = QueueEntry {
+                effect_free: None,
                 file_incomplete: false,
                 generated_source: None,
                 directory_stream_report: Default::default(),

@@ -6,14 +6,14 @@ import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { chromium } from "playwright";
-import { createBrowserCleanup } from "./browser-cleanup.mjs";
+import { createBrowserCleanup, pythonCommand } from "./browser-cleanup.mjs";
 
 const readResults = JSON.parse(await readFile(new URL("./tests/command-read-results.json", import.meta.url)));
 const searchWire = JSON.parse(await readFile(new URL("./tests/name-search-wire.json", import.meta.url)));
 
 const probe = createServer(); probe.listen(0, "127.0.0.1"); await once(probe, "listening");
 const port = probe.address().port; probe.close(); await once(probe, "close");
-const server = spawn("python3", ["tools/mock-ui-server.py", "--port", String(port)], {
+const server = spawn(pythonCommand(), ["tools/mock-ui-server.py", "--port", String(port)], {
   cwd: new URL("..", import.meta.url), stdio: ["ignore", "ignore", "pipe"],
 });
 server.stderr.resume();
@@ -182,6 +182,7 @@ try {
     assert.equal(await dialog.locator(".name-search-hit").count(), 100);
   });
   await test("Treffer navigiert zum Elternordner und leert den Schnellfilter", async page => {
+    await page.locator('[data-side="left"] .filter-toggle').click();
     const filter = page.locator('[data-side="left"] .pane-filter-text');
     await filter.fill("kein Treffer");
     const dialog = await open(page); await start(page, dialog, "Beispiel");

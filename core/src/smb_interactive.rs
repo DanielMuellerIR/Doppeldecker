@@ -1,6 +1,7 @@
 //! Gewöhnliche SMB-Aktionen verwenden die echte exklusive Anlage und serverseitige
 //! Renamewirkung. Diese private Sicht erteilt keine Sync-/Quarantänefähigkeiten.
 use super::*;
+use crate::i18n::{is_en, tr};
 #[path = "smb_created_directory_dacl.rs"]
 mod created_directory_dacl;
 #[path = "smb_directory_dacl.rs"]
@@ -109,7 +110,10 @@ impl OrdinarySmb {
             return Err(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
-                "SMB-Dateiaktion abgebrochen",
+                tr(
+                    "SMB-Dateiaktion abgebrochen",
+                    "SMB file operation cancelled",
+                ),
             ));
         }
         self.check_namespace(path, mutation)
@@ -118,14 +122,18 @@ impl OrdinarySmb {
         let normalized = normalize_virtual_path(path)?;
         let path = Path::new(&normalized);
         if !path.starts_with(&self.root) || (mutation && path == self.root) {
-            return Err(invalid("SMB-Wirkung liegt außerhalb des gewählten Roots"));
+            return Err(invalid(tr(
+                "SMB-Wirkung liegt außerhalb des gewählten Roots",
+                "SMB operation is outside the selected root",
+            )));
         }
         if let Some(owner) = &self.owner {
-            let config = owner
-                .staging
-                .queue
-                .parent()
-                .ok_or_else(|| invalid("SMB-Queueordner fehlt"))?;
+            let config = owner.staging.queue.parent().ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Queueordner fehlt",
+                    "SMB queue directory is missing",
+                ))
+            })?;
             let profiles = crate::load_smb_profiles_versioned(&config.join("smb-profiles.json"))?;
             for binding in owner
                 .profiles
@@ -137,16 +145,18 @@ impl OrdinarySmb {
                         && p.revision == binding.revision
                         && p.profile.connection == self.provider.config
                 }) {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-Profil änderte sich vor der Wirkung",
-                    ));
+                        "SMB profile changed before the operation",
+                    )));
                 }
             }
         }
         if self.provider.root_identity(&self.root)? != self.identity {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Root oder Sitzung änderte sich",
-            ));
+                "SMB root or session changed",
+            )));
         }
         let parent = if mutation {
             path.parent().unwrap_or(&self.root)
@@ -154,16 +164,20 @@ impl OrdinarySmb {
             path
         };
         let mut current = self.root.clone();
-        let relative = parent
-            .strip_prefix(&self.root)
-            .map_err(|_| invalid("SMB-Elternpfad liegt außerhalb der gebundenen Wurzel"))?;
+        let relative = parent.strip_prefix(&self.root).map_err(|_| {
+            invalid(tr(
+                "SMB-Elternpfad liegt außerhalb der gebundenen Wurzel",
+                "SMB parent path is outside the bound root",
+            ))
+        })?;
         for component in relative.components() {
             current.push(component.as_os_str());
             let entry = self.provider.stat_unchecked(&current)?;
             if !entry.is_dir || entry.is_symlink {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Elternpfad ist kein echter Ordner",
-                ));
+                    "SMB parent path is not a real directory",
+                )));
             }
         }
         Ok(())
@@ -180,7 +194,12 @@ impl OrdinarySmb {
                         self.provider.identity().account_digest,
                     )?,
                 )
-                .map_err(|_| invalid("SMB-Tempintent ist bereits gebunden"))?;
+                .map_err(|_| {
+                    invalid(tr(
+                        "SMB-Tempintent ist bereits gebunden",
+                        "SMB temporary file intent is already bound",
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -198,9 +217,10 @@ impl OrdinarySmb {
             let inode = inode?;
             let current = self.provider.stat(path)?;
             if !current.is_file || current.is_symlink || current.inode != Some(inode) {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "SMB-Tempdatei wurde nach CREATE ausgetauscht",
-                ));
+                    "SMB temporary file was replaced after CREATE",
+                )));
             }
             // Niemals eine nachträglich am Pfad gefundene fremde ID legitimieren.
             *lock(&file.temp) = Some((path.to_path_buf(), inode));
@@ -215,9 +235,7 @@ impl OrdinarySmb {
                 crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!(
-                        "SMB-Datei wurde angelegt, ihre Tempbesitzbindung blieb unklar: {error}"
-                    ),
+                    if is_en() { format!("SMB file was created, but ownership of the temporary file could not be verified: {error}") } else { format!("SMB-Datei wurde angelegt, ihre Tempbesitzbindung blieb unklar: {error}") },
                 ),
                 &[&error],
                 &paths,
@@ -231,14 +249,15 @@ impl OrdinarySmb {
     fn remove_checked(&self, path: &Path, directory: bool) -> io::Result<()> {
         let entry = self.provider.stat_unchecked(path)?;
         if entry.is_symlink || entry.is_dir != directory || (!directory && !entry.entry().is_file) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Löschobjekt änderte seinen Typ",
-            ));
+                "SMB deletion target changed type",
+            )));
         }
         if directory && !self.provider.list_complete(path)?.entries.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::DirectoryNotEmpty,
-                "SMB-Ordner ist nicht leer",
+                tr("SMB-Ordner ist nicht leer", "SMB directory is not empty"),
             ));
         }
         // FILE_DELETE_ON_CLOSE adressiert ein geöffnetes Serverhandle. Das erste
@@ -254,7 +273,10 @@ impl OrdinarySmb {
             Ok(_) => Err(crate::coded_error(
                 io::ErrorKind::Other,
                 crate::ErrorCode::OutcomeUnclear,
-                "SMB-Löschantwort ließ den Pfad sichtbar",
+                tr(
+                    "SMB-Löschantwort ließ den Pfad sichtbar",
+                    "SMB delete response left the path visible",
+                ),
             )),
             Err(e) => Err(e),
         }
@@ -290,7 +312,10 @@ impl Vfs for OrdinarySmb {
                     return Err(crate::coded_error(
                         io::ErrorKind::Other,
                         crate::ErrorCode::OutcomeUnclear,
-                        "SMB-Tempwirkung ist nicht abgeschlossen; Prüfpfade bleiben erhalten",
+                        tr(
+                            "SMB-Tempwirkung ist nicht abgeschlossen; Prüfpfade bleiben erhalten",
+                            "SMB temporary file operation is incomplete; paths were kept for inspection",
+                        ),
                     ));
                 }
                 intent.finish()?;
@@ -329,9 +354,10 @@ impl Vfs for OrdinarySmb {
     ) -> io::Result<crate::file_dacl::FileDaclRecoveryObservation> {
         self.check_namespace(path, true)?;
         if expected_root != &self.identity {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "Datei-DACL-Recoveryroot änderte sich",
-            ));
+                "File DACL recovery root changed",
+            )));
         }
         self.provider.read_file_dacl_recovery(path, expected_root)
     }
@@ -381,7 +407,7 @@ impl Vfs for OrdinarySmb {
             || expected.file_id == 0
             || expected.object_namespace != crate::created_directory_dacl_registry::object_namespace(&self.identity)?
         {
-            return Err(crate::real_mode::plan_drift("V8-Zeitabschluss besitzt keinen passenden Originalbeleg"));
+            return Err(crate::real_mode::plan_drift(tr("V8-Zeitabschluss besitzt keinen passenden Originalbeleg", "V8 timestamp completion lacks a proof matching the original object")));
         }
         self.check(path, true)?;
         self.provider
@@ -392,7 +418,7 @@ impl Vfs for OrdinarySmb {
                 crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("Originalgebundener SMB-Zeitabschluss ist unklar: {error}"),
+                    if is_en() { format!("SMB timestamp completion bound to the original object is unclear: {error}") } else { format!("Originalgebundener SMB-Zeitabschluss ist unklar: {error}") },
                 ),
                 &[&error],
                 &[path],
@@ -414,9 +440,10 @@ impl Vfs for OrdinarySmb {
     ) -> io::Result<crate::windows_dacl::DirectoryDaclRecoveryObservation> {
         self.check_namespace(path, true)?;
         if expected_root != &self.identity {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-DACL-Recoveryroot änderte sich",
-            ));
+                "SMB DACL recovery root changed",
+            )));
         }
         self.provider
             .read_directory_dacl_recovery(path, expected_root)
@@ -482,7 +509,10 @@ impl Vfs for OrdinarySmb {
         self.provider.open_read(path)
     }
     fn open_write(&self, _: &Path) -> io::Result<Box<dyn Write + Send>> {
-        Err(invalid("SMB schreibt ausschließlich neue Tempdateien"))
+        Err(invalid(tr(
+            "SMB schreibt ausschließlich neue Tempdateien",
+            "SMB writes only to new temporary files",
+        )))
     }
     fn open_write_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
         self.check(path, true)?;
@@ -506,7 +536,10 @@ impl Vfs for OrdinarySmb {
         self.provider.create_dir_unchecked(path)?;
         let entry = self.provider.stat(path)?;
         if !entry.is_dir || entry.is_symlink {
-            return Err(invalid("SMB-Ordnerreadback weicht ab"));
+            return Err(invalid(tr(
+                "SMB-Ordnerreadback weicht ab",
+                "SMB directory readback does not match",
+            )));
         }
         if let Some(file) = &self.file {
             file.settled.store(true, Ordering::SeqCst);
@@ -535,13 +568,17 @@ impl Vfs for OrdinarySmb {
         self.check(path, false)
     }
     fn set_mode(&self, _: &Path, _: u32) -> io::Result<()> {
-        Err(invalid("SMB überträgt keine POSIX-Rechte"))
+        Err(invalid(tr(
+            "SMB überträgt keine POSIX-Rechte",
+            "SMB does not transfer POSIX permissions",
+        )))
     }
     fn set_mtime(&self, path: &Path, mtime: i64) -> io::Result<()> {
         if !self.sync_metadata {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Gewöhnliche SMB-Inhaltsaktionen übertragen keine Dateizeiten",
-            ));
+                "Ordinary SMB content operations do not transfer file timestamps",
+            )));
         }
         self.check(path, true)?;
         let expected_temp = match self.dacl_temp_mtime_identity(path)? {
@@ -556,7 +593,11 @@ impl Vfs for OrdinarySmb {
                 crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}"),
+                    if is_en() {
+                        format!("Setting the SMB timestamp had an unclear outcome: {error}")
+                    } else {
+                        format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}")
+                    },
                 ),
                 &[&error],
                 &[path],
@@ -574,7 +615,10 @@ impl Vfs for OrdinarySmb {
                 Err(self.dacl_unclear(
                     path,
                     self.staging_recovery_path(),
-                    invalid("SMB-Tempbesitz ist nicht für eine Löschung freigegeben"),
+                    invalid(tr(
+                        "SMB-Tempbesitz ist nicht für eine Löschung freigegeben",
+                        "Ownership of the SMB temporary file is not authorized for deletion",
+                    )),
                 ))
             };
         }
@@ -584,9 +628,10 @@ impl Vfs for OrdinarySmb {
         self.remove(path, true)
     }
     fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
-        Err(invalid(
+        Err(invalid(tr(
             "SMB entfernt Bäume ausschließlich über bestätigte Einzelrecords",
-        ))
+            "SMB removes trees only through individually confirmed records",
+        )))
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.rename_replace_plain_once(from, to)
@@ -702,25 +747,36 @@ impl Vfs for OrdinarySmb {
         self.provider
             .validate_stream_scope(path, Some(&self.root))?;
         self.check(path, true)?;
-        let file = self
-            .file
-            .as_ref()
-            .ok_or_else(|| invalid("SMB-Streamwrite benötigt eine eigene Tempbindung"))?;
+        let file = self.file.as_ref().ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamwrite benötigt eine eigene Tempbindung",
+                "SMB stream write requires a dedicated temporary file binding",
+            ))
+        })?;
         if lock(&file.dacl_flush).is_some() {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Datenströme müssen vor dem DACL-/FLUSH-Abschluss geschrieben sein",
-            ));
+                "SMB data streams must be written before DACL/FLUSH completion",
+            )));
         }
         if file.attempted.load(Ordering::SeqCst) || file.settled.load(Ordering::SeqCst) {
-            return Err(invalid("SMB-Tempdatei wurde bereits abgeschlossen"));
+            return Err(invalid(tr(
+                "SMB-Tempdatei wurde bereits abgeschlossen",
+                "SMB temporary file has already been completed",
+            )));
         }
         let owned = lock(&file.temp).clone();
-        let (temp, inode) =
-            owned.ok_or_else(|| invalid("SMB-Tempdatei wurde noch nicht exklusiv angelegt"))?;
+        let (temp, inode) = owned.ok_or_else(|| {
+            invalid(tr(
+                "SMB-Tempdatei wurde noch nicht exklusiv angelegt",
+                "SMB temporary file has not yet been created exclusively",
+            ))
+        })?;
         if temp != path {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Streamwrite liegt nicht auf der eigenen Tempdatei",
-            ));
+                "SMB stream write does not refer to its own temporary file",
+            )));
         }
         let writer = self
             .provider
@@ -746,14 +802,20 @@ impl Vfs for OrdinarySmb {
         if !self.sync_metadata || !self.stream_target {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "SMB-Verzeichnisstreams benötigen den gewöhnlichen Sync-Zielkontext",
+                tr(
+                    "SMB-Verzeichnisstreams benötigen den gewöhnlichen Sync-Zielkontext",
+                    "SMB directory streams require the standard sync target context",
+                ),
             ));
         }
         self.provider
             .validate_stream_scope(path, Some(&self.root))?;
         self.check(path, false)?;
         let owner = self.owner.as_ref().ok_or_else(|| {
-            invalid("SMB-Verzeichnisstreams benötigen einen laufgebundenen Stagingowner")
+            invalid(tr(
+                "SMB-Verzeichnisstreams benötigen einen laufgebundenen Stagingowner",
+                "SMB directory streams require staging ownership bound to the run",
+            ))
         })?;
         let context = self.clone();
         let checked_path = path.to_path_buf();

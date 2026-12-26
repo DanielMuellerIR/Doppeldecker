@@ -1,5 +1,6 @@
 //! Interne mtime-Phasen. Ein möglicherweise gesendeter SET wird nie wiederholt.
 use super::*;
+use crate::i18n::{is_en, tr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MtimePhase {
@@ -94,9 +95,10 @@ impl MtimeFailure {
     }
     pub(crate) fn into_ordinary_io(self, path: &Path) -> io::Error {
         if self.is_open_access_denied() {
-            return crate::content_sync::mtime_privilege_omission(
+            return crate::content_sync::mtime_privilege_omission(tr(
                 "SMB hat WRITE_ATTRIBUTES beim Öffnen vor jedem Zeit-SET mit ACCESS_DENIED verweigert",
-            );
+                "SMB rejected WRITE_ATTRIBUTES with ACCESS_DENIED when opening the file, before any timestamp SET",
+            ));
         }
         let before_set = self.phase == MtimePhase::BeforeSet;
         let error = self.into_io();
@@ -115,7 +117,11 @@ impl MtimeFailure {
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}"),
+                if is_en() {
+                    format!("Setting the SMB timestamp had an unclear outcome: {error}")
+                } else {
+                    format!("SMB-Zeitübernahme besitzt einen unklaren Abschluss: {error}")
+                },
             ),
             &[&error],
             &[path],
@@ -152,7 +158,10 @@ fn open_failure(error: smb2::Error) -> OpenFailure {
 fn check_open_response(frame: &smb2::client::connection::Frame) -> Result<(), OpenFailure> {
     if frame.header.command != Command::Create {
         return Err(OpenFailure {
-            error: invalid("SMB-mtime-OPEN erhielt eine Antwort auf einen anderen Befehl"),
+            error: invalid(tr(
+                "SMB-mtime-OPEN erhielt eine Antwort auf einen anderen Befehl",
+                "SMB mtime OPEN received a response for a different command",
+            )),
             resource: false,
             access_denied: false,
         });
@@ -295,9 +304,10 @@ impl MtimeWire for Wire<'_> {
             )
             .await?;
             if read_u64(&observed, 0)? != expected {
-                return Err(crate::real_mode::plan_drift(
+                return Err(crate::real_mode::plan_drift(tr(
                     "mtime-Ziel ist nicht mehr das original erzeugte Verzeichnis",
-                ));
+                    "The mtime target is no longer the originally created directory",
+                )));
             }
         }
         Ok(())
@@ -359,7 +369,10 @@ impl SmbVfs {
             UNIX_EPOCH
                 .checked_sub(Duration::from_secs(mtime.unsigned_abs()))
                 .ok_or_else(|| {
-                    MtimeFailure::before(invalid("SMB-mtime liegt außerhalb des Zeitbereichs"))
+                    MtimeFailure::before(invalid(tr(
+                        "SMB-mtime liegt außerhalb des Zeitbereichs",
+                        "SMB mtime is outside the supported time range",
+                    )))
                 })?
         };
         let mut state = lock(&self.state);
@@ -403,12 +416,16 @@ impl SmbVfs {
     ) -> io::Result<()> {
         let observed = self.stat_unchecked(path)?;
         if expected_id.is_some_and(|expected| expected != observed.file_id) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "mtime-Readback besitzt eine fremde Objekt-ID",
-            ));
+                "mtime readback reported a different object ID",
+            )));
         }
         if observed.mtime != Some(mtime) {
-            return Err(invalid("SMB-mtime-Readback stimmt nicht exakt überein"));
+            return Err(invalid(tr(
+                "SMB-mtime-Readback stimmt nicht exakt überein",
+                "SMB mtime readback does not match exactly",
+            )));
         }
         Ok(())
     }

@@ -160,10 +160,11 @@ impl BatchRenameState {
             .map(|(generation, _)| generation)
     }
     fn begin_request(&self, label: &str, id: &str) -> Result<(u64, Cancel), AppError> {
+        use doppeldecker_core::i18n::tr;
         if id.is_empty() || id.len() > 128 {
             return Err(AppError::new(
                 "invalid_input",
-                "Ungültige Stapelanfragekennung",
+                tr("Ungültige Stapelanfragekennung", "Invalid batch request ID"),
             ));
         }
         let mut windows = self.windows.lock_recover();
@@ -172,17 +173,29 @@ impl BatchRenameState {
         if slot.destroyed || slot.cancelled.iter().any(|(value, _)| value == id) {
             return Err(AppError::new(
                 "interrupted",
-                "Stapelvorbereitung wurde bereits geschlossen oder abgebrochen",
+                tr(
+                    "Stapelvorbereitung wurde bereits geschlossen oder abgebrochen",
+                    "Batch preparation was already closed or cancelled",
+                ),
             ));
         }
         if slot.cancelled.len() >= 1024 {
             return Err(AppError::new(
                 "resource_limit",
-                "Zu viele jüngste Stapelabbrüche; bitte später erneut versuchen",
+                tr(
+                    "Zu viele jüngste Stapelabbrüche; bitte später erneut versuchen",
+                    "Too many recent batch cancellations; please try again later",
+                ),
             ));
         }
         if slot.running.is_some() {
-            return Err(AppError::new("busy", "Ein Stapel wird noch ausgeführt"));
+            return Err(AppError::new(
+                "busy",
+                tr(
+                    "Ein Stapel wird noch ausgeführt",
+                    "A batch is still running",
+                ),
+            ));
         }
         if let Some(work) = slot.preparing.take() {
             work.cancel.cancel();
@@ -190,10 +203,15 @@ impl BatchRenameState {
         if let Some(work) = slot.pending.take() {
             work.cancel.cancel();
         }
-        slot.generation = slot
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| AppError::new("app", "Die Vorschaugeneration ist erschöpft"))?;
+        slot.generation = slot.generation.checked_add(1).ok_or_else(|| {
+            AppError::new(
+                "app",
+                tr(
+                    "Die Vorschaugeneration ist erschöpft",
+                    "The preview generation counter is exhausted",
+                ),
+            )
+        })?;
         let cancel = Cancel::new();
         slot.preparing = Some(PreparingBatch {
             id: id.into(),
@@ -210,16 +228,29 @@ impl BatchRenameState {
         generation: u64,
         cancel: &Cancel,
     ) -> Result<(), AppError> {
+        use doppeldecker_core::i18n::tr;
         let mut windows = self.windows.lock_recover();
-        let slot = windows
-            .get_mut(label)
-            .ok_or_else(|| AppError::new("interrupted", "Stapelvorbereitung wurde geschlossen"))?;
+        let slot = windows.get_mut(label).ok_or_else(|| {
+            AppError::new(
+                "interrupted",
+                tr(
+                    "Stapelvorbereitung wurde geschlossen",
+                    "Batch preparation was closed",
+                ),
+            )
+        })?;
         let work = slot
             .preparing
             .as_mut()
             .filter(|work| work.generation == generation)
             .ok_or_else(|| {
-                AppError::new("plan_drift", "Eine neuere Stapelvorschau wurde angefordert")
+                AppError::new(
+                    "plan_drift",
+                    tr(
+                        "Eine neuere Stapelvorschau wurde angefordert",
+                        "A newer batch preview was requested",
+                    ),
+                )
             })?;
         if slot.destroyed || work.cancel.is_cancelled() {
             cancel.cancel();
@@ -228,7 +259,10 @@ impl BatchRenameState {
         if cancel.is_cancelled() {
             return Err(AppError::new(
                 "interrupted",
-                "Stapelvorbereitung wurde abgebrochen",
+                tr(
+                    "Stapelvorbereitung wurde abgebrochen",
+                    "Batch preparation was cancelled",
+                ),
             ));
         }
         Ok(())
@@ -245,14 +279,24 @@ impl BatchRenameState {
         }
     }
     fn publish(&self, label: &str, generation: u64, pending: PendingBatch) -> Result<(), AppError> {
+        use doppeldecker_core::i18n::tr;
         let mut windows = self.windows.lock_recover();
-        let slot = windows
-            .get_mut(label)
-            .ok_or_else(|| AppError::new("plan_drift", "Die Vorschau wurde nicht angemeldet"))?;
+        let slot = windows.get_mut(label).ok_or_else(|| {
+            AppError::new(
+                "plan_drift",
+                tr(
+                    "Die Vorschau wurde nicht angemeldet",
+                    "The preview was not registered",
+                ),
+            )
+        })?;
         if slot.destroyed {
             return Err(AppError::new(
                 "interrupted",
-                "Das Vorschaufenster wurde geschlossen",
+                tr(
+                    "Das Vorschaufenster wurde geschlossen",
+                    "The preview window was closed",
+                ),
             ));
         }
         let work = slot
@@ -262,13 +306,19 @@ impl BatchRenameState {
             .ok_or_else(|| {
                 AppError::new(
                     "plan_drift",
-                    "Eine neuere Stapelvorschau wurde bereits angefordert",
+                    tr(
+                        "Eine neuere Stapelvorschau wurde bereits angefordert",
+                        "A newer batch preview has already been requested",
+                    ),
                 )
             })?;
         if slot.generation != generation || work.cancel.is_cancelled() {
             return Err(AppError::new(
                 "interrupted",
-                "Stapelvorbereitung wurde abgebrochen oder ersetzt",
+                tr(
+                    "Stapelvorbereitung wurde abgebrochen oder ersetzt",
+                    "Batch preparation was cancelled or replaced",
+                ),
             ));
         }
         slot.preparing = None;
@@ -276,14 +326,24 @@ impl BatchRenameState {
         Ok(())
     }
     fn start(&self, label: &str, id: &str, cancel: &Cancel) -> Result<BatchPlan, AppError> {
+        use doppeldecker_core::i18n::tr;
         let mut windows = self.windows.lock_recover();
         let slot = windows.get_mut(label).ok_or_else(|| {
-            AppError::new("plan_drift", "Keine passende Stapelvorschau vorhanden")
+            AppError::new(
+                "plan_drift",
+                tr(
+                    "Keine passende Stapelvorschau vorhanden",
+                    "No matching batch preview available",
+                ),
+            )
         })?;
         if slot.destroyed || slot.pending.as_ref().is_none_or(|pending| pending.id != id) {
             return Err(AppError::new(
                 "plan_drift",
-                "Die Stapelvorschau gehört nicht mehr zu diesem Fenster; erneut vorbereiten",
+                tr(
+                    "Die Stapelvorschau gehört nicht mehr zu diesem Fenster; erneut vorbereiten",
+                    "The batch preview no longer belongs to this window; please prepare again",
+                ),
             ));
         }
         if slot
@@ -294,7 +354,10 @@ impl BatchRenameState {
             slot.pending = None;
             return Err(AppError::new(
                 "plan_drift",
-                "Die Stapelvorschau ist abgelaufen; bitte neu vorbereiten",
+                tr(
+                    "Die Stapelvorschau ist abgelaufen; bitte neu vorbereiten",
+                    "The batch preview has expired; please prepare again",
+                ),
             ));
         }
         let pending = slot.pending.take().unwrap();
@@ -544,7 +607,15 @@ pub(crate) async fn prepare_batch_rename(
         )?
     })
     .await
-    .map_err(|_| AppError::new("app", "Stapelvorbereitung wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "Stapelvorbereitung wurde unterbrochen",
+                "Batch preparation was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -554,38 +625,84 @@ pub(crate) async fn execute_batch_rename(
     plan_id: String,
 ) -> Result<BatchRenameReport, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>(); let window_state = state.window(window.label());
+        let state = app.state::<AppState>();
+        let window_state = state.window(window.label());
         let batches = app.state::<BatchRenameState>();
-        crate::queue_runtime::with_reserved_cancellable_operation(&app, window.label(), &window_state, |cancel| {
-            let plan = batches.start(window.label(), &plan_id, cancel)?;
-            let _guard = RunningGuard { state: &batches, label: window.label(), id: &plan_id };
-            let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
-            let mut progress = |done, total| {
-                if last.elapsed() >= std::time::Duration::from_millis(50) {
-                    last = std::time::Instant::now();
-                    let _ = crate::emit_to_window(&window, "batch-rename-progress", serde_json::json!({ "planId": plan_id, "done": done, "total": total }));
-                }
-            };
-            let queue = crate::operation_queue(&app, &window_state, window.label())?;
-            let report = match plan {
-                BatchPlan::Local(plan) => plan.execute(cancel, &mut progress),
-                BatchPlan::Sftp { plan, profiles } => plan.execute_with_queue(cancel,
-                    &mut || crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles).map_err(profile_check_error),
-                    &mut progress, &queue),
-                BatchPlan::Ftp { plan, profiles } => plan.execute_with_queue(cancel,
-                    &mut || crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles).map_err(profile_check_error),
-                    &mut progress, &queue),
-                BatchPlan::WebDav { plan, profiles } => plan.execute_with_queue(cancel,
-                    &mut || crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles).map_err(profile_check_error),
-                    &mut progress, &queue),
-                BatchPlan::Smb { plan, profiles } => plan.execute_with_queue(cancel,
-                    &mut || crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles).map_err(profile_check_error),
-                    &mut progress, &queue),
-            };
-            crate::emit_queue_snapshot(&app, window.label(), &queue);
-            Ok(report)
-        }, |_| {})?
-    }).await.map_err(|_| AppError::new("app", "Stapelumbenennung wurde unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen"))?
+        crate::queue_runtime::with_reserved_cancellable_operation(
+            &app,
+            window.label(),
+            &window_state,
+            |cancel| {
+                let plan = batches.start(window.label(), &plan_id, cancel)?;
+                let _guard = RunningGuard {
+                    state: &batches,
+                    label: window.label(),
+                    id: &plan_id,
+                };
+                let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                let mut progress = |done, total| {
+                    if last.elapsed() >= std::time::Duration::from_millis(50) {
+                        last = std::time::Instant::now();
+                        let _ = crate::emit_to_window(
+                            &window,
+                            "batch-rename-progress",
+                            serde_json::json!({ "planId": plan_id, "done": done, "total": total }),
+                        );
+                    }
+                };
+                let queue = crate::operation_queue(&app, &window_state, window.label())?;
+                let report = match plan {
+                    BatchPlan::Local(plan) => plan.execute(cancel, &mut progress),
+                    BatchPlan::Sftp { plan, profiles } => plan.execute_with_queue(
+                        cancel,
+                        &mut || {
+                            crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles)
+                                .map_err(profile_check_error)
+                        },
+                        &mut progress,
+                        &queue,
+                    ),
+                    BatchPlan::Ftp { plan, profiles } => plan.execute_with_queue(
+                        cancel,
+                        &mut || {
+                            crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles)
+                                .map_err(profile_check_error)
+                        },
+                        &mut progress,
+                        &queue,
+                    ),
+                    BatchPlan::WebDav { plan, profiles } => plan.execute_with_queue(
+                        cancel,
+                        &mut || {
+                            crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles)
+                                .map_err(profile_check_error)
+                        },
+                        &mut progress,
+                        &queue,
+                    ),
+                    BatchPlan::Smb { plan, profiles } => plan.execute_with_queue(
+                        cancel,
+                        &mut || {
+                            crate::queue_runtime::ensure_profile_bindings_current(&app, &profiles)
+                                .map_err(profile_check_error)
+                        },
+                        &mut progress,
+                        &queue,
+                    ),
+                };
+                crate::emit_queue_snapshot(&app, window.label(), &queue);
+                Ok(report)
+            },
+            |_| {},
+        )?
+    })
+    .await
+    .map_err(|_| {
+        AppError::new("app", doppeldecker_core::i18n::tr(
+        "Stapelumbenennung wurde unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+        "Batch rename was interrupted; check for possible partial effects before retrying",
+    ))
+    })?
 }
 
 #[tauri::command]

@@ -2,9 +2,10 @@
 
 // Passive Dateivorschau. Pfade, Lesegrenzen und Formatprüfung liefert das Backend;
 // kein Inhalt wird als Markup, Frame oder ausführbares Dokument eingesetzt.
+import { t } from "./i18n.js";
 import { invoke } from "./tauri-api.js";
 import { hideModal, replaceModal, showOwnedModal } from "./modal.js";
-import { $, errText, fmtEntrySize, isEntryNameSafe, joinPath } from "./ui-utils.js";
+import { $, errText, escapeHtml, fmtEntrySize, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
 /** @typedef {import("./pane-endpoint.js").PaneEndpointLocation} PaneEndpointLocation */
 /** @typedef {import("./file-preview-wire.js").FilePreviewRequest} FilePreviewRequest */
@@ -26,10 +27,10 @@ export function createFilePreviewUi({ panes, selectedEntries, endpointFor, showD
     const entries = selectedEntries(side);
     const [entry] = entries;
     if (entries.length !== 1 || !entry?.is_file || entry.is_symlink || !isEntryNameSafe(entry)) {
-      showDock('<span class="pill none">Dateivorschau</span>Bitte genau eine reguläre Datei ohne Symlink auswählen.', { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("ws.preview.pill"))}</span>${escapeHtml(t("ws.preview.invalidSelection"))}`, { closable: true });
       return;
     }
-    const request = /** @satisfies {FilePreviewRequest} */ ({ endpoint: endpointFor(pane), path: joinPath(pane.path, entry.name) });
+    const request = /** @satisfies {FilePreviewRequest} */ ({ endpoint: endpointFor(pane), path: joinPath(pane.path, entry.name, pane.provider) });
     const name = entry.name;
     let closed = false;
     showOwnedModal("file-preview", /** @param {symbol} token */ (token) => {
@@ -48,32 +49,33 @@ export function createFilePreviewUi({ panes, selectedEntries, endpointFor, showD
             });
             await invoke("open_remote_snapshot", { request: original });
           }
-        } catch (error) { showError("Öffnen fehlgeschlagen", error); }
+        } catch (error) { showError(t("ws.common.openFailed"), error); }
       };
       /** @param {FilePreviewWire | null} result @param {unknown} error */
       const render = (result = null, error = null) => {
         $("#modal .modal").classList.add("file-preview-modal");
-        $("#modal-title").textContent = `Vorschau · ${name}`;
+        $("#modal-title").textContent = t("ws.preview.title", { name });
         const body = $("#modal-body");
         body.replaceChildren();
         const details = document.createElement("p");
         details.className = "file-preview-details";
         details.textContent = result
-          ? `${fmtEntrySize(result.bytes)} · Schreibgeschützte Momentaufnahme`
-          : error ? "Vorschau nicht verfügbar" : "Momentaufnahme wird vorbereitet …";
+          ? t("ws.preview.readOnlyDetails", { size: fmtEntrySize(result.bytes) })
+          : error ? t("ws.preview.unavailable") : t("ws.preview.preparing");
         details.setAttribute("role", "status");
         body.append(details);
         const content = result?.content;
         if (!renderPassivePreviewContent(body, content, { name,
-          imageError: "Das Bild konnte nicht dekodiert werden. Öffnen mit der System-App bleibt möglich." })) {
+          imageError: t("ws.preview.imageDecodeErrorWithExternal") })) {
           const note = document.createElement("p");
           note.className = "file-preview-note";
           const reason = content?.kind === "unsupported" ? content.reason : null;
-          note.textContent = error ? errText(error) : reason
-            || "UTF-8-Text bis 1 MiB, PNG/JPEG bis 8 MiB und 24 Millionen Pixel. Schließen blendet die Vorschau aus; der begrenzte Lesevorgang läuft bis zum Abschluss weiter.";
+          note.textContent = error ? errText(error) : reason || t("ws.preview.limitsNote");
           body.append(note);
         }
-        if (content?.kind === "image") details.textContent += ` · ${content.width} × ${content.height} Pixel`;
+        if (content?.kind === "image") {
+          details.textContent += ` · ${t("ws.preview.imageDimensions", { width: content.width, height: content.height })}`;
+        }
         if (result?.limitations?.length) {
           const limitations = document.createElement("p");
           limitations.className = "file-preview-note";
@@ -84,19 +86,19 @@ export function createFilePreviewUi({ panes, selectedEntries, endpointFor, showD
         buttons.replaceChildren();
         const closeButton = document.createElement("button");
         closeButton.className = "btn ghost";
-        closeButton.textContent = "Schließen";
+        closeButton.textContent = t("ws.common.close");
         closeButton.addEventListener("click", close);
         buttons.append(closeButton);
         if (result || error) {
           const external = document.createElement("button");
           external.className = "btn primary";
-          external.textContent = "Mit System-App öffnen";
+          external.textContent = t("ws.preview.openWithSystemApp");
           external.addEventListener("click", openExternal);
           buttons.append(external);
         }
         return { focusTarget: closeButton, onEscape: close };
       };
-      void Promise.resolve().then(() => invoke("prepare_file_preview", { request })).then(result => {
+      void loadFilePreview(request).then(result => {
         if (!closed) replaceModal(token, () => render(result));
       }).catch(error => {
         if (!closed) replaceModal(token, () => render(null, error));
@@ -107,19 +109,24 @@ export function createFilePreviewUi({ panes, selectedEntries, endpointFor, showD
   return { open };
 }
 
+/** @param {FilePreviewRequest} request */
+export async function loadFilePreview(request) {
+  return invoke("prepare_file_preview", { request });
+}
+
 /**
  * Gemeinsame passive Darstellung; Typ und Daten stammen aus der Backendprüfung.
  * @param {HTMLElement} container
  * @param {PreviewContent | null | undefined} content
  */
-export function renderPassivePreviewContent(container, content, { name = "", imageError = "Das Bild konnte nicht dekodiert werden." } = {}) {
+export function renderPassivePreviewContent(container, content, { name = "", imageError = t("ws.preview.imageDecodeError") } = {}) {
   if (content?.kind === "text") {
     const text = document.createElement("pre");
     text.className = "file-preview-text";
     text.tabIndex = 0;
     text.setAttribute("role", "region");
-    text.setAttribute("aria-label", "Dateiinhalt als Text");
-    text.textContent = content.text || "(Leere Datei)";
+    text.setAttribute("aria-label", t("ws.preview.textAria"));
+    text.textContent = content.text || t("ws.preview.emptyFile");
     container.append(text);
     return true;
   }

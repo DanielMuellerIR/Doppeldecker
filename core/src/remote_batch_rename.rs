@@ -4,6 +4,7 @@ use crate::batch_rename::{
     validate_batch_rename_request, BatchRenameOptions, BatchRenameReport, BatchRenameRow,
     BatchRenameStatus, PLAN_LIFETIME,
 };
+use crate::i18n::{is_en, tr};
 use crate::{
     Cancel, ErrorCode, ProviderEndpoint, ProviderKind, RenameExecutionClass, RenameOutcome,
 };
@@ -55,7 +56,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         Err(crate::coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "Remote-Stapel abgebrochen",
+            tr("Remote-Stapel abgebrochen", "Remote batch cancelled"),
         ))
     } else {
         Ok(())
@@ -65,7 +66,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
 // Die Protokollfassaden behalten eigene Typen und öffentliche Namen, teilen
 // aber Validierung, Vorschau und Ausführung über denselben Stapel.
 macro_rules! define_remote_batch_rename {
-    ($prepared:ident, $validate:ident, $kind:ident, $wrong_provider:literal) => {
+    ($prepared:ident, $validate:ident, $kind:ident, $wrong_provider_de:literal, $wrong_provider_en:literal) => {
         use std::io;
         use $crate::batch_rename::{BatchRenameOptions, BatchRenameReport, BatchRenameRow};
         use $crate::remote_batch_rename::PreparedRemoteBatchRename;
@@ -91,7 +92,7 @@ macro_rules! define_remote_batch_rename {
                         options,
                         cancel,
                         ProviderKind::$kind,
-                        $wrong_provider,
+                        $crate::i18n::tr($wrong_provider_de, $wrong_provider_en),
                     )?,
                 })
             }
@@ -153,7 +154,10 @@ impl PreparedRemoteBatchRename {
         let identity = context.root_identity(&root)?;
         let parents = endpoint.remote_batch_parents(cancel)?;
         let listing = context.list_complete(&root)?;
-        crate::fileops::require_complete_safe_listing(&listing, "Remote-Stapelbestand")?;
+        crate::fileops::require_complete_safe_listing(
+            &listing,
+            tr("Remote-Stapelbestand", "Remote batch listing"),
+        )?;
         if endpoint.kind() == ProviderKind::WebDav {
             crate::WebDavVfs::validate_batch_rename_listing(&listing.entries)?;
         }
@@ -180,15 +184,19 @@ impl PreparedRemoteBatchRename {
                     .as_ref()
                     .is_some_and(|expected| crate::batch_rename::same_source(expected, &entry))
                 {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "Remote-Quelle änderte sich zwischen Listing und Vorbereitung",
-                    ));
+                        "Remote source changed between listing and preparation",
+                    )));
                 }
                 if entry.is_symlink || (!entry.is_file && !entry.is_dir) {
                     set_status(
                         row,
                         BatchRenameStatus::Blocked,
-                        "Quelle ist kein belegter regulärer Eintrag",
+                        tr(
+                            "Quelle ist kein belegter regulärer Eintrag",
+                            "Source is not a verified regular entry",
+                        ),
                     );
                 } else {
                     *proof = Some((entry, observed));
@@ -204,8 +212,23 @@ impl PreparedRemoteBatchRename {
         for cycle in &cycles {
             for &index in &cycle.members {
                 if proofs[index].is_some() {
-                    set_status(&mut rows[index], BatchRenameStatus::Ready, format!(
-                        "Dateinamenzyklus über Zwischenname „{}“; {} einzelne Rename-Schritte, kein atomarer Gesamttausch. Teiländerungen bleiben zur manuellen Prüfung erhalten.", cycle.temp_name, cycle.members.len()+1));
+                    set_status(
+                        &mut rows[index],
+                        BatchRenameStatus::Ready,
+                        if is_en() {
+                            format!(
+                                "File name cycle via temporary name \"{}\"; {} individual rename steps, no atomic overall swap. Partial changes remain for manual inspection.",
+                                cycle.temp_name,
+                                cycle.members.len() + 1
+                            )
+                        } else {
+                            format!(
+                                "Dateinamenzyklus über Zwischenname „{}“; {} einzelne Rename-Schritte, kein atomarer Gesamttausch. Teiländerungen bleiben zur manuellen Prüfung erhalten.",
+                                cycle.temp_name,
+                                cycle.members.len() + 1
+                            )
+                        },
+                    );
                     dependencies[index].clear();
                     execution_order.push(index);
                 }
@@ -216,7 +239,7 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut rows[index],
                     BatchRenameStatus::Ready,
-                    SMB_SPELLING_PREVIEW,
+                    smb_spelling_preview(),
                 );
                 execution_order.push(index);
             }
@@ -226,7 +249,7 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut rows[index],
                     BatchRenameStatus::Ready,
-                    SFTP_SPELLING_PREVIEW,
+                    sftp_spelling_preview(),
                 );
                 execution_order.push(index);
             }
@@ -236,7 +259,7 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut rows[index],
                     BatchRenameStatus::Ready,
-                    FTP_SPELLING_PREVIEW,
+                    ftp_spelling_preview(),
                 );
                 execution_order.push(index);
             }
@@ -249,7 +272,10 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut rows[index],
                     BatchRenameStatus::Ready,
-                    "WebDAV-Schreibweise mit einem bedingten MOVE ändern, sofern der Server sie zulässt",
+                    tr(
+                        "WebDAV-Schreibweise mit einem bedingten MOVE ändern, sofern der Server sie zulässt",
+                        "Change WebDAV spelling with one conditional MOVE if allowed by the server",
+                    ),
                 );
                 dependencies[index].clear();
                 execution_order.push(index);
@@ -258,9 +284,10 @@ impl PreparedRemoteBatchRename {
         if context.root_identity(&root)? != identity
             || endpoint.remote_batch_parents(cancel)? != parents
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "Remote-Eltern oder Sitzung änderten sich während der Vorbereitung",
-            ));
+                "Remote parents or session changed during preparation",
+            )));
         }
         let (class, mut limitations) = if endpoint.kind() == ProviderKind::WebDav {
             let crate::RenameInteractionContract::Confirmed {
@@ -279,18 +306,21 @@ impl PreparedRemoteBatchRename {
                 _ => unreachable!("Provider wurde vor Zugriff validiert"),
             };
             if capabilities.execution_class() != Some(class) {
-                return Err(drift("Remote-Renameklasse änderte sich"));
+                return Err(drift(tr(
+                    "Remote-Renameklasse änderte sich",
+                    "Remote rename class changed",
+                )));
             }
             (class, capabilities.limitations)
         };
         if spelling.iter().any(Option::is_some) {
-            limitations.push(SMB_SPELLING_LIMITATION.into());
+            limitations.push(smb_spelling_limitation().into());
         }
         if sftp_spelling.iter().any(|candidate| *candidate) {
-            limitations.push(SFTP_SPELLING_LIMITATION.into());
+            limitations.push(sftp_spelling_limitation().into());
         }
         if ftp_spelling.iter().any(|candidate| *candidate) {
-            limitations.push(FTP_SPELLING_LIMITATION.into());
+            limitations.push(ftp_spelling_limitation().into());
         }
         Ok(Self {
             endpoint: endpoint.clone(),
@@ -347,7 +377,13 @@ impl PreparedRemoteBatchRename {
         }
         let mut stop: Option<String> = None;
         if self.is_expired() {
-            stop = Some("Vorschau ist älter als zehn Minuten; erneut vorbereiten".into());
+            stop = Some(
+                tr(
+                    "Vorschau ist älter als zehn Minuten; erneut vorbereiten",
+                    "Preview is older than ten minutes; prepare again",
+                )
+                .into(),
+            );
         }
         let smb = self.endpoint.kind() == ProviderKind::Smb;
         let total = self.execution_order.len();
@@ -360,7 +396,10 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut self.rows[index],
                     BatchRenameStatus::Cancelled,
-                    "Vor dieser Namensänderung abgebrochen; unverändert",
+                    tr(
+                        "Vor dieser Namensänderung abgebrochen; unverändert",
+                        "Cancelled before this rename; unchanged",
+                    ),
                 );
                 continue;
             }
@@ -368,7 +407,11 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut self.rows[index],
                     BatchRenameStatus::FailedUnchanged,
-                    format!("Nicht begonnen: {reason}"),
+                    if is_en() {
+                        format!("Not started: {reason}")
+                    } else {
+                        format!("Nicht begonnen: {reason}")
+                    },
                 );
                 continue;
             }
@@ -381,7 +424,14 @@ impl PreparedRemoteBatchRename {
                 continue;
             }
             if dependency_failed(&self.rows, &self.dependencies[index]) {
-                set_status(&mut self.rows[index], BatchRenameStatus::FailedUnchanged, "Nicht ausgeführt: Eine vorausgehende Umbenennung hat den Zielnamen nicht nachweislich freigemacht");
+                set_status(
+                    &mut self.rows[index],
+                    BatchRenameStatus::FailedUnchanged,
+                    tr(
+                        "Nicht ausgeführt: Eine vorausgehende Umbenennung hat den Zielnamen nicht nachweislich freigemacht",
+                        "Not executed: a preceding rename did not demonstrably free the target name",
+                    ),
+                );
                 on_progress(completed + 1, total);
                 continue;
             }
@@ -395,9 +445,10 @@ impl PreparedRemoteBatchRename {
                 if context.root_identity(&self.root)? != self.identity
                     || self.endpoint.remote_batch_parents(&attempt)? != self.parents
                 {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "Remote-Sitzung, Root oder Eltern änderten sich seit der Vorschau",
-                    ));
+                        "Remote session, root, or parents changed since the preview",
+                    )));
                 }
                 Ok(context)
             })();
@@ -421,9 +472,10 @@ impl PreparedRemoteBatchRename {
             let source_check = (|| {
                 let (_, fresh) = self.endpoint.remote_batch_source(&old, &attempt)?;
                 if self.proofs[index].as_ref().map(|proof| proof.1) != Some(fresh) {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "Remote-Quellattribute änderten sich seit der Vorschau",
-                    ));
+                        "Remote source attributes changed since the preview",
+                    )));
                 }
                 Ok(())
             })();
@@ -444,7 +496,10 @@ impl PreparedRemoteBatchRename {
                 set_status(
                     &mut self.rows[index],
                     BatchRenameStatus::Cancelled,
-                    "Vor der Namensänderung abgebrochen; unverändert",
+                    tr(
+                        "Vor der Namensänderung abgebrochen; unverändert",
+                        "Cancelled before rename; unchanged",
+                    ),
                 );
                 continue;
             }
@@ -473,7 +528,10 @@ impl PreparedRemoteBatchRename {
                     Ok(()) => set_status(
                         &mut self.rows[index],
                         BatchRenameStatus::Renamed,
-                        "Zielschreibweise und SMB-File-ID bestätigt; Best Effort",
+                        tr(
+                            "Zielschreibweise und SMB-File-ID bestätigt; Best Effort",
+                            "Target spelling and SMB File ID confirmed; best effort",
+                        ),
                     ),
                     Err(error) => {
                         let code = crate::error_code(&error);
@@ -503,7 +561,10 @@ impl PreparedRemoteBatchRename {
                         &item.entry,
                     ) || context.root_identity(&self.root)? != self.identity
                     {
-                        return Err(drift("FTP-Quelle, Root oder Sitzung änderten sich vor der Schreibweisenänderung"));
+                        return Err(drift(tr(
+                            "FTP-Quelle, Root oder Sitzung änderten sich vor der Schreibweisenänderung",
+                            "FTP source, root, or session changed before spelling change",
+                        )));
                     }
                     check_cancel(cancel)
                 })();
@@ -550,7 +611,10 @@ impl PreparedRemoteBatchRename {
                     set_status(
                         &mut self.rows[index],
                         BatchRenameStatus::FailedUnchanged,
-                        "Zielname ist inzwischen belegt; unverändert",
+                        tr(
+                            "Zielname ist inzwischen belegt; unverändert",
+                            "Target name is now taken; unchanged",
+                        ),
                     );
                     self.rows[index].code = Some(ErrorCode::AlreadyExists);
                 }
@@ -572,14 +636,29 @@ impl PreparedRemoteBatchRename {
                             Ok(refresh) => {
                                 self.identity = refresh.identity;
                                 self.parents = Some(refresh.parents);
-                                set_status(&mut self.rows[index], BatchRenameStatus::Renamed,
-                                    "Zielschreibweise und beobachtbare FTP-/FTPS-Quellattribute bestätigt; Best Effort");
+                                set_status(
+                                    &mut self.rows[index],
+                                    BatchRenameStatus::Renamed,
+                                    tr(
+                                        "Zielschreibweise und beobachtbare FTP-/FTPS-Quellattribute bestätigt; Best Effort",
+                                        "Target spelling and observable FTP/FTPS source attributes confirmed; best effort",
+                                    ),
+                                );
                             }
                             Err(error) => {
-                                let error = crate::error::with_recovery_context(crate::coded_error(
-                                    io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                                    format!("FTP-/FTPS-Rename gemeldet, exakter Abschluss unklar: {error}")),
-                                    &[&error], &[&old, &new_path]);
+                                let error = crate::error::with_recovery_context(
+                                    crate::coded_error(
+                                        io::ErrorKind::Other,
+                                        ErrorCode::OutcomeUnclear,
+                                        if is_en() {
+                                            format!("FTP/FTPS rename reported, exact outcome unclear: {error}")
+                                        } else {
+                                            format!("FTP-/FTPS-Rename gemeldet, exakter Abschluss unklar: {error}")
+                                        },
+                                    ),
+                                    &[&error],
+                                    &[&old, &new_path],
+                                );
                                 stop = Some(error.to_string());
                                 set_status(
                                     &mut self.rows[index],
@@ -606,27 +685,48 @@ impl PreparedRemoteBatchRename {
                             )?;
                             let current = self.endpoint.remote_batch_parents(&attempt)?;
                             match (&self.parents, &current) {
-                                (Some(old), Some(new)) if old.own_rename_refresh(new) => {},
-                                _ => return Err(drift("SFTP-Elternbeleg änderte sich außerhalb der eigenen Namenswirkung")),
+                                (Some(old), Some(new)) if old.own_rename_refresh(new) => {}
+                                _ => {
+                                    return Err(drift(tr(
+                                        "SFTP-Elternbeleg änderte sich außerhalb der eigenen Namenswirkung",
+                                        "SFTP parent proof changed outside our own rename operation",
+                                    )));
+                                }
                             }
                             if context.root_identity(&self.root)? != self.identity {
-                                return Err(drift(
+                                return Err(drift(tr(
                                     "SFTP-Root oder Sitzung änderte sich beim Abschluss",
-                                ));
+                                    "SFTP root or session changed on completion",
+                                )));
                             }
                             Ok(current)
                         })();
                         match readback {
                             Ok(current) => {
                                 self.parents = current;
-                                set_status(&mut self.rows[index], BatchRenameStatus::Renamed,
-                                    "Zielschreibweise und beobachtbare SFTP-Quellattribute bestätigt; Best Effort");
+                                set_status(
+                                    &mut self.rows[index],
+                                    BatchRenameStatus::Renamed,
+                                    tr(
+                                        "Zielschreibweise und beobachtbare SFTP-Quellattribute bestätigt; Best Effort",
+                                        "Target spelling and observable SFTP source attributes confirmed; best effort",
+                                    ),
+                                );
                             }
                             Err(error) => {
-                                let error = crate::error::with_recovery_context(crate::coded_error(
-                                    io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
-                                    format!("SFTP-Rename gemeldet, exakter Abschluss unklar: {error}")),
-                                    &[&error], &[&old, &new_path]);
+                                let error = crate::error::with_recovery_context(
+                                    crate::coded_error(
+                                        io::ErrorKind::Other,
+                                        ErrorCode::OutcomeUnclear,
+                                        if is_en() {
+                                            format!("SFTP rename reported, exact outcome unclear: {error}")
+                                        } else {
+                                            format!("SFTP-Rename gemeldet, exakter Abschluss unklar: {error}")
+                                        },
+                                    ),
+                                    &[&error],
+                                    &[&old, &new_path],
+                                );
                                 stop = Some(error.to_string());
                                 set_status(
                                     &mut self.rows[index],
@@ -648,12 +748,27 @@ impl PreparedRemoteBatchRename {
                                 proof.0.inode.is_some()
                                     && crate::batch_rename::same_source(&proof.0, &entry)
                             }) {
-                                return Err(drift("SMB-Ziel besitzt nach Rename nicht die bestätigte File-ID und Metadaten"));
+                                return Err(drift(tr(
+                                    "SMB-Ziel besitzt nach Rename nicht die bestätigte File-ID und Metadaten",
+                                    "SMB target does not have the confirmed File ID and metadata after rename",
+                                )));
                             }
                             Ok(())
                         })();
                         if let Err(error) = readback {
-                            let error = crate::error::with_recovery_context(crate::coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear, format!("SMB-Renameantwort bestätigt, Zielidentität unklar: {error}")), &[&error], &[&old, &new_path]);
+                            let error = crate::error::with_recovery_context(
+                                crate::coded_error(
+                                    io::ErrorKind::Other,
+                                    ErrorCode::OutcomeUnclear,
+                                    if is_en() {
+                                        format!("SMB rename response confirmed, target identity unclear: {error}")
+                                    } else {
+                                        format!("SMB-Renameantwort bestätigt, Zielidentität unklar: {error}")
+                                    },
+                                ),
+                                &[&error],
+                                &[&old, &new_path],
+                            );
                             set_status(
                                 &mut self.rows[index],
                                 BatchRenameStatus::OutcomeUnclear,
@@ -670,9 +785,15 @@ impl PreparedRemoteBatchRename {
                         &mut self.rows[index],
                         BatchRenameStatus::Renamed,
                         if self.class == RenameExecutionClass::BestEffort {
-                            "Umbenannt; Best-Effort-Readback bestätigt"
+                            tr(
+                                "Umbenannt; Best-Effort-Readback bestätigt",
+                                "Renamed; best-effort readback confirmed",
+                            )
                         } else {
-                            "Umbenannt; SMB-No-Replace und File-ID-Readback bestätigt"
+                            tr(
+                                "Umbenannt; SMB-No-Replace und File-ID-Readback bestätigt",
+                                "Renamed; SMB no-replace and File ID readback confirmed",
+                            )
                         },
                     );
                     if let Some(refreshed) = refreshed {
@@ -683,15 +804,19 @@ impl PreparedRemoteBatchRename {
                     }
                     let refresh = (|| {
                         if context.root_identity(&self.root)? != self.identity {
-                            return Err(drift(
+                            return Err(drift(tr(
                                 "Remote-Sitzung änderte sich nach der Namensänderung",
-                            ));
+                                "Remote session changed after rename",
+                            )));
                         }
                         let current = self.endpoint.remote_batch_parents(&attempt)?;
                         match (&self.parents, &current) {
                             (Some(old), Some(new)) if old.own_rename_refresh(new) => Ok(current),
                             (None, None) => Ok(current),
-                            _ => Err(drift("Remote-Elternbeleg änderte sich außerhalb der eigenen Namenswirkung")),
+                            _ => Err(drift(tr(
+                                "Remote-Elternbeleg änderte sich außerhalb der eigenen Namenswirkung",
+                                "Remote parent proof changed outside our own rename operation",
+                            ))),
                         }
                     })();
                     match refresh {
@@ -726,20 +851,36 @@ impl PreparedRemoteBatchRename {
     }
 }
 
-const FTP_SPELLING_PREVIEW: &str = "FTP-/FTPS-Schreibweise über gewöhnliches Best-Effort-Rename ändern, sofern der Server sie zulässt";
-const FTP_SPELLING_LIMITATION: &str = "FTP-/FTPS-Schreibweisenänderungen verwenden den gewöhnlichen Renameweg mit höchstens einem RNFR/RNTO-Paar. Erfolg verlangt den exakten neuen Rohnamen im vollständigen MLSD-Bestand und passende beobachtbare Quellattribute. Der Server kann die Schreibweise verweigern. FTP liefert hier keine stabile Objekt-ID oder atomare Quell-/Elternbindung; zwischen frischem Zielcheck und RNTO bleibt ein Kollisionsfenster. Kein Tempname, Wiederholversuch oder zusätzlicher überschreibender Ersatzweg.";
+fn ftp_spelling_preview() -> &'static str {
+    tr(
+        "FTP-/FTPS-Schreibweise über gewöhnliches Best-Effort-Rename ändern, sofern der Server sie zulässt",
+        "Change FTP/FTPS spelling via ordinary best-effort rename if allowed by the server",
+    )
+}
+
+fn ftp_spelling_limitation() -> &'static str {
+    tr(
+        "FTP-/FTPS-Schreibweisenänderungen verwenden den gewöhnlichen Renameweg mit höchstens einem RNFR/RNTO-Paar. Erfolg verlangt den exakten neuen Rohnamen im vollständigen MLSD-Bestand und passende beobachtbare Quellattribute. Der Server kann die Schreibweise verweigern. FTP liefert hier keine stabile Objekt-ID oder atomare Quell-/Elternbindung; zwischen frischem Zielcheck und RNTO bleibt ein Kollisionsfenster. Kein Tempname, Wiederholversuch oder zusätzlicher überschreibender Ersatzweg.",
+        "FTP/FTPS spelling changes use the ordinary rename path with at most one RNFR/RNTO pair. Success requires the exact new raw name in the complete MLSD listing and matching observable source attributes. The server may reject the spelling. FTP provides no stable object ID or atomic source/parent binding here; a collision window remains between the fresh target check and RNTO. No temporary name, retry, or overwriting fallback path.",
+    )
+}
 
 fn ftp_spelling_member<'a>(
     listing: &'a crate::vfs::CompleteDirectoryListing,
     name: &str,
 ) -> io::Result<&'a crate::vfs::ProofListEntry> {
-    crate::fileops::require_complete_safe_listing(listing, "FTP-Schreibweisenbeleg")?;
+    crate::fileops::require_complete_safe_listing(
+        listing,
+        tr("FTP-Schreibweisenbeleg", "FTP spelling proof"),
+    )?;
     let folded = crate::remote_rename::folded_name(name);
     let mut group = listing
         .entries
         .iter()
         .filter(|item| crate::remote_rename::folded_name(&item.entry.name) == folded);
-    let item = group.next().ok_or_else(|| drift("FTP-Rohname fehlt"))?;
+    let item = group
+        .next()
+        .ok_or_else(|| drift(tr("FTP-Rohname fehlt", "FTP raw name missing")))?;
     if group.next().is_some()
         || item.raw_name != name.as_bytes()
         || item.entry.name != name
@@ -747,9 +888,10 @@ fn ftp_spelling_member<'a>(
         || item.entry.is_symlink
         || (!item.entry.is_file && !item.entry.is_dir)
     {
-        return Err(drift(
+        return Err(drift(tr(
             "FTP-Namensgruppe ist nicht exakt und eindeutig belegt",
-        ));
+            "FTP name group is not exact and uniquely verified",
+        )));
     }
     Ok(item)
 }
@@ -812,19 +954,29 @@ fn verify_ftp_spelling(
     let listing = context.list_complete(proof.root)?;
     let item = ftp_spelling_member(&listing, &proof.row.new_name)?;
     if !same_ftp_source_facts(proof.source, &item.entry) {
-        return Err(drift(
+        return Err(drift(tr(
             "FTP-Abschluss besitzt nicht die erwarteten Quellattribute",
-        ));
+            "FTP completion does not have the expected source attributes",
+        )));
     }
-    let parents = read_parents()?.ok_or_else(|| drift("FTP-Elternbeleg fehlt beim Abschluss"))?;
+    let parents = read_parents()?.ok_or_else(|| {
+        drift(tr(
+            "FTP-Elternbeleg fehlt beim Abschluss",
+            "FTP parent proof missing on completion",
+        ))
+    })?;
     if !proof.parents.own_rename_refresh(&parents) {
-        return Err(drift(
+        return Err(drift(tr(
             "FTP-Elternbeleg änderte sich außerhalb der eigenen Namenswirkung",
-        ));
+            "FTP parent proof changed outside our own rename operation",
+        )));
     }
     let identity = context.root_identity(proof.root)?;
     if identity != *proof.identity {
-        return Err(drift("FTP-Root oder Sitzung änderte sich beim Abschluss"));
+        return Err(drift(tr(
+            "FTP-Root oder Sitzung änderte sich beim Abschluss",
+            "FTP root or session changed on completion",
+        )));
     }
     // Der bestätigte eigene Rename kann Pane-Größe/Zeit ändern. Den neuen Beleg
     // vollständig übernehmen, statt ihn nochmals mit den alten Vollwerten zu prüfen.
@@ -864,21 +1016,36 @@ fn webdav_spelling_candidates(
         .collect()
 }
 
-const SFTP_SPELLING_PREVIEW: &str =
-    "SFTP-Schreibweise über gewöhnliches Best-Effort-Rename ändern, sofern der Server sie zulässt";
-const SFTP_SPELLING_LIMITATION: &str = "SFTP-Schreibweisenänderungen verwenden den gewöhnlichen Renameweg mit höchstens einem Standard-RENAME. Ein bereits aufgelöster Zielalias kann die Aktion vor dem Request blockieren; der Server darf sie ablehnen. Erfolg verlangt den exakten neuen Rohnamen und passende beobachtbare Quellattribute. SFTP v3 liefert keine stabile Objekt-ID oder atomare Quell-/Elternbindung. Kein Tempname, Wiederholversuch oder überschreibender Ersatzweg.";
+fn sftp_spelling_preview() -> &'static str {
+    tr(
+        "SFTP-Schreibweise über gewöhnliches Best-Effort-Rename ändern, sofern der Server sie zulässt",
+        "Change SFTP spelling via ordinary best-effort rename if allowed by the server",
+    )
+}
+
+fn sftp_spelling_limitation() -> &'static str {
+    tr(
+        "SFTP-Schreibweisenänderungen verwenden den gewöhnlichen Renameweg mit höchstens einem Standard-RENAME. Ein bereits aufgelöster Zielalias kann die Aktion vor dem Request blockieren; der Server darf sie ablehnen. Erfolg verlangt den exakten neuen Rohnamen und passende beobachtbare Quellattribute. SFTP v3 liefert keine stabile Objekt-ID oder atomare Quell-/Elternbindung. Kein Tempname, Wiederholversuch oder überschreibender Ersatzweg.",
+        "SFTP spelling changes use the ordinary rename path with at most one standard RENAME. An already-resolved target alias may block the action before the request; the server may reject it. Success requires the exact new raw name and matching observable source attributes. SFTP v3 provides no stable object ID or atomic source/parent binding. No temporary name, retry, or overwriting fallback path.",
+    )
+}
 
 fn sftp_spelling_member<'a>(
     listing: &'a crate::vfs::CompleteDirectoryListing,
     name: &str,
 ) -> io::Result<&'a crate::vfs::ProofListEntry> {
-    crate::fileops::require_complete_safe_listing(listing, "SFTP-Schreibweisenbeleg")?;
+    crate::fileops::require_complete_safe_listing(
+        listing,
+        tr("SFTP-Schreibweisenbeleg", "SFTP spelling proof"),
+    )?;
     let folded = crate::remote_rename::folded_name(name);
     let mut group = listing
         .entries
         .iter()
         .filter(|item| crate::remote_rename::folded_name(&item.entry.name) == folded);
-    let item = group.next().ok_or_else(|| drift("SFTP-Rohname fehlt"))?;
+    let item = group
+        .next()
+        .ok_or_else(|| drift(tr("SFTP-Rohname fehlt", "SFTP raw name missing")))?;
     // Auch gleiche Attribute machen zwei echte Namen nicht zu einer Quelle.
     // Andere Hardlinks außerhalb dieser Gruppe sind hierfür unerheblich.
     if group.next().is_some()
@@ -888,9 +1055,10 @@ fn sftp_spelling_member<'a>(
         || item.entry.is_symlink
         || (!item.entry.is_file && !item.entry.is_dir)
     {
-        return Err(drift(
+        return Err(drift(tr(
             "SFTP-Namensgruppe ist nicht exakt und eindeutig belegt",
-        ));
+            "SFTP name group is not exact and uniquely verified",
+        )));
     }
     Ok(item)
 }
@@ -939,28 +1107,44 @@ fn verify_sftp_spelling(
         || source.1 != digest
         || context.root_identity(root)? != *identity
     {
-        return Err(drift(
+        return Err(drift(tr(
             "SFTP-Abschluss besitzt nicht die erwarteten Quellattribute, Root oder Sitzung",
-        ));
+            "SFTP completion does not have the expected source attributes, root, or session",
+        )));
     }
     Ok(())
 }
 
-const SMB_SPELLING_PREVIEW: &str =
-    "SMB-Schreibweise mit einem No-Replace-Versuch ändern, sofern der Server sie zulässt";
-const SMB_SPELLING_LIMITATION: &str = "SMB-Schreibweisenänderungen laufen als Best Effort: genau ein serverseitiger No-Replace-Versuch und vollständiger Rohname-/File-ID-Readback. Der Server kann die Schreibweise verweigern. Das Öffnen der Quelle bleibt pfadbasiert; keine atomare Quell- oder Elternbindung und keine lückenlose Namespacehistorie. Kein Tempname, Wiederholversuch oder automatischer Rücktausch. Pro versuchter Schreibweisenzeile werden zwei vollständige Elternlistings gelesen; ohne Directory-FLUSH ist keine dauerhafte Speicherung zugesichert.";
+fn smb_spelling_preview() -> &'static str {
+    tr(
+        "SMB-Schreibweise mit einem No-Replace-Versuch ändern, sofern der Server sie zulässt",
+        "Change SMB spelling with one no-replace attempt if allowed by the server",
+    )
+}
+
+fn smb_spelling_limitation() -> &'static str {
+    tr(
+        "SMB-Schreibweisenänderungen laufen als Best Effort: genau ein serverseitiger No-Replace-Versuch und vollständiger Rohname-/File-ID-Readback. Der Server kann die Schreibweise verweigern. Das Öffnen der Quelle bleibt pfadbasiert; keine atomare Quell- oder Elternbindung und keine lückenlose Namespacehistorie. Kein Tempname, Wiederholversuch oder automatischer Rücktausch. Pro versuchter Schreibweisenzeile werden zwei vollständige Elternlistings gelesen; ohne Directory-FLUSH ist keine dauerhafte Speicherung zugesichert.",
+        "SMB spelling changes run as best effort: one server-side no-replace attempt and complete raw name/File ID readback. The server may reject the spelling. Opening the source remains path-based; no atomic source or parent binding and no gapless namespace history. No temporary name, retry, or automatic swap-back. Two complete parent listings are read per attempted spelling row; durable storage is not guaranteed without directory FLUSH.",
+    )
+}
 
 fn spelling_member<'a>(
     listing: &'a crate::vfs::CompleteDirectoryListing,
     name: &str,
 ) -> io::Result<&'a crate::vfs::ProofListEntry> {
-    crate::fileops::require_complete_safe_listing(listing, "SMB-Schreibweisenbeleg")?;
+    crate::fileops::require_complete_safe_listing(
+        listing,
+        tr("SMB-Schreibweisenbeleg", "SMB spelling proof"),
+    )?;
     let folded = crate::remote_rename::folded_name(name);
     let mut group = listing
         .entries
         .iter()
         .filter(|item| crate::remote_rename::folded_name(&item.entry.name) == folded);
-    let item = group.next().ok_or_else(|| drift("SMB-Rohname fehlt"))?;
+    let item = group
+        .next()
+        .ok_or_else(|| drift(tr("SMB-Rohname fehlt", "SMB raw name missing")))?;
     if group.next().is_some()
         || item.raw_name != name.as_bytes()
         || item.entry.name != name
@@ -972,9 +1156,10 @@ fn spelling_member<'a>(
         || item.entry.is_symlink
         || (!item.entry.is_file && !item.entry.is_dir)
     {
-        return Err(drift(
+        return Err(drift(tr(
             "SMB-Namensgruppe ist nicht exakt und eindeutig mit File-ID belegt",
-        ));
+            "SMB name group is not exact and uniquely verified with File ID",
+        )));
     }
     Ok(item)
 }
@@ -995,9 +1180,9 @@ fn smb_spelling_candidates(
                 return None;
             }
             match spelling_member(listing, &row.old_name).and_then(|item| {
-                item.provider_token
-                    .clone()
-                    .ok_or_else(|| drift("SMB-Quellversion fehlt"))
+                item.provider_token.clone().ok_or_else(|| {
+                    drift(tr("SMB-Quellversion fehlt", "SMB source version missing"))
+                })
             }) {
                 Ok(token) => Some(token),
                 Err(error) => {
@@ -1035,19 +1220,27 @@ fn execute_smb_spelling(
         || old.provider_token.as_deref() != Some(token)
         || context.root_identity(root)? != *identity
     {
-        return Err(drift(
+        return Err(drift(tr(
             "SMB-Quelle, Root oder Sitzung änderte sich vor der Wirkung",
-        ));
+            "SMB source, root, or session changed before execution",
+        )));
     }
     let to = root.join(&row.new_name);
     let unclear = |message: String| {
         crate::coded_error(
             io::ErrorKind::Other,
             ErrorCode::OutcomeUnclear,
-            format!(
-                "{message}; Namen „{}“ und „{}“ prüfen; kein automatischer Wiederholversuch",
-                row.old_name, row.new_name
-            ),
+            if is_en() {
+                format!(
+                    "{message}; check names \"{}\" and \"{}\"; no automatic retry",
+                    row.old_name, row.new_name
+                )
+            } else {
+                format!(
+                    "{message}; Namen „{}“ und „{}“ prüfen; kein automatischer Wiederholversuch",
+                    row.old_name, row.new_name
+                )
+            },
         )
     };
     // Nur diese Primitive liefert einen bestätigten SET_INFO-Ack. Ein Fehler nach
@@ -1058,26 +1251,45 @@ fn execute_smb_spelling(
         .as_ref()
         .is_err_and(|error| crate::error_code(error) == ErrorCode::OutcomeUnclear)
     {
-        return Err(unclear(format!(
-            "SMB-Mutationsausgang unklar: {}",
-            mutation.unwrap_err()
-        )));
+        let err = mutation.unwrap_err();
+        return Err(unclear(if is_en() {
+            format!("SMB mutation outcome unclear: {err}")
+        } else {
+            format!("SMB-Mutationsausgang unklar: {err}")
+        }));
     }
     if mutation.is_ok() {
-        let current = context
-            .stat(&to)
-            .map_err(|error| unclear(format!("SMB-Zielreadback fehlgeschlagen: {error}")))?;
+        let current = context.stat(&to).map_err(|error| {
+            unclear(if is_en() {
+                format!("SMB target readback failed: {error}")
+            } else {
+                format!("SMB-Zielreadback fehlgeschlagen: {error}")
+            })
+        })?;
         if !crate::batch_rename::same_source(source, &current) {
-            return Err(unclear("SMB-Zielidentität stimmt nicht überein".into()));
+            return Err(unclear(
+                tr(
+                    "SMB-Zielidentität stimmt nicht überein",
+                    "SMB target identity does not match",
+                )
+                .into(),
+            ));
         }
-        context
-            .sync_dir(root)
-            .map_err(|error| unclear(format!("SMB-Elternsync fehlgeschlagen: {error}")))?;
+        context.sync_dir(root).map_err(|error| {
+            unclear(if is_en() {
+                format!("SMB parent sync failed: {error}")
+            } else {
+                format!("SMB-Elternsync fehlgeschlagen: {error}")
+            })
+        })?;
     }
     let final_state = (|| {
         let listing = context.list_complete(root)?;
         if context.root_identity(root)? != *identity {
-            return Err(drift("SMB-Root oder Sitzung änderte sich nach dem Versuch"));
+            return Err(drift(tr(
+                "SMB-Root oder Sitzung änderte sich nach dem Versuch",
+                "SMB root or session changed after the attempt",
+            )));
         }
         let expected_name = if mutation.is_ok() {
             &row.new_name
@@ -1088,13 +1300,20 @@ fn execute_smb_spelling(
         if !crate::batch_rename::same_source(source, &item.entry)
             || (mutation.is_err() && item.provider_token.as_deref() != Some(token))
         {
-            return Err(drift(
+            return Err(drift(tr(
                 "SMB-Abschluss besitzt nicht die erwartete Identität und Quellversion",
-            ));
+                "SMB completion does not have the expected identity and source version",
+            )));
         }
         Ok(())
     })();
-    final_state.map_err(|error| unclear(format!("SMB-Abschlussbeleg unklar: {error}")))?;
+    final_state.map_err(|error| {
+        unclear(if is_en() {
+            format!("SMB completion proof unclear: {error}")
+        } else {
+            format!("SMB-Abschlussbeleg unklar: {error}")
+        })
+    })?;
     mutation
 }
 

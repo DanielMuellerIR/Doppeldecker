@@ -4,7 +4,42 @@ use serde_json::Value;
 
 #[derive(Clone)]
 pub(crate) struct FrontendPayload<T>(pub(crate) T);
-pub(crate) type FrontendQueueSnapshot = FrontendPayload<doppeldecker_core::QueueSnapshot>;
+/// Die Freigabe stammt aus dem Core und gilt ausschließlich für diese Revision.
+/// Sie gehört nicht ins Journal oder in den wieder einlesbaren CLI-Vertrag.
+#[derive(Clone, Serialize)]
+pub(crate) struct FrontendQueueSnapshot {
+    #[serde(flatten)]
+    snapshot: FrontendPayload<doppeldecker_core::QueueSnapshot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dismissible_failures: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    finished_results: Vec<String>,
+}
+
+impl From<doppeldecker_core::QueueSnapshot> for FrontendQueueSnapshot {
+    fn from(mut snapshot: doppeldecker_core::QueueSnapshot) -> Self {
+        let dismissible_failures = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.can_dismiss_failure())
+            .map(|entry| entry.operation_id.clone())
+            .collect();
+        let finished_results = snapshot
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.state != doppeldecker_core::QueueState::Failed && entry.session_result()
+            })
+            .map(|entry| entry.operation_id.clone())
+            .collect();
+        snapshot.localize_display_errors();
+        Self {
+            snapshot: snapshot.into(),
+            dismissible_failures,
+            finished_results,
+        }
+    }
+}
 
 impl<T> From<T> for FrontendPayload<T> {
     fn from(value: T) -> Self {
@@ -20,8 +55,8 @@ impl<T: Serialize> Serialize for FrontendPayload<T> {
 }
 
 pub(crate) fn generated_source_display_label(label: &str, is_extraction: bool) -> &str {
-    if is_extraction && label == "ZIP-Auswahl" {
-        "Archivauswahl"
+    if is_extraction && matches!(label, "ZIP-Auswahl" | "Archivauswahl") {
+        doppeldecker_core::i18n::tr("Archivauswahl", "Archive selection")
     } else {
         label
     }
@@ -252,6 +287,7 @@ mod tests {
         }))
         .unwrap();
         let entry = doppeldecker_core::QueueEntry {
+            effect_free: None,
             generated_source: Some(generated_source),
             directory_stream_report: Default::default(),
             directory_dacl_report: Default::default(),

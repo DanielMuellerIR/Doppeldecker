@@ -1,4 +1,8 @@
 /** Beendet nur den eigenen Mock-Server und den eigenen Playwright-Browser. */
+export function pythonCommand() {
+  return process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+}
+
 export function createBrowserCleanup(server) {
   // Ein volles, ungelesenes HTTP-Log blockiert den Python-Server und damit auch
   // unabhängige Modulabrufe. Zusätzliche Diagnose-Listener erhalten die Daten weiter.
@@ -29,10 +33,10 @@ export function createBrowserCleanup(server) {
     closing ||= (async () => {
       const results = await Promise.allSettled([
         (async () => {
-          if (!serverClosed) server.kill("SIGTERM");
+          if (!serverClosed) server.kill(process.platform === "win32" ? undefined : "SIGTERM");
           await waitForServerExit();
           if (!serverClosed) {
-            server.kill("SIGKILL");
+            server.kill(process.platform === "win32" ? undefined : "SIGKILL");
             await waitForServerExit();
             if (!serverClosed) throw new Error("Eigener Mock-Server wurde nicht beendet.");
           }
@@ -45,13 +49,15 @@ export function createBrowserCleanup(server) {
     return closing;
   }
 
-  const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+  const signals = process.platform === "win32"
+    ? { SIGINT: 130, SIGTERM: 143 }
+    : { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
   const handlers = new Map(Object.entries(signals).map(([name, code]) => {
     const handler = () => {
       // Der Server muss schon vor einem möglicherweise noch laufenden
       // Browserstart sein Signal erhalten. Playwrights Exit-Cleanup räumt bei
       // Überschreiten der Frist auch seine getrennte Browser-Prozessgruppe auf.
-      server.kill("SIGTERM");
+      server.kill(process.platform === "win32" ? undefined : "SIGTERM");
       const deadline = setTimeout(() => process.exit(code), 5000);
       void close().catch(error => console.error(error)).finally(() => {
         clearTimeout(deadline);

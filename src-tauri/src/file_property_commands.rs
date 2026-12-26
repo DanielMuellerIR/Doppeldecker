@@ -8,6 +8,7 @@ use doppeldecker_core::file_properties::{
     change_local_ownership, change_local_permissions_recursive, resolve_local_owner_edit,
     OwnerEditRow, PermissionEditRow,
 };
+use doppeldecker_core::i18n::tr;
 use std::path::Path;
 use std::{collections::VecDeque, sync::Arc};
 use tauri::{Manager, WebviewWindow};
@@ -50,7 +51,10 @@ impl PropertyEditCache {
         if self.active.is_some() {
             return Err(AppError::new(
                 "busy",
-                "Eine Metadatenänderung dieses Fensters läuft bereits",
+                tr(
+                    "Eine Metadatenänderung dieses Fensters läuft bereits",
+                    "A metadata edit for this window is already running",
+                ),
             ));
         }
         let cancel = doppeldecker_core::Cancel::new();
@@ -65,13 +69,19 @@ impl PropertyEditCache {
         let Some((current, pending)) = &mut self.active else {
             return Err(AppError::new(
                 "interrupted",
-                "Metadatenänderung nicht mehr aktiv",
+                tr(
+                    "Metadatenänderung nicht mehr aktiv",
+                    "Metadata edit is no longer active",
+                ),
             ));
         };
         if current != id {
             return Err(AppError::new(
                 "interrupted",
-                "Andere Metadatenänderung aktiv",
+                tr(
+                    "Andere Metadatenänderung aktiv",
+                    "Another metadata edit is active",
+                ),
             ));
         }
         if pending.is_cancelled() {
@@ -149,7 +159,10 @@ fn validate_request_id(id: &str) -> Result<(), AppError> {
     {
         return Err(AppError::new(
             "invalid_input",
-            "Ungültige Metadatenänderungs-ID",
+            tr(
+                "Ungültige Metadatenänderungs-ID",
+                "Invalid metadata edit ID",
+            ),
         ));
     }
     Ok(())
@@ -173,11 +186,18 @@ fn parse_mode(value: &str) -> Result<u32, AppError> {
     if value.len() != 3 || !value.bytes().all(|byte| (b'0'..=b'7').contains(&byte)) {
         return Err(AppError::new(
             "invalid_input",
-            "Berechtigungen benötigen genau drei Oktalziffern von 0 bis 7",
+            tr(
+                "Berechtigungen benötigen genau drei Oktalziffern von 0 bis 7",
+                "Permissions require exactly three octal digits from 0 to 7",
+            ),
         ));
     }
-    u32::from_str_radix(value, 8)
-        .map_err(|_| AppError::new("invalid_input", "Ungültige Oktalrechte"))
+    u32::from_str_radix(value, 8).map_err(|_| {
+        AppError::new(
+            "invalid_input",
+            tr("Ungültige Oktalrechte", "Invalid octal permissions"),
+        )
+    })
 }
 
 fn property_provider(value: &str) -> Result<doppeldecker_core::ProviderKind, AppError> {
@@ -188,7 +208,10 @@ fn property_provider(value: &str) -> Result<doppeldecker_core::ProviderKind, App
         "ftps" => Ok(ProviderKind::Ftps),
         "webdav" => Ok(ProviderKind::WebDav),
         "smb" => Ok(ProviderKind::Smb),
-        _ => Err(AppError::new("invalid_input", "Unbekannter Dateiprovider")),
+        _ => Err(AppError::new(
+            "invalid_input",
+            tr("Unbekannter Dateiprovider", "Unknown file provider"),
+        )),
     }
 }
 
@@ -211,7 +234,10 @@ fn permission_endpoint(
     {
         return Err(AppError::new(
             "invalid_input",
-            "Entfernte Rechteänderung benötigt Profil-ID und Revision der Pane",
+            tr(
+                "Entfernte Rechteänderung benötigt Profil-ID und Revision der Pane",
+                "Remote permission edit requires the pane's profile ID and revision",
+            ),
         ));
     }
     serde_json::from_value(serde_json::json!({"provider":request.provider,"root":request.root,"profileId":request.profile_id,"profileRevision":request.profile_revision}))
@@ -236,7 +262,10 @@ pub(crate) async fn change_file_permissions(
     if request.administrator && request.provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Administratorfreigabe gilt ausschließlich für lokale Metadaten",
+            tr(
+                "Administratorfreigabe gilt ausschließlich für lokale Metadaten",
+                "Administrator authorization applies only to local metadata",
+            ),
         ));
     }
     let endpoint_request = permission_endpoint(&request)?;
@@ -245,7 +274,10 @@ pub(crate) async fn change_file_permissions(
     {
         return Err(AppError::new(
             "unsupported",
-            "Dieser Provider bietet keinen interaktiven Unix-Rechteeditor",
+            tr(
+                "Dieser Provider bietet keinen interaktiven Unix-Rechteeditor",
+                "This provider does not offer an interactive Unix permissions editor",
+            ),
         ));
     }
     let sandbox = crate::sandbox_root()?;
@@ -314,7 +346,10 @@ pub(crate) async fn change_file_permissions(
                         AdminMetadataResult::Permissions(rows) => Ok(rows),
                         _ => Err(AppError::new(
                             "outcome_unclear",
-                            "Falsche Administratorantwort; Teilwirkungen prüfen",
+                            tr(
+                                "Falsche Administratorantwort; Teilwirkungen prüfen",
+                                "Invalid administrator response; check for partial effects",
+                            ),
                         )),
                     };
                 }
@@ -335,7 +370,10 @@ pub(crate) async fn change_file_permissions(
     .map_err(|_| {
         AppError::new(
             "outcome_unclear",
-            "Rechteänderung unterbrochen; mögliche Teilwirkungen vor einem neuen Versuch prüfen",
+            tr(
+                "Rechteänderung unterbrochen; mögliche Teilwirkungen vor einem neuen Versuch prüfen",
+                "Permission edit interrupted; check for possible partial effects before retrying",
+            ),
         )
     })?
 }
@@ -362,7 +400,10 @@ pub(crate) async fn change_file_ownership(
     if request.provider != "local" {
         return Err(AppError::new(
             "unsupported",
-            "Eigentümer/Gruppe lassen sich derzeit für lokale Dateien und Ordner bearbeiten",
+            tr(
+                "Eigentümer/Gruppe lassen sich derzeit für lokale Dateien und Ordner bearbeiten",
+                "Owner/group can currently only be edited for local files and folders",
+            ),
         ));
     }
     let sandbox = crate::sandbox_root()?;
@@ -406,7 +447,10 @@ pub(crate) async fn change_file_ownership(
                         AdminMetadataResult::Ownership(rows) => Ok(rows),
                         _ => Err(AppError::new(
                             "outcome_unclear",
-                            "Falsche Administratorantwort; Teilwirkungen prüfen",
+                            tr(
+                                "Falsche Administratorantwort; Teilwirkungen prüfen",
+                                "Invalid administrator response; check for partial effects",
+                            ),
                         )),
                     };
                 }
@@ -426,7 +470,10 @@ pub(crate) async fn change_file_ownership(
     .map_err(|_| {
         AppError::new(
             "outcome_unclear",
-            "Eigentümeränderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+            tr(
+                "Eigentümeränderung unterbrochen; mögliche Teilwirkungen vor erneutem Versuch prüfen",
+                "Ownership edit interrupted; check for possible partial effects before retrying",
+            ),
         )
     })?
 }

@@ -4,8 +4,8 @@
 // Platzprüfungen und Prüfsummen rechnen unverändert mit den rohen Bytes aus dem
 // Kern — die Wahl hier ändert nie einen Wert, nur seine Schreibweise.
 //
-// Voreinstellung nach Plattform: macOS zeigt seit Jahren die von den Festplatten-
-// herstellern durchgesetzte Dezimalzählung, klassische Linux-Werkzeuge die binäre.
+// Voreinstellung nach Plattform: macOS verwendet die Dezimalzählung.
+// Linux und Windows starten mit der binären Anzeige.
 // Umgeschaltet wird über das native Menü „Darstellung"; die Wahl wird lokal gemerkt
 // und gilt für alle Größen der Oberfläche gleichzeitig.
 //
@@ -22,7 +22,8 @@ const BINARY = { base: 1024, units: ["Byte", "KiB", "MiB", "GiB", "TiB", "PiB"] 
 
 /** Ohne gemerkte Wahl entscheidet die Plattform (theme-boot.js setzt data-platform). */
 function platformDefault() {
-  return document.documentElement.dataset.platform === "linux" ? "binary" : "decimal";
+  const { platform } = document.documentElement.dataset;
+  return platform === "linux" || platform === "windows" ? "binary" : "decimal";
 }
 
 let mode = platformDefault();

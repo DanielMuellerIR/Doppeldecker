@@ -5,6 +5,7 @@
 //! bestehenden Verbindungseditor; dessen Hostkey-, Zertifikats- beziehungsweise
 //! SMB-GUID-Prüfung bleibt unverändert Pflicht.
 
+use crate::i18n::tr;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -179,16 +180,22 @@ fn invalid_data(message: &'static str) -> io::Error {
 }
 
 fn read_u16(packet: &[u8], offset: usize) -> io::Result<u16> {
-    let bytes = packet
-        .get(offset..offset + 2)
-        .ok_or_else(|| invalid_data("DNS-Paket endet mitten in einem u16"))?;
+    let bytes = packet.get(offset..offset + 2).ok_or_else(|| {
+        invalid_data(tr(
+            "DNS-Paket endet mitten in einem u16",
+            "DNS packet ends in the middle of a u16",
+        ))
+    })?;
     Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
 fn read_u32(packet: &[u8], offset: usize) -> io::Result<u32> {
-    let bytes = packet
-        .get(offset..offset + 4)
-        .ok_or_else(|| invalid_data("DNS-Paket endet mitten in einem u32"))?;
+    let bytes = packet.get(offset..offset + 4).ok_or_else(|| {
+        invalid_data(tr(
+            "DNS-Paket endet mitten in einem u32",
+            "DNS packet ends in the middle of a u32",
+        ))
+    })?;
     Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
@@ -204,29 +211,40 @@ fn read_name(packet: &[u8], start: usize) -> io::Result<(DnsName, usize)> {
 
     loop {
         if !visited.insert(position) || visited.len() > MAX_NAME_POINTERS {
-            return Err(invalid_data("DNS-Namenskompression enthält eine Schleife"));
+            return Err(invalid_data(tr(
+                "DNS-Namenskompression enthält eine Schleife",
+                "DNS name compression contains a loop",
+            )));
         }
-        let length = *packet
-            .get(position)
-            .ok_or_else(|| invalid_data("DNS-Name endet ohne Abschluss"))?;
+        let length = *packet.get(position).ok_or_else(|| {
+            invalid_data(tr(
+                "DNS-Name endet ohne Abschluss",
+                "DNS name ends without terminator",
+            ))
+        })?;
         if length & 0xc0 == 0xc0 {
-            let low = *packet
-                .get(position + 1)
-                .ok_or_else(|| invalid_data("DNS-Kompressionszeiger ist abgeschnitten"))?;
+            let low = *packet.get(position + 1).ok_or_else(|| {
+                invalid_data(tr(
+                    "DNS-Kompressionszeiger ist abgeschnitten",
+                    "DNS compression pointer is truncated",
+                ))
+            })?;
             let pointer = (usize::from(length & 0x3f) << 8) | usize::from(low);
             if pointer >= packet.len() {
-                return Err(invalid_data(
+                return Err(invalid_data(tr(
                     "DNS-Kompressionszeiger liegt außerhalb des Pakets",
-                ));
+                    "DNS compression pointer lies outside the packet",
+                )));
             }
             next.get_or_insert(position + 2);
             position = pointer;
             continue;
         }
         if length & 0xc0 != 0 {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "DNS-Name verwendet einen unbekannten Labeltyp",
-            ));
+                "DNS name uses an unknown label type",
+            )));
         }
         position += 1;
         if length == 0 {
@@ -234,16 +252,20 @@ fn read_name(packet: &[u8], start: usize) -> io::Result<(DnsName, usize)> {
         }
         let length = usize::from(length);
         if length > 63 {
-            return Err(invalid_data("DNS-Label ist länger als 63 Byte"));
+            return Err(invalid_data(tr(
+                "DNS-Label ist länger als 63 Byte",
+                "DNS label is longer than 63 bytes",
+            )));
         }
-        let label = packet
-            .get(position..position + length)
-            .ok_or_else(|| invalid_data("DNS-Label ist abgeschnitten"))?;
+        let label = packet.get(position..position + length).ok_or_else(|| {
+            invalid_data(tr("DNS-Label ist abgeschnitten", "DNS label is truncated"))
+        })?;
         expanded_bytes = expanded_bytes.saturating_add(length + 1);
         if expanded_bytes > 255 {
-            return Err(invalid_data(
+            return Err(invalid_data(tr(
                 "Expandierter DNS-Name ist länger als 255 Byte",
-            ));
+                "Expanded DNS name is longer than 255 bytes",
+            )));
         }
         labels.push(label.to_vec());
         position += length;
@@ -252,10 +274,16 @@ fn read_name(packet: &[u8], start: usize) -> io::Result<(DnsName, usize)> {
 
 fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
     if packet.len() < 12 {
-        return Err(invalid_data("DNS-Paket ist kürzer als der Header"));
+        return Err(invalid_data(tr(
+            "DNS-Paket ist kürzer als der Header",
+            "DNS packet is shorter than the header",
+        )));
     }
     if read_u16(packet, 2)? & 0x8000 == 0 {
-        return Err(invalid_data("DNS-Paket ist keine Antwort"));
+        return Err(invalid_data(tr(
+            "DNS-Paket ist keine Antwort",
+            "DNS packet is not a response",
+        )));
     }
     let question_count = usize::from(read_u16(packet, 4)?);
     let answer_count = usize::from(read_u16(packet, 6)?);
@@ -264,9 +292,17 @@ fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
     let record_count = answer_count
         .checked_add(authority_count)
         .and_then(|count| count.checked_add(additional_count))
-        .ok_or_else(|| invalid_data("DNS-Recordanzahl läuft über"))?;
+        .ok_or_else(|| {
+            invalid_data(tr(
+                "DNS-Recordanzahl läuft über",
+                "DNS record count overflowed",
+            ))
+        })?;
     if question_count > MAX_RECORDS || record_count > MAX_RECORDS {
-        return Err(invalid_data("DNS-Paket enthält zu viele Einträge"));
+        return Err(invalid_data(tr(
+            "DNS-Paket enthält zu viele Einträge",
+            "DNS packet contains too many entries",
+        )));
     }
 
     let mut position = 12usize;
@@ -275,7 +311,12 @@ fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
         position = next
             .checked_add(4)
             .filter(|end| *end <= packet.len())
-            .ok_or_else(|| invalid_data("DNS-Frage ist abgeschnitten"))?;
+            .ok_or_else(|| {
+                invalid_data(tr(
+                    "DNS-Frage ist abgeschnitten",
+                    "DNS question is truncated",
+                ))
+            })?;
     }
 
     let mut records = DiscoveryRecords::default();
@@ -290,7 +331,9 @@ fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
         let data_end = data_start
             .checked_add(data_length)
             .filter(|end| *end <= packet.len())
-            .ok_or_else(|| invalid_data("DNS-RDATA ist abgeschnitten"))?;
+            .ok_or_else(|| {
+                invalid_data(tr("DNS-RDATA ist abgeschnitten", "DNS RDATA is truncated"))
+            })?;
         position = data_end;
         if class != INTERNET_CLASS || ttl == 0 {
             continue;
@@ -299,7 +342,10 @@ fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
             PTR_RECORD => {
                 let (target, end) = read_name(packet, data_start)?;
                 if end != data_end {
-                    return Err(invalid_data("PTR-RDATA besitzt überzählige Bytes"));
+                    return Err(invalid_data(tr(
+                        "PTR-RDATA besitzt überzählige Bytes",
+                        "PTR RDATA contains trailing bytes",
+                    )));
                 }
                 records.pointers.push((owner, target));
             }
@@ -307,7 +353,10 @@ fn parse_records(packet: &[u8]) -> io::Result<DiscoveryRecords> {
                 let port = read_u16(packet, data_start + 4)?;
                 let (target, end) = read_name(packet, data_start + 6)?;
                 if end != data_end {
-                    return Err(invalid_data("SRV-RDATA besitzt überzählige Bytes"));
+                    return Err(invalid_data(tr(
+                        "SRV-RDATA besitzt überzählige Bytes",
+                        "SRV RDATA contains trailing bytes",
+                    )));
                 }
                 if port != 0 {
                     records.services.push((owner, target, port));
@@ -323,11 +372,17 @@ fn append_name(buffer: &mut Vec<u8>, name: &DnsName) -> io::Result<()> {
     let mut encoded = 1usize;
     for label in &name.labels {
         if label.is_empty() || label.len() > 63 {
-            return Err(invalid_data("DNS-Abfragename enthält ein ungültiges Label"));
+            return Err(invalid_data(tr(
+                "DNS-Abfragename enthält ein ungültiges Label",
+                "DNS query name contains an invalid label",
+            )));
         }
         encoded = encoded.saturating_add(label.len() + 1);
         if encoded > 255 {
-            return Err(invalid_data("DNS-Abfragename ist länger als 255 Byte"));
+            return Err(invalid_data(tr(
+                "DNS-Abfragename ist länger als 255 Byte",
+                "DNS query name is longer than 255 bytes",
+            )));
         }
         buffer.push(label.len() as u8);
         buffer.extend_from_slice(label);
@@ -337,7 +392,8 @@ fn append_name(buffer: &mut Vec<u8>, name: &DnsName) -> io::Result<()> {
 }
 
 fn query(names: &[(DnsName, u16)]) -> io::Result<Vec<u8>> {
-    let count = u16::try_from(names.len()).map_err(|_| invalid_data("Zu viele DNS-Fragen"))?;
+    let count = u16::try_from(names.len())
+        .map_err(|_| invalid_data(tr("Zu viele DNS-Fragen", "Too many DNS questions")))?;
     let mut packet = vec![0, 0, 0, 0];
     packet.extend_from_slice(&count.to_be_bytes());
     packet.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
@@ -426,7 +482,10 @@ pub fn discover_network_services(window: Duration) -> io::Result<Vec<DiscoveredN
     if window.is_zero() || window > MAX_DISCOVERY_WINDOW {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "mDNS-Suche benötigt eine Laufzeit zwischen 1 ms und 5 s",
+            tr(
+                "mDNS-Suche benötigt eine Laufzeit zwischen 1 ms und 5 s",
+                "mDNS discovery requires a duration between 1 ms and 5 s",
+            ),
         ));
     }
     let initial_names = SERVICE_TYPES

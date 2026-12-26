@@ -1,5 +1,6 @@
 // Datei-Drops verwenden dieselbe Vorschau, Konfliktbehandlung und Queue wie F5.
 // Die Auswahl bleibt im RAM dieses Fensters; Drag-Payloads erteilen keine Rechte.
+import { t } from "./i18n.js";
 import { listen } from "./tauri-api.js";
 
 const FILE_DRAG_TYPE = "application/x-doppeldecker-files";
@@ -20,8 +21,10 @@ export async function wireFileDrops({ panes, fileActions, running, showError }) 
     if (!position || blocked()) return null;
     // Wry 0.55.1 reicht auf macOS NSPoint und auf Linux GTK-Widgetkoordinaten
     // unverändert durch. Beides sind logische Punkte, trotz PhysicalPosition im
-    // Tauri-Typ. Durch devicePixelRatio zu teilen würde Retina-Ziele verfehlen.
-    const element = document.elementFromPoint(position.x, position.y);
+    // Tauri-Typ. Unter Windows liefert Wry aus WebView2 dagegen physische Pixel
+    // (PhysicalPosition). elementFromPoint erwartet logische CSS-Koordinaten.
+    const scale = document.documentElement.dataset.platform === "windows" ? window.devicePixelRatio || 1 : 1;
+    const element = document.elementFromPoint(position.x / scale, position.y / scale);
     return Object.keys(panes).find(side => panes[side].el.contains(element) && panes[side].path) || null;
   }
   function accept(side, paths = []) {
@@ -30,7 +33,7 @@ export async function wireFileDrops({ panes, fileActions, running, showError }) 
     internalDrag = null; // DOM- und native Meldung dürfen nie zweimal einreihen.
     clearMark();
     if (!side || blocked() || (!drag && !paths.length)) return;
-    void fileActions.copyDrop(side, drag, paths).catch(error => showError("Kopieren", error));
+    void fileActions.copyDrop(side, drag, paths).catch(error => showError(t("ws.actions.copy"), error));
   }
   for (const [side, pane] of Object.entries(panes)) {
     pane.listing.addEventListener("dragstart", event => {

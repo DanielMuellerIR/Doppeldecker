@@ -1,6 +1,9 @@
+import { t, tn } from "./i18n.js";
 import {
   fmtEntryDate, fmtEntryKind, fmtEntryPermissions, fmtEntrySize, isEntryNameSafe,
 } from "./ui-utils.js";
+
+import { fileGlyph } from "./glyphs.js";
 
 export const VIRTUALIZE_AFTER = 2000;
 const VIRTUAL_OVERSCAN = 8;
@@ -41,7 +44,6 @@ function optionNode(side, pane, index, className) {
 
 function rowNode(side, pane, entry, index) {
   const safeName = isEntryNameSafe(entry);
-  const iconType = entry.is_dir ? "folder" : "file";
   const classes = ["row", entry.is_dir ? "dir" : "file"];
   if (pane.viewOptions.zebraRows && index % 2 === 1) classes.push("stripe");
   if (pane.sel.has(index)) classes.push("selected");
@@ -53,20 +55,21 @@ function rowNode(side, pane, entry, index) {
   // Sicher benannte Einträge sind Kopierquellen für die andere Pane. Echte
   // Ordner tragen zusätzlich den bisherigen Payload für die Favoritenliste.
   if (safeName) row.draggable = true;
-  else row.title = "Dateiname ist nicht eindeutig als UTF-8 darstellbar und bleibt deshalb unverändert";
+  else row.title = t("ws.rows.unsafeNameTitle");
 
   const icon = span("r-icon");
   icon.setAttribute("aria-hidden", "true");
-  icon.append(span(`file-icon ${iconType}`));
+  icon.append(fileGlyph(entry, pane));
   if (entry.is_symlink) {
     const badge = span("link-badge", "↗");
     badge.setAttribute("aria-hidden", "true");
     icon.append(badge);
   }
-  const name = span("r-name", entry.name);
+  const name = span("r-name", entry.displayName || entry.name);
+  if (entry.displayName) name.title = entry.name;
   if (!safeName) {
     const badge = span("unsafe-name-badge", "!");
-    badge.setAttribute("aria-label", "Name nicht bedienbar");
+    badge.setAttribute("aria-label", t("ws.rows.unsafeNameAria"));
     name.append(badge);
   }
   row.append(icon, name);
@@ -112,7 +115,7 @@ function rowNode(side, pane, entry, index) {
 
 export function directorySizeDisplayText(value) {
   if (!value || value.status === "loading" || value.status === "cancelled") return "";
-  if (value.status === "failed") return "Fehler";
+  if (value.status === "failed") return t("ws.common.error");
   return `${value.limitations?.length ? "≈ " : ""}${fmtEntrySize(value.bytes)}`;
 }
 
@@ -129,16 +132,17 @@ function directorySizeButton(className, action, text, label) {
 function directorySizeNode(pane, entry) {
   if (!directorySizeEligible(entry)) return null;
   const value = entry.directorySize;
+  const displayName = entry.displayName || entry.name;
   if (!value && pane.provider === "local") return null;
   if (!value || value.status === "cancelled") {
     return directorySizeButton(
-      "folder-size-action", "calculate", "Berechnen", `Größe von ${entry.name} berechnen`,
+      "folder-size-action", "calculate", t("ws.rows.dirSize.calculate"), t("ws.rows.dirSize.calculateAria", { name: displayName }),
     );
   }
   if (value.status === "loading") {
     const status = span("folder-size-loading", "…");
     status.setAttribute("role", "status");
-    status.setAttribute("aria-label", `Größe von ${entry.name} wird berechnet`);
+    status.setAttribute("aria-label", t("ws.rows.dirSize.loadingAria", { name: displayName }));
     return status;
   }
   const text = directorySizeDisplayText(value);
@@ -146,14 +150,17 @@ function directorySizeNode(pane, entry) {
   const partial = value.status === "partial";
   const failed = value.status === "failed";
   const resultTitle = failed
-    ? issueText || value.error?.message || "Berechnung fehlgeschlagen; klicken für einen neuen Versuch"
+    ? issueText || value.error?.message || t("ws.rows.dirSize.failedTitle")
     : partial
-      ? `${issueText || "Bilanz unvollständig"}; klicken für eine neue Berechnung`
-      : `${value.files} Dateien · ${value.directories} Unterordner; klicken für eine neue Berechnung`;
+      ? t("ws.rows.dirSize.partialTitle", { reason: issueText || t("ws.rows.dirSize.partialFallback") })
+      : t("ws.rows.dirSize.completeTitle", {
+        files: tn("ws.rows.dirSize.files", value.files, { count: value.files }),
+        dirs: tn("ws.rows.dirSize.subdirs", value.directories, { count: value.directories }),
+      });
   const title = [resultTitle, ...(value.limitations || [])].join(" · ");
   const label = value.limitations?.length
-    ? `Größe von ${entry.name}: ${text} · Best Effort; neu berechnen`
-    : `Größe von ${entry.name} neu berechnen`;
+    ? t("ws.rows.dirSize.recalculateBestEffortAria", { name: displayName, size: text })
+    : t("ws.rows.dirSize.recalculateAria", { name: displayName });
   const button = directorySizeButton(
     partial || failed ? "folder-size-value incomplete" : "folder-size-value",
     "recalculate",
@@ -220,8 +227,8 @@ export function renderPaneRows(side, pane) {
     pane.listing.dataset.virtualized = "false";
     pane.listing.removeAttribute("aria-activedescendant");
     const emptyLabel = pane.filterText.trim() || pane.filterKind !== "all"
-      ? "Keine Treffer im geladenen Ordner"
-      : pane.listingOmissions.length ? "Keine anzeigbaren Einträge" : "Leerer Ordner";
+      ? t("ws.rows.emptyFiltered")
+      : pane.listingOmissions.length ? t("ws.rows.emptyOmitted") : t("ws.rows.emptyFolder");
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = emptyLabel;

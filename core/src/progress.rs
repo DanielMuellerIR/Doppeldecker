@@ -75,7 +75,7 @@ pub struct Progress {
     /// - `"done"`, `"cancelled"` — Abschluss
     /// - `"failed"`, `"interrupted"`, `"completion_unclear"` — Abbruchzustände eines
     ///   Queue-Eintrags
-    /// - `"recovery"`, `"recovery_acknowledged"` — Wiederaufnahme nach einem Abbruch
+    /// - `"recovery"`, `"recovery_acknowledged"`, `"remote_edit_closed"` — Wiederaufnahme bzw. bewusster Abschluss nach einem Abbruch
     ///
     /// `"delete"` und `"quarantine"` sind ausdrücklich verschiedene Wirkungen und
     /// dürfen in der Anzeige nicht denselben Text bekommen.
@@ -102,4 +102,8 @@ pub struct Progress {
         skip_serializing_if = "crate::created_directory_dacl::CreatedDirectoryDaclReport::is_empty"
     )]
     pub created_directory_dacl_report: crate::created_directory_dacl::CreatedDirectoryDaclReport,
+    /// `true`, sobald dieser Lauf nachweislich eine Dateisystemwirkung erzeugt hat
+    /// (auch Ordneranlagen oder Kopien aus einer früheren Phase vor einem Zählerwechsel).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_effect: bool,
 }

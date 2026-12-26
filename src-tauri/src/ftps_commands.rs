@@ -47,7 +47,15 @@ pub(crate) fn find_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "FTP-/FTPS-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "FTP-/FTPS-Profil wurde nicht gefunden",
+                    "FTP/FTPS profile was not found",
+                ),
+            )
+        })
 }
 
 pub(crate) fn find_versioned_profile(
@@ -58,7 +66,15 @@ pub(crate) fn find_versioned_profile(
         .map_err(AppError::from)?
         .into_iter()
         .find(|profile| profile.profile.id == profile_id)
-        .ok_or_else(|| AppError::new("not_found", "FTP-/FTPS-Profil wurde nicht gefunden"))
+        .ok_or_else(|| {
+            AppError::new(
+                "not_found",
+                doppeldecker_core::i18n::tr(
+                    "FTP-/FTPS-Profil wurde nicht gefunden",
+                    "FTP/FTPS profile was not found",
+                ),
+            )
+        })
 }
 
 fn connect_fresh_bound(
@@ -121,7 +137,15 @@ pub(crate) async fn discover_ftps_certificate(
         doppeldecker_core::discover_ftps_certificate(&host, port).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -133,7 +157,15 @@ pub(crate) async fn verify_ftps_certificate(
         doppeldecker_core::verify_ftps_certificate(&host, port).map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -145,7 +177,15 @@ pub(crate) async fn list_ftps_profiles(
             .map_err(AppError::from)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -217,7 +257,15 @@ pub(crate) async fn save_ftps_profile(
         save_result.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -272,7 +320,15 @@ pub(crate) async fn remove_ftps_profile(
         attempt.map(|mutation| mutation.profiles)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -327,7 +383,15 @@ pub(crate) async fn connect_ftps_profile(
         Ok(status)
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[derive(serde::Serialize)]
@@ -416,7 +480,15 @@ pub(crate) async fn scan_ftps_dir(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -499,7 +571,15 @@ pub(crate) async fn prepare_ftps_sync(
         })
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -527,7 +607,10 @@ pub(crate) async fn run_ftps_sync(
             &state,
             &window_state,
             &window_state.pending_ftps_real,
-            "Keine FTPS-Vorbereitung vorhanden",
+            doppeldecker_core::i18n::tr(
+                "Keine FTPS-Vorbereitung vorhanden",
+                "No FTPS preparation available",
+            ),
             |pending| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -536,7 +619,10 @@ pub(crate) async fn run_ftps_sync(
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "FTPS-Sync-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "FTPS-Sync-Wirkung wurde nicht bestätigt",
+                            "FTPS sync effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -557,7 +643,15 @@ pub(crate) async fn run_ftps_sync(
         Ok(())
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 pub(crate) type EnqueueFtpsRequest =
@@ -581,7 +675,15 @@ pub(crate) async fn enqueue_ftps_sync(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }
 
 /// Der Worker hält die frisch aufgebaute FTPS-Sitzung samt Permit nur im RAM. Nach
@@ -626,7 +728,10 @@ pub(crate) fn prepare_remote_queue_entry(
                 "sync-error",
                 AppError::new(
                     "app",
-                    "FTPS-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                    doppeldecker_core::i18n::tr(
+                        "FTPS-Lauf ist geprüft; Queue öffnen und die angezeigte Wirkung bestätigen",
+                        "FTPS run is verified; open the queue and confirm the displayed effects",
+                    ),
                 ),
             )
         }
@@ -666,7 +771,10 @@ pub(crate) async fn approve_ftps_queue_entry(
             &state,
             &window_state,
             &window_state.pending_ftps_queue,
-            "FTPS-Queue-Vorbereitung fehlt im RAM",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Queue-Vorbereitung fehlt im RAM",
+                "FTPS queue preparation is missing in RAM",
+            ),
             |prepared| {
                 crate::queue_runtime::ensure_profile_bindings_current(
                     &app,
@@ -675,13 +783,19 @@ pub(crate) async fn approve_ftps_queue_entry(
                 if prepared.prepared.operation_id() != operation_id {
                     return Err(AppError::new(
                         "app",
-                        "FTPS-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                        doppeldecker_core::i18n::tr(
+                            "FTPS-Queue-Vorbereitung gehört zu einem anderen Eintrag",
+                            "FTPS queue preparation belongs to another entry",
+                        ),
                     ));
                 }
                 if !effects_confirmed {
                     return Err(AppError::new(
                         "confirmation_mismatch",
-                        "FTPS-Queue-Wirkung wurde nicht bestätigt",
+                        doppeldecker_core::i18n::tr(
+                            "FTPS-Queue-Wirkung wurde nicht bestätigt",
+                            "FTPS queue effects were not confirmed",
+                        ),
                     ));
                 }
                 Ok(())
@@ -739,7 +853,10 @@ pub(crate) async fn approve_ftps_queue_entry(
                             "sync-error",
                             AppError::new(
                                 "app",
-                                "FTPS-Queue lieferte einen unerwarteten Ergebnistyp",
+                                doppeldecker_core::i18n::tr(
+                                    "FTPS-Queue lieferte einen unerwarteten Ergebnistyp",
+                                    "FTPS queue returned an unexpected result type",
+                                ),
                             ),
                         );
                     }
@@ -766,5 +883,13 @@ pub(crate) async fn approve_ftps_queue_entry(
         Ok(queue.snapshot().into())
     })
     .await
-    .map_err(|_| AppError::new("app", "FTPS-Worker wurde unterbrochen"))?
+    .map_err(|_| {
+        AppError::new(
+            "app",
+            doppeldecker_core::i18n::tr(
+                "FTPS-Worker wurde unterbrochen",
+                "FTPS worker was interrupted",
+            ),
+        )
+    })?
 }

@@ -3,11 +3,16 @@
 //! und gleich konfigurierte Serverknoten bleiben Best-Effort-Grenzen.
 
 use super::*;
+use crate::i18n::tr;
 use crate::vfs::{InteractiveSourceTree, SourceReadOmission};
 use crate::Cancel;
 use std::path::PathBuf;
 
-pub(crate) const FTP_CONTENT_READ_LIMITATION: &str = "Additive FTP-/FTPS-Kopien zum lokalen Ziel laufen als Best Effort: vollständige MLSD-Beobachtungen binden Auswahl, Eltern und ausgelassene Namen; Länge, Transferabschluss und frischer Quellenreadback werden vor dem lokalen Commit geprüft. FTP besitzt kein FSTAT und keine atomare Pfadbindung. Ein unbemerkter Pfadtausch oder eine Änderung mit identischen gemeldeten Fakten bleibt möglich; ebenso Zugriffe auf gleich konfigurierte Serverknoten. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.";
+const FTP_CONTENT_READ_LIMITATION: &str = "Additive FTP-/FTPS-Kopien zum lokalen Ziel laufen als Best Effort: vollständige MLSD-Beobachtungen binden Auswahl, Eltern und ausgelassene Namen; Länge, Transferabschluss und frischer Quellenreadback werden vor dem lokalen Commit geprüft. FTP besitzt kein FSTAT und keine atomare Pfadbindung. Ein unbemerkter Pfadtausch oder eine Änderung mit identischen gemeldeten Fakten bleibt möglich; ebenso Zugriffe auf gleich konfigurierte Serverknoten. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.";
+
+pub(crate) fn ftp_content_read_limitation() -> &'static str {
+    tr(FTP_CONTENT_READ_LIMITATION, "Additive FTP/FTPS copies to a local destination use best effort. Complete MLSD listings bind the selection, its parents and omitted names. Stream length, transfer completion and a fresh source readback are verified before local commit. FTP has no FSTAT or atomic path binding. Path swaps or changes that leave the reported facts identical may go undetected, as may access to identically configured server nodes. Memory for tree proofs scales with the observed entries.")
+}
 
 #[derive(Clone)]
 struct InteractiveFiles {
@@ -53,7 +58,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "FTP-Kopie abgebrochen",
+            tr("FTP-Kopie abgebrochen", "FTP copy canceled"),
         ));
     }
     Ok(())
@@ -67,18 +72,23 @@ impl FtpsVfs {
         cancel: &Cancel,
     ) -> io::Result<Arc<dyn Vfs>> {
         virtual_components(root)?;
-        if !root.is_absolute() || items.is_empty() {
-            return Err(invalid(
+        if !crate::path::is_remote_absolute(root) || items.is_empty() {
+            return Err(invalid(tr(
                 "FTP-Inhaltsauswahl benötigt einen absoluten Pane-Root und direkte Einträge",
-            ));
+                "The FTP content selection requires an absolute pane root and direct entries",
+            )));
         }
         let mut seen = BTreeSet::new();
         for path in items {
             virtual_components(path)?;
-            if !path.is_absolute() || path.parent() != Some(root) || !seen.insert(path) {
-                return Err(invalid(
+            if !crate::path::is_remote_absolute(path)
+                || path.parent() != Some(root)
+                || !seen.insert(path)
+            {
+                return Err(invalid(tr(
                     "FTP-Inhaltsauswahl benötigt eindeutige direkte Einträge des Pane-Roots",
-                ));
+                    "The FTP content selection requires unique direct entries of the pane root",
+                )));
             }
         }
         let mut boundary_names = BTreeMap::<PathBuf, BTreeSet<String>>::new();
@@ -90,7 +100,12 @@ impl FtpsVfs {
                         .or_default()
                         .insert(
                             name.to_str()
-                                .ok_or_else(|| invalid("FTP-Pfad ist nicht UTF-8"))?
+                                .ok_or_else(|| {
+                                    invalid(tr(
+                                        "FTP-Pfad ist nicht UTF-8",
+                                        "The FTP path is not UTF-8",
+                                    ))
+                                })?
                                 .into(),
                         );
                 }
@@ -126,11 +141,17 @@ impl FtpsVfs {
         let mut current = PathBuf::from("/");
         for component in virtual_components(root)? {
             result.observe(&current)?;
-            let entry = result.listings[&current]
-                .get(component)
-                .ok_or_else(|| drift("FTP-Pane-Elternkomponente fehlt"))?;
+            let entry = result.listings[&current].get(component).ok_or_else(|| {
+                drift(tr(
+                    "FTP-Pane-Elternkomponente fehlt",
+                    "An FTP pane parent component is missing",
+                ))
+            })?;
             if !entry.entry.is_dir || entry.entry.is_symlink {
-                return Err(drift("FTP-Pane-Elternkomponente ist kein echter Ordner"));
+                return Err(drift(tr(
+                    "FTP-Pane-Elternkomponente ist kein echter Ordner",
+                    "An FTP pane parent component is not a real directory",
+                )));
             }
             current.push(component);
         }
@@ -140,7 +161,12 @@ impl FtpsVfs {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("FTP-Auswahlname ist nicht UTF-8"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "FTP-Auswahlname ist nicht UTF-8",
+                        "The selected FTP name is not UTF-8",
+                    ))
+                })?;
             *direct_counts
                 .entry(crate::remote_rename::folded_name(name))
                 .or_default() += 1;
@@ -149,16 +175,21 @@ impl FtpsVfs {
         while let Some(path) = pending.pop() {
             result.check_session()?;
             virtual_components(&path)?;
-            let parent = path
-                .parent()
-                .ok_or_else(|| invalid("FTP-Elternpfad fehlt"))?;
+            let parent = path.parent().ok_or_else(|| {
+                invalid(tr("FTP-Elternpfad fehlt", "The FTP parent path is missing"))
+            })?;
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("FTP-Name fehlt"))?;
+                .ok_or_else(|| invalid(tr("FTP-Name fehlt", "The FTP name is missing")))?;
             let entry = result.listings[parent]
                 .get(name)
-                .ok_or_else(|| drift("FTP-Auswahl fehlt im vollständigen Elternlisting"))?
+                .ok_or_else(|| {
+                    drift(tr(
+                        "FTP-Auswahl fehlt im vollständigen Elternlisting",
+                        "The FTP selection is missing from the complete parent listing",
+                    ))
+                })?
                 .entry
                 .clone();
             Arc::make_mut(&mut result.tree).entries += 1;
@@ -169,7 +200,7 @@ impl FtpsVfs {
             };
             if grouped || entry.is_symlink || !(entry.is_file || entry.is_dir) {
                 Arc::make_mut(&mut result.tree).omitted.push(SourceReadOmission {
-                    path: path.to_str().ok_or_else(|| invalid("FTP-Pfad ist nicht UTF-8"))?.into(),
+                    path: path.to_str().ok_or_else(|| invalid(tr("FTP-Pfad ist nicht UTF-8", "The FTP path is not UTF-8")))?.into(),
                     reason: if grouped {
                         "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen"
                     } else { "Symlink oder Spezialdatei nicht übertragen" }.into(),
@@ -187,11 +218,12 @@ impl FtpsVfs {
                 Arc::make_mut(&mut result.tree).directories += 1;
             } else {
                 Arc::make_mut(&mut result.tree).files += 1;
-                let bytes = result
-                    .tree
-                    .bytes
-                    .checked_add(entry.size)
-                    .ok_or_else(|| invalid("FTP-Gesamtgröße ist nicht darstellbar"))?;
+                let bytes = result.tree.bytes.checked_add(entry.size).ok_or_else(|| {
+                    invalid(tr(
+                        "FTP-Gesamtgröße ist nicht darstellbar",
+                        "The total FTP size cannot be represented",
+                    ))
+                })?;
                 Arc::make_mut(&mut result.tree).bytes = bytes;
             }
             Arc::make_mut(&mut result.nodes).insert(path, entry);
@@ -270,9 +302,10 @@ impl InteractiveFiles {
         check_cancel(&self.cancel)?;
         let state = lock(&self.provider.state);
         if state.generation != self.generation || state.session.identity != self.identity {
-            return Err(drift(
+            return Err(drift(tr(
                 "FTP-Sitzung oder Serveridentität änderte sich; Kopie frisch vorbereiten",
-            ));
+                "The FTP session or server identity changed. Prepare the copy again",
+            )));
         }
         Ok(())
     }
@@ -281,7 +314,10 @@ impl InteractiveFiles {
         let remote = map_virtual_path(&self.identity.canonical_root, path)?;
         let mut state = lock(&self.provider.state);
         if state.generation != self.generation || state.session.identity != self.identity {
-            return Err(drift("FTP-Sitzung wechselte vor MLSD"));
+            return Err(drift(tr(
+                "FTP-Sitzung wechselte vor MLSD",
+                "The FTP session changed before MLSD",
+            )));
         }
         // Alle angebotenen Fakten erhalten insbesondere Unique, modify-Bruchteile
         // und Metadaten. Eine feste Kurzliste würde z. B. UNIX.mode abwählen.
@@ -322,14 +358,17 @@ impl InteractiveFiles {
         self.verify_for(None)
     }
     fn verify_listing(&self, path: &Path) -> io::Result<()> {
-        let observed = self
-            .listings
-            .get(path)
-            .ok_or_else(|| invalid("FTP-Ordnerbeleg fehlt"))?;
+        let observed = self.listings.get(path).ok_or_else(|| {
+            invalid(tr(
+                "FTP-Ordnerbeleg fehlt",
+                "The FTP directory proof is missing",
+            ))
+        })?;
         if self.bound_facts(path, &self.listing(path)?) != self.bound_facts(path, observed) {
-            return Err(drift(
+            return Err(drift(tr(
                 "FTP-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-            ));
+                "The FTP source tree or omitted name group changed",
+            )));
         }
         self.check_session()
     }
@@ -350,9 +389,10 @@ impl InteractiveFiles {
                 continue;
             }
             if self.bound_facts(path, &self.listing(path)?) != self.bound_facts(path, observed) {
-                return Err(drift(
+                return Err(drift(tr(
                     "FTP-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-                ));
+                    "The FTP source tree or omitted name group changed",
+                )));
             }
         }
         self.check_session()
@@ -374,9 +414,10 @@ impl Read for ContentReader {
             return Ok(0);
         }
         if self.failed {
-            return Err(drift(
+            return Err(drift(tr(
                 "FTP-Inhaltsstrom ist nach einem Fehler nicht wiederverwendbar",
-            ));
+                "The FTP content stream cannot be reused after an error",
+            )));
         }
         if self.finished {
             return Ok(0);
@@ -390,9 +431,10 @@ impl Read for ContentReader {
             let count = self.reader.read(&mut buffer[..length])?;
             if count == 0 {
                 if self.offset != self.expected {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "FTP-Inhalt wurde vor der erwarteten Größe abgeschnitten",
-                    ));
+                        "The FTP content ended before reaching the expected size",
+                    )));
                 }
                 // FtpsRead liefert EOF erst nach erfolgreichem finalen 226/250.
                 self.files.verify_for(Some(&self.path))?;
@@ -400,7 +442,10 @@ impl Read for ContentReader {
             } else {
                 self.offset += count as u64;
                 if self.offset > self.expected {
-                    return Err(drift("FTP-Inhalt überschreitet die gebundene Größe"));
+                    return Err(drift(tr(
+                        "FTP-Inhalt überschreitet die gebundene Größe",
+                        "The FTP content exceeds the bound size",
+                    )));
                 }
             }
             Ok(count)
@@ -455,19 +500,27 @@ impl Vfs for InteractiveFiles {
     }
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         self.verify_omissions()?;
-        self.nodes
-            .get(path)
-            .cloned()
-            .ok_or_else(|| invalid("Pfad gehört nicht zur FTP-Inhaltsauswahl"))
+        self.nodes.get(path).cloned().ok_or_else(|| {
+            invalid(tr(
+                "Pfad gehört nicht zur FTP-Inhaltsauswahl",
+                "The path is outside the FTP content selection",
+            ))
+        })
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
         let entry = self.stat(path)?;
         if !entry.is_file {
-            return Err(invalid("FTP-Inhaltsstrom benötigt eine reguläre Datei"));
+            return Err(invalid(tr(
+                "FTP-Inhaltsstrom benötigt eine reguläre Datei",
+                "The FTP content stream requires a regular file",
+            )));
         }
         let mut session = self.provider.fresh_session()?;
         if session.identity != self.identity {
-            return Err(drift("FTP-Datenstrom wechselte die Identität"));
+            return Err(drift(tr(
+                "FTP-Datenstrom wechselte die Identität",
+                "The FTP data stream changed identity",
+            )));
         }
         self.verify_for(Some(path))?;
         let remote = map_virtual_path(&self.identity.canonical_root, path)?;

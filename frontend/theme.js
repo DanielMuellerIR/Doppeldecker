@@ -1,11 +1,12 @@
 // @ts-check
 
+import { t } from "./i18n.js";
 import { writeStoredValue } from "./ui-utils.js";
 import { syncNativeTheme } from "./desktop-preferences-api.js";
 
 // Darstellung ohne Abhängigkeit vom übrigen App-Zustand. Theme-Boot setzt die erste
 // Wahl bereits vor dem Rendern; dieses Modul übernimmt danach Persistenz und
-// Livewechsel. Umgeschaltet wird ausschließlich über das native Menü „Darstellung".
+// Livewechsel aus den Einstellungen und dem Menü „Darstellung“.
 
 const STORAGE_KEY = "doppeldecker-theme";
 const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -25,9 +26,9 @@ export function setTheme(nextPreference, persist = true) {
   const root = document.documentElement;
   root.dataset.theme = preference;
   root.dataset.resolvedTheme = resolved;
-  if (root.dataset.platform === "linux") {
+  if (root.dataset.platform === "linux" || root.dataset.platform === "windows") {
     void syncNativeTheme(preference, resolved === "dark")
-      .catch(error => console.warn("Native Darstellung konnte nicht aktualisiert werden.", error));
+      .catch(error => console.warn(t("settings.theme.nativeUpdateFailed"), error));
   }
   // Die Darstellung funktioniert auch ohne lokale Persistenz weiter.
   if (persist) writeStoredValue(STORAGE_KEY, preference);
@@ -46,6 +47,13 @@ export function initTheme() {
   } else {
     systemDarkQuery.addListener(onSystemThemeChange);
   }
+}
+
+/** Farbwelt und Systemhelligkeit sind unabhängig voneinander.
+ * @param {import("./desktop-preferences-wire.js").Palette} palette */
+export function setPalette(palette) {
+  document.documentElement.dataset.palette = palette;
+  writeStoredValue("doppeldecker-palette", palette);
 }
 
 export function themePreference() { return preference; }

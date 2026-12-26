@@ -2,11 +2,16 @@
 //! vollständige Baumbeobachtungen binden auch ausgelassene Namensgruppen.
 
 use super::*;
+use crate::i18n::tr;
 use crate::vfs::{InteractiveSourceTree, SourceReadOmission};
 use crate::Cancel;
 use std::path::PathBuf;
 
-pub(crate) const WEBDAV_CONTENT_READ_LIMITATION: &str = "Additive WebDAV-Kopien zum lokalen Ziel laufen als Best Effort: Sie prüfen vollständige ausgewählte Baumlisten, ausgelassene Namensgruppen, starke Datei-ETags, bedingtes GET, Streamlänge und frischen Quellenreadback vor dem lokalen Commit. WebDAV bindet GET nicht atomar an die vollständige Elternkette; serverseitig als reguläre Ressourcen dargestellte Symlinks sind nicht erkennbar. Ein unbemerkter Vorfahrentausch bleibt möglich. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.";
+const WEBDAV_CONTENT_READ_LIMITATION: &str = "Additive WebDAV-Kopien zum lokalen Ziel laufen als Best Effort: Sie prüfen vollständige ausgewählte Baumlisten, ausgelassene Namensgruppen, starke Datei-ETags, bedingtes GET, Streamlänge und frischen Quellenreadback vor dem lokalen Commit. WebDAV bindet GET nicht atomar an die vollständige Elternkette; serverseitig als reguläre Ressourcen dargestellte Symlinks sind nicht erkennbar. Ein unbemerkter Vorfahrentausch bleibt möglich. Baumbelege benötigen Speicher proportional zum beobachteten Bestand.";
+
+pub(crate) fn webdav_content_read_limitation() -> &'static str {
+    tr(WEBDAV_CONTENT_READ_LIMITATION, "Additive WebDAV copies to a local destination use best effort. They verify complete listings for selected trees, omitted name groups, strong file ETags, conditional GET, stream length and a fresh source readback before local commit. WebDAV does not atomically bind GET to the entire parent chain. Symbolic links presented by the server as regular resources are undetectable. An ancestor could be swapped without detection. Memory for tree proofs scales with the observed entries.")
+}
 
 #[derive(Clone)]
 struct InteractiveFiles {
@@ -32,7 +37,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
         return Err(coded_error(
             io::ErrorKind::Interrupted,
             ErrorCode::Interrupted,
-            "WebDAV-Kopie abgebrochen",
+            tr("WebDAV-Kopie abgebrochen", "WebDAV copy canceled"),
         ));
     }
     Ok(())
@@ -46,18 +51,23 @@ impl WebDavVfs {
         cancel: &Cancel,
     ) -> io::Result<Arc<dyn Vfs>> {
         virtual_components(root)?;
-        if !root.is_absolute() || items.is_empty() {
-            return Err(invalid(
+        if !crate::path::is_remote_absolute(root) || items.is_empty() {
+            return Err(invalid(tr(
                 "WebDAV-Inhaltsauswahl benötigt einen absoluten Pane-Root und direkte Einträge",
-            ));
+                "The WebDAV content selection requires an absolute pane root and direct entries",
+            )));
         }
         let mut seen = BTreeSet::new();
         for path in items {
             virtual_components(path)?;
-            if !path.is_absolute() || path.parent() != Some(root) || !seen.insert(path) {
-                return Err(invalid(
+            if !crate::path::is_remote_absolute(path)
+                || path.parent() != Some(root)
+                || !seen.insert(path)
+            {
+                return Err(invalid(tr(
                     "WebDAV-Inhaltsauswahl benötigt eindeutige direkte Einträge des Pane-Roots",
-                ));
+                    "The WebDAV content selection requires unique direct entries of the pane root",
+                )));
             }
         }
         check_cancel(cancel)?;
@@ -90,11 +100,17 @@ impl WebDavVfs {
         let mut current = PathBuf::from("/");
         for component in virtual_components(root)? {
             result.observe(&current)?;
-            let entry = result.listings[&current]
-                .get(&component)
-                .ok_or_else(|| drift("WebDAV-Pane-Elternkomponente fehlt"))?;
+            let entry = result.listings[&current].get(&component).ok_or_else(|| {
+                drift(tr(
+                    "WebDAV-Pane-Elternkomponente fehlt",
+                    "A WebDAV pane parent component is missing",
+                ))
+            })?;
             if !entry.entry.is_dir || entry.entry.is_symlink {
-                return Err(drift("WebDAV-Pane-Elternkomponente ist kein echter Ordner"));
+                return Err(drift(tr(
+                    "WebDAV-Pane-Elternkomponente ist kein echter Ordner",
+                    "A WebDAV pane parent component is not a real directory",
+                )));
             }
             Arc::make_mut(&mut result.relevant)
                 .entry(current.clone())
@@ -115,7 +131,12 @@ impl WebDavVfs {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("WebDAV-Auswahlname ist nicht UTF-8"))?;
+                .ok_or_else(|| {
+                    invalid(tr(
+                        "WebDAV-Auswahlname ist nicht UTF-8",
+                        "The selected WebDAV name is not UTF-8",
+                    ))
+                })?;
             *direct_counts
                 .entry(crate::remote_rename::folded_name(name))
                 .or_default() += 1;
@@ -124,16 +145,24 @@ impl WebDavVfs {
         while let Some(path) = pending.pop() {
             result.check_session()?;
             virtual_components(&path)?;
-            let parent = path
-                .parent()
-                .ok_or_else(|| invalid("WebDAV-Elternpfad fehlt"))?;
+            let parent = path.parent().ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Elternpfad fehlt",
+                    "The WebDAV parent path is missing",
+                ))
+            })?;
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or_else(|| invalid("WebDAV-Name fehlt"))?;
+                .ok_or_else(|| invalid(tr("WebDAV-Name fehlt", "The WebDAV name is missing")))?;
             let entry = result.listings[parent]
                 .get(name)
-                .ok_or_else(|| drift("WebDAV-Auswahl fehlt im vollständigen Elternlisting"))?
+                .ok_or_else(|| {
+                    drift(tr(
+                        "WebDAV-Auswahl fehlt im vollständigen Elternlisting",
+                        "The WebDAV selection is missing from the complete parent listing",
+                    ))
+                })?
                 .entry
                 .clone();
             Arc::make_mut(&mut result.tree).entries += 1;
@@ -144,7 +173,7 @@ impl WebDavVfs {
             };
             if grouped || entry.is_symlink || !(entry.is_file || entry.is_dir) {
                 Arc::make_mut(&mut result.tree).omitted.push(SourceReadOmission {
-                    path: path.to_str().ok_or_else(|| invalid("WebDAV-Pfad ist nicht UTF-8"))?.into(),
+                    path: path.to_str().ok_or_else(|| invalid(tr("WebDAV-Pfad ist nicht UTF-8", "The WebDAV path is not UTF-8")))?.into(),
                     reason: if grouped {
                         "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen"
                     } else { "Symlink oder Spezialdatei nicht übertragen" }.into(),
@@ -155,18 +184,19 @@ impl WebDavVfs {
                 result.observe(&path)?;
                 let children = result.listings[&path]
                     .keys()
-                    .map(|name| path.join(name))
+                    .map(|name| crate::path::join_remote_path(&path, name))
                     .collect::<Vec<_>>();
                 pending.extend(children.iter().rev().cloned());
                 Arc::make_mut(&mut result.children).insert(path.clone(), children);
                 Arc::make_mut(&mut result.tree).directories += 1;
             } else {
                 Arc::make_mut(&mut result.tree).files += 1;
-                let bytes = result
-                    .tree
-                    .bytes
-                    .checked_add(entry.size)
-                    .ok_or_else(|| invalid("WebDAV-Gesamtgröße ist nicht darstellbar"))?;
+                let bytes = result.tree.bytes.checked_add(entry.size).ok_or_else(|| {
+                    invalid(tr(
+                        "WebDAV-Gesamtgröße ist nicht darstellbar",
+                        "The total WebDAV size cannot be represented",
+                    ))
+                })?;
                 Arc::make_mut(&mut result.tree).bytes = bytes;
             }
             Arc::make_mut(&mut result.nodes).insert(path, entry);
@@ -225,9 +255,10 @@ impl InteractiveFiles {
         check_cancel(&self.cancel)?;
         let state = lock(&self.provider.state);
         if state.generation != self.generation || state.session.identity != self.identity {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Sitzung oder Serveridentität änderte sich; Kopie frisch vorbereiten",
-            ));
+                "The WebDAV session or server identity changed. Prepare the copy again",
+            )));
         }
         Ok(())
     }
@@ -237,9 +268,10 @@ impl InteractiveFiles {
         self.check_session()?;
         let (listing, _, generation) = listing?;
         if generation != self.generation || !listing.complete {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Sitzung wechselte vor dem vollständigen Listing",
-            ));
+                "The WebDAV session changed before the complete listing",
+            )));
         }
         self.check_session()?;
         Ok(listing
@@ -264,7 +296,7 @@ impl InteractiveFiles {
                 (
                     name.clone(),
                     serde_json::to_vec(&(&item.entry, &item.provider_token))
-                        .expect("WebDAV-Beleg ist serialisierbar"),
+                        .expect("The WebDAV proof can be serialized"),
                 )
             })
             .collect()
@@ -291,14 +323,17 @@ impl InteractiveFiles {
         self.verify_for(None)
     }
     fn verify_listing(&self, path: &Path) -> io::Result<()> {
-        let observed = self
-            .listings
-            .get(path)
-            .ok_or_else(|| invalid("WebDAV-Ordnerbeleg fehlt"))?;
+        let observed = self.listings.get(path).ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-Ordnerbeleg fehlt",
+                "The WebDAV directory proof is missing",
+            ))
+        })?;
         if self.observation(path, &self.listing(path)?) != self.observation(path, observed) {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-            ));
+                "The WebDAV source tree or omitted name group changed",
+            )));
         }
         self.check_session()
     }
@@ -319,9 +354,10 @@ impl InteractiveFiles {
                 continue;
             }
             if self.observation(path, &self.listing(path)?) != self.observation(path, observed) {
-                return Err(drift(
+                return Err(drift(tr(
                     "WebDAV-Quellbaum oder ausgelassene Namensgruppe änderte sich",
-                ));
+                    "The WebDAV source tree or omitted name group changed",
+                )));
             }
         }
         self.check_session()
@@ -343,9 +379,10 @@ impl Read for ContentReader {
             return Ok(0);
         }
         if self.failed {
-            return Err(drift(
+            return Err(drift(tr(
                 "WebDAV-Inhaltsstrom ist nach einem Fehler nicht wiederverwendbar",
-            ));
+                "The WebDAV content stream cannot be reused after an error",
+            )));
         }
         if self.finished {
             return Ok(0);
@@ -359,9 +396,10 @@ impl Read for ContentReader {
             let count = self.reader.read(&mut buffer[..length])?;
             if count == 0 {
                 if self.offset != self.expected {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "WebDAV-Inhalt wurde vor der erwarteten Größe abgeschnitten",
-                    ));
+                        "The WebDAV content ended before reaching the expected size",
+                    )));
                 }
                 // EOF und exakte Länge werden vor dem lokalen Commit geprüft.
                 self.files.verify_for(Some(&self.path))?;
@@ -369,7 +407,10 @@ impl Read for ContentReader {
             } else {
                 self.offset += count as u64;
                 if self.offset > self.expected {
-                    return Err(drift("WebDAV-Inhalt überschreitet die gebundene Größe"));
+                    return Err(drift(tr(
+                        "WebDAV-Inhalt überschreitet die gebundene Größe",
+                        "The WebDAV content exceeds the bound size",
+                    )));
                 }
             }
             Ok(count)
@@ -424,30 +465,46 @@ impl Vfs for InteractiveFiles {
     }
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         self.verify_omissions()?;
-        self.nodes
-            .get(path)
-            .cloned()
-            .ok_or_else(|| invalid("Pfad gehört nicht zur WebDAV-Inhaltsauswahl"))
+        self.nodes.get(path).cloned().ok_or_else(|| {
+            invalid(tr(
+                "Pfad gehört nicht zur WebDAV-Inhaltsauswahl",
+                "The path is outside the WebDAV content selection",
+            ))
+        })
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
         let entry = self.stat(path)?;
         if !entry.is_file {
-            return Err(invalid("WebDAV-Inhaltsstrom benötigt eine reguläre Datei"));
+            return Err(invalid(tr(
+                "WebDAV-Inhaltsstrom benötigt eine reguläre Datei",
+                "The WebDAV content stream requires a regular file",
+            )));
         }
         self.verify_for(Some(path))?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| invalid("WebDAV-Dateieltern fehlen"))?;
+        let parent = path.parent().ok_or_else(|| {
+            invalid(tr(
+                "WebDAV-Dateieltern fehlen",
+                "The WebDAV file parents are missing",
+            ))
+        })?;
         let etag = self.listings[parent][&entry.name]
             .provider_token
             .as_ref()
             .and_then(|value| std::str::from_utf8(value).ok())
-            .ok_or_else(|| invalid("WebDAV-Datei benötigt eine starke ETag"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "WebDAV-Datei benötigt eine starke ETag",
+                    "The WebDAV file requires a strong ETag",
+                ))
+            })?;
         validate_strong_etag(etag)?;
         let session = {
             let state = lock(&self.provider.state);
             if state.generation != self.generation || state.session.identity != self.identity {
-                return Err(drift("WebDAV-Sitzung wechselte vor GET"));
+                return Err(drift(tr(
+                    "WebDAV-Sitzung wechselte vor GET",
+                    "The WebDAV session changed before GET",
+                )));
             }
             state.session.clone()
         };
@@ -459,11 +516,18 @@ impl Vfs for InteractiveFiles {
             .send()
             .map_err(http_error)?;
         if response.status() == StatusCode::PRECONDITION_FAILED {
-            return Err(drift("WebDAV-Dateiversion änderte sich vor GET"));
+            return Err(drift(tr(
+                "WebDAV-Dateiversion änderte sich vor GET",
+                "The WebDAV file version changed before GET",
+            )));
         }
         require_status(response.status(), &[StatusCode::OK], "WebDAV-GET")?;
-        require_matching_etag(response.headers(), etag, "WebDAV-GET")
-            .map_err(|_| drift("WebDAV-GET lieferte nicht die vorbereitete starke ETag"))?;
+        require_matching_etag(response.headers(), etag, "WebDAV-GET").map_err(|_| {
+            drift(tr(
+                "WebDAV-GET lieferte nicht die vorbereitete starke ETag",
+                "WebDAV GET did not return the prepared strong ETag",
+            ))
+        })?;
         self.check_session()?;
         Ok(Box::new(ContentReader {
             files: self.clone(),

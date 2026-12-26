@@ -5,6 +5,7 @@ use crate::directory_streams::{
     DirectoryStreamEffect, DirectoryStreamOutcome, DirectoryStreamReport, DirectoryStreamTemp,
     DirectoryStreamTransaction,
 };
+use crate::i18n::{is_en, tr};
 use crate::local_staging::{
     NamedStreamIntentBinding, NamedStreamIntentPhase, RemoteTempIntent, StagingOwner,
 };
@@ -39,9 +40,10 @@ fn stream_set(values: &[NamedBlobSummary]) -> io::Result<StreamSet> {
         if !lookups.insert(lookup_key(stream_name(&value.name)?))
             || set.insert(value.name.clone(), value.clone()).is_some()
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "Kollidierende bestätigte SMB-Verzeichnisstreamnamen",
-            ));
+                "Confirmed SMB directory stream names collide",
+            )));
         }
     }
     Ok(set)
@@ -133,9 +135,10 @@ impl SmbVfs {
             blocked: false,
         };
         if !proof.matches_directory_identity(&entry.entry()) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Verzeichnisstreambasis wurde ausgetauscht",
-            ));
+                "SMB directory stream base object was replaced",
+            )));
         }
         transaction.verify(None, &transaction.expected.clone())?;
         Ok(Box::new(transaction))
@@ -145,18 +148,22 @@ impl SmbVfs {
 impl DirectoryTransaction {
     fn check(&self) -> io::Result<()> {
         if self.blocked {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Verzeichnisstreamtransaktion ist nach einem Fehler gesperrt",
-            ));
+                "SMB directory stream transaction is blocked after an error",
+            )));
         }
         check_cancel(Some(&self.cancel))?;
         (self.check_namespace)()
     }
 
     fn snapshot(&mut self, live: Option<(&[u8], FileId)>) -> io::Result<StreamSet> {
-        let base = self
-            .base
-            .ok_or_else(|| invalid("SMB-Verzeichnisbasis ist geschlossen"))?;
+        let base = self.base.ok_or_else(|| {
+            invalid(tr(
+                "SMB-Verzeichnisbasis ist geschlossen",
+                "SMB directory base is closed",
+            ))
+        })?;
         self.runtime.block_on(async {
             let mut previous = None;
             for _ in 0..2 {
@@ -164,9 +171,10 @@ impl DirectoryTransaction {
                     query_handle_entry(&mut self.connection, &self.tree, base, String::new())
                         .await?;
                 if !entry.is_dir || entry.is_symlink || entry.file_id != self.base_identity {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-Verzeichnisstreambasis änderte sich",
-                    ));
+                        "SMB directory stream base object changed",
+                    )));
                 }
                 let names = stream_list(
                     &mut self.connection,
@@ -217,14 +225,16 @@ impl DirectoryTransaction {
                 .await?
                     != names
                 {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-Verzeichnisstreammenge änderte sich beim Readback",
-                    ));
+                        "SMB directory stream set changed during readback",
+                    )));
                 }
                 if previous.as_ref().is_some_and(|before| before != &summaries) {
-                    return Err(crate::real_mode::plan_drift(
+                    return Err(crate::real_mode::plan_drift(tr(
                         "SMB-Verzeichnisstreaminhalt änderte sich beim Readback",
-                    ));
+                        "SMB directory stream contents changed during readback",
+                    )));
                 }
                 previous = Some(summaries);
             }
@@ -234,9 +244,10 @@ impl DirectoryTransaction {
 
     fn verify(&mut self, live: Option<(&[u8], FileId)>, expected: &StreamSet) -> io::Result<()> {
         if &self.snapshot(live)? != expected {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Verzeichnisstreambestand weicht von der bestätigten vollständigen Menge ab",
-            ));
+                "SMB directory streams differ from the confirmed complete set",
+            )));
         }
         Ok(())
     }
@@ -254,7 +265,11 @@ impl DirectoryTransaction {
             crate::coded_error(
                 error.kind(),
                 crate::ErrorCode::OutcomeUnclear,
-                format!("SMB-Verzeichnisstreamwirkung oder Abschluss unklar: {error}"),
+                if is_en() {
+                    format!("SMB directory stream operation or completion is unclear: {error}")
+                } else {
+                    format!("SMB-Verzeichnisstreamwirkung oder Abschluss unklar: {error}")
+                },
             ),
             &[&error],
             &[self.intents[intent].path()],
@@ -341,7 +356,10 @@ async fn exclusive_stream(
     let opened = CreateResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
     if opened.file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
         let _ = tree.close_handle(connection, opened.file_id).await;
-        return Err(invalid("SMB-Streamcreator besitzt einen ungültigen Typ"));
+        return Err(invalid(tr(
+            "SMB-Streamcreator besitzt einen ungültigen Typ",
+            "SMB stream creator has an invalid type",
+        )));
     }
     Ok(opened.file_id)
 }
@@ -372,9 +390,10 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
         self.check()?;
         let effect = match self.expected.get(&desired.name) {
             Some(before) if before == desired => {
-                return Err(invalid(
+                return Err(invalid(tr(
                     "Identischer SMB-Verzeichnisstream benötigt keinen Schreibversuch",
-                ))
+                    "Identical SMB directory stream requires no write",
+                )));
             }
             Some(before) => DirectoryStreamEffect::Replace {
                 before: before.clone(),
@@ -389,9 +408,10 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
             name != &desired.name
                 && stream_name(name).is_ok_and(|name| lookup_key(name) == desired_key)
         }) {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Verzeichnisstreamname kollidiert mit einem bestehenden Namen",
-            ));
+                "SMB directory stream name collides with an existing name",
+            )));
         }
         let temp = format!(
             ".doppeldecker-stream-{}-{}-{}",
@@ -431,9 +451,10 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
         self.check()?;
         stream_name(&before.name)?;
         if self.expected.get(&before.name) != Some(before) {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Streamlöschung entspricht nicht dem bestätigten Bestand",
-            ));
+                "SMB stream deletion does not match the confirmed entries",
+            )));
         }
         self.verify(None, &self.expected.clone())?;
         let effect = DirectoryStreamEffect::Remove {
@@ -501,9 +522,10 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
         self.check()?;
         let expected = stream_set(expected_final)?;
         if self.expected != expected {
-            return Err(crate::real_mode::plan_drift(
+            return Err(crate::real_mode::plan_drift(tr(
                 "SMB-Verzeichnisstreamabschluss entspricht nicht der gewünschten Menge",
-            ));
+                "SMB directory stream completion does not match the requested set",
+            )));
         }
         self.verify(None, &expected)?;
         (self.check_namespace)()?;
@@ -512,7 +534,11 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
                 crate::coded_error(
                     error.kind(),
                     crate::ErrorCode::OutcomeUnclear,
-                    format!("SMB-Verzeichnisstreamabschluss beim Schließen unklar: {error}"),
+                    if is_en() {
+                        format!("SMB directory stream completion is unclear after closing: {error}")
+                    } else {
+                        format!("SMB-Verzeichnisstreamabschluss beim Schließen unklar: {error}")
+                    },
                 ),
                 &self.recovery_paths(),
             )
@@ -523,7 +549,7 @@ impl DirectoryStreamTransaction for DirectoryTransaction {
                     crate::coded_error(
                         error.kind(),
                         crate::ErrorCode::OutcomeUnclear,
-                        format!("SMB-Verzeichnisstreamabschluss im Intentindex unklar: {error}"),
+                        if is_en() { format!("SMB directory stream completion is unclear in the intent index: {error}") } else { format!("SMB-Verzeichnisstreamabschluss im Intentindex unklar: {error}") },
                     ),
                     &self.recovery_paths(),
                 )
@@ -567,17 +593,24 @@ impl DirectoryTemp<'_> {
 
     fn flush_live(&mut self) -> io::Result<()> {
         if self.failed || self.renamed {
-            return Err(invalid("SMB-Streamcreator ist nicht mehr schreibbar"));
+            return Err(invalid(tr(
+                "SMB-Streamcreator ist nicht mehr schreibbar",
+                "SMB stream creator is no longer writable",
+            )));
         }
         self.transaction.check()?;
         if self.offset != self.desired.value.size {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Verzeichnisstream wurde nicht vollständig geschrieben",
-            ));
+                "SMB directory stream was not written in full",
+            )));
         }
-        let id = self
-            .id
-            .ok_or_else(|| invalid("SMB-Streamcreator ist geschlossen"))?;
+        let id = self.id.ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamcreator ist geschlossen",
+                "SMB stream creator is closed",
+            ))
+        })?;
         self.transaction.runtime.block_on(async {
             flush_handle(&mut self.transaction.connection, &self.transaction.tree, id).await?;
             #[cfg(test)]
@@ -593,7 +626,10 @@ impl DirectoryTemp<'_> {
             .await?
                 != self.desired.value
             {
-                return Err(invalid("SMB-Verzeichnisstreamhash stimmt nicht überein"));
+                return Err(invalid(tr(
+                    "SMB-Verzeichnisstreamhash stimmt nicht überein",
+                    "SMB directory stream hash does not match",
+                )));
             }
             Ok(())
         })
@@ -603,7 +639,10 @@ impl DirectoryTemp<'_> {
 impl Write for DirectoryTemp<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.failed || self.renamed {
-            return Err(invalid("SMB-Streamcreator ist nicht mehr schreibbar"));
+            return Err(invalid(tr(
+                "SMB-Streamcreator ist nicht mehr schreibbar",
+                "SMB stream creator is no longer writable",
+            )));
         }
         self.transaction.check()?;
         if bytes.is_empty() {
@@ -614,9 +653,17 @@ impl Write for DirectoryTemp<'_> {
             .value
             .size
             .checked_sub(self.offset)
-            .ok_or_else(|| invalid("SMB-Streamgröße überschritten"))?;
+            .ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Streamgröße überschritten",
+                    "SMB stream size exceeded",
+                ))
+            })?;
         if remaining == 0 {
-            return Err(invalid("SMB-Streamgröße überschritten"));
+            return Err(invalid(tr(
+                "SMB-Streamgröße überschritten",
+                "SMB stream size exceeded",
+            )));
         }
         let count = bytes
             .len()
@@ -625,9 +672,12 @@ impl Write for DirectoryTemp<'_> {
         let request = WriteRequest {
             data_offset: 0x70,
             offset: self.offset,
-            file_id: self
-                .id
-                .ok_or_else(|| invalid("SMB-Streamcreator ist geschlossen"))?,
+            file_id: self.id.ok_or_else(|| {
+                invalid(tr(
+                    "SMB-Streamcreator ist geschlossen",
+                    "SMB stream creator is closed",
+                ))
+            })?,
             channel: 0,
             remaining_bytes: 0,
             write_channel_info_offset: 0,
@@ -653,7 +703,10 @@ impl Write for DirectoryTemp<'_> {
             #[cfg(test)]
             test_fault("write")?;
             if response.count == 0 || response.count as usize > count {
-                return Err(invalid("Ungültige SMB-Stream-WRITE-Bytezahl"));
+                return Err(invalid(tr(
+                    "Ungültige SMB-Stream-WRITE-Bytezahl",
+                    "Invalid SMB stream WRITE byte count",
+                )));
             }
             Ok(response.count as usize)
         });
@@ -683,12 +736,18 @@ impl DirectoryStreamTemp for DirectoryTemp<'_> {
         before: Option<&NamedBlobSummary>,
     ) -> io::Result<DirectoryStreamEffect> {
         if self.effect.before() != before {
-            return Err(invalid("SMB-Streamcommit besitzt einen anderen Zielbeleg"));
+            return Err(invalid(tr(
+                "SMB-Streamcommit besitzt einen anderen Zielbeleg",
+                "SMB stream commit has a different target proof",
+            )));
         }
         self.flush()?;
-        let id = self
-            .id
-            .ok_or_else(|| invalid("SMB-Streamcreator ist geschlossen"))?;
+        let id = self.id.ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamcreator ist geschlossen",
+                "SMB stream creator is closed",
+            ))
+        })?;
         let mut staged = self.transaction.expected.clone();
         staged.insert(
             self.temp.clone(),
@@ -764,13 +823,17 @@ impl DirectoryStreamTemp for DirectoryTemp<'_> {
 
     fn abort(mut self: Box<Self>) -> io::Result<()> {
         if self.renamed {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SMB-Creator nach Rename darf nicht als Temp gelöscht werden",
-            ));
+                "SMB creator cannot be deleted as a temporary file after rename",
+            )));
         }
-        let id = self
-            .id
-            .ok_or_else(|| invalid("SMB-Streamcreator ist geschlossen"))?;
+        let id = self.id.ok_or_else(|| {
+            invalid(tr(
+                "SMB-Streamcreator ist geschlossen",
+                "SMB stream creator is closed",
+            ))
+        })?;
         // Cancel verhindert weitere Produktwirkungen, aber nicht die belegte
         // Entfernung dieses eigenen, ununterbrochen gehaltenen Creators.
         (self.transaction.check_namespace)()?;

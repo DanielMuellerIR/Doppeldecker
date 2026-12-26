@@ -1,4 +1,5 @@
 import { fingerprint } from "./connections-ui.js";
+import { t } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { createSftpEditor } from "./sftp-connection-editor.js";
 import { invoke } from "./tauri-api.js";
@@ -73,7 +74,7 @@ function editorShell(title, bodyHtml, primaryLabel) {
         buttons.innerHTML = "";
         cancel = document.createElement("button");
         cancel.className = "btn ghost";
-        cancel.textContent = "Abbrechen";
+        cancel.textContent = t("tools.common.cancel");
         primary = document.createElement("button");
         primary.className = "btn primary";
         primary.textContent = primaryLabel;
@@ -93,11 +94,11 @@ function editorShell(title, bodyHtml, primaryLabel) {
 
 function secureSecretControl(editing) {
   return `<div class="native-secret-control wide">
-    <span>Passwort</span>
-    <button type="button" class="btn ghost native-secret-button">Sicher eingeben …</button>
-    <small class="native-secret-status" aria-live="polite">${editing
-      ? "Ohne neue Eingabe bleibt das vorhandene Passwort unverändert."
-      : "Die Eingabe öffnet sich nativ außerhalb der Weboberfläche."}</small>
+    <span>${escapeHtml(t("tools.connectionForm.password"))}</span>
+    <button type="button" class="btn ghost native-secret-button">${escapeHtml(t("tools.connectionForm.secretButton"))}</button>
+    <small class="native-secret-status" aria-live="polite">${escapeHtml(editing
+      ? t("tools.connectionForm.secretHintEdit")
+      : t("tools.connectionForm.secretHintNew"))}</small>
   </div>`;
 }
 
@@ -125,7 +126,7 @@ export function createConnectionEditors({
     const requestedRoot = rootInput.value.trim();
     const secretId = secureSecret.id();
     if (!name || !username || !requestedRoot || (!secretId && !existing?.password_reference)) {
-      showDock(`<span class="pill none">Unvollständig</span>Name, Nutzer und ${rootLabel} werden benötigt; bei neuen Profilen auch das Passwort.`, { closable: true });
+      showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionForm.missingPasswordFields", { rootLabel }))}`, { closable: true });
       return null;
     }
     return { name, username, requestedRoot, secretId };
@@ -166,11 +167,11 @@ export function createConnectionEditors({
         }
         void discard().catch(() => {});
         secretId = captured.secretId;
-        button.textContent = "Neue Eingabe ersetzen …";
-        status.textContent = "Ein sicherer Einmalwert ist für dieses Profil vorgemerkt.";
+        button.textContent = t("tools.connectionForm.secretReplaceButton");
+        status.textContent = t("tools.connectionForm.secretPending");
       } catch (error) {
         if (shell.owns(request) && errCode(error) !== "cancelled") {
-          showError("Sichere Passworteingabe", error);
+          showError(t("tools.connectionForm.secretCaptureErrorTitle"), error);
         }
       } finally {
         if (shell.owns(request)) shell.setEditingDisabled(false);
@@ -192,7 +193,7 @@ export function createConnectionEditors({
       // besitzt zusätzlich einen Ablauf-Task; dieser feste Hinweis vermeidet rohe
       // Fehlerdetails und macht den verzögerten Recoveryweg trotzdem sichtbar.
       showDock(
-        '<span class="pill warn">Sicherer Einmalwert</span>Der Wert konnte nicht sofort verworfen werden und wird backendseitig automatisch entfernt.',
+        `<span class="pill warn">${escapeHtml(t("tools.connectionForm.secretDiscardPill"))}</span>${escapeHtml(t("tools.connectionForm.secretDiscardBody"))}`,
         { closable: true },
       );
     }
@@ -210,7 +211,7 @@ export function createConnectionEditors({
     try {
       await reloadProfiles?.();
     } catch (readbackError) {
-      showError(`${title} neu laden`, readbackError);
+      showError(t("tools.connectionForm.reloadErrorTitle", { title }), readbackError);
     }
     return true;
   }
@@ -219,26 +220,26 @@ export function createConnectionEditors({
    * seinem unveränderten Discovery-/Pinning-Ablauf. */
   function openProtocolPicker() {
     const shell = editorShell(
-      "Verbindung hinzufügen",
+      t("tools.connectionEditors.picker.title"),
       `<div class="protocol-picker">
         <button class="protocol-choice" data-pick="sftp">
           <span class="side-icon sftp" aria-hidden="true"></span>
-          <span class="protocol-text"><b>SFTP</b><small>Dateiübertragung über SSH · Hostkey wird zuerst geprüft und gepinnt</small></span>
+          <span class="protocol-text"><b>SFTP</b><small>${escapeHtml(t("tools.connectionEditors.picker.sftpDesc"))}</small></span>
         </button>
         <button class="protocol-choice" data-pick="ftps">
           <span class="side-icon ftps" aria-hidden="true"></span>
-          <span class="protocol-text"><b>FTP / FTPS</b><small>Klartext oder explizites TLS · unsichere Transportstufen werden sichtbar ausgewiesen, aber nicht blockiert</small></span>
+          <span class="protocol-text"><b>FTP / FTPS</b><small>${escapeHtml(t("tools.connectionEditors.picker.ftpsDesc"))}</small></span>
         </button>
         <button class="protocol-choice" data-pick="webdav">
           <span class="side-icon webdav" aria-hidden="true"></span>
-          <span class="protocol-text"><b>WebDAV</b><small>HTTPS-Collections · Zertifikat wird zuerst geprüft und exakt gepinnt</small></span>
+          <span class="protocol-text"><b>WebDAV</b><small>${escapeHtml(t("tools.connectionEditors.picker.webdavDesc"))}</small></span>
         </button>
         <button class="protocol-choice" data-pick="smb">
           <span class="side-icon smb" aria-hidden="true"></span>
-          <span class="protocol-text"><b>SMB</b><small>Verschlüsselte SMB3-Freigaben · Server-GUID wird zuerst geprüft und gebunden</small></span>
+          <span class="protocol-text"><b>SMB</b><small>${escapeHtml(t("tools.connectionEditors.picker.smbDesc"))}</small></span>
         </button>
       </div>
-      <small class="protocol-note">Passwörter landen ausschließlich im System-Schlüsselbund, nie im Profil.</small>`,
+      <small class="protocol-note">${escapeHtml(t("tools.connectionEditors.picker.note"))}</small>`,
       "",
     );
     shell.show(() => {
@@ -278,33 +279,33 @@ export function createConnectionEditors({
     const editorProfileId = existingProfile?.id || `ftps_${crypto.randomUUID().replaceAll("-", "")}`;
     const existing = existingProfile?.connection || null;
     const shell = editorShell(
-      editing ? "FTP-/FTPS-Verbindung bearbeiten" : "FTP-/FTPS-Verbindung hinzufügen",
+      editing ? t("tools.connectionEditors.ftps.editTitle") : t("tools.connectionEditors.ftps.addTitle"),
       `<div class="connection-form">
-        <label class="wide">Anzeigename<input id="ftps-name" autocomplete="off" /></label>
-        <label>Host<input id="ftps-host" autocomplete="off" /></label>
-        <label>Port<input id="ftps-port" type="number" min="1" max="65535" value="21" /></label>
-        <label>Nutzer<input id="ftps-user" autocomplete="username" /></label>
-        <label>Server-Root<input id="ftps-root" value="/" autocomplete="off" /></label>
-        <label class="wide">Transport<select id="ftps-transport">
-          <option value="explicit_tls">FTPS · explizites TLS (FTPES)</option>
-          <option value="plaintext">FTP · unverschlüsselt</option>
+        <label class="wide">${escapeHtml(t("tools.connectionForm.displayName"))}<input id="ftps-name" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.host"))}<input id="ftps-host" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.port"))}<input id="ftps-port" type="number" min="1" max="65535" value="21" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.username"))}<input id="ftps-user" autocomplete="username" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.serverRoot"))}<input id="ftps-root" value="/" autocomplete="off" /></label>
+        <label class="wide">${escapeHtml(t("tools.connectionEditors.ftps.transport"))}<select id="ftps-transport">
+          <option value="explicit_tls">${escapeHtml(t("tools.connectionEditors.ftps.transportTls"))}</option>
+          <option value="plaintext">${escapeHtml(t("tools.connectionEditors.ftps.transportPlain"))}</option>
         </select></label>
-        <label class="wide" id="ftps-policy-row">Zertifikatsprüfung<select id="ftps-policy">
-          <option value="web_pki">Öffentliche Kette, Gültigkeit und Servername</option>
-          <option value="web_pki_and_pin">Öffentliche PKI plus exakter Pin</option>
-          <option value="pinned_certificate">Extern geprüftes privates Zertifikat plus exakter Pin</option>
-          <option value="unverified_certificate">Exakter Pin ohne Identitätsprüfung</option>
-        </select><small>„Ohne Identitätsprüfung“ verschlüsselt die Verbindung und bindet das beobachtete Zertifikat, bestätigt aber nicht, wem der Server gehört.</small></label>
+        <label class="wide" id="ftps-policy-row">${escapeHtml(t("tools.connectionEditors.ftps.certPolicy"))}<select id="ftps-policy">
+          <option value="web_pki">${escapeHtml(t("tools.connectionEditors.ftps.policyWebPki"))}</option>
+          <option value="web_pki_and_pin">${escapeHtml(t("tools.connectionEditors.ftps.policyWebPkiAndPin"))}</option>
+          <option value="pinned_certificate">${escapeHtml(t("tools.connectionEditors.ftps.policyPinned"))}</option>
+          <option value="unverified_certificate">${escapeHtml(t("tools.connectionEditors.ftps.policyUnverified"))}</option>
+        </select><small>${escapeHtml(t("tools.connectionEditors.ftps.policyHint"))}</small></label>
         ${secureSecretControl(editing)}
-        <button type="button" class="btn ghost wide" id="ftps-refresh-certificate" hidden>Zertifikat neu ermitteln</button>
-        <div class="real-warning wide" id="ftps-certificate">Noch kein Zertifikat ermittelt. Der erste Schritt führt nur AUTH TLS aus; es erfolgt weder Anmeldung noch Dateizugriff.</div>
+        <button type="button" class="btn ghost wide" id="ftps-refresh-certificate" hidden>${escapeHtml(t("tools.connectionEditors.ftps.refreshCert"))}</button>
+        <div class="real-warning wide" id="ftps-certificate">${escapeHtml(t("tools.connectionEditors.ftps.certInitial"))}</div>
       </div>`,
-      "Prüfen und speichern",
+      t("tools.connectionEditors.ftps.verifyAndSave"),
     );
     shell.show(() => {
     const nameInput = shell.query("#ftps-name");
     const hostInput = shell.query("#ftps-host");
-    if (!(hostInput instanceof HTMLInputElement)) throw new Error("Eingabefeld #ftps-host fehlt.");
+    if (!(hostInput instanceof HTMLInputElement)) throw new Error(t("tools.connectionEditors.ftps.missingHostInput"));
     const portInput = shell.query("#ftps-port");
     const userInput = shell.query("#ftps-user");
     const rootInput = shell.query("#ftps-root");
@@ -341,8 +342,8 @@ export function createConnectionEditors({
       policyRow.hidden = plaintext;
       refreshCertificate.hidden = plaintext || policy.value === "web_pki" || !pin;
       if (plaintext) {
-        certificateNote.innerHTML = "<b>Unverschlüsseltes FTP:</b> Nutzername, Passwort, Verzeichnisnamen und Dateiinhalte sind auf dem Transportweg lesbar. Doppeldecker verbindet trotzdem ohne weitere Bestätigung.";
-        shell.primary.textContent = editing ? "Änderungen speichern" : "FTP-Profil speichern";
+        certificateNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.ftps.plainWarningTitle"))}</b> ${escapeHtml(t("tools.connectionEditors.ftps.plainWarningBody"))}`;
+        shell.primary.textContent = editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.ftps.saveFtpProfile");
         return;
       }
       const selectedEndpoint = endpoint();
@@ -352,18 +353,20 @@ export function createConnectionEditors({
         replacedPin = null;
       }
       if (policy.value === "web_pki") {
-        certificateNote.textContent = "Vor dem Speichern werden öffentliche Zertifikatskette, Gültigkeit und Servername geprüft; es erfolgt weder Anmeldung noch Dateizugriff. Gültige Zertifikatserneuerungen benötigen keinen neuen Profilpin.";
-        shell.primary.textContent = "Prüfen und speichern";
+        certificateNote.textContent = t("tools.connectionEditors.ftps.webPkiNote");
+        shell.primary.textContent = t("tools.connectionEditors.ftps.verifyAndSave");
         return;
       }
       if (pin) {
         certificateNote.innerHTML = replacedPin
-          ? `<b>Bisheriger Fingerabdruck:</b><br><code>${escapeHtml(fingerprint(replacedPin.sha256))}</code><br><b>Neu ermittelter Fingerabdruck:</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>Vor dem Speichern vergleichen. Die gewählte Zertifikatsprüfung bleibt erhalten.`
-          : `<b>Gebundenes Zertifikat:</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>Bei einer Änderung von Host oder Port muss das Zertifikat neu ermittelt werden.`;
-        shell.primary.textContent = replacedPin ? "Neues Zertifikat binden und speichern" : editing ? "Änderungen speichern" : "FTPS-Profil speichern";
+          ? `<b>${escapeHtml(t("tools.connectionEditors.ftps.previousFingerprint"))}</b><br><code>${escapeHtml(fingerprint(replacedPin.sha256))}</code><br><b>${escapeHtml(t("tools.connectionEditors.ftps.newFingerprint"))}</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.ftps.compareBeforeSave"))}`
+          : `<b>${escapeHtml(t("tools.connectionEditors.ftps.pinnedCertLabel"))}</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.ftps.reDiscoverOnHostPort"))}`;
+        shell.primary.textContent = replacedPin
+          ? t("tools.connectionEditors.ftps.bindNewCertAndSave")
+          : editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.ftps.saveFtpsProfile");
       } else {
-        certificateNote.textContent = "Noch kein Zertifikat für diesen Host und Port ermittelt. Der erste Schritt führt nur AUTH TLS aus; es erfolgt weder Anmeldung noch Dateizugriff.";
-        shell.primary.textContent = "Zertifikat ermitteln";
+        certificateNote.textContent = t("tools.connectionEditors.ftps.noCertForEndpoint");
+        shell.primary.textContent = t("tools.connectionEditors.ftps.discoverCert");
       }
     };
     policy.addEventListener("change", updateTransport);
@@ -385,10 +388,10 @@ export function createConnectionEditors({
         pinEndpoint = requestedEndpoint;
         updateTransport();
         if (!previousPin) {
-          certificateNote.innerHTML = `<b>SHA-256-Fingerabdruck:</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>Vor dem Binden außerhalb Doppeldeckers vergleichen. Die gewählte Zertifikatsprüfung bleibt erhalten.`;
+          certificateNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.ftps.sha256Label"))}</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.ftps.compareOutside"))}`;
         }
       } catch (error) {
-        if (shell.owns(request)) showError("FTPS-Zertifikat", error);
+        if (shell.owns(request)) showError(t("tools.connectionEditors.ftps.certErrorTitle"), error);
       } finally {
         if (shell.owns(request)) shell.setEditingDisabled(false);
       }
@@ -397,7 +400,7 @@ export function createConnectionEditors({
     shell.primary.addEventListener("click", async () => {
       const host = hostInput.value.trim();
       const port = Number(portInput.value);
-      if (!host || !port) return showDock(`<span class="pill none">Unvollständig</span>Host und gültiger Port fehlen.`, { closable: true });
+      if (!host || !port) return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionForm.missingHostPort"))}`, { closable: true });
       updateTransport();
       const plaintext = transport.value === "plaintext";
       if (!plaintext && policy.value === "web_pki") {
@@ -407,9 +410,9 @@ export function createConnectionEditors({
         try {
           const observed = await invoke("verify_ftps_certificate", { host, port });
           if (!shell.owns(request) || endpoint() !== requestedEndpoint || policy.value !== "web_pki") return;
-          certificateNote.innerHTML = `<b>Öffentliche Zertifikatsprüfung erfolgreich:</b><br><code>${escapeHtml(fingerprint(observed.sha256))}</code><br>Dieser Fingerabdruck wird nicht als dauerhafter Pin gespeichert.`;
+          certificateNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.ftps.webPkiOkTitle"))}</b><br><code>${escapeHtml(fingerprint(observed.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.ftps.webPkiNotPinned"))}`;
         } catch (error) {
-          if (shell.owns(request)) showError("FTPS-Zertifikat", error);
+          if (shell.owns(request)) showError(t("tools.connectionEditors.ftps.certErrorTitle"), error);
           return;
         } finally {
           if (shell.owns(request)) shell.setEditingDisabled(false);
@@ -421,7 +424,7 @@ export function createConnectionEditors({
       const credentials = readPasswordProfileFields(
         { nameInput, userInput, rootInput, secureSecret },
         existing,
-        "Server-Root",
+        t("tools.connectionForm.serverRoot"),
       );
       if (!credentials) return;
       const { name, username, requestedRoot, secretId } = credentials;
@@ -455,21 +458,21 @@ export function createConnectionEditors({
         shell.endIrreversible(request);
         shell.close();
         if (plaintext) {
-          showDock(`<span class="pill update">FTP unverschlüsselt</span>${escapeHtml(name)} · Passwort nur im Schlüsselbund, Transport ohne TLS.`, { closable: true });
+          showDock(`<span class="pill update">${escapeHtml(t("tools.connectionEditors.ftps.dockPlainPill"))}</span>${escapeHtml(t("tools.connectionEditors.ftps.dockPlainBody", { name }))}`, { closable: true });
         } else if (selectedPolicy === "web_pki") {
-          showDock(`<span class="pill ok">FTPS-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · Öffentliche Zertifikatskette, Gültigkeit und Servername geprüft.`, { closable: true });
+          showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.connectionEditors.ftps.dockUpdatedPill") : t("tools.connectionEditors.ftps.dockSavedPill"))}</span>${escapeHtml(t("tools.connectionEditors.ftps.dockWebPkiBody", { name }))}`, { closable: true });
         } else if (selectedPolicy === "unverified_certificate") {
-          showDock(`<span class="pill update">FTPS · Identität ungeprüft</span>${escapeHtml(name)} · TLS und Zertifikatspin aktiv.`, { closable: true });
+          showDock(`<span class="pill update">${escapeHtml(t("tools.connectionEditors.ftps.dockUnverifiedPill"))}</span>${escapeHtml(t("tools.connectionEditors.ftps.dockUnverifiedBody", { name }))}`, { closable: true });
         } else {
-          showDock(`<span class="pill ok">FTPS-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · Passwort nur im Schlüsselbund, Zertifikat exakt gepinnt.`, { closable: true });
+          showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.connectionEditors.ftps.dockUpdatedPill") : t("tools.connectionEditors.ftps.dockSavedPill"))}</span>${escapeHtml(t("tools.connectionEditors.ftps.dockPinnedBody", { name }))}`, { closable: true });
         }
       } catch (error) {
         if (await closeAfterOutcomeUnclear(
-          shell, secureSecret, request, "FTP-/FTPS-Profil", error,
+          shell, secureSecret, request, t("tools.connectionEditors.ftps.profileErrorTitle"), error,
         )) return;
         await discardAfterSaveFailure(secureSecret, error);
         if (!shell.endIrreversible(request)) return;
-        showError("FTP-/FTPS-Profil", error);
+        showError(t("tools.connectionEditors.ftps.profileErrorTitle"), error);
       }
     });
     updateTransport();
@@ -482,25 +485,25 @@ export function createConnectionEditors({
     const editorProfileId = existingProfile?.id || `webdav_${crypto.randomUUID().replaceAll("-", "")}`;
     const existing = existingProfile?.connection || null;
     const shell = editorShell(
-      editing ? "HTTPS-WebDAV-Verbindung bearbeiten" : "HTTPS-WebDAV-Verbindung hinzufügen",
+      editing ? t("tools.connectionEditors.webdav.editTitle") : t("tools.connectionEditors.webdav.addTitle"),
       `<div class="connection-form">
-        <label class="wide">Anzeigename<input id="webdav-name" autocomplete="off" /></label>
-        <label class="wide">HTTPS-Origin<input id="webdav-origin" value="https://" autocomplete="url" /><small>Nur Schema, Host und optionaler Port; der Collection-Root steht getrennt.</small></label>
-        <label>Nutzer<input id="webdav-user" autocomplete="username" /></label>
-        <label>Collection-Root<input id="webdav-root" value="/" autocomplete="off" /></label>
-        <label class="wide">Zertifikatsprüfung<select id="webdav-policy">
-          <option value="web_pki_and_pin">Öffentliche PKI plus exakter Pin</option>
-          <option value="pinned_certificate">Extern geprüftes privates Zertifikat plus exakter Pin</option>
-        </select><small>Die zweite Wahl ist nur nach unabhängiger Fingerabdruckprüfung sicher.</small></label>
+        <label class="wide">${escapeHtml(t("tools.connectionForm.displayName"))}<input id="webdav-name" autocomplete="off" /></label>
+        <label class="wide">${escapeHtml(t("tools.connectionEditors.webdav.origin"))}<input id="webdav-origin" value="https://" autocomplete="url" /><small>${escapeHtml(t("tools.connectionEditors.webdav.originHint"))}</small></label>
+        <label>${escapeHtml(t("tools.connectionForm.username"))}<input id="webdav-user" autocomplete="username" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.collectionRoot"))}<input id="webdav-root" value="/" autocomplete="off" /></label>
+        <label class="wide">${escapeHtml(t("tools.connectionEditors.ftps.certPolicy"))}<select id="webdav-policy">
+          <option value="web_pki_and_pin">${escapeHtml(t("tools.connectionEditors.ftps.policyWebPkiAndPin"))}</option>
+          <option value="pinned_certificate">${escapeHtml(t("tools.connectionEditors.ftps.policyPinned"))}</option>
+        </select><small>${escapeHtml(t("tools.connectionEditors.webdav.policyHint"))}</small></label>
         ${secureSecretControl(editing)}
-        <div class="real-warning wide" id="webdav-certificate">Noch kein Zertifikat ermittelt. Der erste Schritt öffnet nur TLS; es erfolgt weder Anmeldung noch HTTP-Dateizugriff.</div>
+        <div class="real-warning wide" id="webdav-certificate">${escapeHtml(t("tools.connectionEditors.webdav.certInitial"))}</div>
       </div>`,
-      editing ? "Änderungen speichern" : "Zertifikat ermitteln",
+      editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.ftps.discoverCert"),
     );
     shell.show(() => {
     const nameInput = shell.query("#webdav-name");
     const originInput = shell.query("#webdav-origin");
-    if (!(originInput instanceof HTMLInputElement)) throw new Error("Eingabefeld #webdav-origin fehlt.");
+    if (!(originInput instanceof HTMLInputElement)) throw new Error(t("tools.connectionEditors.webdav.missingOriginInput"));
     const userInput = shell.query("#webdav-user");
     const rootInput = shell.query("#webdav-root");
     const policyInput = shell.query("#webdav-policy");
@@ -533,18 +536,18 @@ export function createConnectionEditors({
         pinOrigin = null;
       }
       if (pin) {
-        certificateNote.innerHTML = `<b>Gebundenes Zertifikat:</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>Bei einer Änderung der HTTPS-Origin muss das Zertifikat neu ermittelt werden.`;
-        shell.primary.textContent = editing ? "Änderungen speichern" : "Geprüftes Zertifikat binden und speichern";
+        certificateNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.ftps.pinnedCertLabel"))}</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.webdav.reDiscoverOnOrigin"))}`;
+        shell.primary.textContent = editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.webdav.bindCertAndSave");
       } else {
-        certificateNote.textContent = "Noch kein Zertifikat für diese HTTPS-Origin ermittelt. Der erste Schritt öffnet nur TLS; es erfolgt weder Anmeldung noch HTTP-Dateizugriff.";
-        shell.primary.textContent = "Zertifikat ermitteln";
+        certificateNote.textContent = t("tools.connectionEditors.webdav.noCertForOrigin");
+        shell.primary.textContent = t("tools.connectionEditors.ftps.discoverCert");
       }
     };
     originInput.addEventListener("input", updateCertificate);
     updateCertificate();
     shell.primary.addEventListener("click", async () => {
       const origin = originInput.value.trim();
-      if (!origin) return showDock(`<span class="pill none">Unvollständig</span>HTTPS-Origin fehlt.`, { closable: true });
+      if (!origin) return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionEditors.webdav.missingOrigin"))}`, { closable: true });
       updateCertificate();
       if (!pin) {
         const requestedOrigin = origin;
@@ -555,11 +558,11 @@ export function createConnectionEditors({
           if (!shell.owns(request) || originInput.value.trim() !== requestedOrigin) return;
           pin = discoveredPin;
           pinOrigin = requestedOrigin;
-          certificateNote.innerHTML = `<b>SHA-256-Fingerabdruck außerhalb Doppeldeckers vergleichen:</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>Nur wenn er zur erwarteten Origin gehört, im zweiten Schritt binden.`;
-          shell.primary.textContent = "Geprüftes Zertifikat binden und speichern";
+          certificateNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.webdav.compareFingerprintTitle"))}</b><br><code>${escapeHtml(fingerprint(pin.sha256))}</code><br>${escapeHtml(t("tools.connectionEditors.webdav.bindOnlyIfExpected"))}`;
+          shell.primary.textContent = t("tools.connectionEditors.webdav.bindCertAndSave");
         } catch (error) {
           if (!shell.owns(request)) return;
-          showError("WebDAV-Zertifikat", error);
+          showError(t("tools.connectionEditors.webdav.certErrorTitle"), error);
         } finally {
           if (shell.owns(request)) {
             shell.setEditingDisabled(false);
@@ -570,7 +573,7 @@ export function createConnectionEditors({
       const credentials = readPasswordProfileFields(
         { nameInput, userInput, rootInput, secureSecret },
         existing,
-        "Collection-Root",
+        t("tools.connectionForm.collectionRoot"),
       );
       if (!credentials) return;
       const { name, username, requestedRoot, secretId } = credentials;
@@ -596,14 +599,14 @@ export function createConnectionEditors({
         secureSecret.markConsumed();
         shell.endIrreversible(request);
         shell.close();
-        showDock(`<span class="pill ok">WebDAV-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · Passwort nur im Schlüsselbund, Zertifikat exakt gepinnt.`, { closable: true });
+        showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.connectionEditors.webdav.dockUpdatedPill") : t("tools.connectionEditors.webdav.dockSavedPill"))}</span>${escapeHtml(t("tools.connectionEditors.webdav.dockBody", { name }))}`, { closable: true });
       } catch (error) {
         if (await closeAfterOutcomeUnclear(
-          shell, secureSecret, request, "WebDAV-Profil", error,
+          shell, secureSecret, request, t("tools.connectionEditors.webdav.profileErrorTitle"), error,
         )) return;
         await discardAfterSaveFailure(secureSecret, error);
         if (!shell.endIrreversible(request)) return;
-        showError("WebDAV-Profil", error);
+        showError(t("tools.connectionEditors.webdav.profileErrorTitle"), error);
       }
     });
     }, "#webdav-name");
@@ -615,24 +618,24 @@ export function createConnectionEditors({
     const editorProfileId = existingProfile?.id || `smb_${crypto.randomUUID().replaceAll("-", "")}`;
     const existing = existingProfile?.connection || null;
     const shell = editorShell(
-      editing ? "Verschlüsselte SMB3-Verbindung bearbeiten" : "Verschlüsselte SMB3-Verbindung hinzufügen",
+      editing ? t("tools.connectionEditors.smb.editTitle") : t("tools.connectionEditors.smb.addTitle"),
       `<div class="connection-form">
-        <label class="wide">Anzeigename<input id="smb-name" autocomplete="off" /></label>
-        <label>Host<input id="smb-host" autocomplete="off" /></label>
-        <label>Port<input id="smb-port" type="number" min="1" max="65535" value="445" /></label>
-        <label>Freigabe<input id="smb-share" autocomplete="off" /></label>
-        <label>Server-Root<input id="smb-root" value="/" autocomplete="off" /></label>
-        <label>Nutzer<input id="smb-user" autocomplete="username" /></label>
-        <label>Domäne (optional)<input id="smb-domain" autocomplete="off" /></label>
+        <label class="wide">${escapeHtml(t("tools.connectionForm.displayName"))}<input id="smb-name" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.host"))}<input id="smb-host" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.port"))}<input id="smb-port" type="number" min="1" max="65535" value="445" /></label>
+        <label>${escapeHtml(t("tools.connectionEditors.smb.share"))}<input id="smb-share" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.serverRoot"))}<input id="smb-root" value="/" autocomplete="off" /></label>
+        <label>${escapeHtml(t("tools.connectionForm.username"))}<input id="smb-user" autocomplete="username" /></label>
+        <label>${escapeHtml(t("tools.connectionEditors.smb.domain"))}<input id="smb-domain" autocomplete="off" /></label>
         ${secureSecretControl(editing)}
-        <div class="real-warning wide" id="smb-identity">Noch keine Identität ermittelt. Der erste Schritt führt nur SMB NEGOTIATE aus; es erfolgt weder Anmeldung noch Freigabe- oder Dateizugriff.</div>
+        <div class="real-warning wide" id="smb-identity">${escapeHtml(t("tools.connectionEditors.smb.identityInitial"))}</div>
       </div>`,
-      editing ? "Änderungen speichern" : "Server-GUID ermitteln",
+      editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.smb.discoverGuid"),
     );
     shell.show(() => {
     const nameInput = shell.query("#smb-name");
     const hostInput = shell.query("#smb-host");
-    if (!(hostInput instanceof HTMLInputElement)) throw new Error("Eingabefeld #smb-host fehlt.");
+    if (!(hostInput instanceof HTMLInputElement)) throw new Error(t("tools.connectionEditors.smb.missingHostInput"));
     const portInput = shell.query("#smb-port");
     const shareInput = shell.query("#smb-share");
     const rootInput = shell.query("#smb-root");
@@ -668,11 +671,11 @@ export function createConnectionEditors({
         discoveryEndpoint = null;
       }
       if (discovery) {
-        identityNote.innerHTML = `<b>Gebundene Server-GUID:</b><br><code>${escapeHtml(digestHex(discovery.server_guid))}</code><br>Bei einer Änderung von Host oder Port muss die Identität neu ermittelt werden.`;
-        shell.primary.textContent = editing ? "Änderungen speichern" : "Geprüfte GUID binden und speichern";
+        identityNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.smb.pinnedGuidLabel"))}</b><br><code>${escapeHtml(digestHex(discovery.server_guid))}</code><br>${escapeHtml(t("tools.connectionEditors.smb.reDiscoverOnHostPort"))}`;
+        shell.primary.textContent = editing ? t("tools.connectionForm.saveChanges") : t("tools.connectionEditors.smb.bindGuidAndSave");
       } else {
-        identityNote.textContent = "Noch keine Identität für diesen Host und Port ermittelt. Der erste Schritt führt nur SMB NEGOTIATE aus; es erfolgt weder Anmeldung noch Freigabe- oder Dateizugriff.";
-        shell.primary.textContent = "Server-GUID ermitteln";
+        identityNote.textContent = t("tools.connectionEditors.smb.noIdentityForEndpoint");
+        shell.primary.textContent = t("tools.connectionEditors.smb.discoverGuid");
       }
     };
     hostInput.addEventListener("input", updateIdentity);
@@ -681,7 +684,7 @@ export function createConnectionEditors({
     shell.primary.addEventListener("click", async () => {
       const host = hostInput.value.trim();
       const port = Number(portInput.value);
-      if (!host || !port) return showDock(`<span class="pill none">Unvollständig</span>Host und Port fehlen.`, { closable: true });
+      if (!host || !port) return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionEditors.smb.missingHostPort"))}`, { closable: true });
       updateIdentity();
       if (!discovery) {
         const requestedEndpoint = endpoint();
@@ -694,15 +697,15 @@ export function createConnectionEditors({
           if (Number(discoveredIdentity.dialect) !== 0x0311 || !discoveredIdentity.encryption_capable) {
             discovery = null;
             discoveryEndpoint = null;
-            throw new Error(`Der Server bietet ${dialect} ohne die benötigte SMB-3.1.1-Verschlüsselung an.`);
+            throw new Error(t("tools.connectionEditors.smb.encryptionMissing", { dialect }));
           }
           discovery = discoveredIdentity;
           discoveryEndpoint = requestedEndpoint;
-          identityNote.innerHTML = `<b>Server-GUID außerhalb Doppeldeckers vergleichen:</b><br><code>${escapeHtml(digestHex(discovery.server_guid))}</code><br>Dialekt ${escapeHtml(dialect)} · Verschlüsselung angeboten. Nur SMB 3.1.1 mit passender GUID wird gespeichert und verbunden.`;
-          shell.primary.textContent = "Geprüfte GUID binden und speichern";
+          identityNote.innerHTML = `<b>${escapeHtml(t("tools.connectionEditors.smb.compareGuidTitle"))}</b><br><code>${escapeHtml(digestHex(discovery.server_guid))}</code><br>${escapeHtml(t("tools.connectionEditors.smb.guidVerifiedDetail", { dialect }))}`;
+          shell.primary.textContent = t("tools.connectionEditors.smb.bindGuidAndSave");
         } catch (error) {
           if (!shell.owns(request)) return;
-          showError("SMB-Identität", error);
+          showError(t("tools.connectionEditors.smb.identityErrorTitle"), error);
         } finally {
           if (shell.owns(request)) shell.setEditingDisabled(false);
         }
@@ -715,7 +718,7 @@ export function createConnectionEditors({
       const domain = domainInput.value.trim();
       const secretId = secureSecret.id();
       if (!name || !share || !requestedRoot || !username || (!secretId && !existing?.password_reference)) {
-        return showDock(`<span class="pill none">Unvollständig</span>Name, Freigabe, Root und Nutzer werden benötigt; bei neuen Profilen auch das Passwort.`, { closable: true });
+        return showDock(`<span class="pill none">${escapeHtml(t("tools.connectionForm.incompletePill"))}</span>${escapeHtml(t("tools.connectionEditors.smb.missingFields"))}`, { closable: true });
       }
       const id = editorProfileId;
       const reference = existing?.password_reference || { service: "Doppeldecker", account: id };
@@ -740,14 +743,14 @@ export function createConnectionEditors({
         secureSecret.markConsumed();
         shell.endIrreversible(request);
         shell.close();
-        showDock(`<span class="pill ok">SMB-Profil ${editing ? "aktualisiert" : "gespeichert"}</span>${escapeHtml(name)} · Passwort nur im Schlüsselbund, Server-GUID exakt gepinnt.`, { closable: true });
+        showDock(`<span class="pill ok">${escapeHtml(editing ? t("tools.connectionEditors.smb.dockUpdatedPill") : t("tools.connectionEditors.smb.dockSavedPill"))}</span>${escapeHtml(t("tools.connectionEditors.smb.dockBody", { name }))}`, { closable: true });
       } catch (error) {
         if (await closeAfterOutcomeUnclear(
-          shell, secureSecret, request, "SMB-Profil", error,
+          shell, secureSecret, request, t("tools.connectionEditors.smb.profileErrorTitle"), error,
         )) return;
         await discardAfterSaveFailure(secureSecret, error);
         if (!shell.endIrreversible(request)) return;
-        showError("SMB-Profil", error);
+        showError(t("tools.connectionEditors.smb.profileErrorTitle"), error);
       }
     });
     }, "#smb-name");

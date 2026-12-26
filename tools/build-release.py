@@ -54,12 +54,19 @@ def existing_rustflags(environment: dict[str, str]) -> list[str]:
     return shlex.split(plain) if plain else []
 
 
+def cargo_target_dir(environment: dict[str, str] | None = None) -> Path:
+    env = os.environ if environment is None else environment
+    configured = env.get("CARGO_TARGET_DIR", "").strip()
+    return Path(configured).resolve() if configured else (ROOT / "target").resolve()
+
+
 def release_environment() -> dict[str, str]:
     environment = os.environ.copy()
     flags = existing_rustflags(environment)
     home = Path.home().resolve()
     candidates = {
         ROOT.resolve(): "/build/src/doppeldecker",
+        cargo_target_dir(environment): "/build/target",
         Path(environment.get("CARGO_HOME", home / ".cargo")).resolve(): "/build/cargo",
         Path(environment.get("RUSTUP_HOME", home / ".rustup")).resolve(): "/build/rustup",
         home: "/build/home",
@@ -109,7 +116,8 @@ def prepare_cli_sidecar(environment: dict[str, str]) -> str:
     )
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     extension = ".exe" if "windows" in target else ""
-    built = ROOT / "target" / target / "release" / f"{SIDECAR_NAME}{extension}"
+    built_root = cargo_target_dir(environment)
+    built = built_root / target / "release" / f"{SIDECAR_NAME}{extension}"
     if not built.is_file():
         raise SystemExit("Gebautes doppeldecker-cli wurde nicht gefunden.")
     sidecars = ROOT / "target" / "sidecars"
@@ -118,7 +126,7 @@ def prepare_cli_sidecar(environment: dict[str, str]) -> str:
     shutil.copy2(built, staged)
     staged.chmod(staged.stat().st_mode | 0o111)
     if target.endswith("apple-darwin") or "linux" in target:
-        helper = ROOT / "target" / target / "release" / METADATA_HELPER_NAME
+        helper = built_root / target / "release" / METADATA_HELPER_NAME
         if not helper.is_file():
             raise SystemExit("Gebauter Metadatenhelfer wurde nicht gefunden.")
         staged_helper = sidecars / (METADATA_HELPER_NAME if target.endswith("apple-darwin") else f"{METADATA_HELPER_NAME}-{target}")
@@ -133,6 +141,10 @@ def prepare_cli_sidecar(environment: dict[str, str]) -> str:
     return f"../target/sidecars/{SIDECAR_NAME}"
 
 
+def pnpm_executable(environment: dict[str, str]) -> str:
+    return shutil.which("pnpm", path=environment.get("PATH")) or "pnpm"
+
+
 def install_node_dependencies(environment: dict[str, str]) -> None:
     """Stellt die gesperrten Tauri-Werkzeuge auch in einem frischen Clone bereit.
 
@@ -143,7 +155,7 @@ def install_node_dependencies(environment: dict[str, str]) -> None:
     """
     try:
         subprocess.run(
-            ("pnpm", "install", "--frozen-lockfile"),
+            (pnpm_executable(environment), "install", "--frozen-lockfile"),
             cwd=ROOT,
             env=environment,
             check=True,
@@ -195,17 +207,21 @@ def run_tauri_build(
     if create_updater_artifacts:
         bundle["createUpdaterArtifacts"] = True
     bundle_override = json.dumps({"bundle": bundle})
+    target = environment.get("CARGO_BUILD_TARGET", "").strip()
+    cmd = [
+        pnpm_executable(environment),
+        "exec",
+        "tauri",
+        "build",
+        "--bundles",
+        bundles,
+        "--config",
+        bundle_override,
+    ]
+    if target:
+        cmd.extend(("--target", target))
     subprocess.run(
-        (
-            "pnpm",
-            "exec",
-            "tauri",
-            "build",
-            "--bundles",
-            bundles,
-            "--config",
-            bundle_override,
-        ),
+        cmd,
         cwd=ROOT,
         env=environment,
         check=True,
@@ -286,7 +302,7 @@ def remove_bundled_wayland_client(app_dir: Path) -> int:
 
 def finalize_appimage_runtime(environment: dict[str, str]) -> None:
     """Repariert den erzeugten AppDir vor der abschließenden Paketsignierung."""
-    config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())
+    config = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
     product = config["productName"]
     directory = ROOT / "target/release/bundle/appimage"
     app_dir = directory / f"{product}.AppDir"
@@ -589,7 +605,7 @@ def sign_update_artifact(
         env=environment,
         check=True,
     )
-    if not signature.is_file() or not signature.read_text().strip():
+    if not signature.is_file() or not signature.read_text(encoding="utf-8").strip():
         raise SystemExit(f"Tauri hat keine Signatur für {artifact.name} erzeugt.")
     return signature
 
@@ -982,7 +998,18 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "platform",
-        choices=("macos", "macos-public", "macos-install", "macos-release", "linux", "linux-local"),
+        choices=(
+            "macos",
+            "macos-public",
+            "macos-install",
+            "macos-release",
+            "linux",
+            "linux-local",
+            "windows",
+            "windows-arm64",
+            "windows-x64",
+            "windows-sign",
+        ),
     )
     parser.add_argument(
         "--no-finder-layout",
@@ -990,6 +1017,48 @@ def main() -> None:
         help="DMG ohne AppleScript-Fensterlayout packen (headless; nur macos-release)",
     )
     args = parser.parse_args()
+    if args.platform == "windows-sign":
+        # Signiert vorab in target/release/bundle/nsis gesammelte Windows-NSIS-
+        # Installer lokal auf dem Signierhost, ohne den privaten Schlüssel je auf
+        # eine Build-VM zu kopieren.
+        environment = release_environment()
+        require_updater_signing_key(environment)
+        version = workspace_version()
+        nsis_dir = ROOT / "target/release/bundle/nsis"
+        signed = 0
+        for arch in ("arm64", "x64"):
+            installer = nsis_dir / f"Doppeldecker_{version}_{arch}-setup.exe"
+            if not installer.is_file():
+                continue
+            with installer.open("rb") as stream:
+                head = stream.read(0x40)
+            if len(head) < 0x40 or head[:2] != b"MZ":
+                raise SystemExit(f"Ungültige Windows-PE-Datei: {installer}")
+            sign_update_artifact(installer, environment)
+            signed += 1
+            print(f"Windows-Updater signiert: {installer.relative_to(ROOT)}.sig")
+        if signed == 0:
+            raise SystemExit(
+                f"Keine Windows-NSIS-Installer für Version {version} unter {nsis_dir} gefunden."
+            )
+        return
+    if args.platform.startswith("windows"):
+        environment = release_environment()
+        if args.platform == "windows-arm64":
+            environment["CARGO_BUILD_TARGET"] = "aarch64-pc-windows-msvc"
+        elif args.platform == "windows-x64":
+            environment["CARGO_BUILD_TARGET"] = "x86_64-pc-windows-msvc"
+        # NSIS ist der primäre benutzerlokale Windows-Installer für ARM64 und x64
+        # (WiX/MSI benötigt x86-WiX-Tools und kann optional über --bundles ergänzt werden).
+        # Liegt der Tauri-Signierschlüssel in der Umgebung vor, wird der erzeugte
+        # NSIS-Installer direkt für GitHub-Auto-Updates mit .sig signiert.
+        has_signing_key = bool(environment.get("TAURI_SIGNING_PRIVATE_KEY", "").strip())
+        run_tauri_build(
+            "nsis",
+            environment,
+            create_updater_artifacts=has_signing_key,
+        )
+        return
     is_macos = args.platform.startswith("macos")
     # Beide öffentlichen Namen benutzen denselben Schlüsselbundprofil-Weg. Der
     # npm-Alias bleibt kompatibel, öffnet aber kein Finder-Fenster.

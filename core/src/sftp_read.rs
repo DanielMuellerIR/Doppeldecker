@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::error::{coded_error, ErrorCode};
+use crate::i18n::tr;
 use crate::Cancel;
 use russh_sftp::protocol::{OpenFlags, Packet};
 use std::collections::BTreeMap;
@@ -18,6 +19,10 @@ use tree::DirectoryProof;
 
 const READ_CHUNK: u32 = 64 * 1024;
 pub const SFTP_CONTENT_READ_LIMITATION: &str = "SFTP-Inhalte · Best Effort: Hostkey, Sitzung, Pfadkomponenten, READDIR bis EOF, Datei-Handle, Größe und Attribute werden geprüft; BLAKE3 entsteht während des Transfers. SFTP v3 bindet OPENDIR und OPEN nicht atomar an den Pane-Root; ein unbemerkter Pfadtausch oder eine Änderung mit identischen Attributen bleibt möglich. Vollständiger Inhaltsreadback ist optional. Puffer und gleichzeitig offene Handles sind begrenzt, der vollständige Baumbeleg braucht Speicher proportional zum Bestand. Symlinks und nicht belegbare Inhalte werden sichtbar ausgelassen; keine Ersetzung oder Quellentfernung.";
+
+pub fn sftp_content_read_limitation() -> &'static str {
+    tr(SFTP_CONTENT_READ_LIMITATION, "SFTP content · Best effort: the host key, session, path components, READDIR through EOF, file handle, size and attributes are verified. BLAKE3 is calculated during the transfer. SFTP v3 does not atomically bind OPENDIR and OPEN to the pane root, so a path could be swapped or changed without detection if its attributes remain identical. Full content readback is optional. Buffers and concurrently open handles are limited. Memory for the complete tree proof scales with the number of entries. Symbolic links and unverifiable content are reported and skipped. No replacement or source removal.")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Attributes {
@@ -82,6 +87,32 @@ enum ReadPurpose {
     Metadata,
 }
 
+impl ReadPurpose {
+    fn unsupported_message(self, language: crate::i18n::UiLang) -> &'static str {
+        use crate::i18n::UiLang;
+        match (self, language) {
+            (Self::Contents, UiLang::De) => "SFTP-Inhalt benötigt eine reguläre Datei mit Typ, Größe und Änderungszeit oder einen belegten echten Ordner; Symlinks und Spezialdateien werden nicht übertragen",
+            (Self::Metadata, UiLang::De) => "SFTP-Größenbeobachtung benötigt belegten Dateityp und Dateigröße; Symlinks, Spezialdateien und nicht belegbare Größen werden ausgelassen",
+            (Self::Contents, UiLang::En) => "SFTP requires a regular file with known type, size and modification time or a verified directory. Symbolic links and special files are skipped.",
+            (Self::Metadata, UiLang::En) => "SFTP size calculation requires a verified file type and size. Symbolic links, special files and unverifiable sizes are skipped.",
+        }
+    }
+}
+
+pub(crate) fn display_tree_omission<'a>(path: &str, reason: &'a str) -> &'a str {
+    use crate::i18n::UiLang;
+    let message = reason
+        .strip_prefix("SFTP-Baum ")
+        .and_then(|s| s.strip_prefix(path))
+        .and_then(|s| s.strip_prefix(": "));
+    for purpose in [ReadPurpose::Contents, ReadPurpose::Metadata] {
+        if message == Some(purpose.unsupported_message(UiLang::De)) {
+            return purpose.unsupported_message(UiLang::En);
+        }
+    }
+    reason
+}
+
 pub(super) struct MetadataTreeSummary {
     pub bytes: u64,
     pub files: u64,
@@ -122,7 +153,10 @@ impl SftpVfs {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Ordnergröße benötigt einen echten Ordner",
+                tr(
+                    "Ordnergröße benötigt einen echten Ordner",
+                    "Size calculation requires a real directory",
+                ),
             ));
         }
         let entry = context.stat(path)?;
@@ -130,10 +164,18 @@ impl SftpVfs {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
-                "Ordnergröße benötigt einen echten Ordner",
+                tr(
+                    "Ordnergröße benötigt einen echten Ordner",
+                    "Size calculation requires a real directory",
+                ),
             ));
         }
-        let summary = summary.ok_or_else(|| invalid("SFTP-Ordnerbeleg fehlt"))?;
+        let summary = summary.ok_or_else(|| {
+            invalid(tr(
+                "SFTP-Ordnerbeleg fehlt",
+                "SFTP directory proof is missing",
+            ))
+        })?;
         context.check_session()?;
         Ok(MetadataTreeSummary {
             bytes: summary.bytes,
@@ -223,19 +265,23 @@ impl SftpVfs {
 
 pub fn validate_interactive_content_selection(root: &Path, items: &[PathBuf]) -> io::Result<()> {
     validate_content_path(root)?;
-    if !root.is_absolute() || items.is_empty() {
+    if !crate::path::is_remote_absolute(root) || items.is_empty() {
         return Err(invalid(
-            "SFTP-Inhaltsauswahl benötigt einen absoluten Pane-Root und mindestens einen direkten Eintrag",
+            tr("SFTP-Inhaltsauswahl benötigt einen absoluten Pane-Root und mindestens einen direkten Eintrag", "The SFTP content selection requires an absolute pane root and at least one direct entry"),
         ));
     }
     let mut seen = std::collections::BTreeSet::new();
     for path in items {
         validate_content_path(path)?;
-        if !path.is_absolute() || path.parent() != Some(root) || path == root || !seen.insert(path)
+        if !crate::path::is_remote_absolute(path)
+            || path.parent() != Some(root)
+            || path == root
+            || !seen.insert(path)
         {
-            return Err(invalid(
+            return Err(invalid(tr(
                 "SFTP-Inhalte benötigen eindeutige direkte Einträge des gewählten Pane-Roots",
-            ));
+                "SFTP content reads require unique direct entries of the selected pane root",
+            )));
         }
     }
     Ok(())
@@ -243,7 +289,10 @@ pub fn validate_interactive_content_selection(root: &Path, items: &[PathBuf]) ->
 
 fn validate_content_path(path: &Path) -> io::Result<()> {
     if path.as_os_str().len() > 4096 {
-        return Err(invalid("SFTP-Inhaltspfad überschreitet 4096 Bytes"));
+        return Err(invalid(tr(
+            "SFTP-Inhaltspfad überschreitet 4096 Bytes",
+            "The SFTP content path exceeds 4096 bytes",
+        )));
     }
     virtual_components(path)?;
     Ok(())
@@ -272,6 +321,7 @@ async fn capture_node(
         cancel,
         allow_directory,
         ReadPurpose::Contents,
+        crate::i18n::active_language(),
     )
     .await
 }
@@ -283,11 +333,12 @@ async fn capture_node_for(
     cancel: &Cancel,
     allow_directory: bool,
     purpose: ReadPurpose,
+    message_language: crate::i18n::UiLang,
 ) -> io::Result<FileProof> {
     let components = virtual_components(path)?;
     let (name, parents) = components
         .split_last()
-        .ok_or_else(|| invalid("SFTP-Dateiname fehlt"))?;
+        .ok_or_else(|| invalid(tr("SFTP-Dateiname fehlt", "The SFTP file name is missing")))?;
     let parent =
         verify_sftp_directory_chain(session, canonical_root, parents, Some(cancel)).await?;
     let mut chain = Vec::new();
@@ -329,11 +380,7 @@ async fn capture_node_for(
             && (attrs.size.is_none()
                 || (purpose == ReadPurpose::Contents && attrs.mtime.is_none())))
     {
-        let message = if purpose == ReadPurpose::Contents {
-            "SFTP-Inhalt benötigt eine reguläre Datei mit Typ, Größe und Änderungszeit oder einen belegten echten Ordner; Symlinks und Spezialdateien werden nicht übertragen"
-        } else {
-            "SFTP-Größenbeobachtung benötigt belegten Dateityp und Dateigröße; Symlinks, Spezialdateien und nicht belegbare Größen werden ausgelassen"
-        };
+        let message = purpose.unsupported_message(message_language);
         return Err(coded_error(
             io::ErrorKind::Unsupported,
             ErrorCode::Unsupported,
@@ -346,7 +393,10 @@ async fn capture_node_for(
         .map_err(sftp_error)?
         != remote
     {
-        return Err(drift("SFTP-Dateipfad wechselte seine REALPATH-Bindung"));
+        return Err(drift(tr(
+            "SFTP-Dateipfad wechselte seine REALPATH-Bindung",
+            "The SFTP file path's REALPATH binding changed",
+        )));
     }
     check_cancel(cancel)?;
     let mut entry = entry_from_attributes((*name).to_owned(), &attrs)?;
@@ -370,7 +420,7 @@ fn drift(message: &str) -> io::Error {
     coded_error(io::ErrorKind::InvalidData, ErrorCode::PlanDrift, message)
 }
 fn read_only<T>() -> io::Result<T> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "Die begrenzte SFTP-Inhaltsklasse ist ausschließlich eine additive Lesequelle; strikte Listings und Remote-Mutationen bleiben gesperrt"))
+    Err(io::Error::new(io::ErrorKind::Unsupported, tr("Die begrenzte SFTP-Inhaltsklasse ist ausschließlich eine additive Lesequelle; strikte Listings und Remote-Mutationen bleiben gesperrt", "This limited SFTP content mode supports only additive reads. Strict listings and remote changes remain blocked")))
 }
 
 impl InteractiveFiles {
@@ -381,17 +431,21 @@ impl InteractiveFiles {
 
     fn proof(&self, path: &Path) -> io::Result<&FileProof> {
         check_cancel(&self.cancel)?;
-        self.files
-            .get(path)
-            .ok_or_else(|| invalid("Pfad gehört nicht zur gehaltenen SFTP-Inhaltsauswahl"))
+        self.files.get(path).ok_or_else(|| {
+            invalid(tr(
+                "Pfad gehört nicht zur gehaltenen SFTP-Inhaltsauswahl",
+                "The path is outside the bound SFTP content selection",
+            ))
+        })
     }
     fn check_session(&self) -> io::Result<()> {
         check_cancel(&self.cancel)?;
         let state = lock(&self.provider.state);
         if state.generation != self.generation || state.connection.identity != self.identity {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Sitzung oder Serveridentität änderte sich; Inhalt frisch vorbereiten",
-            ));
+                "The SFTP session or server identity changed. Prepare the content again",
+            )));
         }
         Ok(())
     }
@@ -411,9 +465,10 @@ impl InteractiveFiles {
                 || fresh.attributes != proof.attributes
                 || fresh.remote != proof.remote
             {
-                return Err(drift(
+                return Err(drift(tr(
                     "Ausgelassene direkte SFTP-Auswahl änderte ihren Pfad- oder Attributbeleg",
-                ));
+                    "An omitted direct SFTP selection changed its path or attribute proof",
+                )));
             }
         }
         if !self.omission_directories.is_empty() {
@@ -452,7 +507,7 @@ impl InteractiveFiles {
             || fresh.attributes != proof.attributes
             || fresh.remote != proof.remote
         {
-            return Err(drift("SFTP-Root, Elternordner oder Dateiattribute änderten sich während des Inhaltslesens"));
+            return Err(drift(tr("SFTP-Root, Elternordner oder Dateiattribute änderten sich während des Inhaltslesens", "The SFTP root, parent directory or file attributes changed while reading the content")));
         }
         self.check_session()
     }
@@ -482,9 +537,10 @@ pub(crate) struct BoundSftpResume(ContentReader);
 impl BoundSftpResume {
     pub(crate) fn open_at(mut self, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         if offset > self.0.proof.entry.size {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Startposition liegt hinter der gebundenen Datei.",
-            ));
+                "The SFTP start offset is past the end of the bound file.",
+            )));
         }
         self.0.offset = offset;
         Ok(Box::new(self.0))
@@ -497,9 +553,12 @@ impl SftpVfs {
         path: &Path,
         cancel: &Cancel,
     ) -> io::Result<(SftpFileVersion, BoundSftpResume)> {
-        let root = path
-            .parent()
-            .ok_or_else(|| invalid("SFTP-Quellordner fehlt"))?;
+        let root = path.parent().ok_or_else(|| {
+            invalid(tr(
+                "SFTP-Quellordner fehlt",
+                "The SFTP source directory is missing",
+            ))
+        })?;
         let (context, _) = self.prepare_interactive_context(
             root,
             &[path.to_path_buf()],
@@ -525,7 +584,12 @@ fn parse_check_file_sha256(reply: &[u8]) -> io::Result<[u8; 32]> {
     reply
         .strip_prefix(ALGORITHM)
         .and_then(|digest| digest.try_into().ok())
-        .ok_or_else(|| drift("SFTP-Server lieferte keinen vollständigen SHA-256-Dateibeleg."))
+        .ok_or_else(|| {
+            drift(tr(
+                "SFTP-Server lieferte keinen vollständigen SHA-256-Dateibeleg.",
+                "The SFTP server did not return a complete SHA-256 file proof.",
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -571,17 +635,18 @@ impl ContentReader {
             Packet::ExtendedReply(reply) => parse_check_file_sha256(&reply.data),
             Packet::Status(status) if status.status_code == StatusCode::OpUnsupported => {
                 Err(io::Error::new(io::ErrorKind::Unsupported,
-                    "SFTP-Server liefert keinen SHA-256-Beleg für offene Dateien. Regulär kopieren bleibt verfügbar."))
+                    tr("SFTP-Server liefert keinen SHA-256-Beleg für offene Dateien. Regulär kopieren bleibt verfügbar.", "The SFTP server does not provide SHA-256 proofs for open files. Regular copying is still available.")))
             }
-            _ => Err(drift("SFTP-Server konnte den vollständigen SHA-256-Dateibeleg nicht liefern. Regulär kopieren bleibt verfügbar.")),
+            _ => Err(drift(tr("SFTP-Server konnte den vollständigen SHA-256-Dateibeleg nicht liefern. Regulär kopieren bleibt verfügbar.", "The SFTP server could not provide the complete SHA-256 file proof. Regular copying is still available."))),
         }
     }
     async fn verify_handle(&self, handle: &str) -> io::Result<()> {
         let attrs = self.raw.fstat(handle).await.map_err(sftp_error)?.attrs;
         if Attributes::from(&attrs) != self.proof.attributes {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Datei-Handle stimmt nicht mit den gebundenen Attributen überein",
-            ));
+                "The SFTP file handle does not match the bound attributes",
+            )));
         }
         Ok(())
     }
@@ -591,9 +656,10 @@ impl ContentReader {
             Ok(data) if !data.data.is_empty() && data.data.len() <= length as usize => {
                 Ok(data.data)
             }
-            Ok(_) => Err(drift(
+            Ok(_) => Err(drift(tr(
                 "SFTP-READ lieferte eine leere oder zu große Datenantwort",
-            )),
+                "SFTP READ returned an empty or oversized data response",
+            ))),
             Err(russh_sftp::client::error::Error::Status(status))
                 if status.status_code == StatusCode::Eof =>
             {
@@ -614,9 +680,10 @@ impl Read for ContentReader {
             return Ok(0);
         }
         if self.failed {
-            return Err(drift(
+            return Err(drift(tr(
                 "SFTP-Inhaltsstrom ist nach einem Fehler nicht wiederverwendbar",
-            ));
+                "The SFTP content stream cannot be reused after an error",
+            )));
         }
         if self.verified {
             return Ok(0);
@@ -634,9 +701,10 @@ impl Read for ContentReader {
             ))?;
             if data.is_empty() {
                 if self.offset != self.proof.entry.size {
-                    return Err(drift(
+                    return Err(drift(tr(
                         "SFTP-Inhalt wurde vor der erwarteten Größe abgeschnitten",
-                    ));
+                        "The SFTP content ended before reaching the expected size",
+                    )));
                 }
                 self.files.provider.runtime.block_on(self.finish())?;
                 let handle = std::mem::take(&mut self.handle);
@@ -649,7 +717,10 @@ impl Read for ContentReader {
                 return Ok(0);
             }
             if self.offset + data.len() as u64 > self.proof.entry.size {
-                return Err(drift("SFTP-Inhalt überschreitet die gebundene Größe"));
+                return Err(drift(tr(
+                    "SFTP-Inhalt überschreitet die gebundene Größe",
+                    "The SFTP content exceeds the bound size",
+                )));
             }
             buffer[..data.len()].copy_from_slice(&data);
             self.offset += data.len() as u64;
@@ -768,7 +839,7 @@ impl Vfs for InteractiveFiles {
                         .get(path)
                         .map(|file| &file.entry)
                         .or_else(|| self.directories.get(path).map(|dir| &dir.node.entry))
-                        .expect("Baumvorbereitung bindet jedes übertragbare Kind")
+                        .expect("Tree preparation binds every transferable child")
                         .clone();
                     crate::vfs::ProofListEntry {
                         raw_name: entry.name.as_bytes().to_vec(),
@@ -800,9 +871,10 @@ impl Vfs for InteractiveFiles {
             )))?;
             if fresh.attributes != directory.node.attributes || fresh.chain != directory.node.chain
             {
-                return Err(drift(
+                return Err(drift(tr(
                     "SFTP-Ordner oder Elternattribute änderten sich seit der Baumvorbereitung",
-                ));
+                    "The SFTP directory or parent attributes changed after tree preparation",
+                )));
             }
             self.check_session()?;
             return Ok(directory.node.entry.clone());

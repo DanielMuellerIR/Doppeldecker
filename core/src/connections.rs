@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
+use crate::i18n::{is_en, tr};
 use crate::{
     coded_error, ErrorCode, FtpsConnectionConfig, SftpConnectionConfig, SmbConnectionConfig,
     WebDavConnectionConfig,
@@ -34,7 +34,10 @@ impl SftpProfile {
             || self.name.len() > 128
             || self.name.chars().any(char::is_control)
         {
-            return Err(invalid("SFTP-Profilname ist ungültig"));
+            return Err(invalid(tr(
+                "SFTP-Profilname ist ungültig",
+                "SFTP profile name is invalid",
+            )));
         }
         self.connection.validate()
     }
@@ -223,14 +226,18 @@ where
     T: StoredProfile,
 {
     let [binding] = bindings else {
-        return Err(crate::real_mode::plan_drift(format!(
-            "{label}-Auftrag benötigt genau ein gespeichertes Profil."
-        )));
+        return Err(crate::real_mode::plan_drift(if is_en() {
+            format!("{label} job requires exactly one saved profile.")
+        } else {
+            format!("{label}-Auftrag benötigt genau ein gespeichertes Profil.")
+        }));
     };
     let directory = queue.parent().ok_or_else(|| {
-        crate::real_mode::plan_drift(format!(
-            "{label}-Profilbindung besitzt keinen Konfigurationsordner."
-        ))
+        crate::real_mode::plan_drift(if is_en() {
+            format!("{label} profile binding has no configuration folder.")
+        } else {
+            format!("{label}-Profilbindung besitzt keinen Konfigurationsordner.")
+        })
     })?;
     let path = directory.join(format!("{}-profiles.json", protocol.as_str()));
     if binding.protocol != protocol
@@ -240,9 +247,11 @@ where
                 && matches_config(&profile.profile)
         })
     {
-        return Err(crate::real_mode::plan_drift(format!(
-            "{label}-Profil hat sich geändert. Teilkopie bleibt erhalten."
-        )));
+        return Err(crate::real_mode::plan_drift(if is_en() {
+            format!("{label} profile changed. Partial copy preserved.")
+        } else {
+            format!("{label}-Profil hat sich geändert. Teilkopie bleibt erhalten.")
+        }));
     }
     Ok(())
 }
@@ -285,7 +294,11 @@ fn load_profile_document<T: StoredProfile>(
     if metadata.len() > MAX_PROFILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profildatei ist zu groß"),
+            if is_en() {
+                format!("{protocol} profile file is too large")
+            } else {
+                format!("{protocol}-Profildatei ist zu groß")
+            },
         ));
     }
     // Auch ein außerhalb Doppeldeckers schreibender Prozess darf die Datei nach
@@ -296,7 +309,11 @@ fn load_profile_document<T: StoredProfile>(
     if payload.len() as u64 > MAX_PROFILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profildatei ist zu groß"),
+            if is_en() {
+                format!("{protocol} profile file is too large")
+            } else {
+                format!("{protocol}-Profildatei ist zu groß")
+            },
         ));
     }
     let document: ProfileDocument<T> = serde_json::from_slice(&payload)
@@ -304,10 +321,17 @@ fn load_profile_document<T: StoredProfile>(
     if document.version != PROFILE_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "{protocol}-Profilversion {} wird nicht unterstützt",
-                document.version
-            ),
+            if is_en() {
+                format!(
+                    "{protocol} profile version {} is not supported",
+                    document.version
+                )
+            } else {
+                format!(
+                    "{protocol}-Profilversion {} wird nicht unterstützt",
+                    document.version
+                )
+            },
         ));
     }
     for profile in &document.profiles {
@@ -322,14 +346,22 @@ fn load_profile_document<T: StoredProfile>(
     if ids.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profildatei enthält doppelte IDs"),
+            if is_en() {
+                format!("{protocol} profile file contains duplicate IDs")
+            } else {
+                format!("{protocol}-Profildatei enthält doppelte IDs")
+            },
         ));
     }
     for id in document.revisions.keys() {
         validate_id(id).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{protocol}-Profildatei enthält eine ungültige Revisions-ID"),
+                if is_en() {
+                    format!("{protocol} profile file contains an invalid revision ID")
+                } else {
+                    format!("{protocol}-Profildatei enthält eine ungültige Revisions-ID")
+                },
             )
         })?;
     }
@@ -340,26 +372,26 @@ fn load_profile_document<T: StoredProfile>(
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profildatei enthält eine widersprüchliche Revision"),
+            if is_en() {
+                format!("{protocol} profile file contains an inconsistent revision")
+            } else {
+                format!("{protocol}-Profildatei enthält eine widersprüchliche Revision")
+            },
         ));
     }
     Ok(document)
 }
 
 fn open_profile_file(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).custom_flags(
-        libc::O_NOFOLLOW
-            // Ein FIFO oder Gerät darf den Profil-Loader nicht schon beim
-            // Öffnen blockieren; die Deskriptormetadaten lehnen es danach ab.
-            | libc::O_NONBLOCK,
-    );
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+    let file = crate::os_io::open_regular_read_nofollow(path)?;
+    let identity = crate::os_io::file_handle_identity(&file)?;
+    if identity.nlink != 1 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Remote-Profildatei ist keine alleinstehende reguläre Datei",
+            tr(
+                "Remote-Profildatei ist keine alleinstehende reguläre Datei",
+                "Remote profile file is not a standalone regular file",
+            ),
         ));
     }
     Ok(file)
@@ -664,7 +696,11 @@ fn ensure_revision_current<T: StoredProfile>(
     Err(coded_error(
         io::ErrorKind::Other,
         ErrorCode::PlanDrift,
-        format!("{protocol}-Profil wurde seit dem Öffnen des Editors geändert oder entfernt"),
+        if is_en() {
+            format!("{protocol} profile was modified or removed since opening the editor")
+        } else {
+            format!("{protocol}-Profil wurde seit dem Öffnen des Editors geändert oder entfernt")
+        },
     ))
 }
 
@@ -672,7 +708,11 @@ fn next_revision<T>(document: &ProfileDocument<T>, protocol: &str) -> io::Result
     document.revision_counter.checked_add(1).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profilrevision ist ausgeschöpft"),
+            if is_en() {
+                format!("{protocol} profile revision counter exhausted")
+            } else {
+                format!("{protocol}-Profilrevision ist ausgeschöpft")
+            },
         )
     })
 }
@@ -682,13 +722,22 @@ fn write_profiles<T: StoredProfile>(
     document: &ProfileDocument<T>,
     protocol: &str,
 ) -> io::Result<()> {
-    path.parent()
-        .ok_or_else(|| invalid(format!("{protocol}-Profildatei ohne Elternordner")))?;
+    path.parent().ok_or_else(|| {
+        invalid(if is_en() {
+            format!("{protocol} profile file has no parent folder")
+        } else {
+            format!("{protocol}-Profildatei ohne Elternordner")
+        })
+    })?;
     let payload = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     if payload.len() as u64 > MAX_PROFILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{protocol}-Profildokument überschreitet das Leselimit"),
+            if is_en() {
+                format!("{protocol} profile document exceeds the read limit")
+            } else {
+                format!("{protocol}-Profildokument überschreitet das Leselimit")
+            },
         ));
     }
     crate::atomic_write::atomic_write_local(
@@ -700,23 +749,28 @@ fn write_profiles<T: StoredProfile>(
 }
 
 fn acquire_process_lock(path: &Path) -> io::Result<File> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("Remote-Profildatei ohne Elternordner"))?;
+    let parent = path.parent().ok_or_else(|| {
+        invalid(tr(
+            "Remote-Profildatei ohne Elternordner",
+            "Remote profile file has no parent folder",
+        ))
+    })?;
     std::fs::create_dir_all(parent)?;
     let name = path
         .file_name()
-        .ok_or_else(|| invalid("Remote-Profildateiname ist ungültig"))?
+        .ok_or_else(|| {
+            invalid(tr(
+                "Remote-Profildateiname ist ungültig",
+                "Remote profile file name is invalid",
+            ))
+        })?
         .to_string_lossy();
     let lock_path = parent.join(format!(".{name}.lock"));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
-    #[cfg(unix)]
-    {
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
+    crate::os_io::configure_private_write_nofollow(&mut options);
     let lock = options.open(lock_path)?;
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).map_err(io::Error::from)?;
+    crate::os_lock::lock_exclusive(&lock)?;
     Ok(lock)
 }
 
@@ -727,7 +781,10 @@ fn validate_id(id: &str) -> io::Result<()> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err(invalid("Remote-Profil-ID ist ungültig"));
+        return Err(invalid(tr(
+            "Remote-Profil-ID ist ungültig",
+            "Remote profile ID is invalid",
+        )));
     }
     Ok(())
 }
@@ -735,7 +792,11 @@ fn validate_id(id: &str) -> io::Result<()> {
 fn validate_profile_header(id: &str, name: &str, protocol: &str) -> io::Result<()> {
     validate_id(id)?;
     if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err(invalid(format!("{protocol}-Profilname ist ungültig")));
+        return Err(invalid(if is_en() {
+            format!("{protocol} profile name is invalid")
+        } else {
+            format!("{protocol}-Profilname ist ungültig")
+        }));
     }
     Ok(())
 }

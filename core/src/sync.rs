@@ -13,12 +13,13 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
+use crate::i18n::{is_en, tr};
 use crate::metadata::{MetadataManifest, MetadataProfile};
 use crate::vfs::{Entry, ProofListEntry, Vfs};
 
 mod atomic;
 mod directory_streams;
-mod exclude;
+pub(crate) mod exclude;
 mod execute;
 mod metadata;
 mod plan;
@@ -119,7 +120,10 @@ impl SyncOptions {
         if self.mtime_tolerance < 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "Zeitvergleichs-Toleranz darf nicht negativ sein",
+                tr(
+                    "Zeitvergleichs-Toleranz darf nicht negativ sein",
+                    "Time comparison tolerance must not be negative",
+                ),
             ));
         }
         exclude::ExcludeMatcher::new(&self.exclude).map(|_| ())
@@ -145,7 +149,11 @@ fn complete_listing(vfs: &dyn Vfs, path: &Path) -> io::Result<Vec<ProofListEntry
     if !listing.complete {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("Verzeichnislisting ist unvollständig: {}", path.display()),
+            if is_en() {
+                format!("Directory listing is incomplete: {}", path.display())
+            } else {
+                format!("Verzeichnislisting ist unvollständig: {}", path.display())
+            },
         ));
     }
 
@@ -164,28 +172,49 @@ fn complete_listing(vfs: &dyn Vfs, path: &Path) -> io::Result<Vec<ProofListEntry
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Verzeichnislisting enthält keinen sicheren Einzelnamen: {}",
-                    item.entry.name
-                ),
+                if is_en() {
+                    format!(
+                        "Directory listing does not contain a safe single name: {}",
+                        item.entry.name
+                    )
+                } else {
+                    format!(
+                        "Verzeichnislisting enthält keinen sicheren Einzelnamen: {}",
+                        item.entry.name
+                    )
+                },
             ));
         }
         if item.safely_decoded && item.raw_name != item.entry.name.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Verzeichnislisting widerspricht seinem Roh-Namensbeleg: {}",
-                    item.entry.name
-                ),
+                if is_en() {
+                    format!(
+                        "Directory listing contradicts its raw name proof: {}",
+                        item.entry.name
+                    )
+                } else {
+                    format!(
+                        "Verzeichnislisting widerspricht seinem Roh-Namensbeleg: {}",
+                        item.entry.name
+                    )
+                },
             ));
         }
         if !raw_names.insert(item.raw_name.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "Verzeichnislisting enthält einen doppelten Namen: {}",
-                    item.entry.name
-                ),
+                if is_en() {
+                    format!(
+                        "Directory listing contains a duplicate name: {}",
+                        item.entry.name
+                    )
+                } else {
+                    format!(
+                        "Verzeichnislisting enthält einen doppelten Namen: {}",
+                        item.entry.name
+                    )
+                },
             ));
         }
     }
@@ -294,6 +323,8 @@ pub struct SyncTargetProof {
     mode: Option<u32>,
     device: Option<u64>,
     inode: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inode_high: Option<u64>,
 }
 
 impl SyncTargetProof {
@@ -301,7 +332,10 @@ impl SyncTargetProof {
         if !listed.safely_decoded || listed.raw_name != listed.entry.name.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Sync-Zielbeleg besitzt keinen eindeutigen UTF-8-Namen",
+                tr(
+                    "Sync-Zielbeleg besitzt keinen eindeutigen UTF-8-Namen",
+                    "Sync target proof does not have an unambiguous UTF-8 name",
+                ),
             ));
         }
         Ok(Self {
@@ -315,6 +349,7 @@ impl SyncTargetProof {
             mode: listed.entry.mode,
             device: listed.entry.device,
             inode: listed.entry.inode,
+            inode_high: listed.entry.inode_high,
         })
     }
 
@@ -335,6 +370,7 @@ impl SyncTargetProof {
             && self.mode == entry.mode
             && self.device == entry.device
             && self.inode == entry.inode
+            && self.inode_high == entry.inode_high
     }
 
     /// Kindoperationen ändern Ordnerzeiten und -größen. Der Streamwriter bindet
@@ -348,6 +384,7 @@ impl SyncTargetProof {
             && !entry.is_symlink
             && self.inode.is_some()
             && self.inode == entry.inode
+            && self.inode_high == entry.inode_high
             && self.device == entry.device
     }
 
@@ -373,7 +410,9 @@ impl SyncTargetProof {
                 listed.entry.inode,
             ) {
                 (Some(expected_device), Some(expected_inode), Some(device), Some(inode)) => {
-                    expected_device == device && expected_inode == inode
+                    expected_device == device
+                        && expected_inode == inode
+                        && self.inode_high == listed.entry.inode_high
                 }
                 _ => false,
             },
@@ -398,13 +437,19 @@ impl SyncTargetProof {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Sync-Zielbeleg besitzt keinen sicheren Pfadnamen",
+                    tr(
+                        "Sync-Zielbeleg besitzt keinen sicheren Pfadnamen",
+                        "Sync target proof does not have a safe path name",
+                    ),
                 )
             })?;
         if name.as_bytes() != self.raw_name {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Sync-Zielbeleg gehört nicht zum angegebenen Pfad",
+                tr(
+                    "Sync-Zielbeleg gehört nicht zum angegebenen Pfad",
+                    "Sync target proof does not belong to the specified path",
+                ),
             ));
         }
         Ok(ProofListEntry {
@@ -422,6 +467,7 @@ impl SyncTargetProof {
                 mode: self.mode,
                 device: self.device,
                 inode: self.inode,
+                inode_high: self.inode_high,
                 hard_links: None,
             },
             raw_name: self.raw_name.clone(),
