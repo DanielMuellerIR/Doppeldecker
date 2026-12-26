@@ -2,8 +2,8 @@
 
 /** Reproduzierbare README-Screenshots gegen die echte Oberfläche und die
  * Demo-Daten des Mock-Servers (`?demo`). Erzeugt hochauflösende PNGs (Retina,
- * Hell und Dunkel) in `screenshots/`. Verändert keine Nutzerdaten und kein
- * echtes App-Profil — es rendert nur `frontend/` über die kontrollierte
+ * Petrol hell und dunkel, Übersicht auf Englisch und Deutsch) in `screenshots/`.
+ * Verändert keine Nutzerdaten und kein echtes App-Profil. Rendert `frontend/` über die kontrollierte
  * Tauri-Mockbrücke.
  *
  * Aufruf: `node tools/screenshots.mjs` (Node 20+, Playwright + Chromium).
@@ -76,11 +76,10 @@ async function waitForServer(url, cleanup) {
 const VIEWS = [
   {
     name: "overview",
-    async setup(page) {
-      const left = page.getByRole("listbox", { name: /Linke Dateiliste/ });
-      await left.getByText("notiz.txt").click();
+    async setup(page, left, english) {
+      await left.getByText(english ? "note.txt" : "notiz.txt").click();
       await page.locator("#btn-inspector").click();
-      await page.getByRole("button", { name: "Vorschau laden" }).click();
+      await page.getByRole("button", { name: english ? "Load Preview" : "Vorschau laden" }).click();
       await page.locator("#inspector pre").waitFor();
       await page.mouse.move(0, 0);
     },
@@ -95,7 +94,9 @@ const VIEWS = [
   },
 ];
 
-const THEMES = ["light", "dark"];
+// Getrennte Kontexte verhindern, dass die Werkzeugauswahl der ersten
+// Aufnahme in der zweiten Sprache schon gespeichert ist.
+const captures = ["light", "dark"].flatMap(theme => ["en", "de"].map(lang => ({ theme, lang })));
 
 const port = await freePort();
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -117,7 +118,8 @@ try {
   browser = await cleanup.launch(playwright.chromium, { headless: true, executablePath });
 
   const icons = await demoIcons();
-  for (const theme of THEMES) {
+  for (const { theme, lang } of captures) {
+    const english = lang === "en";
     const context = await browser.newContext({
       colorScheme: theme,
       timezoneId: "Europe/Berlin",
@@ -126,7 +128,7 @@ try {
     });
     // Vor dem Rendern: etwas breitere Seitenleiste (volle Verbindungsnamen) und
     // festes Theme, damit die Aufnahme reproduzierbar ist.
-    await context.addInitScript(({ chosenTheme, icons }) => {
+    await context.addInitScript(({ chosenTheme, icons, english }) => {
       window.__MOCK_FILE_ICONS__ = icons;
       // Drei kleine, rein synthetische Bilddateien für die Nordsee-Demoliste.
       // Auch bei der Aufnahme gelangt kein Bild aus einem Nutzerordner ins Repo.
@@ -162,44 +164,49 @@ try {
         return canvas.toDataURL().split(",")[1];
       };
       window.__MOCK_LIST_ICONS__ = {
-        "Dünen.jpg": miniature("#54b2eb", "#448c98", "#ebab56"),
-        "Nordsee.jpg": miniature("#ee8053", "#1a638f", "#29495a"),
-        "Karte.png": miniature("#dbe6ac", "#58bbe1", "#bfda88", true),
+        [english ? "Dunes.jpg" : "Dünen.jpg"]: miniature("#54b2eb", "#448c98", "#ebab56"),
+        [english ? "North Sea.jpg" : "Nordsee.jpg"]: miniature("#ee8053", "#1a638f", "#29495a"),
+        [english ? "Map.png" : "Karte.png"]: miniature("#dbe6ac", "#58bbe1", "#bfda88", true),
       };
       localStorage.setItem("doppeldecker-sidebar-width", "242");
       localStorage.setItem("doppeldecker-theme", chosenTheme);
-    }, { chosenTheme: theme, icons });
+    }, { chosenTheme: theme, icons, english });
 
     for (const view of VIEWS) {
+      if (english && view.name === "sync") continue;
       const page = await context.newPage();
       const problems = [];
       page.on("pageerror", error => problems.push(error.message));
       page.on("console", message => { if (message.type() === "error") problems.push(message.text()); });
 
-      await page.goto(`${baseUrl}/?demo=1`, { waitUntil: "networkidle" });
-      await page.getByRole("listbox", { name: /Linke Dateiliste/ }).waitFor();
+      await page.goto(`${baseUrl}/?demo=1&lang=${lang}`, { waitUntil: "networkidle" });
+      const left = page.getByRole("listbox", { name: english ? /Left file list/ : /Linke Dateiliste/ });
+      await left.waitFor();
       if (view.name === "overview") {
         await page.locator("#btn-settings").click();
         await page.locator('input[name="palette"][value="petrol"]').check();
         await page.waitForFunction(() => document.documentElement.dataset.palette === "petrol");
         await page.locator(".toolbar-settings summary").click();
-        await page.getByRole("button", { name: "Aktualisieren hinzufügen" }).click();
-        await page.getByRole("button", { name: "Neuer Ordner hinzufügen" }).click();
-        await page.getByRole("button", { name: "Fertig", exact: true }).click();
+        await page.getByRole("button", { name: english ? "Add Refresh" : "Aktualisieren hinzufügen" }).click();
+        await page.getByRole("button", { name: english ? "Add New Folder" : "Neuer Ordner hinzufügen" }).click();
+        await page.getByRole("button", { name: english ? "Done" : "Fertig", exact: true }).click();
       }
       // Der Browser hat keine nativen Ampelknöpfe im Fensterkopf.
       await page.evaluate(() => { document.documentElement.dataset.platform = "linux"; });
       await page.waitForTimeout(250);
-      await view.setup(page);
+      await view.setup(page, left, english);
+      if (view.name === "overview") {
+        await page.locator(`html[lang="${lang}"][data-palette="petrol"][data-resolved-theme="${theme}"]`).waitFor();
+      }
 
       const mockErrors = await page.evaluate(() => window.__DOPPELDECKER_MOCK_ERRORS__ || []);
       if (mockErrors.length || problems.length) {
         throw new Error(`Fehler beim Rendern von ${view.name}/${theme}: ${[...mockErrors, ...problems].join(" | ")}`);
       }
 
-      const path = `${OUT}${view.name}-${theme}.png`;
-      await page.screenshot({ path });
-      written.push(`screenshots/${view.name}-${theme}.png`);
+      const filename = `${view.name}${english ? "-en" : ""}-${theme}.png`;
+      await page.screenshot({ path: join(OUT, filename) });
+      written.push(`screenshots/${filename}`);
       await page.close();
     }
     await context.close();

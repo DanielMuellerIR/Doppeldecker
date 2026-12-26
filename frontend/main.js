@@ -968,7 +968,6 @@ async function init() {
     if (!isBrowsingBlocked()) syncView.toggle();
   });
   $("#btn-settings").addEventListener("click", () => settingsUi?.open());
-  wireToolbar(onMenu, () => settingsUi?.open(true));
   initSidebarSections();
   wirePane("left");
   wirePane("right");
@@ -1049,6 +1048,9 @@ async function init() {
     } catch {
       initI18n();
     }
+    // Optionale Werkzeuge liegen zunächst außerhalb des DOM. Sie müssen schon
+    // beim Anlegen die aktive Sprache für Titel, Beschriftung und ARIA kennen.
+    wireToolbar(onMenu, () => settingsUi?.open(true));
     applyDomTranslations();
     updateMetadataNote();
     networkDiscoveryUi.render();

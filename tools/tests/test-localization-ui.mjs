@@ -90,6 +90,13 @@ try {
     const toolbarText = await page.locator("#toolbar-editor").innerText();
     assert.match(toolbarText, /Icons Only/);
     assert.match(toolbarText, /Restore Defaults/);
+    for (const [id, label] of [["refresh", "Refresh"], ["new_folder", "New Folder"]]) {
+      await page.getByRole("button", { name: `Add ${label}`, exact: true }).click();
+      const tool = page.locator(`.window-head [data-tool="${id}"]`);
+      assert.equal(await tool.locator(".tool-caption").textContent(), label);
+      assert.equal(await tool.getAttribute("title"), label);
+      assert.equal(await tool.getAttribute("aria-label"), label);
+    }
     const restartNote = page.locator("[data-language-restart-note]");
     assert.equal(await restartNote.isHidden(), true);
 

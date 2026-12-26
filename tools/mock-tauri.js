@@ -165,11 +165,18 @@
     ? Math.max(0, Math.min(requestedComparisonRows, 10000))
     : 0;
 
+  const mockLanguage = mockParams.get("lang") || "auto";
+  const mockSystemLanguage = mockParams.get("systemLang") || (mockLanguage === "en" ? "en-US" : "de-DE");
+  const mockActiveLanguage = resolveMockLanguage(mockLanguage);
+  const mockRegionalLocale = mockParams.get("regional") || (mockActiveLanguage === "en" ? "en-US" : "de-DE");
+
   // Demo-Preset (nur bei ?demo aktiv, damit die Testfälle unberührt bleiben):
   // realistische, öffentlich unbedenkliche Verbindungen, Ordnerinhalte und ein
   // Sync-Plan für die README-Screenshots.
   const demoMode = mockParams.has("demo");
-  const demoNote = [
+  const demoText = (de, en) => mockActiveLanguage === "en" ? en : de;
+  const demoNoteName = demoText("notiz.txt", "note.txt");
+  const demoNote = demoText([
     "Küstenroute", "",
     "Freitag, 17. Juli",
     "Mit der Fähre nach Amrum.",
@@ -177,43 +184,62 @@
     "Samstag, 18. Juli",
     "Morgens zum Leuchtturm.",
     "Abends Fotos sichern."
-  ].join("\n");
+  ], [
+    "Coastal trip", "",
+    "Friday, July 17",
+    "Take the ferry to Amrum.",
+    "Pick up bikes at the port.", "",
+    "Saturday, July 18",
+    "Cycle to the lighthouse.",
+    "Back up photos tonight."
+  ]).join("\n");
   const demoNoteSize = new TextEncoder().encode(demoNote).length;
   const demoShared = [
-    ["Auswahl"], ["Entwürfe"], ["Karten"], ["Rechnungen"], ["Tonaufnahmen"], ["Vorlagen"],
-    ["Anreise.pdf", 394509], ["Dünen.jpg", 6032407], ["Etappen.csv", 5482],
-    ["Fahrplan.pdf", 78452], ["Hafen.mov", 98734214], ["Karte.png", 847221],
-    ["Kontakt.vcf", 1212], ["Nordsee.jpg", 3289910], ["Route.gpx", 50302],
+    [demoText("Auswahl", "Selections")],
+    [demoText("Entwürfe", "Drafts")],
+    [demoText("Karten", "Maps")],
+    [demoText("Rechnungen", "Invoices")],
+    [demoText("Tonaufnahmen", "Recordings")],
+    [demoText("Vorlagen", "Templates")],
+    [demoText("Anreise.pdf", "Directions.pdf"), 394509],
+    [demoText("Dünen.jpg", "Dunes.jpg"), 6032407],
+    [demoText("Etappen.csv", "Stages.csv"), 5482],
+    [demoText("Fahrplan.pdf", "Timetable.pdf"), 78452],
+    [demoText("Hafen.mov", "Harbor.mov"), 98734214],
+    [demoText("Karte.png", "Map.png"), 847221],
+    [demoText("Kontakt.vcf", "Contact.vcf"), 1212],
+    [demoText("Nordsee.jpg", "North Sea.jpg"), 3289910], ["Route.gpx", 50302],
   ].map(([name, size], index) => ({
     name, size: size ?? 0, is_dir: !size, is_file: !!size, is_symlink: false,
     mtime: 1784000000 - index * 138465, mode: size ? 420 : 493,
   }));
   const demoSource = [
     ...demoShared,
-    { name: "Fotos 2026", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
-    { name: "Dokumente", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
-    { name: "Reisebericht.md", is_dir: false, is_file: true, is_symlink: false, size: 12480, mtime: 1784600000, mode: 420 },
+    { name: demoText("Fotos 2026", "Photos 2026"), is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
+    { name: demoText("Dokumente", "Documents"), is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
+    { name: demoText("Reisebericht.md", "Travel log.md"), is_dir: false, is_file: true, is_symlink: false, size: 12480, mtime: 1784600000, mode: 420 },
     { name: "Budget 2026.xlsx", is_dir: false, is_file: true, is_symlink: false, size: 48210, mtime: 1784100000, mode: 420 },
-    { name: "Präsentation.pdf", is_dir: false, is_file: true, is_symlink: false, size: 2411520, mtime: 1783200000, mode: 420 },
-    { name: "archiv.zip", is_dir: false, is_file: true, is_symlink: false, size: 134217728, mtime: 1780400000, mode: 420 },
-    { name: "notiz.txt", is_dir: false, is_file: true, is_symlink: false, size: demoNoteSize, mtime: 1784700000, mode: 420 },
+    { name: demoText("Präsentation.pdf", "Presentation.pdf"), is_dir: false, is_file: true, is_symlink: false, size: 2411520, mtime: 1783200000, mode: 420 },
+    { name: demoText("archiv.zip", "archive.zip"), is_dir: false, is_file: true, is_symlink: false, size: 134217728, mtime: 1780400000, mode: 420 },
+    { name: demoNoteName, is_dir: false, is_file: true, is_symlink: false, size: demoNoteSize, mtime: 1784700000, mode: 420 },
   ];
   const demoTarget = [
     ...demoShared,
-    { name: "Fotos 2026", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
-    { name: "Dokumente", is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
-    { name: "Reisebericht.md", is_dir: false, is_file: true, is_symlink: false, size: 11930, mtime: 1781000000, mode: 420 },
-    { name: "alte-version.bak", is_dir: false, is_file: true, is_symlink: false, size: 4096, mtime: 1776000000, mode: 420 },
+    { name: demoText("Fotos 2026", "Photos 2026"), is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1784000000, mode: 493 },
+    { name: demoText("Dokumente", "Documents"), is_dir: true, is_file: false, is_symlink: false, size: 0, mtime: 1782200000, mode: 493 },
+    { name: demoText("Reisebericht.md", "Travel log.md"), is_dir: false, is_file: true, is_symlink: false, size: 11930, mtime: 1781000000, mode: 420 },
+    { name: demoText("alte-version.bak", "previous-version.bak"), is_dir: false, is_file: true, is_symlink: false, size: 4096, mtime: 1776000000, mode: 420 },
   ];
+  const demoProjects = demoText("Projekte", "Projects");
+  const demoLeftRoot = `/Users/demo/${demoProjects}`;
   const demoFavorites = [
-    { name: "Benutzerordner", path: "/Users/demo" },
-    { name: "Dokumente", path: "/Users/demo/Documents" },
-    { name: "Projekte", path: "/Users/demo/Projekte" },
+    { name: demoText("Benutzerordner", "Home"), path: "/Users/demo" },
+    { name: demoText("Dokumente", "Documents"), path: "/Users/demo/Documents" },
+    { name: demoProjects, path: demoLeftRoot },
     { name: "Downloads", path: "/Users/demo/Downloads" },
-    { name: "Bilder", path: "/Users/demo/Pictures" },
+    { name: demoText("Bilder", "Pictures"), path: "/Users/demo/Pictures" },
   ];
-  const demoLeftRoot = "/Users/demo/Projekte";
-  const demoRightRoot = "/Volumes/Backup/Projekte";
+  const demoRightRoot = `/Volumes/Backup/${demoProjects}`;
   const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
   const sourceEntries = demoMode
     ? demoSource
@@ -309,6 +335,9 @@
   });
   const mountEjectCalls = [];
   let systemMounts = structuredClone(mockSmallControlWire.mounts.list);
+  if (demoMode && mockActiveLanguage === "en") {
+    systemMounts.find(mount => mount.path === "/").name = "System Volume";
+  }
   window.__MOCK_MOUNTS__ = () => structuredClone({ mounts: systemMounts, ejects: mountEjectCalls });
   if (mockParams.has("mountSpaceError")) {
     systemMounts[2] = structuredClone(mockSmallControlWire.mounts.spaceError);
@@ -316,7 +345,7 @@
   let discoveryCalls = 0;
   const discoveredServices = [
     { protocol: "smb", name: "Studio-NAS", host: "studio-nas.local", port: 445 },
-    { protocol: "sftp", name: "Buildserver", host: "build.local", port: 2222 },
+    { protocol: "sftp", name: demoMode ? demoText("Buildserver", "Build server") : "Buildserver", host: "build.local", port: 2222 },
     { protocol: "webdav", name: "Cloud", host: "cloud.local", port: 8443 },
   ];
   window.__MOCK_DISCOVERY__ = () => ({
@@ -325,10 +354,6 @@
   });
   const queue = { version: 48, revision: 0, paused: false, stop_on_error: false, entries: [] };
   const newWindowCalls = [];
-  const mockLanguage = mockParams.get("lang") || "auto";
-  const mockSystemLanguage = mockParams.get("systemLang") || (mockLanguage === "en" ? "en-US" : "de-DE");
-  const mockActiveLanguage = resolveMockLanguage(mockLanguage);
-  const mockRegionalLocale = mockParams.get("regional") || (mockActiveLanguage === "en" ? "en-US" : "de-DE");
   let desktopPreferences = {
     language: mockLanguage,
     icon: "blue", theme: "auto", palette: "graphite", byteUnits: "decimal", localFolderSizes: false,
@@ -595,14 +620,14 @@
   };
   if (demoMode) {
     favorites = demoFavorites.map(favorite => ({ ...favorite, provider: "local" }));
-    sftpProfiles = [{ id: "demo_sftp", name: "Backup-Server", revision: 11, connection: {
+    sftpProfiles = [{ id: "demo_sftp", name: demoText("Backup-Server", "Backup server"), revision: 11, connection: {
       ...sftpProfiles[0].connection, host: "backup.example.com", username: "demo" } }];
-    ftpsProfiles = [{ id: "demo_ftps", name: "Webhosting", revision: 21, connection: {
+    ftpsProfiles = [{ id: "demo_ftps", name: demoText("Webhosting", "Web hosting"), revision: 21, connection: {
       ...ftpsProfiles[0].connection, host: "ftp.example.com", username: "web-demo" } }];
     webdavProfiles = [{ id: "demo_webdav", name: "Nextcloud", revision: 31, connection: {
       ...webdavProfiles[0].connection, origin: "https://cloud.example.com", username: "demo" } }];
-    smbProfiles = [{ id: "demo_smb", name: "Medien-NAS", revision: 41, connection: {
-      ...smbProfiles[0].connection, host: "nas.example.com", share: "Medien" } }];
+    smbProfiles = [{ id: "demo_smb", name: demoText("Medien-NAS", "Media NAS"), revision: 41, connection: {
+      ...smbProfiles[0].connection, host: "nas.example.com", share: demoText("Medien", "Media") } }];
     // Eine lebende Sitzung, damit der Eject-Knopf am Backup-Server sichtbar ist.
     activeRemote.add("sftp:demo_sftp");
   }
@@ -1257,7 +1282,7 @@
         ? { left: demoLeftRoot, right: demoRightRoot }
         : { left: "/mock/quelle", right: "/mock/ziel" };
     }
-    if (demoMode && command === "prepare_file_preview" && args.request.path === demoLeftRoot + "/notiz.txt") {
+    if (demoMode && command === "prepare_file_preview" && args.request.path === `${demoLeftRoot}/${demoNoteName}`) {
       return { bytes: demoNoteSize, content: { kind: "text", text: demoNote }, limitations: [] };
     }
     if (command === "list_system_mounts") return structuredClone(systemMounts);

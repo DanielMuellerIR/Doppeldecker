@@ -11,8 +11,8 @@ Doppeldecker is a dual-pane file manager for macOS, Linux and Windows that lets 
 The app and CLI support English and German. The app starts in German on German-language systems and in English elsewhere. To change the language, open Settings and restart the app after making your selection.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-dark.png">
-  <img src="screenshots/overview-light.png" alt="Two file panes with favorites, connections and a text preview in the inspector">
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-en-dark.png">
+  <img src="screenshots/overview-en-light.png" alt="Two file panes with favorites, connections and a text preview in the inspector">
 </picture>
 
 ## Download

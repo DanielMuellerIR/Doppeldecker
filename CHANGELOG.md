@@ -5,6 +5,8 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+- Zusätzlich eingeblendete Werkzeuge verwenden auch beim englischen Start die gewählte Sprache für Beschriftung, Tooltip und Bedienungshilfen.
+
 ## [1.1.0] - 2026-12-26
 
 - Oberfläche, Menüs, Dialoge, Fehlermeldungen und CLI stehen auf Deutsch und Englisch zur Verfügung. Beim ersten Start folgt die Sprache dem System. Ein Wechsel in den Einstellungen gilt nach dem Neustart. Zahlen und Datumsangaben verwenden das regionale Systemformat.
