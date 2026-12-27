@@ -1,8 +1,8 @@
 # Linux: Funktionen, Installation und Updates
 
-Stand: 2026-11-07. Linux und macOS verwenden dieselbe Oberfläche und denselben
-Datei-, Provider-, Sync- und Queuekern. Die [Funktionsmatrix](function-audit.md)
-gilt für beide Plattformen, sofern eine Funktion nicht ausdrücklich macOS nennt.
+Stand 2026-12-27. Linux und macOS verwenden dieselbe Oberfläche und denselben
+Kern für Dateiaktionen, Serververbindungen, Synchronisation und Warteschlangen.
+Die [Funktionsmatrix](function-audit.md) nennt die Plattformgrenzen.
 
 ## Plattformumfang
 
@@ -39,10 +39,12 @@ Symbol `wl_fixes_interface` nicht liefern. WebKit bricht dann mit
 Der Paketbau entfernt diese Bibliothek vor dem abschließenden Packen und Signieren.
 [Upstream-Bericht](https://github.com/tauri-apps/tauri/issues/15665).
 
-Nach der Prüfung von Herkunft, Signatur beziehungsweise Release-Prüfsumme:
+Für die Installation aus dem Quellcheckout setze `SHA256` auf die unabhängig
+geprüfte Prüfsumme der heruntergeladenen Datei. Das Beispiel verwendet Version
+1.1.1.
 
 ```bash
-./install.sh --appimage /pfad/Doppeldecker_0.1.125_amd64.AppImage --sha256 <SHA256>
+./install.sh --appimage /pfad/Doppeldecker_1.1.1_amd64.AppImage --sha256 "$SHA256"
 ```
 
 Der Installer verwendet `~/.local/lib/doppeldecker/Doppeldecker.AppImage`, legt
@@ -92,8 +94,7 @@ Signatur wird abgelehnt. Der nächste reguläre Start verwendet die neue Version
 Vor dem Wechsel bleibt das ausgeführte AppImage als
 `Doppeldecker-VERSION.previous.AppImage` neben der aktiven Datei erhalten. Es
 lässt sich im Fehlerfall direkt starten. DEB-Installationen verwaltet der Paketmanager.
-Vor 1.0 bleiben Prüfung und Installation ausdrücklich ausgelöste Menüaktionen,
-ohne Hintergrundabruf oder erzwungenen Neustart. [Updatevertrag](update-design.md).
+[Updatevertrag](update-design.md).
 
 Ein aus dem Quellstand lokal gebautes AppImage enthält denselben öffentlichen
 Updateschlüssel und Endpunkt. Eine spätere höhere veröffentlichte Version kann

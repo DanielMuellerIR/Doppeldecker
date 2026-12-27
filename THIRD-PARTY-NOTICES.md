@@ -1,13 +1,10 @@
 # Third-Party Notices
 
-Dieses Verzeichnis dokumentiert die gelinkten Rust- und vendorten
-Drittkomponenten in Doppeldeckers Programmen (`doppeldecker`, `doppeldecker-cli`
-sowie unter macOS und Linux `doppeldecker-metadata-helper`) samt Hinweisen zu
-Plattform-Laufzeiten und Paketbestandteilen. Für die gelinkten Rust-Komponenten
-und alle Laufzeit-Abhängigkeiten mit eigenen Lizenz- oder Hinweisauflagen
-(insbesondere MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, MPL-2.0,
-CDLA-Permissive-2.0, Unicode-3.0 sowie `ring`/BoringSSL) sind Lizenzen und
-zugehörige Copyright- bzw. Lizenztexte wiedergegeben.
+Diese Datei nennt Drittkomponenten von `doppeldecker`, `doppeldecker-cli` und dem
+Metadatenhelfer für macOS und Linux. Sie enthält Lizenz- und Urheberrechtshinweise
+für Rust-Abhängigkeiten, die angepasste Kopie von `smb2` sowie
+Hinweise zu Plattform-Laufzeiten. Der genaue Umfang eines Pakets hängt von
+Plattform und Paketformat ab.
 
 Doppeldecker selbst steht unter der MIT-Lizenz, © 2026 Daniel Müller (siehe `LICENSE`).
 
@@ -15,7 +12,8 @@ Das Frontend (`frontend/`) verwendet reines HTML, CSS und JavaScript mit
 Systemschriften und projeksteigenen SVG-Glyphen ohne gebündelte
 Dritt-JavaScript-, Font- oder Icon-Bibliotheken.
 
-Stand: 2026-12-26 (Cargo-Workspace-Basis `1.0.5` / `Unreleased`).
+Stand 2026-12-27. Die Versionen der Rust-Komponenten beziehen sich auf
+[`Cargo.lock`](Cargo.lock) für Doppeldecker 1.1.1.
 
 ## Übersicht der Kernkomponenten
 
@@ -73,8 +71,8 @@ Stand: 2026-12-26 (Cargo-Workspace-Basis `1.0.5` / `Unreleased`).
 
 - **macOS (`Doppeldecker.app` / DMG):** Linkt dynamisch gegen Apple-Systemframeworks (WebKit/WKWebView, AppKit, Foundation, CoreFoundation, CoreServices, Security, ServiceManagement). Diese sind Bestandteil von macOS und werden nicht im Bundle ausgeliefert.
 - **Linux DEB:** Deklariert `libwebkit2gtk-4.1-0` und `libgtk-3-0` als Systempaketabhängigkeiten; die Bibliotheken stammen vom Zielsystem.
-- **Linux AppImage:** Neben Doppeldeckers Rust-Binaries bündelt `linuxdeploy-plugin-gtk` unveränderte dynamische Laufzeitbibliotheken des Ubuntu-24.04-LTS-Buildhosts (insbesondere WebKitGTK 4.1, GTK 3, GStreamer 1.0 und GIO-TLS-Module unter ihren jeweiligen Upstream-Lizenzen, darunter LGPL-2.1+, MIT, BSD und Apache-2.0). Diese gemeinsam genutzten Bibliotheken lassen sich im entpackten AppImage (`--appimage-extract`) austauschen; der zugehörige vollständige Quellcode der unveränderten Ubuntu-24.04-Pakete ist über das Ubuntu-Paketarchiv (<https://packages.ubuntu.com/noble/> und <https://archive.ubuntu.com/ubuntu/pool/>) frei verfügbar. Der Wayland-Client (`libwayland-client`) bleibt bewusst beim Host. Eine eigene paketgenaue Liste der gebündelten AppImage-`.so`-Bibliotheken entsteht erst beim Linux-Releasebau.
-- **Windows NSIS (`arm64` / `x64`):** Verwendet den Tauri-NSIS-Installer (NSIS steht unter der zlib/libpng-Lizenz) sowie die Microsoft-WebView2-Systemkomponente (auf Windows 11 vorinstalliert; der Installer nutzt bei Bedarf den offiziellen Microsoft Evergreen WebView2 Bootstrapper).
+- **Linux AppImage:** Neben Doppeldeckers Rust-Binaries bündelt `linuxdeploy-plugin-gtk` unveränderte dynamische Laufzeitbibliotheken des Ubuntu-24.04-LTS-Buildhosts (insbesondere WebKitGTK 4.1, GTK 3, GStreamer 1.0 und GIO-TLS-Module unter ihren jeweiligen Upstream-Lizenzen, darunter LGPL-2.1+, MIT, BSD und Apache-2.0). Diese gemeinsam genutzten Bibliotheken lassen sich im entpackten AppImage (`--appimage-extract`) austauschen; die Pakete und Quellen der Build-Distribution lassen sich über das Ubuntu-Paketarchiv (<https://packages.ubuntu.com/noble/> und <https://archive.ubuntu.com/ubuntu/pool/>) zuordnen. Der Wayland-Client (`libwayland-client`) kommt vom Zielsystem. Welche `.so`-Dateien enthalten sind, hängt vom konkreten AppImage ab.
+- **Windows NSIS (`arm64` / `x64`):** Verwendet den Tauri-NSIS-Installer (NSIS steht unter der zlib/libpng-Lizenz) sowie die Microsoft-WebView2-Systemkomponente (auf Windows 11 vorinstalliert; falls sie fehlt, lädt der Installer den offiziellen Microsoft Evergreen WebView2 Bootstrapper herunter).
 
 ---
 

@@ -30,14 +30,14 @@ und Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen 
 prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch prüfen. Download und Installation erfordern eine Bestätigung.
 
 [Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
-[Code signing policy](docs/code-signing.md). Die Windows-Installer für 1.1.1 haben keine Authenticode-Signatur.
+Die Windows-Installer für 1.1.1 haben keine Authenticode-Signatur. Vergleiche bei der Erstinstallation die SHA-256-Prüfsumme mit der veröffentlichten Liste. [Signaturen](docs/code-signing.md).
 [Änderungen in 1.1.1](docs/release-notes-1.1.1.md).
 
 ## Funktionen
 
-- **Dateiarbeit:** F5 kopiert, F6 verschiebt; außerdem Ordner anlegen, umbenennen,
-  lokale Objekte duplizieren, Drag & Drop und native Datei-Zwischenablage.
-  Gewöhnliche Aktionen starten direkt; Kollisionen erhalten passende Entscheidungen.
+- **Dateiarbeit:** F5 kopiert, F6 verschiebt. Du kannst Ordner anlegen, Dateien
+  umbenennen, lokale Objekte duplizieren und Dateien ziehen oder über die
+  Zwischenablage übertragen. Bei Kollisionen fragt die App nach.
 - **Remote-Panes:** SFTP, FTP/FTPS, WebDAV und SMB, auch zum Öffnen und externen
   Bearbeiten mit ausdrücklichem Zurückspeichern. Passwörter bleiben im
   Systemschlüsselbund (macOS-Schlüsselbund, Linux Secret Service,
@@ -122,16 +122,15 @@ Für Browserprüfungen: Node 20+, `pnpm install --frozen-lockfile`,
 
 [MIT](LICENSE), © 2026 Daniel Müller.
 
-Doppeldecker linkt und bündelt Drittsoftware (darunter Tauri, `russh`,
-`rustls`, `ring`, `suppaftp`, `reqwest`, `blake3` sowie den vendorten
-`smb2`-Patch). Deren Lizenzen und Copyright-Vermerke sind in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) gesammelt und liegen ab dem
-aktuellen Entwicklungsstand (`Unreleased`) den ausgelieferten Paketen bei.
+Die App-Pakete enthalten [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md),
+unter anderem zu Tauri und der angepassten Kopie von `smb2`.
 
 [Fehler melden](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Impressum](https://dm0.de/impressum.html) ·
 [Datenschutz](https://dm0.de/datenschutz.html#doppeldecker).
 
-Kein zentraler Account, keine Telemetrie und keine automatischen Absturzberichte.
-Verbindungen und Updateprüfungen kontaktieren die gewählten Endpunkte. Passwörter
-und private Dateipfade gehören nicht in öffentliche Fehlermeldungen.
+Kein zentrales Konto, keine Telemetrie und keine automatischen Absturzberichte.
+Dateiaktionen auf Servern kontaktieren die gewählten Gegenstellen, Updateprüfungen
+GitHub. Die LAN-Suche findet angekündigte Dienste im lokalen Netz. Wer eine
+entfernte Datei in einem externen Editor öffnet, arbeitet mit einer lokalen Kopie.
+Passwörter und private Dateipfade gehören nicht in öffentliche Fehlermeldungen.

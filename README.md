@@ -30,7 +30,7 @@ and Intel Macs are not yet verified. **Doppeldecker → Check for Updates…**
 checks on request. Linux and Windows also support automatic daily checks. You choose whether to download and install an update.
 
 [Release downloads and checksums](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
-[Code signing policy](docs/code-signing.md). The Windows installers for 1.1.1 have no Authenticode signature.
+The Windows installers for 1.1.1 have no Authenticode signature. On first installation, compare the SHA-256 checksum with the release list. [Code signing policy](docs/code-signing.md).
 [Release notes (German)](docs/release-notes-1.1.1.md).
 
 ## Features
@@ -118,16 +118,15 @@ Browser tests require Node 20+, `pnpm install --frozen-lockfile`,
 
 [MIT](LICENSE), © 2026 Daniel Müller.
 
-Doppeldecker links and bundles third-party software (including Tauri, `russh`,
-`rustls`, `ring`, `suppaftp`, `reqwest`, `blake3`, and the vendored `smb2`
-patch). Their licenses and copyright notices are collected in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and shipped inside packages
-starting from the current development tree (`Unreleased`).
+The app packages include [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for
+components such as Tauri and the patched copy of `smb2`.
 
 [Report an issue](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Legal notice](https://dm0.de/impressum.html) ·
 [Privacy](https://dm0.de/datenschutz.html#doppeldecker).
 
-No central account, telemetry or automatic crash reports. Connections and update
-checks contact the selected endpoints. Do not include passwords or private file
-paths in public issues.
+No central account, telemetry or automatic crash reports. Remote file operations
+contact the selected servers, update checks contact GitHub, and LAN discovery
+looks for advertised services on the local network. Opening a remote file in
+an external editor creates a local working copy. Keep passwords and private file
+paths out of public issues.

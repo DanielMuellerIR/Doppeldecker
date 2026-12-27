@@ -34,8 +34,8 @@ Benutzerverzeichnis (`%LOCALAPPDATA%\Doppeldecker`).
 Benutzerkonfiguration, Favoriten, Verbindungen und Journale liegen unter
 `%APPDATA%\Doppeldecker` (bzw. `com.doppeldecker.desktop`) und bleiben bei
 Upgrades und Deinstallationen erhalten. Die Oberfläche nutzt das System-WebView2
-(auf Windows 11 vorinstalliert; der Installer enthält den offiziellen
-Bootstrap-Fallback).
+(auf Windows 11 vorinstalliert). Falls es fehlt, lädt das Setup den
+offiziellen WebView2-Bootstrapper herunter.
 
 ## Updates
 
