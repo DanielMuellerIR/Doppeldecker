@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../frontend/fonts/Geist-OFL.txt": "Geist-OFL.txt"
+    }
+  }
+}

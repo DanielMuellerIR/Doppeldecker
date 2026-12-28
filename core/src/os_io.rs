@@ -16,13 +16,14 @@ use std::path::Path;
 pub struct FileHandleIdentity {
     pub volume: u64,
     pub file_id_lo: u64,
-    pub file_id_hi: u64,
+    /// None kennzeichnet einen 64-Bit-Index, Some(0) eine vollständige 128-Bit-ID.
+    pub file_id_hi: Option<u64>,
     pub nlink: u64,
 }
 
 impl FileHandleIdentity {
     pub fn file_id_u128(self) -> u128 {
-        u128::from(self.file_id_lo) | (u128::from(self.file_id_hi) << 64)
+        u128::from(self.file_id_lo) | (u128::from(self.file_id_hi.unwrap_or_default()) << 64)
     }
 
     pub fn same_object(self, other: Self) -> bool {
@@ -40,7 +41,7 @@ pub fn file_handle_identity(file: &File) -> io::Result<FileHandleIdentity> {
     Ok(FileHandleIdentity {
         volume: meta.dev(),
         file_id_lo: meta.ino(),
-        file_id_hi: 0,
+        file_id_hi: None,
         nlink: meta.nlink(),
     })
 }
@@ -50,7 +51,16 @@ pub fn file_handle_identity(file: &File) -> io::Result<FileHandleIdentity> {
 /// bereits geöffneten `File`-Handle.
 #[cfg(windows)]
 pub fn file_handle_identity(file: &File) -> io::Result<FileHandleIdentity> {
-    use std::os::windows::io::AsRawHandle;
+    windows_handle_identity(file).map(|(identity, _)| identity)
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_handle_identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+) -> io::Result<(
+    FileHandleIdentity,
+    windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION,
+)> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::{
         FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
@@ -80,12 +90,15 @@ pub fn file_handle_identity(file: &File) -> io::Result<FileHandleIdentity> {
     };
     if id_ok != 0 {
         let full = u128::from_le_bytes(id_info.FileId.Identifier);
-        return Ok(FileHandleIdentity {
-            volume: id_info.VolumeSerialNumber,
-            file_id_lo: full as u64,
-            file_id_hi: (full >> 64) as u64,
-            nlink,
-        });
+        return Ok((
+            FileHandleIdentity {
+                volume: id_info.VolumeSerialNumber,
+                file_id_lo: full as u64,
+                file_id_hi: Some((full >> 64) as u64),
+                nlink,
+            },
+            basic,
+        ));
     }
     let id_err = io::Error::last_os_error();
     if !matches!(
@@ -95,12 +108,15 @@ pub fn file_handle_identity(file: &File) -> io::Result<FileHandleIdentity> {
         return Err(id_err);
     }
     let lo = (u64::from(basic.nFileIndexHigh) << 32) | u64::from(basic.nFileIndexLow);
-    Ok(FileHandleIdentity {
-        volume: u64::from(basic.dwVolumeSerialNumber),
-        file_id_lo: lo,
-        file_id_hi: 0,
-        nlink,
-    })
+    Ok((
+        FileHandleIdentity {
+            volume: u64::from(basic.dwVolumeSerialNumber),
+            file_id_lo: lo,
+            file_id_hi: None,
+            nlink,
+        },
+        basic,
+    ))
 }
 
 /// Liest die Zeit- und Identitätsfassung einer geöffneten Datei (für Remote-Edit-

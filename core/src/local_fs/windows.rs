@@ -49,19 +49,17 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, FileIdInfo, FindClose,
-    FindFirstStreamW, FindNextStreamW, FlushFileBuffers, GetDiskFreeSpaceExW, GetDiskFreeSpaceW,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, FileStreamInfo, FlushFileBuffers,
+    GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetDriveTypeW, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_BASIC_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FILE_ID_INFO,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    OPEN_EXISTING, READ_CONTROL, STANDARD_RIGHTS_READ, STREAM_INFO_LEVELS, SYNCHRONIZE,
-    VOLUME_NAME_GUID, WIN32_FIND_STREAM_DATA, WRITE_DAC,
+    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, OPEN_EXISTING,
+    READ_CONTROL, STANDARD_RIGHTS_READ, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC,
 };
 use windows_sys::Win32::System::Ioctl::{
     FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES,
@@ -481,57 +479,16 @@ fn query_basic_info(handle: &OwnedHandle) -> io::Result<FILE_BASIC_INFO> {
 fn query_handle_identity(
     handle: &OwnedHandle,
 ) -> io::Result<(HandleIdentity, BY_HANDLE_FILE_INFORMATION)> {
-    // SAFETY: Win32-POD-Struktur ohne Invarianten für Null-Initialisierung.
-    let mut by_handle: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: by_handle ist korrekt dimensioniert.
-    let ok =
-        unsafe { GetFileInformationByHandle(handle.as_raw_handle() as HANDLE, &mut by_handle) };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: Win32-POD-Struktur ohne Invarianten für Null-Initialisierung.
-    let mut file_id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-    // SAFETY: file_id ist korrekt dimensioniert; auf älteren Dateisystemen darf
-    // FileIdInfo mit ERROR_INVALID_PARAMETER / ERROR_NOT_SUPPORTED fehlschlagen.
-    let id_ok = unsafe {
-        GetFileInformationByHandleEx(
-            handle.as_raw_handle() as HANDLE,
-            FileIdInfo,
-            (&mut file_id as *mut FILE_ID_INFO).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    let identity = if id_ok != 0 {
-        let bytes = file_id.FileId.Identifier;
-        let low = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-        let high = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    let (id, basic) = crate::os_io::windows_handle_identity(handle)?;
+    Ok((
         HandleIdentity {
-            device: file_id.VolumeSerialNumber,
-            inode: low,
-            inode_high: Some(high),
-            nlink: u64::from(by_handle.nNumberOfLinks),
-        }
-    } else {
-        // SAFETY: GetLastError liest den thread-lokalen Fehlercode von FileIdInfo.
-        let err = unsafe { GetLastError() };
-        // Nur nachgewiesen nicht unterstützte Dateisysteme (z. B. FAT32/exFAT/ältere Netzlaufwerke)
-        // dürfen auf die 64-Bit-Index-ID zurückfallen; echte I/O-Fehler bleiben erhalten.
-        if !matches!(
-            err,
-            ERROR_INVALID_PARAMETER | 50 /* ERROR_NOT_SUPPORTED */ | 1 /* ERROR_INVALID_FUNCTION */
-        ) {
-            return Err(io::Error::from_raw_os_error(err as i32));
-        }
-        let low =
-            ((u64::from(by_handle.nFileIndexHigh)) << 32) | u64::from(by_handle.nFileIndexLow);
-        HandleIdentity {
-            device: u64::from(by_handle.dwVolumeSerialNumber),
-            inode: low,
-            inode_high: None,
-            nlink: u64::from(by_handle.nNumberOfLinks),
-        }
-    };
-    Ok((identity, by_handle))
+            device: id.volume,
+            inode: id.file_id_lo,
+            inode_high: id.file_id_hi,
+            nlink: id.nlink,
+        },
+        basic,
+    ))
 }
 
 fn filetime_ticks_to_timestamp(ticks: i64) -> Option<FileTimestamp> {
@@ -803,8 +760,8 @@ pub(crate) fn metadata_capabilities(
         } else {
             AclModel::Unsupported
         },
-        // Lokale Windows-DACLs und ADS werden derzeit exakt gelesen und bilanziert,
-        // aber noch nicht lokal zurückgeschrieben -> ehrlich als ReadOnly ausweisen.
+        // Der Metadaten-Sync liest DACLs und ADS. Das Anlegen von ADS an
+        // eigenen neuen Kopierzielen erteilt keine allgemeine Sync-Schreibfähigkeit.
         acl: readonly_cap(has_acls),
         xattrs: Capability::Unsupported,
         resource_fork: Capability::Unsupported,
@@ -968,6 +925,22 @@ fn current_user_sid() -> io::Result<SidBuf> {
     // SAFETY: sid_ptr besitzt genau sid_len lesbare Bytes.
     let slice = unsafe { std::slice::from_raw_parts(sid_ptr as *const u8, sid_len) };
     Ok(SidBuf(slice.to_vec()))
+}
+
+pub(crate) fn current_user_sid_string() -> io::Result<String> {
+    // current_user_sid liefert die bereits durch IsValidSid geprüfte Binärform.
+    let SidBuf(bytes) = current_user_sid()?;
+    let authority = bytes[2..8]
+        .iter()
+        .fold(0u64, |v, b| (v << 8) | u64::from(*b));
+    let mut name = format!("S-{}-{authority}", bytes[0]);
+    for part in bytes[8..].chunks_exact(4) {
+        name.push_str(&format!(
+            "-{}",
+            u32::from_le_bytes(part.try_into().unwrap())
+        ));
+    }
+    Ok(name)
 }
 
 fn is_privileged_system_or_admin_sid(sid_ptr: *mut core::ffi::c_void) -> bool {
@@ -1358,6 +1331,58 @@ impl RootHandle {
             ));
         }
         Ok(File::from(handle))
+    }
+
+    pub(crate) fn open_child_review_nofollow(
+        &self,
+        name: &OsStr,
+        archive: bool,
+    ) -> io::Result<File> {
+        validate_single_component(name)?;
+        let handle = nt_open_relative(
+            self.handle().as_raw_handle() as HANDLE,
+            name,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | if archive { DELETE } else { 0 },
+            0,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+        )?;
+        if query_basic_info(&handle)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr(
+                    "Reparse-Point bei Prüfung abgelehnt",
+                    "A reparse point is not allowed during review",
+                ),
+            ));
+        }
+        Ok(File::from(handle))
+    }
+
+    pub(crate) fn archive_reviewed_child(
+        &self,
+        name: &OsStr,
+        file: File,
+        archive: &OsStr,
+    ) -> io::Result<()> {
+        validate_single_component(archive)?;
+        let visible = self.open_child_rdonly_nofollow(name)?;
+        let expected = crate::os_io::file_handle_identity(&file)?;
+        if !self.is_current()?
+            || !expected.same_object(crate::os_io::file_handle_identity(&visible)?)
+        {
+            return Err(crate::real_mode::plan_drift(tr(
+                "Geprüfte Datei wurde ausgetauscht",
+                "The reviewed file was replaced",
+            )));
+        }
+        rename_open_source(
+            &file.into(),
+            self.handle(),
+            archive,
+            LocalRenameMode::NoReplace,
+        )
     }
 
     pub(crate) fn open_child_rdwr_nofollow(&self, name: &OsStr) -> io::Result<File> {
@@ -2568,7 +2593,11 @@ fn query_sparse_extents(handle: &OwnedHandle, file_size: u64) -> io::Result<Vec<
     Ok(extents)
 }
 
-fn open_ads_relative(base_handle: &OwnedHandle, stream_name: &str) -> io::Result<OwnedHandle> {
+fn open_ads_relative(
+    base_handle: &OwnedHandle,
+    stream_name: &str,
+    create: bool,
+) -> io::Result<OwnedHandle> {
     // NTFS öffnet benannte Datenströme (`:name:$DATA`) handle-relativ direkt auf dem
     // bereits geöffneten Basis-Handle — ohne Pfadauflösung und ohne Elterntausch-TOCTOU.
     let mut wide: Vec<u16> = stream_name.encode_utf16().collect();
@@ -2613,13 +2642,17 @@ fn open_ads_relative(base_handle: &OwnedHandle, stream_name: &str) -> io::Result
     let status = unsafe {
         NtCreateFile(
             &mut out,
-            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            if create {
+                FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES
+            } else {
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+            },
             &mut attrs,
             &mut iosb,
             std::ptr::null_mut(),
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_OPEN,
+            if create { FILE_CREATE } else { FILE_OPEN },
             FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),
             0,
@@ -2644,110 +2677,185 @@ fn open_ads_relative(base_handle: &OwnedHandle, stream_name: &str) -> io::Result
     Ok(unsafe { OwnedHandle::from_raw_handle(out as _) })
 }
 
-fn read_named_stream_summaries(
-    base_handle: &OwnedHandle,
-    expected_identity: &HandleIdentity,
-    path: &Path,
-) -> io::Result<Vec<NamedBlobSummary>> {
-    let verbatim = to_verbatim_full_path(path)?;
-    let wide = encode_wide_nul(verbatim.as_os_str());
-    // SAFETY: Win32-POD-Struktur ohne Invarianten für Null-Initialisierung.
-    let mut data: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
-    // SAFETY: wide ist nullterminiertes UTF-16 und data ist eine gültige Ausgabestruktur.
-    let find = unsafe {
-        FindFirstStreamW(
-            wide.as_ptr(),
-            0 as STREAM_INFO_LEVELS, // FindStreamInfoStandard = 0
-            (&mut data as *mut WIN32_FIND_STREAM_DATA).cast(),
-            0,
-        )
-    };
-    if find.is_null() || find == INVALID_HANDLE_VALUE {
-        // SAFETY: GetLastError liest den thread-lokalen Win32-Fehlercode ohne Vorbedingungen.
-        let err = unsafe { GetLastError() };
-        if err == ERROR_HANDLE_EOF || err == ERROR_NO_MORE_FILES {
+/// Die Aufzählung muss dasselbe Objekt betreffen wie der Inhaltsbeleg.
+/// Ein erneutes Öffnen des Pfads könnte beim Namenswechsel eine leere Liste liefern.
+fn stream_names(base: &OwnedHandle) -> io::Result<Vec<String>> {
+    let mut buffer = vec![0u64; 512];
+    loop {
+        let bytes = std::mem::size_of_val(buffer.as_slice());
+        // FileStreamInfo kann bei einer leeren Liste auch mit Erfolg und
+        // ERROR_HANDLE_EOF zurückkehren. Keinen früheren Fehler übernehmen.
+        // SAFETY: SetLastError betrifft nur den aktuellen Thread.
+        unsafe { windows_sys::Win32::Foundation::SetLastError(0) };
+        // SAFETY: Der Puffer ist für FILE_STREAM_INFO ausgerichtet und besitzt bytes Bytes.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                base.as_raw_handle() as HANDLE,
+                FileStreamInfo,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        };
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) {
             return Ok(Vec::new());
         }
-        return Err(io::Error::from_raw_os_error(err as i32));
-    }
-    struct FindGuard(HANDLE);
-    impl Drop for FindGuard {
-        fn drop(&mut self) {
-            // SAFETY: Gültiges Suchhandle aus FindFirstStreamW wird einmalig geschlossen.
-            unsafe { FindClose(self.0) };
+        if ok != 0 {
+            break;
         }
+        if !matches!(err.raw_os_error(), Some(234 | 122)) || bytes >= 16 * 1024 * 1024 {
+            return Err(err);
+        }
+        buffer.resize(buffer.len() * 2, 0);
     }
-    let _guard = FindGuard(find);
-    let mut streams = Vec::new();
+    // SAFETY: Der initialisierte u64-Puffer bleibt während des Lesens unverändert.
+    let mut data =
+        unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), buffer.len() * 8) };
+    let invalid = || io::Error::other(tr("Ungültige NTFS-Stromliste", "Invalid NTFS stream list"));
+    let mut names = Vec::new();
     loop {
-        let name_end = data
-            .cStreamName
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(data.cStreamName.len());
-        let stream_name = String::from_utf16_lossy(&data.cStreamName[..name_end]);
-        // Standard-Datenstrom `::$DATA` überspringen; nur echte benannte ADS erfassen.
-        if stream_name != "::$DATA" && !stream_name.is_empty() {
-            let clean_name = stream_name
+        let header = data.get(..24).ok_or_else(invalid)?;
+        let next = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        if len % 2 != 0 || (next != 0 && next < 24 + len) {
+            return Err(invalid());
+        }
+        let units: Vec<_> = data
+            .get(24..24 + len)
+            .ok_or_else(invalid)?
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let name = String::from_utf16(&units).map_err(|_| invalid())?;
+        if name != "::$DATA" {
+            let clean = name
                 .strip_prefix(':')
-                .unwrap_or(&stream_name)
-                .strip_suffix(":$DATA")
-                .unwrap_or(stream_name.strip_prefix(':').unwrap_or(&stream_name));
-            let stream_handle = open_ads_relative(base_handle, &stream_name)?;
-            let (stream_id, _) = query_handle_identity(&stream_handle)?;
-            if stream_id.device != expected_identity.device
-                || stream_id.inode != expected_identity.inode
-                || stream_id.inode_high != expected_identity.inode_high
-            {
-                return Err(crate::real_mode::plan_drift(tr(
-                    "NTFS-Datenstrom gehört nicht mehr zur geprüften Basisdatei",
-                    "The NTFS data stream no longer belongs to the verified base file",
-                )));
-            }
-            let mut f = File::from(stream_handle);
-            let mut hasher = blake3::Hasher::new();
-            let mut size = 0u64;
-            let mut chunk = [0u8; 64 * 1024];
-            loop {
-                let read = f.read(&mut chunk)?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&chunk[..read]);
-                size += read as u64;
-            }
-            streams.push(NamedBlobSummary {
-                name: clean_name.as_bytes().to_vec(),
-                value: BlobSummary {
-                    size,
-                    digest: *hasher.finalize().as_bytes(),
-                },
-            });
+                .and_then(|n| n.strip_suffix(":$DATA"))
+                .ok_or_else(invalid)?;
+            crate::metadata::validate_named_stream_name(clean.as_bytes())?;
+            names.push(clean.to_owned());
         }
-        // SAFETY: find ist gültig und data ist eine gültige WIN32_FIND_STREAM_DATA-Struktur.
-        let next =
-            unsafe { FindNextStreamW(find, (&mut data as *mut WIN32_FIND_STREAM_DATA).cast()) };
         if next == 0 {
-            // SAFETY: GetLastError liest den Abschlussstatus von FindNextStreamW.
-            let err = unsafe { GetLastError() };
-            if err == ERROR_HANDLE_EOF || err == ERROR_NO_MORE_FILES {
-                break;
-            }
-            return Err(io::Error::from_raw_os_error(err as i32));
+            break;
         }
+        data = data.get(next..).ok_or_else(invalid)?;
     }
-    streams.sort_by(|a, b| a.name.cmp(&b.name));
+    names.sort();
+    Ok(names)
+}
+
+fn stream_file(
+    base: &OwnedHandle,
+    expected: &HandleIdentity,
+    name: &str,
+    create: bool,
+) -> io::Result<File> {
+    crate::metadata::validate_named_stream_name(name.as_bytes())?;
+    let stream = open_ads_relative(base, &format!(":{name}:$DATA"), create)?;
+    let (id, _) = query_handle_identity(&stream)?;
+    if (id.device, id.inode, id.inode_high)
+        != (expected.device, expected.inode, expected.inode_high)
+    {
+        return Err(io::Error::other(tr(
+            "NTFS-Strom gehört zu einer anderen Datei",
+            "NTFS stream belongs to a different file",
+        )));
+    }
+    Ok(File::from(stream))
+}
+
+fn read_named_stream_summaries(
+    base: &OwnedHandle,
+    id: &HandleIdentity,
+    cancel: &crate::Cancel,
+) -> io::Result<Vec<NamedBlobSummary>> {
+    let mut streams = Vec::new();
+    for name in stream_names(base)? {
+        let mut file = stream_file(base, id, &name, false)?;
+        let copy =
+            crate::atomic_file::copy_stream(&mut file, &mut io::sink(), cancel, &mut |_| {})?;
+        if !copy.complete {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        streams.push(NamedBlobSummary {
+            name: name.into_bytes(),
+            value: BlobSummary {
+                size: copy.bytes,
+                digest: *copy.hash.as_bytes(),
+            },
+        });
+    }
     Ok(streams)
 }
 
-fn to_verbatim_full_path(path: &Path) -> io::Result<PathBuf> {
-    let clean = strip_windows_verbatim_prefix(path);
-    let text = clean.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\") {
-        Ok(PathBuf::from(format!(r"\\?\UNC\{unc}")))
-    } else {
-        Ok(PathBuf::from(format!(r"\\?\{text}")))
+#[cfg(test)]
+#[test]
+fn reads_named_stream_with_extended_attribute_reads_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("metadata");
+    std::fs::write(&path, b"file").unwrap();
+    std::fs::write(path.with_file_name("metadata:info"), b"stream").unwrap();
+    let deny = format!("*{}:(REA)", current_user_sid_string().unwrap());
+    let acl = std::process::Command::new("icacls.exe")
+        .arg(&path)
+        .arg("/deny")
+        .arg(deny)
+        .output()
+        .unwrap();
+    assert!(
+        acl.status.success(),
+        "icacls: {}",
+        String::from_utf8_lossy(&acl.stderr)
+    );
+    let entry = stat(&path).unwrap();
+    let (base, id) = stream_base(None, &path, &entry).unwrap();
+    let streams = read_named_stream_summaries(&base, &id, &crate::Cancel::new()).unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0].name, b"info");
+    assert_eq!(streams[0].value.size, 6);
+}
+
+fn stream_base(
+    root: Option<&RootHandle>,
+    path: &Path,
+    entry: &Entry,
+) -> io::Result<(OwnedHandle, HandleIdentity)> {
+    let base = open_entry_nofollow_from(root, path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)?;
+    let (id, _) = query_handle_identity(&base)?;
+    if !id.matches_entry(entry)
+        || query_basic_info(&base)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::Error::other(tr(
+            "Basis des NTFS-Stroms geändert",
+            "NTFS stream base changed",
+        )));
     }
+    Ok((base, id))
+}
+
+pub(crate) fn copy_streams(
+    root: Option<&RootHandle>,
+    path: &Path,
+    entry: &Entry,
+    cancel: &crate::Cancel,
+) -> io::Result<Vec<NamedBlobSummary>> {
+    let (base, id) = stream_base(root, path, entry)?;
+    if mount_identity_from_handle(&base)?.mount_flags as u32 & FILE_NAMED_STREAMS == 0 {
+        return Ok(Vec::new());
+    }
+    read_named_stream_summaries(&base, &id, cancel)
+}
+
+pub(crate) fn open_copy_stream(
+    root: Option<&RootHandle>,
+    path: &Path,
+    entry: &Entry,
+    name: &[u8],
+    create: bool,
+) -> io::Result<File> {
+    let (base, id) = stream_base(root, path, entry)?;
+    let name = std::str::from_utf8(name).map_err(io::Error::other)?;
+    stream_file(&base, &id, name, create)
 }
 
 pub(crate) fn metadata_manifest(path: &Path) -> io::Result<MetadataManifest> {
@@ -2800,7 +2908,11 @@ fn metadata_manifest_from(root: Option<&RootHandle>, path: &Path) -> io::Result<
         None
     };
     let named_streams = if !is_reparse && flags & FILE_NAMED_STREAMS != 0 {
-        Some(read_named_stream_summaries(&handle, &identity, path)?)
+        Some(read_named_stream_summaries(
+            &handle,
+            &identity,
+            &crate::Cancel::new(),
+        )?)
     } else {
         None
     };
@@ -2950,6 +3062,13 @@ pub(crate) fn create_dir_beneath(root: &RootHandle, path: &Path) -> io::Result<(
 }
 
 fn create_dir_from(root: Option<&RootHandle>, path: &Path) -> io::Result<()> {
+    create_directory_handle(root, path).map(drop)
+}
+
+pub(crate) fn create_directory_handle(
+    root: Option<&RootHandle>,
+    path: &Path,
+) -> io::Result<OwnedHandle> {
     let (parent, name) = open_parent_from(root, path)?;
     if let Some(s) = name.to_str() {
         validate_windows_file_name(s)?;
@@ -2957,13 +3076,12 @@ fn create_dir_from(root: Option<&RootHandle>, path: &Path) -> io::Result<()> {
     nt_open_relative(
         parent.as_raw_handle() as HANDLE,
         &name,
-        FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
+        FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_ATTRIBUTE_DIRECTORY,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_CREATE,
         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
     )
-    .map(|_| ())
 }
 
 pub(crate) fn open_read(path: &Path) -> io::Result<File> {
@@ -3025,7 +3143,7 @@ pub(crate) fn inspect_icon_file_beneath(
         crate::os_io::FileHandleIdentity {
             volume: identity.device,
             file_id_lo: identity.inode,
-            file_id_hi: identity.inode_high.unwrap_or(0),
+            file_id_hi: identity.inode_high,
             nlink: identity.nlink,
         },
         size,
@@ -3520,27 +3638,39 @@ fn delete_open_handle(handle: &OwnedHandle) -> io::Result<()> {
             | STATUS_ACCESS_DENIED
             | STATUS_CANNOT_DELETE
     ) {
-        // Falls schreibgeschützt, Attribut am geöffneten Handle entfernen und klassisch löschen.
-        if let Ok(basic) = query_basic_info(handle) {
-            if basic.FileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
-                let cleared = basic.FileAttributes & !FILE_ATTRIBUTE_READONLY;
-                let update = FILE_BASIC_INFO {
-                    CreationTime: 0,
-                    LastAccessTime: 0,
-                    LastWriteTime: 0,
-                    ChangeTime: 0,
-                    FileAttributes: if cleared == 0 { 0x80 } else { cleared },
-                };
-                // SAFETY: Alle Zeiger, Handles und Pufferlängen sind für die Dauer des synchronen Win32-/NT-Aufrufs gültig.
-                unsafe {
-                    SetFileInformationByHandle(
-                        handle.as_raw_handle() as HANDLE,
-                        FileBasicInfo,
-                        (&update as *const FILE_BASIC_INFO).cast(),
-                        std::mem::size_of::<FILE_BASIC_INFO>() as u32,
-                    );
-                }
+        let update_readonly = |readonly: bool| -> io::Result<()> {
+            // Fremde Attributänderungen erhalten. NORMAL ist nur allein gültig.
+            let attributes =
+                query_basic_info(handle)?.FileAttributes & !(FILE_ATTRIBUTE_READONLY | 0x80);
+            let attributes = if readonly {
+                attributes | FILE_ATTRIBUTE_READONLY
+            } else {
+                attributes
+            };
+            let update = FILE_BASIC_INFO {
+                CreationTime: 0,
+                LastAccessTime: 0,
+                LastWriteTime: 0,
+                ChangeTime: 0,
+                FileAttributes: if attributes == 0 { 0x80 } else { attributes },
+            };
+            // SAFETY: Das gehaltene Handle und die Struktur bleiben während des Aufrufs gültig.
+            let ok = unsafe {
+                SetFileInformationByHandle(
+                    handle.as_raw_handle() as HANDLE,
+                    FileBasicInfo,
+                    (&update as *const FILE_BASIC_INFO).cast(),
+                    std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
             }
+            Ok(())
+        };
+        let readonly = query_basic_info(handle)?.FileAttributes & FILE_ATTRIBUTE_READONLY != 0;
+        if readonly {
+            update_readonly(false)?;
         }
         let legacy = FileDispositionInfo { delete_file: 1 };
         // SAFETY: Alle Zeiger, Handles und Pufferlängen sind für die Dauer des synchronen Win32-/NT-Aufrufs gültig.
@@ -3556,13 +3686,27 @@ fn delete_open_handle(handle: &OwnedHandle) -> io::Result<()> {
         if legacy_status >= 0 {
             return Ok(());
         }
-        return Err(ntstatus_to_io_error(
+        let failure = ntstatus_to_io_error(
             legacy_status,
             tr(
                 "Löschen am geöffneten Handle fehlgeschlagen",
                 "Deleting through the open handle failed",
             ),
-        ));
+        );
+        if readonly {
+            if let Err(restore) = update_readonly(true) {
+                return Err(crate::coded_error(
+                    io::ErrorKind::Other,
+                    crate::ErrorCode::OutcomeUnclear,
+                    if is_en() {
+                        format!("{failure}. Could not restore read-only status: {restore}")
+                    } else {
+                        format!("{failure}. Schreibschutz konnte nicht wiederhergestellt werden: {restore}")
+                    },
+                ));
+            }
+        }
+        return Err(failure);
     }
     Err(ntstatus_to_io_error(
         status,
@@ -3807,6 +3951,50 @@ pub(crate) fn rename_between(
     let (from_parent, from_name) = open_parent_from(from_root, from)?;
     let (to_parent, to_name) = open_parent_from(to_root, to)?;
     let source = open_source_for_rename(&from_parent, &from_name)?;
+    rename_open_source(&source, &to_parent, &to_name, mode)
+}
+
+pub(crate) fn rename_type_entry(
+    parent: &RootHandle,
+    from: &Path,
+    to: &Path,
+    expected: &Entry,
+) -> io::Result<()> {
+    let from = strip_windows_verbatim_prefix(from);
+    let to = strip_windows_verbatim_prefix(to);
+    let parent_path = strip_windows_verbatim_prefix(parent.path());
+    if from.parent() != Some(&parent_path) || to.parent() != Some(&parent_path) {
+        return Err(invalid_path(&from));
+    }
+    let from_name = from.file_name().ok_or_else(|| invalid_path(&from))?;
+    let to_name = to.file_name().ok_or_else(|| invalid_path(&to))?;
+    validate_single_component(from_name)?;
+    validate_single_component(to_name)?;
+    let source = open_source_for_rename(parent.handle(), from_name)?;
+    let attributes = query_basic_info(&source)?.FileAttributes;
+    if !query_handle_identity(&source)?.0.matches_entry(expected)
+        || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != expected.is_dir
+    {
+        return Err(crate::real_mode::plan_drift(tr(
+            "Quelle des Typwechsels geändert",
+            "Type change source changed",
+        )));
+    }
+    rename_open_source(
+        &source,
+        parent.handle(),
+        to_name,
+        LocalRenameMode::NoReplace,
+    )
+}
+
+fn rename_open_source(
+    source: &OwnedHandle,
+    to_parent: &OwnedHandle,
+    to_name: &OsStr,
+    mode: LocalRenameMode,
+) -> io::Result<()> {
     let flags = match mode {
         LocalRenameMode::Replace => {
             FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
@@ -3815,9 +4003,9 @@ pub(crate) fn rename_between(
         LocalRenameMode::Exchange => unreachable!(),
     };
     match nt_rename_or_link(
-        &source,
-        &to_parent,
-        &to_name,
+        source,
+        to_parent,
+        to_name,
         FILE_RENAME_INFORMATION_EX,
         flags,
     ) {
@@ -3837,9 +4025,9 @@ pub(crate) fn rename_between(
                 LocalRenameMode::Exchange => unreachable!(),
             };
             nt_rename_or_link(
-                &source,
-                &to_parent,
-                &to_name,
+                source,
+                to_parent,
+                to_name,
                 FILE_RENAME_INFORMATION_EX,
                 fallback_flags,
             )

@@ -69,6 +69,64 @@ pub fn with_language<R>(lang: UiLang, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+#[cfg(target_os = "windows")]
+pub fn detect_windows_ui_language() -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut num_languages: u32 = 0;
+    let mut buf_len: u32 = 0;
+    // SAFETY: Null-Zeiger fragt gemäß Win32-Vertrag die benötigte Puffergröße in UTF-16-Codeunits ab.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            std::ptr::null_mut(),
+            &mut buf_len,
+        )
+    };
+    if ok == 0 || buf_len == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; buf_len as usize];
+    // SAFETY: `buffer` besitzt genau `buf_len` UTF-16-Codeunits für die Doppel-NUL-Sprachliste.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            buffer.as_mut_ptr(),
+            &mut buf_len,
+        )
+    };
+    if ok == 0 || buf_len == 0 {
+        return None;
+    }
+    let used = &buffer[..(buf_len as usize).min(buffer.len())];
+    for entry in used.split(|&unit| unit == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        if let Ok(text) = String::from_utf16(entry) {
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_windows_user_locale() -> Option<String> {
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buffer = [0u16; 85];
+    // SAFETY: buffer bietet Platz für LOCALE_NAME_MAX_LENGTH (85) UTF-16-Codeunits.
+    let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len <= 1 {
+        return None;
+    }
+    let slice = &buffer[..(len as usize - 1)];
+    let text = String::from_utf16(slice).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

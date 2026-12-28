@@ -42,6 +42,7 @@
     },
     "activeLanguage": "de",
     "regionalLocale": "de-DE",
+    "numericLocale": "de-DE",
     "languageRestartRequired": false
   },
   "diffToolStatus": [

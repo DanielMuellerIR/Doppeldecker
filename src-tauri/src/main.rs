@@ -4,6 +4,8 @@
 
 mod app_commands;
 mod app_support;
+#[cfg(target_os = "linux")]
+mod appimage_update;
 mod archive_extract_commands;
 mod archive_pack_commands;
 mod archive_read_commands;
@@ -264,6 +266,7 @@ macro_rules! with_frontend_commands {
             queue_commands::cancel_sync,
             queue_commands::list_operation_queue,
             queue_commands::inspect_recovery,
+            queue_commands::acknowledge_trash_journal,
             queue_commands::set_queue_paused,
             queue_commands::set_queue_stop_on_error,
             queue_commands::move_queue_entry,
@@ -817,6 +820,7 @@ mod sandbox_tests {
         Cancel, FileQueueKind, LocalVfs, OperationQueue, QueueOperation, QueueState, SyncOptions,
         TEST_SANDBOX_MARKER, TEST_SANDBOX_MARKER_CONTENT,
     };
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -1155,6 +1159,7 @@ mod sandbox_tests {
         assert_eq!(error.code, "sandbox_violation");
     }
 
+    #[cfg(unix)]
     #[test]
     fn system_app_oeffnet_nur_regulaere_dateien_ohne_shell() {
         let root = tempfile::tempdir().unwrap();

@@ -158,6 +158,12 @@ export default Object.freeze({
   "sync.exclude.legend": "Ausschlüsse",
   "sync.exclude.label": "Dateien und Ordner auslassen",
   "sync.exclude.help": "Ein Muster pro Zeile. Treffer auf beiden Seiten bleiben beim Sync unberührt.",
+  "sync.exclude.anyLevel": "trifft auf jeder Ebene.",
+  "sync.exclude.folder": "erfasst den Ordner",
+  "sync.exclude.root": "samt Inhalt direkt unter der gewählten Wurzel.",
+  "sync.exclude.star": "steht für beliebig viele Zeichen,",
+  "sync.exclude.question": "für ein Zeichen und",
+  "sync.exclude.recursive": "für beliebig viele Ordnerebenen. Groß- und Kleinschreibung zählen.",
   "sync.exclude.examplesSummary": "Muster und Beispiele",
   "sync.backupNote": "Ein Sync ersetzt kein Backup: Er überträgt nur den aktuellen Stand, ohne Versionsgeschichte.",
 

@@ -251,6 +251,9 @@ export default Object.freeze({
   "syncui.recovery.title": "Wiederherstellung",
   "syncui.recovery.trashEmpty": "Keine verbliebenen Papierkorb-Journale.",
   "syncui.recovery.trashJournalDetail": "{count} protokollierte Einträge · {state}",
+  "syncui.recovery.reviewTrash": "Pfade prüfen",
+  "syncui.recovery.reviewTrashNote": "Prüfe die folgenden Originalpfade und den Windows-Papierkorb. Die Bestätigung archiviert nur das Journal. Sie ändert keine Dateien und wertet den Vorgang nicht als Erfolg.",
+  "syncui.recovery.ackTrash": "Geprüft und Journal archivieren",
   "syncui.recovery.trashJournalPresent": "Journal noch vorhanden",
   "syncui.recovery.trashUnreadable": "Journal nicht lesbar: {error}",
 

@@ -1,6 +1,6 @@
 # Metadaten gewöhnlicher Kopien
 
-Stand: 2026-11-07. Dateiaktionen verwenden einen eigenen Vertrag; erweiterte
+Stand: 2026-12-27. Dateiaktionen verwenden einen eigenen Vertrag; erweiterte
 Native-Syncprofile werden nicht still vorausgesetzt.
 
 Rechte und darstellbare Änderungszeiten werden übernommen; lokale Kopien auf
@@ -10,6 +10,14 @@ geringerer Auflösung melden die reduzierte Genauigkeit. Lokale macOS-Kopien
 Tags und Finder-Informationen, Resource Forks, Verstecktmarkierung und Dateisperre.
 Das gilt für Dateien und neue Ordner. Beim Zusammenführen behalten bestehende
 Zielordner ihre eigenen Metadaten; ihre zusätzlichen Quell-Forks gelten als ausgelassen.
+
+Unter Windows kopiert Doppeldecker benannte NTFS-Datenströme zwischen lokalen
+Dateien und bei neu angelegten Ordnern. Er prüft die Identität des angelegten
+Ziels sowie Namen, Größe und Inhalt der Ströme. Beim Verschieben durch Kopieren
+und Entfernen bleibt die Quelle erhalten, wenn am Ziel ein benötigter Strom
+fehlt oder abweicht. Vorhandene Zielordner behalten ihre eigenen Ströme.
+Unterstützt das lokale Ziel keine benannten Ströme, etwa auf exFAT, bleibt
+eine Inhaltskopie mit einem Hinweis auf die ausgelassenen Ströme möglich.
 
 Quelle und Ziel werden über gehaltene Objekte geprüft. Ressourcen-Forks werden
 positioniert über den Datei-Deskriptor gelesen; dafür ist kein

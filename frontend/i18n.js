@@ -15,6 +15,7 @@ const CATALOGS = { de: DE, en: EN };
 /** @type {ResolvedLanguage} */
 let activeLanguage = "de";
 let regionalLocale = "de-DE";
+let numericLocale = "de-DE";
 /** @type {Intl.Collator} */
 let nameCollator = new Intl.Collator("de-DE", { numeric: true, sensitivity: "base" });
 /** @type {Intl.DateTimeFormat} */
@@ -52,6 +53,7 @@ function rebuildFormatters() {
   nameCollator = new Intl.Collator(collatorLocale, { numeric: true, sensitivity: "base" });
   pluralRules = new Intl.PluralRules(activeLanguage);
   mediumDateTimeFormatter = new Intl.DateTimeFormat(regionalLocale, {
+    calendar: "gregory",
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -59,9 +61,9 @@ function rebuildFormatters() {
 
 /**
  * Initialisiert UI-Sprache und Regionalformat einmalig beim App-Start.
- * @param {{ language?: string | null, regionalLocale?: string | null }} [options]
+ * @param {{ language?: string | null, regionalLocale?: string | null, numericLocale?: string | null }} [options]
  */
-export function initI18n({ language, regionalLocale: requestedRegional } = {}) {
+export function initI18n({ language, regionalLocale: requestedRegional, numericLocale: requestedNumeric } = {}) {
   const preferred = language || (typeof navigator !== "undefined" ? navigator.language : "");
   activeLanguage = /^de(?:[-_]|$)/i.test(preferred) ? "de" : "en";
   // `navigator.language` dient nur als Notfall-Fallback, wenn überhaupt kein
@@ -74,6 +76,7 @@ export function initI18n({ language, regionalLocale: requestedRegional } = {}) {
   regionalLocale = normalizeRegionalLocale(requestedRegional)
     || normalizeRegionalLocale(detectedNavigator)
     || fallbackRegionalLocale(activeLanguage);
+  numericLocale = normalizeRegionalLocale(requestedNumeric) || regionalLocale;
   rebuildFormatters();
   if (typeof document !== "undefined" && document.documentElement) {
     document.documentElement.lang = activeLanguage;
@@ -129,10 +132,10 @@ export function tn(key, count, params = {}) {
  * @returns {string}
  */
 export function formatNumber(value, options) {
-  const cacheKey = options ? `${regionalLocale}:${JSON.stringify(options)}` : regionalLocale;
+  const cacheKey = options ? `${numericLocale}:${JSON.stringify(options)}` : numericLocale;
   let formatter = numberFormatters.get(cacheKey);
   if (!formatter) {
-    formatter = new Intl.NumberFormat(regionalLocale, options);
+    formatter = new Intl.NumberFormat(numericLocale, options);
     numberFormatters.set(cacheKey, formatter);
   }
   return formatter.format(value);
@@ -170,7 +173,7 @@ function cachedDateFormat(key, options) {
   const cacheKey = `${regionalLocale}:${key}`;
   let formatter = dateFormatters.get(cacheKey);
   if (!formatter) {
-    formatter = new Intl.DateTimeFormat(regionalLocale, options);
+    formatter = new Intl.DateTimeFormat(regionalLocale, { ...options, calendar: "gregory" });
     dateFormatters.set(cacheKey, formatter);
   }
   return formatter;

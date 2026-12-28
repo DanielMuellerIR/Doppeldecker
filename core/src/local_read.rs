@@ -185,6 +185,7 @@ struct BoundFile {
     cancel: Cancel,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileVersion {
@@ -197,6 +198,64 @@ pub(crate) struct FileVersion {
     ctime_nanos: i64,
     mode: u32,
 }
+
+#[cfg(windows)]
+pub(crate) type FileVersion = WindowsFileVersion;
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WindowsFileVersion {
+    device: u64,
+    inode: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nanos: i64,
+    // Die Variante prüft alle verbleibenden Felder. Ihre Position bewahrt
+    // die Reihenfolge der alten, in Manifest-Digests enthaltenen JSON-Bytes.
+    #[serde(flatten)]
+    windows: WindowsVersion,
+    mode: u32,
+}
+
+// V1 bleibt lesbar. Wegen der unbekannten ID-Breite kann ein alter Beleg
+// keine neue Dateiwirkung freigeben. V2 trennt NT-Zeit und Identität.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum WindowsVersion {
+    V2 {
+        change_time_100ns: i64,
+        file_id_high: Option<u64>,
+    },
+    V1 {
+        ctime: i64,
+        ctime_nanos: i64,
+    },
+}
+
+#[test]
+fn windows_version_erhaelt_altbelege_und_unterscheidet_id_breite() {
+    let old = r#"{"device":1,"inode":2,"size":3,"mtime":4,"mtime_nanos":5,"ctime":6,"ctime_nanos":-1,"mode":0}"#;
+    let mut version: WindowsFileVersion = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&version).unwrap(), old);
+    let mut variants = Vec::new();
+    for file_id_high in [None, Some(0), Some(u64::MAX)] {
+        version.windows = WindowsVersion::V2 {
+            change_time_100ns: 6,
+            file_id_high,
+        };
+        let mut wire = serde_json::to_value(&version).unwrap();
+        assert_eq!(
+            serde_json::from_value::<WindowsFileVersion>(wire.clone()).unwrap(),
+            version
+        );
+        assert!(!variants.contains(&wire));
+        variants.push(wire.clone());
+        wire["ctime_nanos"] = 0.into();
+        assert!(serde_json::from_value::<WindowsFileVersion>(wire).is_err());
+    }
+}
+
 impl FileVersion {
     pub(crate) fn from_file(file: &File) -> io::Result<Self> {
         #[cfg(unix)]
@@ -223,8 +282,10 @@ impl FileVersion {
                 size: stamp.len,
                 mtime: stamp.mtime_secs,
                 mtime_nanos: i64::from(stamp.mtime_nanos),
-                ctime: stamp.change_time_100ns,
-                ctime_nanos: stamp.identity.file_id_hi as i64,
+                windows: WindowsVersion::V2 {
+                    change_time_100ns: stamp.change_time_100ns,
+                    file_id_high: stamp.identity.file_id_hi,
+                },
                 mode: 0,
             })
         }

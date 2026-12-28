@@ -525,12 +525,15 @@ fn append_error_record(path: &Path, unix_ms: u64, context: &str, code: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        append_error_record, append_safe_error_record, prepare_direct_directory,
-        prepare_isolated_config_dir, safe_code, safe_context, AppError, ERROR_LOG_PREVIOUS,
-        MAX_ERROR_LOG_BYTES,
+        append_error_record, append_safe_error_record, safe_code, safe_context, AppError,
+        ERROR_LOG_PREVIOUS, MAX_ERROR_LOG_BYTES,
     };
+    #[cfg(unix)]
+    use super::{prepare_direct_directory, prepare_isolated_config_dir};
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    #[cfg(unix)]
     #[test]
     fn sandbox_konfiguration_folgt_keinem_vorhandenen_symlink() {
         let sandbox = tempfile::tempdir().unwrap();
@@ -543,6 +546,7 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sandbox_logordner_folgt_keinem_vorhandenen_symlink() {
         let sandbox = tempfile::tempdir().unwrap();
@@ -842,6 +846,7 @@ mod tests {
             }
             return;
         }
+        #[cfg(unix)]
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -870,6 +875,7 @@ mod tests {
             ("valid", Some(root.path().as_os_str().to_owned()), "valid"),
             ("empty", Some(std::ffi::OsString::new()), "invalid"),
             ("whitespace", Some(" \t".into()), "invalid"),
+            #[cfg(unix)]
             (
                 "non-utf8",
                 Some(std::ffi::OsString::from_vec(vec![0xff])),

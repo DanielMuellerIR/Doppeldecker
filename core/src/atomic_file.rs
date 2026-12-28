@@ -77,7 +77,7 @@ pub(crate) fn sibling_candidate(target: &Path, role: &str) -> io::Result<PathBuf
             ),
         ));
     }
-    let parent = target.parent().ok_or_else(|| {
+    let parent = crate::path::file_parent(target).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             tr(
@@ -86,10 +86,13 @@ pub(crate) fn sibling_candidate(target: &Path, role: &str) -> io::Result<PathBuf
             ),
         )
     })?;
-    let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_else(|| "datei".into());
+    let remote = !target.is_absolute() && crate::path::is_remote_absolute(target);
+    let name = if remote {
+        crate::path::remote_parent_name(target).map(|(_, name)| name.into())
+    } else {
+        target.file_name().map(|name| name.to_string_lossy())
+    }
+    .unwrap_or_else(|| "datei".into());
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut random = [0_u8; 8];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
@@ -107,10 +110,12 @@ pub(crate) fn sibling_candidate(target: &Path, role: &str) -> io::Result<PathBuf
     // Suchschleife bricht ab und die Datei wird nie kopiert. Die Eindeutigkeit hängt
     // ohnehin am Suffix aus PID, laufender Nummer und Zufall, nicht am sichtbaren Teil.
     let verfuegbar = NAME_MAX_BYTES.saturating_sub(suffix.len() + 1);
-    Ok(parent.join(format!(
-        ".{}{suffix}",
-        truncate_on_char_boundary(&name, verfuegbar)
-    )))
+    let candidate = format!(".{}{suffix}", truncate_on_char_boundary(&name, verfuegbar));
+    Ok(if remote {
+        crate::path::join_remote_path(parent, &candidate)
+    } else {
+        parent.join(candidate)
+    })
 }
 
 /// Namensbudget der üblichen macOS-/Linux-Dateisysteme in Bytes. Ein Provider mit
@@ -246,8 +251,8 @@ pub(crate) fn rename_noreplace_with_phase(
 }
 
 pub(crate) fn sync_rename_parents(vfs: &dyn Vfs, from: &Path, to: &Path) -> io::Result<()> {
-    let from_parent = from.parent().ok_or_else(|| invalid_path(from))?;
-    let to_parent = to.parent().ok_or_else(|| invalid_path(to))?;
+    let from_parent = crate::path::file_parent(from).ok_or_else(|| invalid_path(from))?;
+    let to_parent = crate::path::file_parent(to).ok_or_else(|| invalid_path(to))?;
     crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(from_parent))?;
     if to_parent != from_parent {
         crate::local_fs::accept_windows_dir_sync_gap(vfs.sync_dir(to_parent))?;
@@ -257,7 +262,7 @@ pub(crate) fn sync_rename_parents(vfs: &dyn Vfs, from: &Path, to: &Path) -> io::
 
 pub(crate) fn sync_parent(vfs: &dyn Vfs, path: &Path) -> io::Result<()> {
     crate::local_fs::accept_windows_dir_sync_gap(
-        vfs.sync_dir(path.parent().ok_or_else(|| invalid_path(path))?),
+        vfs.sync_dir(crate::path::file_parent(path).ok_or_else(|| invalid_path(path))?),
     )
 }
 

@@ -75,6 +75,11 @@ try {
     assert.equal(await page.locator('.pane[data-side="left"] .col-date').textContent(), "Modified");
     assert.equal(await page.locator("#btn-sync").textContent(), "Prepare Sync Execution");
     assert.equal(await page.locator("#sync-source-role").textContent(), "Source");
+    await page.locator("#btn-sync-mode").click();
+    await page.locator(".sync-exclude-help summary").click();
+    const help = page.locator(".sync-exclude-help");
+    assert.match(await help.innerText(), /Matching is case-sensitive/);
+    assert.deepEqual(await help.locator("code").allTextContents(), ["*.tmp", "cache/**", "cache", "*", "?", "**"]);
   });
 
   await runCase("EN-Einstellungen übersetzen Farbwelten, App-Symbole und zeigen Neustart-Hinweis bei Sprachwechsel", "?lang=en&regional=en-US", async page => {

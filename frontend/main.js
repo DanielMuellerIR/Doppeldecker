@@ -960,6 +960,12 @@ const preview = () => oneWaySyncUi.preview();
 const doSync = () => oneWaySyncUi.run();
 
 async function init() {
+  const { platform } = document.documentElement.dataset;
+  if (document.fonts && (platform === "windows" || platform === "linux")) {
+    // Die Spalten messen und speichern ihre Standardbreiten beim Verdrahten.
+    // Bis dahin beide lokalen Schriften laden. Bei einem Ladefehler misst die Systemschrift.
+    await Promise.allSettled([document.fonts.load('11px Geist'), document.fonts.load('11px "Geist Mono"')]);
+  }
   // Zuerst die Größeneinheit: Die Standardbreite der Größenspalte wird beim
   // Verdrahten der Panes gemessen und hängt am Einheitenkürzel („MB" oder „MiB").
   initByteUnits();
@@ -1044,6 +1050,7 @@ async function init() {
       initI18n({
         language: initialPrefs?.activeLanguage,
         regionalLocale: initialPrefs?.regionalLocale,
+        numericLocale: initialPrefs?.numericLocale,
       });
     } catch {
       initI18n();

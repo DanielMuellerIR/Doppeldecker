@@ -73,10 +73,10 @@ struct InteractiveFiles {
     provider: Arc<SftpVfs>,
     identity: SftpServerIdentity,
     generation: u64,
-    files: Arc<BTreeMap<PathBuf, FileProof>>,
-    directories: Arc<BTreeMap<PathBuf, DirectoryProof>>,
-    omitted_selections: Arc<BTreeMap<PathBuf, FileProof>>,
-    omission_directories: Arc<Vec<PathBuf>>,
+    files: Arc<BTreeMap<String, FileProof>>,
+    directories: Arc<BTreeMap<String, DirectoryProof>>,
+    omitted_selections: Arc<BTreeMap<String, FileProof>>,
+    omission_directories: Arc<Vec<String>>,
     tree: Option<crate::vfs::InteractiveSourceTree>,
     cancel: Cancel,
 }
@@ -99,8 +99,14 @@ impl ReadPurpose {
     }
 }
 
+const UNREPRESENTABLE_WINDOWS_NAME: &str =
+    "Der SFTP-Name ist im lokalen Windows-Dateisystem nicht darstellbar";
+
 pub(crate) fn display_tree_omission<'a>(path: &str, reason: &'a str) -> &'a str {
     use crate::i18n::UiLang;
+    if reason == UNREPRESENTABLE_WINDOWS_NAME {
+        return "The SFTP name cannot be represented in the local Windows file system";
+    }
     let message = reason
         .strip_prefix("SFTP-Baum ")
         .and_then(|s| s.strip_prefix(path))
@@ -149,7 +155,10 @@ impl SftpVfs {
             cancel,
             ReadPurpose::Metadata,
         )?;
-        if !context.directories.contains_key(path) {
+        if !context
+            .directories
+            .contains_key(path.to_str().unwrap_or_default())
+        {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
@@ -248,11 +257,12 @@ impl SftpVfs {
             tree.as_ref()
                 .into_iter()
                 .flat_map(|summary| &summary.omitted)
-                .filter_map(|omission| Path::new(&omission.path).parent())
+                .filter_map(|omission| virtual_parent_name(Path::new(&omission.path)))
+                .filter_map(|(parent, _)| parent.to_str())
                 .filter(|parent| directories.contains_key(*parent))
-                .map(Path::to_path_buf)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
+                .map(str::to_owned)
                 .collect(),
         );
         result.files = Arc::new(files);
@@ -274,9 +284,9 @@ pub fn validate_interactive_content_selection(root: &Path, items: &[PathBuf]) ->
     for path in items {
         validate_content_path(path)?;
         if !crate::path::is_remote_absolute(path)
-            || path.parent() != Some(root)
-            || path == root
-            || !seen.insert(path)
+            || virtual_parent_name(path)
+                .is_none_or(|(parent, _)| parent.as_os_str() != root.as_os_str())
+            || !seen.insert(path.as_os_str())
         {
             return Err(invalid(tr(
                 "SFTP-Inhalte benötigen eindeutige direkte Einträge des gewählten Pane-Roots",
@@ -431,12 +441,14 @@ impl InteractiveFiles {
 
     fn proof(&self, path: &Path) -> io::Result<&FileProof> {
         check_cancel(&self.cancel)?;
-        self.files.get(path).ok_or_else(|| {
-            invalid(tr(
-                "Pfad gehört nicht zur gehaltenen SFTP-Inhaltsauswahl",
-                "The path is outside the bound SFTP content selection",
-            ))
-        })
+        self.files
+            .get(path.to_str().unwrap_or_default())
+            .ok_or_else(|| {
+                invalid(tr(
+                    "Pfad gehört nicht zur gehaltenen SFTP-Inhaltsauswahl",
+                    "The path is outside the bound SFTP content selection",
+                ))
+            })
     }
     fn check_session(&self) -> io::Result<()> {
         check_cancel(&self.cancel)?;
@@ -553,7 +565,7 @@ impl SftpVfs {
         path: &Path,
         cancel: &Cancel,
     ) -> io::Result<(SftpFileVersion, BoundSftpResume)> {
-        let root = path.parent().ok_or_else(|| {
+        let (root, _) = virtual_parent_name(path).ok_or_else(|| {
             invalid(tr(
                 "SFTP-Quellordner fehlt",
                 "The SFTP source directory is missing",
@@ -814,7 +826,7 @@ impl Vfs for InteractiveFiles {
         path: &Path,
     ) -> io::Result<Option<Vec<crate::vfs::ProofListEntry>>> {
         self.verify_omissions_now()?;
-        let Some(proof) = self.directories.get(path) else {
+        let Some(proof) = self.directories.get(path.to_str().unwrap_or_default()) else {
             return Ok(None);
         };
         let (session, raw) = {
@@ -859,7 +871,7 @@ impl Vfs for InteractiveFiles {
         read_only()
     }
     fn stat(&self, path: &Path) -> io::Result<Entry> {
-        if let Some(directory) = self.directories.get(path) {
+        if let Some(directory) = self.directories.get(path.to_str().unwrap_or_default()) {
             self.verify_omissions_now()?;
             let session = lock(&self.provider.state).connection.sftp.clone();
             let fresh = self.record_failure(self.provider.runtime.block_on(capture_node(

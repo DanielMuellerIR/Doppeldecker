@@ -582,7 +582,7 @@ fn load_ledger(config: &RootHandle, creating: Option<&Path>) -> io::Result<Ledge
 }
 
 fn read_ledger(config: &RootHandle, creating: Option<&Path>, repair: bool) -> io::Result<Ledger> {
-    let value: serde_json::Value = match read_json(config, &config.path().join(LEDGER)) {
+    let value: serde_json::Value = match dacl_registry_io::read_synced_ledger(config, LEDGER) {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if crate::local_fs::list_beneath(config, config.path())?
@@ -610,13 +610,7 @@ fn read_ledger(config: &RootHandle, creating: Option<&Path>, repair: bool) -> io
         }
         Err(error) => return Err(error),
     };
-    // Auch ein zuvor nur sichtbar gewordener Rename wird erst nach Datei- und
-    // Eltern-fsync als dauerhafter lokaler Abschluss verwendet.
-    crate::local_fs::open_read_beneath(config, &config.path().join(LEDGER))?.sync_all()?;
-    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
-        config,
-        config.path(),
-    ))?;
+
     if value["ledger"].get("format").is_none() {
         let old: LegacyEnvelope = serde_json::from_value(value).map_err(io::Error::other)?;
         if old.version != 6

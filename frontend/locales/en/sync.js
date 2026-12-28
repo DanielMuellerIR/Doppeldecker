@@ -251,6 +251,9 @@ export default Object.freeze({
   "syncui.recovery.title": "Recovery",
   "syncui.recovery.trashEmpty": "No remaining trash journals.",
   "syncui.recovery.trashJournalDetail": "{count} logged entry(ies) · {state}",
+  "syncui.recovery.reviewTrash": "Review paths",
+  "syncui.recovery.reviewTrashNote": "Check these original paths and the Windows Recycle Bin. Confirming archives only the journal. It does not change any files or mark the operation as successful.",
+  "syncui.recovery.ackTrash": "Confirm review and archive journal",
   "syncui.recovery.trashJournalPresent": "Journal still present",
   "syncui.recovery.trashUnreadable": "Journal unreadable: {error}",
 

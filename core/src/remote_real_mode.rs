@@ -2517,7 +2517,7 @@ impl ProviderEndpoint {
         }
         if let ProviderEndpointInner::Sftp(vfs, root) = &self.inner {
             let context = vfs.interactive_mutations(root, &Cancel::new(), None)?;
-            let path = root.join(&name);
+            let path = crate::path::join_remote_path(root, &name);
             context.create_dir(&path)?;
             return Ok(crate::DirectoryCreateReport {
                 path,

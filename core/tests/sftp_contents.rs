@@ -2360,16 +2360,14 @@ impl russh_sftp::server::Handler for Sftp {
         let tree = state.tree.as_ref().ok_or(StatusCode::OpUnsupported)?;
         let mut files = tree
             .iter()
-            .filter(|(name, _)| Path::new(name).parent() == Some(Path::new(path)))
-            .map(|(name, (attributes, _))| File {
-                filename: Path::new(name)
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .into(),
-                longname: String::new(),
-                attrs: attributes.clone(),
+            .filter_map(|(name, (attributes, _))| {
+                let (parent, name) = name.rsplit_once('/')?;
+                let parent = if parent.is_empty() { "/" } else { parent };
+                (parent == path && !name.is_empty()).then(|| File {
+                    filename: name.into(),
+                    longname: String::new(),
+                    attrs: attributes.clone(),
+                })
             })
             .collect::<Vec<_>>();
         if state.batch_spelling_listings >= 1 && state.batch_spelling_fault == "wrong_raw" {
@@ -3682,6 +3680,61 @@ fn measured_sizes(
 }
 
 #[test]
+fn sftp_baum_unterscheidet_verschachtelte_pfade_von_backslash_namen() {
+    let server = Server::tree();
+    tree_file(&server, "/vault/pane/Baum/Leer/payload", b"nested".to_vec());
+    tree_file(
+        &server,
+        r"/vault/pane/Baum/Leer\payload",
+        b"literal".to_vec(),
+    );
+    let provider = server.connect();
+    let result = measured_sizes(&provider, &["Baum"], &Cancel::new());
+    assert_eq!(
+        (result[0].bytes, result[0].files, result[0].skipped),
+        (24, 3, 0),
+        "{:?}",
+        result[0].issues
+    );
+    assert_eq!(server.state.lock().unwrap().opens, 0);
+
+    let endpoint = ProviderEndpoint::sftp(provider, Path::new("/pane")).unwrap();
+    let paths = [PathBuf::from("/pane/Baum")];
+    let (contents, _) = endpoint
+        .interactive_file_read_context(&paths, &Cancel::new())
+        .unwrap();
+    let summary = contents.interactive_source_tree().unwrap().unwrap();
+    let omitted = usize::from(cfg!(windows));
+    assert_eq!(summary.omitted.len(), omitted);
+    let work = tempfile::tempdir().unwrap();
+    let destination = work.path().canonicalize().unwrap();
+    let local = LocalVfs::rooted(&destination).unwrap();
+    let copied = copy_items(
+        FileOperationRequest {
+            src: contents.as_ref(),
+            dst: &local,
+            items: &paths,
+            dst_dir: &destination,
+            sandbox: &None,
+            policy: OverwritePolicy::Skip,
+        },
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(copied.files, 3 - omitted as u64);
+    assert_eq!(
+        std::fs::read(destination.join("Baum/Leer/payload")).unwrap(),
+        b"nested"
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        std::fs::read(destination.join(r"Baum/Leer\payload")).unwrap(),
+        b"literal"
+    );
+}
+
+#[test]
 fn sftp_ordnergroesse_bilanziert_auslassungen_und_liest_jedes_mal_frisch_ohne_open() {
     use doppeldecker_core::DirectorySizeStatus;
     let server = Server::tree();
@@ -4004,6 +4057,14 @@ fn interaktives_sftp_mkdir_prueft_kollision_und_haelt_strikten_provider_gesperrt
         .unwrap_err();
     assert_eq!(error_code(&error), ErrorCode::InvalidInput);
     assert_eq!(server.state.lock().unwrap().mutations, 1);
+    let (context, _) = endpoint.ordinary_file_context().unwrap();
+    context
+        .create_dir_all(Path::new("/pane/Neu/Eins/Zwei"))
+        .unwrap();
+    let state = server.state.lock().unwrap();
+    let tree = state.tree.as_ref().unwrap();
+    assert!(tree.contains_key("/vault/pane/Neu/Eins/Zwei"));
+    assert!(tree.keys().all(|path| !path.contains('\\')));
 }
 
 #[test]
@@ -6121,7 +6182,7 @@ fn content_sync_sftp_baum_addonly_update_und_strikte_klasse_bleibt_gesperrt() {
     let remote = ProviderEndpoint::sftp(provider.clone(), Path::new("/pane")).unwrap();
     let source = tempfile::tempdir().unwrap();
     let root = source.path().canonicalize().unwrap();
-    std::fs::create_dir_all(root.join("Sync/Leer")).unwrap();
+    std::fs::create_dir_all(root.join("Sync/Leer/Tief")).unwrap();
     std::fs::write(root.join("Sync/Datei"), b"alpha").unwrap();
     let local = ProviderEndpoint::local(&root).unwrap();
     // Rote fachliche Gegenprobe: Der strikte Einstieg bleibt trotz gewöhnlich
@@ -6148,6 +6209,14 @@ fn content_sync_sftp_baum_addonly_update_und_strikte_klasse_bleibt_gesperrt() {
         .execute(&Cancel::new(), &mut |_| {})
         .unwrap();
     assert_eq!(stats.files_copied, 1);
+    assert!(server
+        .state
+        .lock()
+        .unwrap()
+        .tree
+        .as_ref()
+        .unwrap()
+        .contains_key("/vault/pane/Sync/Leer/Tief"));
     assert_eq!(
         server.state.lock().unwrap().tree.as_ref().unwrap()["/vault/pane/Sync/Datei"].1,
         b"alpha"

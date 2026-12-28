@@ -15,7 +15,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import subprocess
@@ -387,12 +387,23 @@ def verify_appimage(artifact: Path, version: str, public_key: str) -> Path:
         document = json.loads(attestation.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise SystemExit(f"{attestation.name} ist kein gültiges JSON") from error
+    libraries = document.get("shared_libraries") if isinstance(document, dict) else None
+    if not isinstance(libraries, list) or not libraries or any(
+        not isinstance(entry, str)
+        or PurePosixPath(entry).is_absolute()
+        or PurePosixPath(entry).as_posix() != entry
+        or ".." in PurePosixPath(entry).parts
+        or not re.search(r"\.so(?:\.|$)", PurePosixPath(entry).name)
+        for entry in libraries
+    ) or libraries != sorted(set(libraries)):
+        raise SystemExit(f"{attestation.name} enthält keine gültige Bibliotheksliste")
     expected = {
         "schema": ATTESTATION_SCHEMA,
         "artifact": artifact.name,
         "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
         "version": version,
         "elf_architecture": "x86_64",
+        "shared_libraries": libraries,
     }
     if document.get("version") != version:
         raise SystemExit(

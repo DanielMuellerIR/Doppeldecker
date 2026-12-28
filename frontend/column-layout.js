@@ -67,19 +67,22 @@ const measurements = new WeakMap();
 
 /**
  * Breite eines Zellentextes in Pixeln. Gemessen wird an einem unsichtbaren Element
- * mit exakt den Zellen-Schriftregeln (`.r-size`), damit Tabellenziffern und
- * Schriftschnitt genauso zählen wie in der echten Zeile.
+ * mit den Zellen-Schriftregeln, damit Tabellenziffern und Schriftschnitt
+ * genauso zählen wie in der echten Zeile.
  */
-export function measureText(text, root = document.body) {
+export function measureText(text, root = document.body, column = "size") {
   let state = measurements.get(root);
   if (!state) {
     const probe = document.createElement("span");
-    probe.className = "r-size measure-probe";
     probe.setAttribute("aria-hidden", "true");
     root.appendChild(probe);
     state = { probe, signature: "", measured: new Map() };
     measurements.set(root, state);
   }
+  const { platform } = document.documentElement.dataset;
+  // Nur die Berechtigungen verwenden in der Tabelle Geist Mono.
+  const mono = column === "permissions" && (platform === "windows" || platform === "linux");
+  state.probe.className = `${mono ? "r-permissions" : "r-size"} measure-probe`;
   const style = getComputedStyle(state.probe);
   const signature = [
     style.fontFamily,
@@ -103,7 +106,7 @@ export function measureText(text, root = document.body) {
 
 function defaultWidth(key, root = document.body) {
   const sample = COLUMNS[key].sample();
-  const width = measureText(sample, root);
+  const width = measureText(sample, root, key);
   return Math.max(MIN_WIDTH, width > 0 ? width + FIT_PADDING : COLUMNS[key].fallback);
 }
 

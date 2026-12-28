@@ -1,3 +1,17 @@
+@font-face {
+  font-family: Geist;
+  src: url("fonts/Geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("fonts/GeistMono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* Doppeldecker — UI-Stil. Ziel: ruhig, elegant und immer responsiv.
    Hell/Dunkel automatisch oder manuell. Keine externen Fonts/Assets. */
 
@@ -160,6 +174,16 @@ html, body {
   overflow: hidden;
 }
 
+:root {
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono-compact: ui-monospace, monospace;
+}
+
+:root:is([data-platform="windows"], [data-platform="linux"]) {
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-mono-compact: var(--font-mono);
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
     Arial, "Noto Sans", sans-serif;
@@ -169,9 +193,11 @@ body {
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
-/* Segoe UI besitzt unter Windows eine höhere Standard-Zeilenhöhe (~1.33) als
-   SF Pro unter macOS (~1.22). Diese Angleichung verhindert vertikalen Versatz
-   und abgeschnittene Seitenleisteneinträge bei identischer Fensterhöhe. */
+:root:is([data-platform="windows"], [data-platform="linux"]) :is(body, .sync-diff-badge) {
+  font-family: Geist, "Segoe UI", Roboto, Arial, "Noto Sans", sans-serif;
+}
+
+/* Die feste Windows-Zeilenhöhe hält die Listen bei identischer Fensterhöhe bündig. */
 :root[data-platform="windows"] body {
   line-height: 1.22;
 }
@@ -1107,7 +1133,7 @@ input:focus-visible {
   border-radius: var(--control-radius);
   padding: 6px 9px;
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   box-shadow: inset 0 1px 1px rgba(20, 31, 50, 0.03);
   transition: border-color 130ms ease, background 130ms ease, box-shadow 130ms ease;
 }
@@ -1530,7 +1556,7 @@ input:focus-visible {
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
-.r-permissions { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.r-permissions { font-family: var(--font-mono); }
 
 /* Ordnergrößen bleiben eine ruhige Tabellenzelle: Erst beim Überfahren zeigt die
    Schaltfläche ihre Klickbarkeit. Laufende Berechnungen pulsieren ohne Animation
@@ -1629,7 +1655,7 @@ input:focus-visible {
 .dock-summary { font-size: 12.5px; font-weight: 550; min-width: 0; max-height: calc(42vh - 54px); overflow: auto; overflow-wrap: anywhere; }
 .operation-error-details { margin-top: 4px; }
 .operation-error-details summary { min-height: 30px; padding: 6px 0; box-sizing: border-box; cursor: pointer; font-weight: 650; }
-.operation-error-body { max-height: min(160px, 14vh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 11.5px; font-weight: 450; }
+.operation-error-body { max-height: min(160px, 14vh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono-compact); font-size: 11.5px; font-weight: 450; }
 .dock-summary .pill,
 .sync-summary .pill {
   display: inline-block;
@@ -1732,7 +1758,7 @@ input:focus-visible {
   gap: 8px;
   padding: 3px 2px;
   font-size: 11.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .actions-list .tag {
   flex: none;
@@ -1872,7 +1898,7 @@ input:focus-visible {
 .quarantine-main { min-width: 0; }
 .quarantine-name {
   color: var(--text);
-  font: 650 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 650 12px/1.35 var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2115,7 +2141,7 @@ input:focus-visible {
   box-sizing: border-box;
   height: 68px;
   border-bottom: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .sync-diff-row.selected {
   background: color-mix(in srgb, var(--accent-soft), transparent 38%);
@@ -2298,7 +2324,7 @@ input:focus-visible {
   border-radius: var(--control-radius);
   background: var(--control-bg);
   color: var(--text);
-  font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 12px var(--font-mono);
 }
 .sync-group textarea:focus-visible,
 .sync-exclude-help summary:focus-visible,
@@ -2423,7 +2449,7 @@ input:focus-visible {
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--text);
-  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 12px/1.6 var(--font-mono);
   white-space: pre;
   tab-size: 4;
 }
@@ -2500,6 +2526,18 @@ input:focus-visible {
 @media (max-width: 520px) { .file-info-tag-fields { grid-template-columns: 1fr; } }
 
 .file-info-comment-text { display: block; width: 100%; min-height: 96px; resize: vertical; font: inherit; line-height: 1.4; }
+
+.recovery-trash-review {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.recovery-trash-review summary { cursor: pointer; padding: 5px 0; }
+.recovery-trash-review ul { padding-inline-start: 1.25rem; }
+.recovery-trash-review .btn { max-width: 100%; white-space: normal; height: auto; }
+.recovery-trash-review [role="alert"]:empty { display: none; }
 
 .recovery-section + .recovery-section {
   margin-top: 1rem;

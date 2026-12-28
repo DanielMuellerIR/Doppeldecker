@@ -435,11 +435,14 @@ vollständigen Inhalt eines bereits verschobenen Recovery-Quarantäne-Unterbaums
 
 Beim Typwechsel-Rollback darf die manifestierte Altversion den besetzten Originalpfad
 nicht direkt ersetzen. Sie wird per No-Replace unter exakt dem gebundenen Stagingnamen
-wiederhergestellt und vollständig nachgelesen. Erst danach tauscht derselbe lokale
-Kernelvertrag beide Namen atomar zurück. Damit entspricht der Baum wieder dem Präfix
-vor der Typwechselprojektion; die davor liegende additive Stagingprojektion übernimmt
-anschließend die normale Quarantänisierung der Neuversion. Ein Crash nach Staging-
-Restore oder Namenstausch wird aus Original- und Staging-Unterbaumform erkannt.
+wiederhergestellt und vollständig nachgelesen. macOS und Linux tauschen die
+Namen danach atomar zurück. Windows benötigt drei exklusive Umbenennungen.
+Das Laufjournal bindet vor der ersten Umbenennung beide Objektidentitäten und
+den temporären Namen. Nach einer Unterbrechung prüft die Wiederaufnahme die
+Belegung aller drei Namen und den Inhalt beider Teilbäume. Nur bei eindeutiger
+Zuordnung darf sie Zwischenschritte rückgängig machen. Der Originalname kann
+unter Windows vorübergehend fehlen. Nach dem Rücktausch übernimmt die davor
+liegende additive Stagingprojektion die Quarantänisierung der Neuversion.
 
 ### Drei Fallen beim Laden und Binden (belegt 2026-08-25)
 

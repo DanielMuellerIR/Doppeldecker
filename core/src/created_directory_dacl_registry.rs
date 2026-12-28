@@ -761,7 +761,8 @@ fn read_ledger(
     kind: StoreKind,
     repair: bool,
 ) -> io::Result<Ledger> {
-    let value: serde_json::Value = match read_json(config, &config.path().join(kind.ledger())) {
+    let value: serde_json::Value = match dacl_registry_io::read_synced_ledger(config, kind.ledger())
+    {
         Ok(value) => value,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if crate::local_fs::list_beneath(config, config.path())?
@@ -790,13 +791,7 @@ fn read_ledger(
         }
         Err(error) => return Err(error),
     };
-    // Auch ein zuvor nur sichtbar gewordener Rename wird erst nach Datei- und
-    // Eltern-fsync als dauerhafter lokaler Abschluss verwendet.
-    crate::local_fs::open_read_beneath(config, &config.path().join(kind.ledger()))?.sync_all()?;
-    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
-        config,
-        config.path(),
-    ))?;
+
     let mut envelope: Envelope = serde_json::from_value(value).map_err(io::Error::other)?;
     // Der Aufrufer bindet den Store vor dem Lesen; JSON darf diesen Kontext
     // weder vorgeben noch über Pending-Ownerdaten auf einen anderen Store wechseln.

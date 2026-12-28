@@ -20,6 +20,9 @@ def load_linux_verifier():
     return load_tool_module("doppeldecker_linux_release", "verify-linux-release.py")
 
 
+TEST_LIBRARIES = ["usr/lib/libfixture.so.1"]
+
+
 def write_elf(path: Path, machine: int = 62) -> None:
     header = bytearray(64)
     header[:16] = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
@@ -98,6 +101,63 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "x86_64"):
                 self.module.elf_architecture(binary)
 
+    def test_bibliotheksliste_erfasst_dateien_und_interne_aliasnamen(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            libdir = root / "usr/lib"
+            libdir.mkdir(parents=True)
+            write_elf(libdir / "libfixture.so.1")
+            (libdir / "libfixture.so").symlink_to("libfixture.so.1")
+            (libdir / "libfixture.source").write_text("Quelltext")
+            (libdir / "libignored.so").mkdir()
+            self.assertEqual(
+                self.module.appimage_shared_libraries(root),
+                ["usr/lib/libfixture.so", "usr/lib/libfixture.so.1"],
+            )
+
+    def test_bibliotheksliste_verweigert_ungueltige_dateien_und_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / "app"
+            root.mkdir()
+            outside = base / "external"
+            write_elf(outside)
+            library = root / "libfixture.so"
+            for target, error in (
+                (outside, "kein reguläres Ziel im Paket"),
+                ("missing", "nicht auflösbar"),
+                ("libfixture.so", "nicht auflösbar"),
+            ):
+                with self.subTest(target=target):
+                    library.symlink_to(target)
+                    with self.assertRaisesRegex(SystemExit, error):
+                        self.module.appimage_shared_libraries(root)
+                    library.unlink()
+            library.write_text("keine ELF-Datei")
+            with self.assertRaisesRegex(SystemExit, "keine ELF-Datei"):
+                self.module.appimage_shared_libraries(root)
+            library.unlink()
+            with self.assertRaisesRegex(SystemExit, "keine dynamischen Bibliotheken"):
+                self.module.appimage_shared_libraries(root)
+
+    def test_bibliotheksinventar_bricht_bei_unlesbarem_unterordner_ab(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            library = root / "libreadable.so"
+            write_elf(library)
+            blocked = root / "unlesbar"
+            blocked.mkdir()
+            iterdir = Path.iterdir
+
+            def listing(path: Path):
+                if path == blocked:
+                    raise PermissionError("Testverzeichnis ist nicht lesbar")
+                return iterdir(path)
+
+            with mock.patch.object(Path, "iterdir", listing):
+                with self.assertRaisesRegex(SystemExit, "Ordner ist nicht vollständig lesbar: unlesbar"):
+                    self.module.appimage_shared_libraries(root)
+
     def test_attestation_bindet_version_architektur_und_sha256(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             appimage = Path(temporary) / "Doppeldecker_1.2.3_amd64.AppImage"
@@ -111,7 +171,8 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
             attestation = self.module.write_appimage_attestation(
                 appimage,
                 "1.2.3",
-                {"TAURI_SIGNING_PRIVATE_KEY": "test"},
+                {},
+                shared_libraries=TEST_LIBRARIES,
                 sign=sign,
             )
             document = json.loads(attestation.read_text())
@@ -121,6 +182,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
         self.assertEqual(document["version"], "1.2.3")
         self.assertEqual(document["elf_architecture"], "x86_64")
         self.assertEqual(document["sha256"], expected_hash)
+        self.assertEqual(document["shared_libraries"], TEST_LIBRARIES)
         self.assertTrue(signature_exists)
 
     def test_signierfehler_hinterlaesst_keine_veraltete_attestationssignatur(self) -> None:
@@ -136,7 +198,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
 
             with self.assertRaises(subprocess.CalledProcessError):
                 self.module.write_appimage_attestation(
-                    appimage, "1.2.3", {}, sign=fail
+                    appimage, "1.2.3", {}, shared_libraries=TEST_LIBRARIES, sign=fail
                 )
 
             self.assertFalse(stale_signature.exists())
@@ -166,6 +228,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
                 "1.2.3",
                 {},
                 cli_payloads=(("DEB", deb_cli), ("AppImage", appimage_cli)),
+                shared_libraries=TEST_LIBRARIES,
                 expected_digests={
                     "DEB": hashlib.sha256(deb.read_bytes()).hexdigest(),
                     "AppImage": hashlib.sha256(appimage.read_bytes()).hexdigest(),
@@ -218,6 +281,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
                     "1.2.3",
                     {},
                     cli_payloads=(("DEB", deb_cli), ("AppImage", appimage_cli)),
+                    shared_libraries=TEST_LIBRARIES,
                     expected_digests={
                         "DEB": hashlib.sha256(b"deb").hexdigest(),
                         "AppImage": hashlib.sha256(appimage.read_bytes()).hexdigest(),
@@ -258,6 +322,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
                     "1.2.3",
                     {},
                     cli_payloads=(("DEB", deb_cli), ("AppImage", appimage_cli)),
+                    shared_libraries=TEST_LIBRARIES,
                     expected_digests={
                         "DEB": hashlib.sha256(deb.read_bytes()).hexdigest(),
                         "AppImage": hashlib.sha256(appimage.read_bytes()).hexdigest(),
@@ -300,6 +365,7 @@ class LinuxReleaseAttestationTests(unittest.TestCase):
                     "1.2.3",
                     {},
                     cli_payloads=(("DEB", deb_cli), ("AppImage", appimage_cli)),
+                    shared_libraries=TEST_LIBRARIES,
                     expected_digests=expected_digests,
                     sign=sign,
                 )

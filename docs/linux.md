@@ -83,6 +83,8 @@ auf Linux erneut über die sichere Passworteingabe gespeichert werden.
 Die Wahl Hell, Dunkel oder Automatisch gilt auch für die native Menüleiste und
 ihre aufklappenden Menüs. Automatisch folgt dem von WebKit erkannten Systemmodus;
 ein Wechsel zurück von Hell oder Dunkel übernimmt wieder diesen Systemmodus.
+Im Quellstand nach 1.1.1 verwendet die Oberfläche Geist und für Pfade, Rechte
+und technische Angaben Geist Mono.
 
 ## GitHub-Updates
 
@@ -91,9 +93,15 @@ läuft täglich im Hintergrund und lässt sich in den Einstellungen abschalten. 
 getrennten Bestätigung lädt und installiert die App das passende signierte
 AppImage beziehungsweise DEB. Linux-Paketarten bleiben getrennt; eine ungültige
 Signatur wird abgelehnt. Der nächste reguläre Start verwendet die neue Version.
-Vor dem Wechsel bleibt das ausgeführte AppImage als
+Im Quellstand nach 1.1.1 bleibt vor dem Wechsel das ausgeführte AppImage als
 `Doppeldecker-VERSION.previous.AppImage` neben der aktiven Datei erhalten. Es
-lässt sich im Fehlerfall direkt starten. DEB-Installationen verwaltet der Paketmanager.
+lässt sich im Fehlerfall direkt starten. Beim nächsten erfolgreichen Wechsel aus
+der nachweislich laufenden Nachfolgeversion räumt die App deren ältere, selbst
+erstellte Sicherung auf. Diese Bereinigung gilt in Ordnern, auf die nur der eigene
+Benutzer Schreibzugriff hat. Bereits vorhandene Hardlinks ohne eigenen
+Erstellungsbeleg bleiben erhalten. Die App prüft ältere Sicherungen in einem
+privaten Ordner. Ist der ursprüngliche Name inzwischen belegt, bleibt eine
+abweichende Datei dort erhalten und der Pfad erscheint im Fehlerprotokoll. DEB-Installationen verwaltet der Paketmanager.
 [Updatevertrag](update-design.md).
 
 Ein aus dem Quellstand lokal gebautes AppImage enthält denselben öffentlichen

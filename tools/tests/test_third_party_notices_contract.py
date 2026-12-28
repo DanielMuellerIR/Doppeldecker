@@ -50,6 +50,15 @@ class ThirdPartyNoticesContractTests(unittest.TestCase):
         self.assertEqual(resources.get("../LICENSE"), "LICENSE")
         self.assertEqual(resources.get("../THIRD-PARTY-NOTICES.md"), "THIRD-PARTY-NOTICES.md")
 
+    def test_desktop_overrides_bundle_geist_license(self) -> None:
+        for platform in ("linux", "windows"):
+            with self.subTest(platform=platform):
+                tauri = json.loads(read(f"src-tauri/tauri.{platform}.conf.json"))
+                self.assertEqual(
+                    tauri["bundle"]["resources"]["../frontend/fonts/Geist-OFL.txt"],
+                    "Geist-OFL.txt",
+                )
+
     def test_platform_release_verifiers_enforce_bundled_notices(self) -> None:
         macos = read("tools/verify-macos-release.sh")
         self.assertIn("THIRD-PARTY-NOTICES.md", macos)

@@ -33,6 +33,10 @@ Ein Kandidat benötigt für genau seinen Quell- und Artefaktstand:
 8. übereinstimmende Funktionsmatrix, beide READMEs, Release Notes und Website.
 
 Historische erfolgreiche Gegenläufe ersetzen keinen aktuellen Kandidatenlauf.
+Der Linux-Paketnachweis `*.AppImage.attestation.json` enthält unter
+`shared_libraries` die relativen Pfade der Bibliotheken und ihrer internen
+Links aus der geprüften AppImage-Nutzlast. Die Liste wird mit der
+SHA-256-Prüfsumme des AppImage signiert und gehört zur Veröffentlichung.
 Versionswechsel nur für ausdrücklich benannte Meilensteine/Kandidaten; keine
 Versionsbumps für gewöhnliche Entwicklungs- oder Dokumentationscommits.
 Veröffentlichung, Tags und öffentliche Pakete brauchen einen konkreten Auftrag.

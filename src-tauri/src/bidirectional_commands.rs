@@ -1211,6 +1211,7 @@ mod endpoint_request_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn registry_fifo_ohne_schreiber_blockiert_nicht() {
         use std::os::unix::ffi::OsStrExt;
@@ -1299,6 +1300,7 @@ mod endpoint_request_tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn registry_folgt_keinem_finalen_symlink() {
         let area = tempfile::tempdir().unwrap();
@@ -1597,10 +1599,16 @@ mod endpoint_request_tests {
         let right_root = temp.path().join("rechts");
         std::fs::create_dir(&left_root).unwrap();
         std::fs::create_dir(&right_root).unwrap();
-        let left_alias = temp.path().join("links-alias");
-        let right_alias = temp.path().join("rechts-alias");
-        std::os::unix::fs::symlink(&left_root, &left_alias).unwrap();
-        std::os::unix::fs::symlink(&right_root, &right_alias).unwrap();
+        #[cfg(unix)]
+        let (left_alias, right_alias) = {
+            let left_alias = temp.path().join("links-alias");
+            let right_alias = temp.path().join("rechts-alias");
+            std::os::unix::fs::symlink(&left_root, &left_alias).unwrap();
+            std::os::unix::fs::symlink(&right_root, &right_alias).unwrap();
+            (left_alias, right_alias)
+        };
+        #[cfg(not(unix))]
+        let (left_alias, right_alias) = (left_root.clone(), right_root.clone());
 
         let registry = Arc::new(Mutex::new(BidirectionalPairRegistry::default()));
         let barrier = Arc::new(Barrier::new(2));

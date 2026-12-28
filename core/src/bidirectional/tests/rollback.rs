@@ -659,6 +659,7 @@
         let delta = projection_rollback_units(&journal, 0).unwrap().remove(0);
         let (_, expected_right) = expected_maps_after_prefix(&journal, 1).unwrap();
         journal.rollback_step = Some(BidirectionalRollbackStep {
+                    exchange: None,
             ordinal: 0,
             unit_index: 0,
             side: EndpointSide::Right,

@@ -24,6 +24,8 @@ use crate::vfs::{
 
 pub mod forward;
 mod recovery;
+#[cfg(any(windows, test))]
+mod windows_exchange;
 
 #[cfg(test)]
 use recovery::finish_bidirectional_run_completion_using;
@@ -148,13 +150,22 @@ impl LocalProjectedVfs {
         })
     }
 
-    fn source_path(&self, relative: &Path) -> PathBuf {
-        self.source_root.join(
-            self.aliases
-                .get(relative)
-                .map(PathBuf::as_path)
-                .unwrap_or(relative),
-        )
+    fn source_path(&self, relative: &Path) -> io::Result<PathBuf> {
+        let relative = self
+            .aliases
+            .get(relative)
+            .map(PathBuf::as_path)
+            .unwrap_or(relative);
+        if relative.as_os_str().is_empty() {
+            return Ok(self.source_root.clone());
+        }
+        if self.source.is_local() {
+            return Ok(self.source_root.join(relative));
+        }
+        Ok(crate::path::join_remote_path(
+            &self.source_root,
+            &crate::path::relative_path_string(relative)?,
+        ))
     }
 
     fn uses_source(&self, relative: &Path) -> bool {
@@ -189,7 +200,7 @@ impl LocalProjectedVfs {
             ));
         }
         if self.uses_source(relative) {
-            Ok((self.source.as_ref(), self.source_path(relative)))
+            Ok((self.source.as_ref(), self.source_path(relative)?))
         } else {
             Ok((self.target.as_ref(), path.to_path_buf()))
         }
@@ -207,6 +218,10 @@ impl LocalProjectedVfs {
 }
 
 impl Vfs for LocalProjectedVfs {
+    fn child_path(&self, parent: &Path, name: &str) -> PathBuf {
+        self.target.child_path(parent, name)
+    }
+
     fn supports_mode_write(&self) -> bool {
         false
     }
@@ -240,7 +255,7 @@ impl Vfs for LocalProjectedVfs {
             return Ok(target_listing);
         }
         let source_listing = if uses_source || has_selected_descendant {
-            let source_path = self.source_path(relative);
+            let source_path = self.source_path(relative)?;
             let listing = self.source.list_complete(&source_path)?;
             if !listing.complete {
                 return Err(invalid_data(tr(
@@ -1137,7 +1152,7 @@ fn scan_directory(
         child_relative.push(listed.raw_name.clone());
         let relative_path = BinaryRelativePath(child_relative.clone());
         relative_path.validate()?;
-        let child = physical.join(&listed.entry.name);
+        let child = vfs.child_path(physical, &listed.entry.name);
         let content_digest = if listed.entry.is_file {
             if listed.entry.size > state.limits.max_file_bytes {
                 return Err(invalid_data(tr(
@@ -2457,6 +2472,9 @@ pub struct BidirectionalRollbackStep {
     pub unit_index: u64,
     pub side: EndpointSide,
     pub path: BinaryRelativePath,
+    #[cfg(any(windows, test))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange: Option<windows_exchange::Exchange>,
     pub phase: BidirectionalRollbackPhase,
 }
 
@@ -2476,6 +2494,9 @@ pub struct BidirectionalTypeSwapStep {
     pub path: BinaryRelativePath,
     pub staging_path: BinaryRelativePath,
     pub quarantine_root: PathBuf,
+    #[cfg(any(windows, test))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exchange: Option<windows_exchange::Exchange>,
     pub phase: BidirectionalTypeSwapPhase,
 }
 
@@ -4284,12 +4305,12 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
             ),
         ));
     }
-    if stage_blocker.is_none()
-        && normalize_type_swap_step(
+    if stage_blocker.is_none() {
+        recover_type_change(
             &store,
             &mut journal,
-            &left_snapshot,
-            &right_snapshot,
+            &mut left_snapshot,
+            &mut right_snapshot,
             LocalEndpointPair {
                 staging_guard: &staging,
                 left_vfs: left_vfs.as_ref(),
@@ -4297,14 +4318,6 @@ fn prepare_resume_local_bidirectional_for_queue_owned(
                 right_vfs: right_vfs.as_ref(),
                 right_root: &right_root,
             },
-        )?
-    {
-        (left_snapshot, right_snapshot) = guarded_local_snapshots(
-            left_vfs.as_ref(),
-            &left_root,
-            right_vfs.as_ref(),
-            &right_root,
-            &staging,
         )?;
     }
     let prefix = recovery_prefix(&journal, &left_snapshot, &right_snapshot)?;
@@ -4492,7 +4505,7 @@ fn prepare_local_bidirectional_rollback_for_queue_owned(
         &right_root,
         None,
     )?;
-    let (left_snapshot, right_snapshot) = guarded_local_snapshots(
+    let (mut left_snapshot, mut right_snapshot) = guarded_local_snapshots(
         left_vfs.as_ref(),
         &left_root,
         right_vfs.as_ref(),
@@ -4511,6 +4524,19 @@ fn prepare_local_bidirectional_rollback_for_queue_owned(
             ),
         ));
     }
+    recover_type_change(
+        &store,
+        &mut journal,
+        &mut left_snapshot,
+        &mut right_snapshot,
+        LocalEndpointPair {
+            staging_guard: &staging,
+            left_vfs: left_vfs.as_ref(),
+            left_root: &left_root,
+            right_vfs: right_vfs.as_ref(),
+            right_root: &right_root,
+        },
+    )?;
     let committed = journal
         .projections
         .iter()
@@ -4732,11 +4758,11 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
             ),
         ));
     }
-    if normalize_type_swap_step(
+    recover_type_change(
         &store,
         &mut journal,
-        &left_snapshot,
-        &right_snapshot,
+        &mut left_snapshot,
+        &mut right_snapshot,
         LocalEndpointPair {
             staging_guard: &staging,
             left_vfs: left_vfs.as_ref(),
@@ -4744,15 +4770,7 @@ fn prepare_resume_provider_bidirectional_for_queue_owned(
             right_vfs: right_vfs.as_ref(),
             right_root: &right_root,
         },
-    )? {
-        (left_snapshot, right_snapshot) = guarded_local_snapshots(
-            left_vfs.as_ref(),
-            &left_root,
-            right_vfs.as_ref(),
-            &right_root,
-            &staging,
-        )?;
-    }
+    )?;
     let prefix = recovery_prefix(&journal, &left_snapshot, &right_snapshot)?;
     let (prepared_runs, prepared_run_ordinals, deferred_run_ordinals) = resume_projection_runs(
         &store,
@@ -4919,7 +4937,7 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
         &right_root,
         Some((&left_binding, &right_binding)),
     )?;
-    let (left_snapshot, right_snapshot) = guarded_local_snapshots(
+    let (mut left_snapshot, mut right_snapshot) = guarded_local_snapshots(
         left_vfs.as_ref(),
         &left_root,
         right_vfs.as_ref(),
@@ -4957,6 +4975,19 @@ fn prepare_provider_bidirectional_rollback_for_queue_owned(
             ),
         ));
     }
+    recover_type_change(
+        &store,
+        &mut journal,
+        &mut left_snapshot,
+        &mut right_snapshot,
+        LocalEndpointPair {
+            staging_guard: &staging,
+            left_vfs: left_vfs.as_ref(),
+            left_root: &left_root,
+            right_vfs: right_vfs.as_ref(),
+            right_root: &right_root,
+        },
+    )?;
     let committed = journal
         .projections
         .iter()
@@ -5996,6 +6027,8 @@ fn execute_local_type_swap_projection(
         Some(path) => PathBuf::from(path),
         None => crate::real_mode::reserve_quarantine_run_name(vfs, &base)?,
     };
+    #[cfg(windows)]
+    let exchange = windows_exchange::Exchange::prepare(vfs, &original, &staging)?;
     store.update_run_journal(|journal| {
         let projection = journal.projections.get_mut(ordinal).ok_or_else(|| {
             invalid_data(tr(
@@ -6013,6 +6046,10 @@ fn execute_local_type_swap_projection(
         }
         projection.quarantine = Some(run_root.to_string_lossy().into_owned());
         journal.type_swap_step = Some(BidirectionalTypeSwapStep {
+            #[cfg(windows)]
+            exchange: Some(exchange.clone()),
+            #[cfg(all(test, not(windows)))]
+            exchange: None,
             ordinal: ordinal as u64,
             side: target_side,
             path: path.clone(),
@@ -6032,8 +6069,9 @@ fn execute_local_type_swap_projection(
     vfs.rename_exchange(&original, &staging)
         .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
     #[cfg(target_os = "windows")]
-    crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
-        .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+    exchange.run(vfs, &original, &staging, 0, 3, || {
+        staging_guard.check(false, false)
+    })?;
     sync_rollback_parents(vfs, &original, &staging)?;
     store.update_run_journal(|journal| {
         let step = journal.type_swap_step.as_mut().ok_or_else(|| {
@@ -6047,6 +6085,10 @@ fn execute_local_type_swap_projection(
                 "Typwechsel-Intent gehört zu anderer Projektion",
                 "Type change intent belongs to another projection",
             )));
+        }
+        #[cfg(any(windows, test))]
+        {
+            step.exchange = None;
         }
         step.phase = BidirectionalTypeSwapPhase::QuarantinePrevious;
         Ok(())
@@ -6824,8 +6866,24 @@ fn rollback_type_swap_unit(
         vfs.rename_exchange(&original, &staging)
             .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
         #[cfg(target_os = "windows")]
-        crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
-            .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+        {
+            let exchange = windows_exchange::Exchange::prepare(vfs, &original, &staging)?;
+            journal
+                .rollback_step
+                .as_mut()
+                .expect("checked rollback")
+                .exchange = Some(exchange.clone());
+            journal.refresh_digest()?;
+            store.save_run_journal(journal)?;
+            exchange.run(vfs, &original, &staging, 0, 3, || {
+                staging_guard.check(false, false)
+            })?;
+            journal
+                .rollback_step
+                .as_mut()
+                .expect("checked rollback")
+                .exchange = None;
+        }
         sync_rollback_parents(vfs, &original, &staging)?;
         journal
             .rollback_step
@@ -6865,6 +6923,8 @@ fn rollback_step_for_unit(
         )));
     }
     Ok(BidirectionalRollbackStep {
+        #[cfg(any(windows, test))]
+        exchange: None,
         ordinal: ordinal as u64,
         unit_index: unit_index as u64,
         side: delta.side,
@@ -9395,6 +9455,36 @@ fn recovery_prefix(
     observed_projection_prefix(journal, current_left, current_right, committed, maximum)
 }
 
+/// Auch bei einem gemischten Paar kann die lokale Seite einen Typwechsel
+/// enthalten. Erst nach den Freigabe-, Root- und Baselineprüfungen aufrufen.
+fn recover_type_change(
+    store: &BaselineStore,
+    journal: &mut BidirectionalRunJournal,
+    left: &mut TreeSnapshot,
+    right: &mut TreeSnapshot,
+    endpoints: LocalEndpointPair<'_>,
+) -> io::Result<()> {
+    let scan = || {
+        guarded_local_snapshots(
+            endpoints.left_vfs,
+            endpoints.left_root,
+            endpoints.right_vfs,
+            endpoints.right_root,
+            endpoints.staging_guard,
+        )
+    };
+    #[cfg(any(windows, test))]
+    if windows_exchange::rewind(journal, endpoints, left, right)? {
+        (*left, *right) = scan()?;
+    }
+    if journal.type_swap_step.is_some()
+        && normalize_type_swap_step(store, journal, left, right, endpoints)?
+    {
+        (*left, *right) = scan()?;
+    }
+    Ok(())
+}
+
 fn normalize_type_swap_step(
     store: &BaselineStore,
     journal: &mut BidirectionalRunJournal,
@@ -9575,8 +9665,8 @@ fn normalize_type_swap_step(
         crate::quarantine::lease_quarantine_run(vfs, &step.quarantine_root, root)?;
 
     // Im Zwischenzustand liegt der Gewinner bereits am Original und der Verlierer
-    // am Stagingnamen. Ein zweiter atomarer Swap stellt den bestätigungsfähigen
-    // Vorzustand wieder her, ohne dass der Originalname jemals fehlt.
+    // am Stagingnamen. Der Rücktausch stellt den bestätigungsfähigen Vorzustand
+    // wieder her. Windows protokolliert dafür die einzelnen Umbenennungen.
     let original = root.join(relative);
     let staging = root.join(staging_relative);
     staging_guard.check(false, false)?;
@@ -9584,8 +9674,25 @@ fn normalize_type_swap_step(
     vfs.rename_exchange(&original, &staging)
         .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
     #[cfg(target_os = "windows")]
-    crate::batch_rename::windows_journaled_exchange(vfs, &original, &staging)
-        .map_err(|error| bidirectional_effect_error(error, &[&original, &staging]))?;
+    {
+        // Auch ältere Journale und ein Abbruch vor dem Quarantäne-Rename
+        // brauchen vor dem Rücktausch einen dauerhaft gebundenen Tempnamen.
+        let exchange = match step.exchange {
+            Some(exchange) => exchange,
+            None => {
+                let exchange = windows_exchange::Exchange::prepare(vfs, &staging, &original)?;
+                let saved = journal.type_swap_step.as_mut().expect("checked type swap");
+                saved.phase = BidirectionalTypeSwapPhase::Exchange;
+                saved.exchange = Some(exchange.clone());
+                journal.refresh_digest()?;
+                store.save_run_journal(journal)?;
+                exchange
+            }
+        };
+        exchange.run(vfs, &original, &staging, 3, 0, || {
+            staging_guard.check(false, false)
+        })?;
+    }
     sync_rollback_parents(vfs, &original, &staging)?;
     let (restored_left, restored_right) =
         guarded_local_snapshots(left_vfs, left_root, right_vfs, right_root, staging_guard)?;
@@ -9755,16 +9862,17 @@ fn normalize_rollback_step(
             true,
         )? {
             sync_recovered_rollback_unit(vfs, root, journal, ordinal, delta)?;
-            journal
-                .rollback_step
-                .as_mut()
-                .ok_or_else(|| {
-                    invalid_data(tr(
-                        "Typwechsel-Rollbackschritt verschwand",
-                        "Rollback step for the type change disappeared",
-                    ))
-                })?
-                .phase = BidirectionalRollbackPhase::QuarantineCurrent;
+            let step = journal.rollback_step.as_mut().ok_or_else(|| {
+                invalid_data(tr(
+                    "Typwechsel-Rollbackschritt verschwand",
+                    "Rollback step for the type change disappeared",
+                ))
+            })?;
+            step.phase = BidirectionalRollbackPhase::QuarantineCurrent;
+            #[cfg(any(windows, test))]
+            {
+                step.exchange = None;
+            }
             return Ok(ordinal + 1);
         }
     }

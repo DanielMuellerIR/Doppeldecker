@@ -1453,6 +1453,20 @@ fn push_planned_action(
     plan.actions.push(action);
 }
 
+/// Relative Pfade entstehen lokal komponentenweise. Nur die Ausführung
+/// beim Remote-Provider benötigt auch unter Windows POSIX-Trenner.
+fn provider_path(vfs: &dyn Vfs, root: &Path, rel: &Path) -> io::Result<std::path::PathBuf> {
+    if rel.as_os_str().is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    // Die Projektion eines Remote-Baums kann einen lokalen Windows-Pfad
+    // als sichtbare Wurzel besitzen. Verbatim-Pfade brauchen native Trenner.
+    if root.is_absolute() || vfs.is_local() {
+        return Ok(root.join(rel));
+    }
+    crate::path::checked_join(root, rel)
+}
+
 fn diff_dir(
     request: &DiffRequest<'_>,
     rel: &Path,
@@ -1539,7 +1553,7 @@ fn observe_directory(
         exclusions,
         ..
     } = *request;
-    let mut src_entries = complete_listing(src, &src_root.join(rel))?;
+    let mut src_entries = complete_listing(src, &provider_path(src, src_root, rel)?)?;
     // Mirror bilanziert Ausschlüsse bereits in den beiden Vollscans.
     let report_exclusions = opts.mode != SyncMode::Mirror;
     retain_included_entries(&mut src_entries, exclusions, rel, |path| {
@@ -1554,7 +1568,7 @@ fn observe_directory(
     // wird später ersetzt), behandeln wir es als leer, statt `list()` auf einer Datei
     // scheitern zu lassen. Der `stat` fällt nur an der Wurzel an; darunter reicht
     // das Wissen aus dem Eltern-Listing.
-    let dst_dir = dst_root.join(rel);
+    let dst_dir = provider_path(dst, dst_root, rel)?;
     let list_target = |entry: &Entry| entry.is_dir && !entry.is_symlink;
     let mut dst_entries = match target_knowledge {
         TargetDirKnowledge::Absent => Vec::new(),
@@ -1658,7 +1672,7 @@ fn classify_source_entry<'a>(
     } = *request;
     let se = &src_item.entry;
     let child_rel = rel.join(&se.name);
-    let child_str = rel_to_string(&child_rel);
+    let child_str = crate::path::relative_path_string(&child_rel)?;
     // Nur sicher dekodierte Namen dürfen einander zugeordnet werden. Für diese
     // Einträge steht das Ziel aber schon vor den Auslassungsprüfungen bereit,
     // damit auch eine Symlink-/Spezialdateizeile beide Seiten korrekt zeigt.
@@ -1674,7 +1688,7 @@ fn classify_source_entry<'a>(
                 && target.entry.inode.is_some_and(|id| id != 0)
         }) {
             let source_metadata = if se.is_file && !se.is_symlink {
-                Some(src.metadata_manifest(&src_root.join(&child_rel))?)
+                Some(src.metadata_manifest(&provider_path(src, src_root, &child_rel)?)?)
             } else {
                 None
             };
@@ -1702,7 +1716,7 @@ fn classify_source_entry<'a>(
         && names.folded_targets.contains(&folded)
         && (conservative_names
             || !dst.has_exact_names()
-            || optional_stat(dst, &dst_root.join(&child_rel))?.is_some());
+            || optional_stat(dst, &provider_path(dst, dst_root, &child_rel)?)?.is_some());
     if src_item.safely_decoded
         && (folded_target_collision
             || names
@@ -1822,10 +1836,10 @@ fn reconcile_source_directory(
                 if metadata.collect {
                     let mut transfer = plan_metadata_transfer(
                         src,
-                        &src_root.join(&child_rel),
+                        &provider_path(src, src_root, &child_rel)?,
                         MetadataTarget {
                             vfs: dst,
-                            path: &dst_root.join(&child_rel),
+                            path: &provider_path(dst, dst_root, &child_rel)?,
                             existing: true,
                             relative: &child_str,
                         },
@@ -1945,10 +1959,10 @@ fn reconcile_source_directory(
         None => {
             let mut metadata_transfer = plan_metadata_transfer(
                 src,
-                &src_root.join(&child_rel),
+                &provider_path(src, src_root, &child_rel)?,
                 MetadataTarget {
                     vfs: dst,
-                    path: &dst_root.join(&child_rel),
+                    path: &provider_path(dst, dst_root, &child_rel)?,
                     existing: false,
                     relative: &child_str,
                 },
@@ -1965,7 +1979,7 @@ fn reconcile_source_directory(
                     if let Some(crate::metadata::Acl::WindowsDacl(after)) = &transfer.source.acl {
                         // Nur diese zusätzliche Eignungsbeobachtung ist optional.
                         // Das folgende diff_dir verlangt weiter sein vollständiges Listing.
-                        let eligible = match src.list_complete(&src_root.join(&child_rel)) {
+                        let eligible = match src.list_complete(&provider_path(src, src_root, &child_rel)?) {
                             Ok(listing) if !listing.complete => Err(O::CreatedDirectoryListingUnobserved),
                             Ok(listing) => match &transfer.source.named_streams {
                                 None => Err(O::CreatedDirectoryStreamsUnobserved),
@@ -2115,10 +2129,10 @@ fn reconcile_source_file(
                     // behält aber seine konkrete Metadatenauslassung.
                     plan_metadata_transfer(
                         src,
-                        &src_root.join(&child_rel),
+                        &provider_path(src, src_root, &child_rel)?,
                         MetadataTarget {
                             vfs: dst,
-                            path: &dst_root.join(&child_rel),
+                            path: &provider_path(dst, dst_root, &child_rel)?,
                             existing: true,
                             relative: &child_str,
                         },
@@ -2130,8 +2144,8 @@ fn reconcile_source_file(
                 }
             }
         }
-        let source_path = src_root.join(&child_rel);
-        let target_path = dst_root.join(&child_rel);
+        let source_path = provider_path(src, src_root, &child_rel)?;
+        let target_path = provider_path(dst, dst_root, &child_rel)?;
         let source_hash =
             plan_file_hash(src, &source_path, se, opts, plan, cancel)?.ok_or_else(|| {
                 io::Error::other(tr(
@@ -2217,8 +2231,8 @@ fn reconcile_source_file(
             if opts.mode == SyncMode::AddOnly {
                 return Ok(());
             }
-            let source_path = src_root.join(&child_rel);
-            let target_path = dst_root.join(&child_rel);
+            let source_path = provider_path(src, src_root, &child_rel)?;
+            let target_path = provider_path(dst, dst_root, &child_rel)?;
             let comparison = compare_existing_files(
                 FileComparisonRequest {
                     src,
@@ -2410,14 +2424,20 @@ fn reconcile_source_file(
         }
         // Im Ziel nicht vorhanden → neu kopieren.
         None => {
-            let source_hash =
-                plan_file_hash(src, &src_root.join(&child_rel), se, opts, plan, cancel)?;
+            let source_hash = plan_file_hash(
+                src,
+                &provider_path(src, src_root, &child_rel)?,
+                se,
+                opts,
+                plan,
+                cancel,
+            )?;
             let metadata_transfer = plan_metadata_transfer(
                 src,
-                &src_root.join(&child_rel),
+                &provider_path(src, src_root, &child_rel)?,
                 MetadataTarget {
                     vfs: dst,
-                    path: &dst_root.join(&child_rel),
+                    path: &provider_path(dst, dst_root, &child_rel)?,
                     existing: false,
                     relative: &child_str,
                 },
@@ -2465,7 +2485,7 @@ struct TargetOnlyNode {
     item: ProofListEntry,
     children: Vec<TargetOnlyNode>,
     contains_excluded: bool,
-    contains_undecodable: bool,
+    contains_unsupported: bool,
     entries: u64,
     bytes: u64,
 }
@@ -2489,14 +2509,16 @@ fn scan_target_only_node(
         relative,
         children: Vec::new(),
         contains_excluded: false,
-        contains_undecodable: !item.safely_decoded,
+        contains_unsupported: !item.safely_decoded
+            || item.entry.is_symlink
+            || (!item.entry.is_dir && !item.entry.is_file),
         entries: 1,
         bytes,
         item,
     };
 
     if traverse {
-        let listing = complete_listing(dst, &dst_root.join(&node.relative))?;
+        let listing = complete_listing(dst, &provider_path(dst, dst_root, &node.relative)?)?;
         for child in listing {
             if excluded_path(exclusions, &node.relative, &child).is_some() {
                 node.contains_excluded = true;
@@ -2506,7 +2528,7 @@ fn scan_target_only_node(
             let child =
                 scan_target_only_node(dst, dst_root, child_relative, child, exclusions, cancel)?;
             node.contains_excluded |= child.contains_excluded;
-            node.contains_undecodable |= child.contains_undecodable;
+            node.contains_unsupported |= child.contains_unsupported;
             node.entries = node.entries.saturating_add(child.entries);
             node.bytes = node.bytes.saturating_add(child.bytes);
             node.children.push(child);
@@ -2526,7 +2548,7 @@ fn plan_target_only_node(
     ordinary_content: bool,
 ) -> io::Result<()> {
     let entry = &node.item.entry;
-    let path = rel_to_string(&node.relative);
+    let path = crate::path::relative_path_string(&node.relative)?;
 
     if !node.item.safely_decoded {
         push_planned_action(plan, Action::SkipUnsupported { path }, None, Some(entry));
@@ -2540,7 +2562,7 @@ fn plan_target_only_node(
     } else if entry.is_dir {
         let unavailable =
             ordinary_content && dst.best_effort_permanent_delete_blocker(true).is_some();
-        if node.contains_excluded || node.contains_undecodable || unavailable {
+        if node.contains_excluded || node.contains_unsupported || unavailable {
             for child in &node.children {
                 plan_target_only_node(dst, dst_root, opts, child, plan, cancel, ordinary_content)?;
             }
@@ -2549,7 +2571,7 @@ fn plan_target_only_node(
                 plan.skip_count = plan.skip_count.saturating_add(1);
             }
         } else {
-            let target_path = dst_root.join(&node.relative);
+            let target_path = provider_path(dst, dst_root, &node.relative)?;
             let (target_tree_hash, target_tree_metadata_digest) = match opts.compare {
                 Compare::ContentHash => {
                     let (hash, files, hashed_bytes) = hash_tree(dst, &target_path)?;
@@ -2581,7 +2603,7 @@ fn plan_target_only_node(
     } else {
         let target_hash = plan_file_hash(
             dst,
-            &dst_root.join(&node.relative),
+            &provider_path(dst, dst_root, &node.relative)?,
             entry,
             opts,
             plan,
@@ -3063,11 +3085,6 @@ fn times_equal(a: &Entry, b: &Entry, opts: &SyncOptions) -> bool {
     }
 }
 
-/// Relativen Pfad in einen String mit Vorwärts-Slashes umwandeln (macOS/Linux).
-fn rel_to_string(rel: &Path) -> String {
-    rel.to_string_lossy().into_owned()
-}
-
 /// Ausschlüsse gelten nur für Namen, deren Stringpfad den echten Providernamen
 /// eindeutig bezeichnet. Ein nicht sicher dekodierbarer Name bleibt deshalb ein
 /// normaler Skip und kann Mirror weiterhin sperren.
@@ -3083,7 +3100,7 @@ fn excluded_path(
     if !reserved && exclusions.is_empty() {
         return None;
     }
-    let path = rel_to_string(&parent.join(&item.entry.name));
+    let path = crate::path::relative_path_string(&parent.join(&item.entry.name)).ok()?;
     (reserved || exclusions.matches(&path)).then_some(path)
 }
 
@@ -3140,7 +3157,7 @@ fn measure_contents(
     observe: &mut impl FnMut(String),
 ) -> io::Result<(u64, u64)> {
     check_cancel(cancel)?;
-    let entries = match complete_listing(vfs, &root.join(rel)) {
+    let entries = match complete_listing(vfs, &provider_path(vfs, root, rel)?) {
         Ok(listing) => listing,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(e) => return Err(e),

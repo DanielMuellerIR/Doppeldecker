@@ -228,7 +228,8 @@ impl SnapshotStore {
             ));
         }
         let (manifest, manifest_version) = read_bound_manifest(&directory, &manifest_file)?;
-        let (snapshot, snapshot_version) = validate_snapshot(&directory, &manifest, cancel)?;
+        let (snapshot, snapshot_version) =
+            validate_snapshot(&directory, &manifest_file, &manifest, cancel)?;
         let lease = SnapshotLease {
             manifest: manifest_file,
             manifest_version,
@@ -281,7 +282,8 @@ impl RemoteSnapshot {
         {
             return Err(snapshot_drift());
         }
-        let (snapshot, snapshot_version) = validate_snapshot(&directory, &manifest, cancel)?;
+        let (snapshot, snapshot_version) =
+            validate_snapshot(&directory, &manifest_file, &manifest, cancel)?;
         let lease = SnapshotLease {
             manifest: manifest_file,
             manifest_version,
@@ -354,10 +356,7 @@ fn read_bound_manifest(
         return Err(snapshot_drift());
     }
     let manifest: SnapshotManifest = serde_json::from_slice(&payload).map_err(io::Error::other)?;
-    if manifest.version != MANIFEST_VERSION
-        || !safe_manifest_name(&manifest.file_name)
-        || manifest.file_name == MANIFEST
-    {
+    if manifest.version != MANIFEST_VERSION || !safe_manifest_name(&manifest.file_name) {
         return Err(snapshot_drift());
     }
     Ok((manifest, before))
@@ -365,11 +364,19 @@ fn read_bound_manifest(
 
 fn validate_snapshot(
     directory: &RootHandle,
+    manifest_file: &File,
     manifest: &SnapshotManifest,
     cancel: &Cancel,
 ) -> io::Result<(File, FileVersion)> {
     let path = directory.path().join(&manifest.file_name);
     let mut file = local_fs::open_read_beneath(directory, &path)?;
+    // Ältere Manifeste durften auf case-sensitiven Volumes eine andere
+    // Schreibweise des Manifestnamens für eine eigenständige Nutzdatei nutzen.
+    if crate::os_io::file_handle_identity(&file)?
+        .same_object(crate::os_io::file_handle_identity(manifest_file)?)
+    {
+        return Err(snapshot_drift());
+    }
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() != manifest.bytes {
         return Err(snapshot_drift());
@@ -488,7 +495,9 @@ pub(crate) fn download_remote_snapshot_bounded(
             .file_name()
             .and_then(|name| name.to_str())
             .filter(|name| {
-                safe_manifest_name(name) && *name != MANIFEST && !name.chars().any(char::is_control)
+                safe_manifest_name(name)
+                    && !name.eq_ignore_ascii_case(MANIFEST)
+                    && !name.chars().any(char::is_control)
             })
             .map(str::to_owned)
             .unwrap_or_else(|| format!("remote-{nonce}{}", safe_extension(source)))
@@ -601,8 +610,7 @@ pub(crate) fn download_remote_snapshot_bounded(
             bytes: copied,
             blake3: source_hash.to_hex().to_string(),
         };
-        write_manifest(&run_dir.join(MANIFEST), &manifest)?;
-        created_manifest = true;
+        write_manifest(&run_dir.join(MANIFEST), &manifest, &mut created_manifest)?;
         // Windows bietet kein unprivilegiertes FlushFileBuffers auf Verzeichnishandles
         // (Produktentscheidung D1: Datei- und Manifest-Flushes bleiben aktiv).
         #[cfg(unix)]
@@ -768,7 +776,7 @@ pub fn cleanup_remote_snapshots(
             continue;
         }
         let Ok((snapshot_file, snapshot_version)) =
-            validate_snapshot(&directory, &manifest, &Cancel::new())
+            validate_snapshot(&directory, &manifest_file, &manifest, &Cancel::new())
         else {
             continue;
         };
@@ -965,12 +973,14 @@ fn hash_remote(
     Ok(hasher.finalize())
 }
 
-fn write_manifest(path: &Path, manifest: &SnapshotManifest) -> io::Result<()> {
+fn write_manifest(path: &Path, manifest: &SnapshotManifest, created: &mut bool) -> io::Result<()> {
     let payload = serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?;
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     crate::os_io::configure_private_write_nofollow(&mut opts);
     let mut file = opts.open(path)?;
+    // Ab create_new gehört auch ein unvollständiges Manifest diesem Lauf.
+    *created = true;
     file.write_all(&payload)?;
     file.sync_all()
 }
@@ -1193,7 +1203,11 @@ mod tests {
     fn originalformat_erhaelt_lange_endungen_und_reserviert_den_manifestnamen() {
         let source = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
-        for name in [format!("x.{}", "a".repeat(253)), MANIFEST.to_owned()] {
+        for name in [
+            format!("x.{}", "a".repeat(253)),
+            MANIFEST.to_owned(),
+            MANIFEST.to_ascii_uppercase(),
+        ] {
             let path = source.path().join(&name);
             std::fs::write(&path, b"Originalinhalt").unwrap();
             let snapshot = download_remote_snapshot_with_options(
@@ -1209,15 +1223,14 @@ mod tests {
             .unwrap();
             assert_eq!(std::fs::read(&snapshot.path).unwrap(), b"Originalinhalt");
             assert!(Path::new(&snapshot.path).file_name().unwrap().len() <= 255);
-            if name != MANIFEST {
-                assert_eq!(
-                    Path::new(&snapshot.path)
-                        .file_name()
-                        .unwrap()
-                        .to_str()
-                        .unwrap(),
-                    name
-                );
+            let stored_name = Path::new(&snapshot.path)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(!stored_name.eq_ignore_ascii_case(MANIFEST));
+            if !name.eq_ignore_ascii_case(MANIFEST) {
+                assert_eq!(stored_name, name);
             }
         }
         assert_eq!(
@@ -1227,8 +1240,56 @@ mod tests {
                 SNAPSHOT_RETENTION
             )
             .unwrap(),
-            2
+            3
         );
+    }
+
+    #[test]
+    fn legacy_manifest_reserves_only_the_actual_manifest_file_on_read() {
+        let cache = tempfile::tempdir().unwrap();
+        let run = cache
+            .path()
+            .join(format!("{SNAPSHOT_PREFIX}{}", "c".repeat(32)));
+        std::fs::create_dir(&run).unwrap();
+        let name = MANIFEST.to_ascii_uppercase();
+        let content = b"legacy contents";
+        let manifest = SnapshotManifest {
+            version: MANIFEST_VERSION,
+            created_unix_ms: 1,
+            file_name: name.clone(),
+            bytes: content.len() as u64,
+            blake3: blake3::hash(content).to_hex().to_string(),
+        };
+        std::fs::write(run.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let directory = RootHandle::open_nofollow(&run.canonicalize().unwrap()).unwrap();
+        let manifest_file = File::open(run.join(MANIFEST)).unwrap();
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(run.join(&name))
+        {
+            Ok(mut content_file) => {
+                content_file.write_all(content).unwrap();
+                drop(content_file);
+                let (read, _) = read_bound_manifest(&directory, &manifest_file).unwrap();
+                validate_snapshot(&directory, &manifest_file, &read, &Cancel::new()).unwrap();
+                drop(manifest_file);
+                drop(directory);
+                assert_eq!(
+                    cleanup_remote_snapshots(cache.path(), SystemTime::now(), SNAPSHOT_RETENTION)
+                        .unwrap(),
+                    1
+                );
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let (read, _) = read_bound_manifest(&directory, &manifest_file).unwrap();
+                assert!(
+                    validate_snapshot(&directory, &manifest_file, &read, &Cancel::new()).is_err()
+                );
+                assert_eq!(std::fs::read_dir(run).unwrap().count(), 1);
+            }
+            Err(error) => panic!("Alte Nutzdatei konnte nicht angelegt werden: {error}"),
+        }
     }
 
     #[test]
@@ -1286,6 +1347,7 @@ mod tests {
                 bytes: 5,
                 blake3: blake3::hash(b"fremd").to_hex().to_string(),
             },
+            &mut false,
         )
         .unwrap();
         let future = SystemTime::now() + Duration::from_secs(20 * 24 * 60 * 60);

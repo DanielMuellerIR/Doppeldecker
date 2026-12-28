@@ -19,6 +19,10 @@
     "operationId": "String",
     "possibleEffectReviewed": "bool"
   },
+  "acknowledge_trash_journal": {
+    "digest": "String",
+    "name": "String"
+  },
   "acknowledge_unclear_queue_outcome": {
     "operationId": "String",
     "possibleEffectReviewed": "bool"

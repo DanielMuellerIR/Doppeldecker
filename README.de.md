@@ -123,7 +123,8 @@ Für Browserprüfungen: Node 20+, `pnpm install --frozen-lockfile`,
 [MIT](LICENSE), © 2026 Daniel Müller.
 
 Die App-Pakete enthalten [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md),
-unter anderem zu Tauri und der angepassten Kopie von `smb2`.
+unter anderem zu Tauri und der angepassten Kopie von `smb2`. Pakete aus dem
+aktuellen Quellstand bringen unter Linux und Windows Geist und Geist Mono mit.
 
 [Fehler melden](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Impressum](https://dm0.de/impressum.html) ·

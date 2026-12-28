@@ -3,6 +3,7 @@
 //! prüft Quellen, Sandbox und Ziel unmittelbar vor jeder Wirkung erneut.
 
 use crate::{AppError, MutexExt};
+#[cfg(not(windows))]
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,6 +129,7 @@ pub(crate) struct FileClipboard {
     version: String,
 }
 
+#[cfg(not(windows))]
 fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
     use doppeldecker_core::i18n::tr;
     if paths.is_empty()
@@ -186,6 +188,7 @@ fn file_uris(paths: &[String]) -> Result<Vec<String>, AppError> {
     Ok(uris)
 }
 
+#[cfg(not(windows))]
 fn decode_uris(uris: &[String], cut: bool, version: String) -> Result<FileClipboard, AppError> {
     use doppeldecker_core::i18n::tr;
     if uris.len() > MAX_FILES || uris.iter().map(String::len).sum::<usize>() > MAX_BYTES {
@@ -268,15 +271,24 @@ pub(crate) async fn write_file_clipboard(
         CLIPBOARD_WRITES.bind_version(request, initial_version.clone());
         // Die Zwischenablage übergibt Referenzen. Erst Paste/Executor prüft die
         // Quellen frisch; Copy darf nicht auf tausende langsame Mount-Stats warten.
-        let uris = tauri::async_runtime::spawn_blocking(move || file_uris(&paths))
-            .await
-            .map_err(|error| AppError::new("app", error.to_string()))??;
+        let selection = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(windows)]
+            {
+                native::validated_paths(paths.iter().map(Path::new))
+            }
+            #[cfg(not(windows))]
+            {
+                file_uris(&paths)
+            }
+        })
+        .await
+        .map_err(|error| AppError::new("app", error.to_string()))??;
         on_main(&app, move |sender| {
             let _ = sender.send(CLIPBOARD_WRITES.publish(
                 request,
                 &initial_version,
                 native::current_version,
-                || native::write(&uris, cut),
+                || native::write(&selection, cut),
             ));
         })
         .await
@@ -1037,7 +1049,7 @@ mod native {
     use gtk::glib::translate::ToGlibPtr;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     #[test]
@@ -1157,7 +1169,7 @@ mod ordering_tests {
 mod native {
     use super::*;
     use std::ffi::OsString;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
@@ -1288,12 +1300,24 @@ mod native {
         Ok(hmem)
     }
 
-    pub(super) fn write(uris: &[String], cut: bool) -> Result<(), AppError> {
-        let decoded = decode_uris(uris, cut, String::new())?;
+    fn invalid_selection() -> AppError {
+        AppError::new("invalid_input", doppeldecker_core::i18n::tr(
+            "Ungültiger oder nicht eindeutig darstellbarer Windows-Dateipfad in der Zwischenablage",
+            "Invalid or unrepresentable Windows file path in the clipboard",
+        ))
+    }
+
+    pub(super) fn validated_paths<'a>(
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Result<Vec<String>, AppError> {
+        doppeldecker_core::path::windows_clipboard_paths(paths, MAX_FILES, MAX_BYTES)
+            .ok_or_else(invalid_selection)
+    }
+
+    pub(super) fn write(paths: &[String], cut: bool) -> Result<(), AppError> {
         let mut wide_list: Vec<u16> = Vec::new();
-        for path in &decoded.paths {
-            let clean = doppeldecker_core::path::strip_windows_verbatim_prefix(Path::new(path));
-            wide_list.extend(clean.as_os_str().encode_wide());
+        for path in paths {
+            wide_list.extend(path.encode_utf16());
             wide_list.push(0);
         }
         wide_list.push(0); // Doppel-NUL-Abschluss für CF_HDROP
@@ -1401,25 +1425,23 @@ mod native {
                     ),
                 ));
             }
-            let mut uris = Vec::with_capacity(count as usize);
+            let mut paths = Vec::with_capacity(count as usize);
+            let mut units = 0usize;
             for idx in 0..count {
                 // SAFETY: Abfrage der Zeichenlänge für Eintrag idx ohne Pufferzugriff.
                 let len = unsafe { DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0) };
-                if len == 0 || len > 32_768 {
-                    continue;
+                units = units.saturating_add(len as usize);
+                if len == 0 || len > 32_768 || units > MAX_BYTES {
+                    return Err(invalid_selection());
                 }
                 let mut buf = vec![0u16; len as usize + 1];
-                // SAFETY: buf besitzt len + 1 UTF-16-Einheiten für Eintrag idx samt NUL.
+                // SAFETY: Der Puffer fasst den abgefragten Pfad samt Abschluss.
                 let copied =
                     unsafe { DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32) };
-                if copied == 0 {
-                    continue;
+                if copied != len {
+                    return Err(invalid_selection());
                 }
-                let os = OsString::from_wide(&buf[..copied as usize]);
-                let path = doppeldecker_core::path::strip_windows_verbatim_prefix(Path::new(&os));
-                if let Ok(url) = url::Url::from_file_path(&path) {
-                    uris.push(url.to_string());
-                }
+                paths.push(OsString::from_wide(&buf[..copied as usize]));
             }
             let mut cut = false;
             let fmt = drop_effect_format();
@@ -1443,7 +1465,11 @@ mod native {
                     }
                 }
             }
-            decode_uris(&uris, cut, version)
+            Ok(FileClipboard {
+                paths: validated_paths(paths.iter().map(Path::new))?,
+                cut,
+                version,
+            })
         })();
         let _ = sender.send(result);
     }

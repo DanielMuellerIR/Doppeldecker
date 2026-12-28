@@ -607,6 +607,7 @@ fn eject_system_mount_blocking(id: String) -> Result<Vec<SystemMount>, AppError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     use std::ffi::OsString;
 
     #[test]
@@ -676,6 +677,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn command_parts(command: &Command) -> (String, Vec<String>) {
         (
             command.get_program().to_string_lossy().into_owned(),

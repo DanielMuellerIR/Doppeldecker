@@ -294,7 +294,10 @@ pub struct FileCopyMetadataSource {
 }
 #[cfg(not(target_os = "macos"))]
 pub struct FileCopyMetadataTarget {
+    #[cfg(not(windows))]
     _private: (),
+    #[cfg(windows)]
+    pub(crate) created: crate::os_io::FileHandleIdentity,
 }
 
 #[derive(Debug, Default)]
@@ -342,6 +345,14 @@ impl FileCopyMetadataSource {
 }
 #[cfg(not(target_os = "macos"))]
 impl FileCopyMetadataTarget {
+    #[cfg(windows)]
+    fn from_created_handle(
+        handle: &impl std::os::windows::io::AsRawHandle,
+    ) -> Result<Self, MutationFailure> {
+        let (created, _) = crate::os_io::windows_handle_identity(handle)
+            .map_err(MutationFailure::OutcomeUnclear)?;
+        Ok(Self { created })
+    }
     pub(crate) fn apply(
         &self,
         _source: &FileCopyMetadataSource,
@@ -776,6 +787,15 @@ pub trait Vfs: Send + Sync {
     /// gegen das Dateisystem des App-Rechners kanonisiert werden.
     fn is_local(&self) -> bool {
         false
+    }
+
+    /// Ein Remote-Name ist genau ein POSIX-Segment, auch auf einem Windows-Client.
+    fn child_path(&self, parent: &Path, name: &str) -> PathBuf {
+        if self.is_local() {
+            parent.join(name)
+        } else {
+            crate::path::join_remote_path(parent, name)
+        }
     }
 
     /// Digest der aktuell verhaltensgeprüften Schreibfähigkeiten. Lokale Garantien
@@ -1421,6 +1441,27 @@ pub trait Vfs: Send + Sync {
         ))
     }
 
+    #[cfg(windows)]
+    fn copy_streams(
+        &self,
+        _path: &Path,
+        _entry: &Entry,
+        _cancel: &crate::Cancel,
+    ) -> io::Result<Vec<crate::metadata::NamedBlobSummary>> {
+        Ok(Vec::new())
+    }
+
+    #[cfg(windows)]
+    fn open_copy_stream(
+        &self,
+        _path: &Path,
+        _entry: &Entry,
+        _name: &[u8],
+        _create: bool,
+    ) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Benannten Datenstrom getrennt vom Basispfad lesen; kein xattr-/Fork-Fallback.
     fn open_named_stream_read(
         &self,
@@ -1520,6 +1561,24 @@ pub trait Vfs: Send + Sync {
     /// muss zusammen mit dem Rename atomar sein, damit ein paralleler Erzeuger nicht
     /// unbemerkt überschrieben wird.
     fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Hält den gemeinsamen Elternordner eines Windows-Typwechsels für alle Schritte.
+    #[cfg(windows)]
+    fn bind_type_exchange_parent(&self, _parent: &Path) -> io::Result<Box<dyn Vfs>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(windows)]
+    fn check_type_exchange_parent(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Bindet einen Teilschritt des lokalen Windows-Typwechsels an das
+    /// tatsächlich umbenannte Handle. Keine pfadbasierte Ersatzoperation.
+    #[cfg(windows)]
+    fn rename_type_entry(&self, _from: &Path, _to: &Path, _expected: &Entry) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 
     /// Verschiebt einen Eintrag exklusiv und liefert nur dann einen späteren
     /// Entfernungsbeleg, wenn der Provider ihn in derselben atomaren Operation an
@@ -2205,6 +2264,41 @@ impl LocalVfs {
         crate::local_fs::list_display(self.root_for(path), path)
     }
 
+    fn with_directory_creation<T>(
+        &self,
+        path: &Path,
+        create: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        if let Some(stage) = &self.staging {
+            stage.verify_parent()?;
+            stage.record("mkdir_intent", path, None)?;
+        }
+        let created = create()?;
+        if let Some(stage) = &self.staging {
+            stage
+                .verify_parent()
+                .and_then(|()| stage.record("mkdir_applied", path, None))
+                .map_err(|error| {
+                    crate::coded_error(
+                        io::ErrorKind::Other,
+                        crate::ErrorCode::OutcomeUnclear,
+                        if is_en() {
+                            format!(
+                                "Folder creation may have taken effect ({error}). Recovery: {}",
+                                stage.directory.path().display()
+                            )
+                        } else {
+                            format!(
+                                "Ordneranlage hatte mögliche Wirkung ({error}); Recovery: {}",
+                                stage.directory.path().display()
+                            )
+                        },
+                    )
+                })?;
+        }
+        Ok(created)
+    }
+
     fn open_local_write_new(&self, path: &Path) -> io::Result<std::fs::File> {
         let file = match self.root_for(path) {
             Some(root) => crate::local_fs::open_write_new_beneath(root, path)?,
@@ -2349,7 +2443,32 @@ impl LocalVfs {
     }
 }
 
+fn copy_create_failure(error: io::Error) -> MutationFailure {
+    if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear {
+        MutationFailure::OutcomeUnclear(error)
+    } else {
+        MutationFailure::Unchanged(error)
+    }
+}
+
 impl Vfs for LocalVfs {
+    #[cfg(windows)]
+    fn open_write_new_for_copy(
+        &self,
+        path: &Path,
+        _metadata: bool,
+    ) -> Result<FileCopyWriter, MutationFailure> {
+        let file = self
+            .open_local_write_new(path)
+            .map_err(copy_create_failure)?;
+        let metadata = Some(FileCopyMetadataTarget::from_created_handle(&file)?);
+        Ok(FileCopyWriter {
+            writer: Box::new(file),
+            removal_proof: None,
+            metadata,
+        })
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn entry_is_hidden(&self, path: &Path, entry: &Entry) -> io::Result<bool> {
         crate::local_fs::observed_entry_is_hidden(self.root_for(path), path, entry)
@@ -2375,13 +2494,9 @@ impl Vfs for LocalVfs {
         path: &Path,
         metadata: bool,
     ) -> Result<FileCopyWriter, MutationFailure> {
-        let file = self.open_local_write_new(path).map_err(|error| {
-            if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear {
-                MutationFailure::OutcomeUnclear(error)
-            } else {
-                MutationFailure::Unchanged(error)
-            }
-        })?;
+        let file = self
+            .open_local_write_new(path)
+            .map_err(copy_create_failure)?;
         let target = if metadata {
             Some(
                 FileCopyMetadataTarget::from_file(self.root_for(path), path, &file).map_err(
@@ -2870,50 +2985,36 @@ impl Vfs for LocalVfs {
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
-        if let Some(stage) = &self.staging {
-            stage.verify_parent()?;
-            stage.record("mkdir_intent", path, None)?;
-        }
-        match self.root_for(path) {
+        self.with_directory_creation(path, || match self.root_for(path) {
             Some(root) => crate::local_fs::create_dir_beneath(root, path),
             None => crate::local_fs::create_dir(path),
-        }?;
-        if let Some(stage) = &self.staging {
-            stage
-                .verify_parent()
-                .and_then(|()| stage.record("mkdir_applied", path, None))
-                .map_err(|error| {
-                    crate::coded_error(
-                        io::ErrorKind::Other,
-                        crate::ErrorCode::OutcomeUnclear,
-                        if is_en() {
-                            format!(
-                                "Folder creation may have taken effect ({error}). Recovery: {}",
-                                stage.directory.path().display()
-                            )
-                        } else {
-                            format!(
-                                "Ordneranlage hatte mögliche Wirkung ({error}); Recovery: {}",
-                                stage.directory.path().display()
-                            )
-                        },
-                    )
-                })?;
-        }
-        Ok(())
+        })
+    }
+
+    #[cfg(windows)]
+    fn create_dir_for_copy(
+        &self,
+        path: &Path,
+        _metadata: bool,
+    ) -> Result<FileCopyDirectory, MutationFailure> {
+        let handle = self
+            .with_directory_creation(path, || {
+                crate::local_fs::create_directory_handle(self.root_for(path), path)
+            })
+            .map_err(copy_create_failure)?;
+        Ok(FileCopyDirectory {
+            removal_proof: None,
+            metadata: Some(FileCopyMetadataTarget::from_created_handle(&handle)?),
+        })
     }
 
     fn create_dir_with_removal_proof(
         &self,
         path: &Path,
     ) -> Result<Option<ProofListEntry>, MutationFailure> {
-        self.create_dir(path).map(|()| None).map_err(|error| {
-            if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear {
-                MutationFailure::OutcomeUnclear(error)
-            } else {
-                MutationFailure::Unchanged(error)
-            }
-        })
+        self.create_dir(path)
+            .map(|()| None)
+            .map_err(copy_create_failure)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
@@ -2946,13 +3047,7 @@ impl Vfs for LocalVfs {
     ) -> Result<(Box<dyn Write + Send>, Option<ProofListEntry>), MutationFailure> {
         self.open_write_new(path)
             .map(|writer| (writer, None))
-            .map_err(|error| {
-                if crate::error_code(&error) == crate::ErrorCode::OutcomeUnclear {
-                    MutationFailure::OutcomeUnclear(error)
-                } else {
-                    MutationFailure::Unchanged(error)
-                }
-            })
+            .map_err(copy_create_failure)
     }
 
     fn sparse_allocation_unit(&self, parent: &Path) -> io::Result<Option<u32>> {
@@ -3051,6 +3146,27 @@ impl Vfs for LocalVfs {
 
     fn metadata_capabilities(&self, root: &Path) -> io::Result<MetadataCapabilities> {
         crate::local_fs::metadata_capabilities(self.root_for(root), root)
+    }
+
+    #[cfg(windows)]
+    fn copy_streams(
+        &self,
+        path: &Path,
+        entry: &Entry,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Vec<crate::metadata::NamedBlobSummary>> {
+        crate::local_fs::copy_streams(self.root_for(path), path, entry, cancel)
+    }
+
+    #[cfg(windows)]
+    fn open_copy_stream(
+        &self,
+        path: &Path,
+        entry: &Entry,
+        name: &[u8],
+        create: bool,
+    ) -> io::Result<std::fs::File> {
+        crate::local_fs::open_copy_stream(self.root_for(path), path, entry, name, create)
     }
 
     fn metadata_manifest(&self, path: &Path) -> io::Result<MetadataManifest> {
@@ -3152,6 +3268,36 @@ impl Vfs for LocalVfs {
                 &[&error], &[from, to],
             )
         })
+    }
+
+    #[cfg(windows)]
+    fn bind_type_exchange_parent(&self, parent: &Path) -> io::Result<Box<dyn Vfs>> {
+        let handle = match self.root_for(parent) {
+            Some(root) => crate::local_fs::RootHandle::open_beneath_same_mount(root, parent)?,
+            None => crate::local_fs::RootHandle::open_nofollow(parent)?,
+        };
+        Ok(Box::new(Self {
+            root: Some(handle),
+            ..Self::default()
+        }))
+    }
+
+    #[cfg(windows)]
+    fn check_type_exchange_parent(&self) -> io::Result<()> {
+        let root = self.root.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        if !root.is_current()? {
+            return Err(crate::real_mode::plan_drift(tr(
+                "Elternordner des Typwechsels wurde ausgetauscht",
+                "The type exchange parent folder was replaced",
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn rename_type_entry(&self, from: &Path, to: &Path, expected: &Entry) -> io::Result<()> {
+        let parent = self.root.as_ref().ok_or(io::ErrorKind::Unsupported)?;
+        crate::local_fs::rename_type_entry(parent, from, to, expected)
     }
 
     fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {

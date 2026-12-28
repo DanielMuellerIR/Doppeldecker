@@ -69,6 +69,7 @@
             .update_run_journal(|journal| {
                 journal.projections[1].quarantine = Some(run_root.to_string_lossy().into_owned());
                 journal.type_swap_step = Some(BidirectionalTypeSwapStep {
+                    exchange: None,
                     ordinal: 1,
                     side: EndpointSide::Right,
                     path: path.clone(),
@@ -117,7 +118,13 @@
     }
 
     #[test]
-    fn resume_tauscht_abgebrochenen_typwechsel_zuerst_atomar_zurueck() {
+    fn resume_tauscht_abgebrochenen_typwechsel_nach_jedem_rename_zurueck() {
+        for position in 1..=3 {
+            resume_after_type_rename(position);
+        }
+    }
+
+    fn resume_after_type_rename(position: usize) {
         let fixture = Fixture::new();
         write(&fixture.left.join("knoten"), "gewinner");
         std::fs::create_dir(fixture.right.join("knoten")).unwrap();
@@ -190,10 +197,14 @@
         .unwrap();
         let run_root =
             crate::real_mode::reserve_quarantine_run_name(right_vfs.as_ref(), &base).unwrap();
+        let a = right_root.join(&relative);
+        let b = right_root.join(&staging_relative);
+        let exchange = windows_exchange::Exchange::prepare(right_vfs.as_ref(), &a, &b).unwrap();
         store
             .update_run_journal(|journal| {
                 journal.projections[1].quarantine = Some(run_root.to_string_lossy().into_owned());
                 journal.type_swap_step = Some(BidirectionalTypeSwapStep {
+                    exchange: Some(exchange.clone()),
                     ordinal: 1,
                     side: EndpointSide::Right,
                     path: path.clone(),
@@ -205,14 +216,8 @@
             })
             .unwrap();
         ensure_type_swap_quarantine_started(right_vfs.as_ref(), &run_root, &right_root).unwrap();
-        right_vfs
-            .rename_exchange(
-                &right_root.join(&relative),
-                &right_root.join(&staging_relative),
-            )
-            .unwrap();
-        right_vfs
-            .sync_dir(right_root.join(&relative).parent().unwrap())
+        exchange
+            .run(right_vfs.as_ref(), &a, &b, 0, position, || Ok(()))
             .unwrap();
         drop(store);
 
@@ -318,6 +323,7 @@
             .update_run_journal(|journal| {
                 journal.projections[1].quarantine = Some(run_root.to_string_lossy().into_owned());
                 journal.type_swap_step = Some(BidirectionalTypeSwapStep {
+                    exchange: None,
                     ordinal: 1,
                     side: EndpointSide::Right,
                     path: path.clone(),
@@ -366,7 +372,13 @@
     }
 
     #[test]
-    fn typwechsel_rollback_setzt_nach_staging_crash_atomar_fort() {
+    fn typwechsel_rollback_setzt_nach_staging_und_jedem_rename_fort() {
+        for position in 0..=3 {
+            rollback_after_type_rename(position);
+        }
+    }
+
+    fn rollback_after_type_rename(position: usize) {
         let fixture = Fixture::new();
         write(&fixture.left.join("knoten"), "gewinner");
         std::fs::create_dir(fixture.right.join("knoten")).unwrap();
@@ -483,11 +495,35 @@
             &held,
         )
         .unwrap();
-        // Simulation: Prozess endet nach dem No-Replace-Restore an den Stagingnamen,
-        // aber vor dem Phasencommit.
+        // Position null simuliert den Abbruch unmittelbar nach dem Restore,
+        // die übrigen Positionen jeweils vor dem nächsten Phasencommit.
+        if position != 0 {
+            let BidirectionalProjectionKind::TypeSwap { path, staging_path, .. } =
+                &projection.projection else { unreachable!() };
+            let a = right_root.join(path.to_path_buf().unwrap());
+            let b = right_root.join(staging_path.to_path_buf().unwrap());
+            let exchange = windows_exchange::Exchange::prepare(right_vfs.as_ref(), &a, &b).unwrap();
+            let step = journal.rollback_step.as_mut().unwrap();
+            step.phase = BidirectionalRollbackPhase::ExchangeTypeNames;
+            step.exchange = Some(exchange.clone());
+            journal.refresh_digest().unwrap();
+            store.save_run_journal(&journal).unwrap();
+            exchange
+                .run(right_vfs.as_ref(), &a, &b, 0, position, || Ok(()))
+                .unwrap();
+        }
         drop(held);
         drop(store);
 
+        let resumed = prepare_local_bidirectional_rollback(
+            "Typrollback",
+            &fixture.left,
+            &fixture.right,
+            &baseline_path,
+        )
+        .unwrap();
+        // Auch eine zweite Unterbrechung nach Normalisierung ist zulässig.
+        drop(resumed);
         let resumed = prepare_local_bidirectional_rollback(
             "Typrollback",
             &fixture.left,
@@ -501,7 +537,9 @@
             .unwrap()
             .execute(&crate::Cancel::new())
             .unwrap();
-        assert_eq!(stats.projections_rolled_back, 2);
+        // Nach dem dritten Rename steht das Original bereits wieder am Ziel.
+        // Dann bleibt nur die additive Stagingprojektion zurückzunehmen.
+        assert_eq!(stats.projections_rolled_back, if position == 3 { 1 } else { 2 });
         assert_eq!(
             std::fs::read(fixture.left.join("knoten")).unwrap(),
             b"gewinner"

@@ -33,6 +33,7 @@ export interface PreferencesSnapshotWire {
   loadError: DesktopPreferencesLoadErrorWire | null;
   activeLanguage: ResolvedLanguage;
   regionalLocale: string;
+  numericLocale: string;
   languageRestartRequired: boolean;
 }
 

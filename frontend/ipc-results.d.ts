@@ -32,6 +32,7 @@ export interface GeneratedIpcResults {
   acknowledge_directory_dacl_outcome: QueueSnapshotWire;
   acknowledge_file_dacl_outcome: QueueSnapshotWire;
   acknowledge_legacy_webdav_delete: QueueSnapshotWire;
+  acknowledge_trash_journal: null;
   acknowledge_unclear_queue_outcome: QueueSnapshotWire;
   app_version: string;
   approve_bidirectional_queue_entry: QueueSnapshotWire;

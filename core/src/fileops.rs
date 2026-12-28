@@ -904,16 +904,8 @@ fn copy_tree(
                     }
                     copy_tree(
                         request,
-                        &if src.is_local() {
-                            src_abs.join(&child.entry.name)
-                        } else {
-                            crate::path::join_remote_path(src_abs, &child.entry.name)
-                        },
-                        &if dst.is_local() {
-                            dst_abs.join(&child.entry.name)
-                        } else {
-                            crate::path::join_remote_path(dst_abs, &child.entry.name)
-                        },
+                        &src.child_path(src_abs, &child.entry.name),
+                        &dst.child_path(dst_abs, &child.entry.name),
                         stats,
                         prog,
                         on_progress,
@@ -957,12 +949,26 @@ fn copy_tree(
             // würde sonst seine eigenen noch ausstehenden Schreibzugriffe blockieren.
             if created_destination {
                 let metadata_result = (|| -> io::Result<()> {
+                    #[cfg(windows)]
+                    let stream_note = copy_new_streams(
+                        src,
+                        src_abs,
+                        &meta,
+                        dst,
+                        dst_abs,
+                        directory_metadata.as_ref(),
+                        cancel,
+                    )?;
                     let report = apply_copy_metadata(
                         source_metadata.as_ref(),
                         directory_metadata.as_ref(),
                         cancel,
                     )?;
                     let mut report = report;
+                    #[cfg(windows)]
+                    if let Some(note) = stream_note {
+                        report.limitations.push(note.into());
+                    }
                     apply_copy_mtime(
                         dst,
                         dst_abs,
@@ -1054,6 +1060,41 @@ fn copy_tree(
             }
 
             if !created_destination {
+                #[cfg(windows)]
+                if src.is_local() && dst.is_local() {
+                    let complete = (|| -> io::Result<bool> {
+                        let source_streams = src.copy_streams(src_abs, &meta, cancel)?;
+                        if source_streams.is_empty() {
+                            return Ok(true);
+                        }
+                        let target = dst.stat(dst_abs)?;
+                        let target_streams = dst.copy_streams(dst_abs, &target, cancel)?;
+                        Ok(source_streams
+                            .iter()
+                            .all(|source| target_streams.contains(source)))
+                    })();
+                    if !matches!(complete, Ok(true)) {
+                        let note = if complete.is_err() {
+                            tr(
+                                "Benannte NTFS-Datenströme konnten beim Zusammenführen nicht vollständig geprüft werden und wurden ausgelassen.",
+                                "NTFS named streams could not be fully verified during the merge and were skipped.",
+                            )
+                        } else {
+                            tr(
+                                "Beim Zusammenführen blieben benannte NTFS-Datenströme des vorhandenen Zielordners erhalten. Fehlende oder abweichende Quellströme wurden ausgelassen.",
+                                "Merging preserved the existing destination folder's NTFS named streams. Missing or different source streams were skipped.",
+                            )
+                        };
+                        record_copy_metadata(
+                            stats,
+                            actuals,
+                            crate::vfs::FileCopyMetadataReport {
+                                limitations: vec![note.into()],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
                 if let Some(source) = source_metadata
                     .as_ref()
                     .filter(|source| source.omitted_report().resource_fork_incomplete)
@@ -1207,8 +1248,74 @@ fn copy_tree(
 // Verschieben
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+fn copy_new_streams(
+    src: &dyn Vfs,
+    source: &Path,
+    entry: &Entry,
+    dst: &dyn Vfs,
+    target: &Path,
+    binding: Option<&crate::vfs::FileCopyMetadataTarget>,
+    cancel: &Cancel,
+) -> io::Result<Option<&'static str>> {
+    // Fremde Merge-Ordner bleiben unverändert. Nur neue Ordner und eigene
+    // Tempdateien dürfen vor der Übernahme zusätzliche Ströme erhalten.
+    if !src.is_local() || !dst.is_local() {
+        return Ok(None);
+    }
+    let streams = src.copy_streams(source, entry, cancel)?;
+    if streams.is_empty() {
+        return Ok(None);
+    }
+    let directory = if entry.is_dir {
+        target
+    } else {
+        target.parent().ok_or_else(undecodable_name_error)?
+    };
+    // Für FAT/exFAT bleibt die normale Inhaltskopie möglich. Beim Move
+    // verhindert der unabhängige Zielvergleich weiterhin den Quellabbau.
+    if dst.metadata_capabilities(directory)?.named_streams
+        == crate::metadata::Capability::Unsupported
+    {
+        return Ok(Some(tr("Das Ziel unterstützt keine benannten NTFS-Datenströme. Nur der Hauptinhalt wurde kopiert.", "The destination does not support named NTFS streams. Only the main content was copied.")));
+    }
+    let created = dst.stat(target)?;
+    if !binding.is_some_and(|target| {
+        created.device == Some(target.created.volume)
+            && created.inode == Some(target.created.file_id_lo)
+            && created.inode_high == target.created.file_id_hi
+    }) {
+        return Err(crate::real_mode::plan_drift(tr(
+            "Ziel des NTFS-Stroms geändert",
+            "NTFS stream destination changed",
+        )));
+    }
+    for item in &streams {
+        let mut reader = src.open_copy_stream(source, entry, &item.name, false)?;
+        let mut writer = dst.open_copy_stream(target, &created, &item.name, true)?;
+        let copy = copy_stream(&mut reader, &mut writer, cancel, &mut |_| {})?;
+        if !copy.complete {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if copy.bytes != item.value.size || copy.hash.as_bytes() != &item.value.digest {
+            return Err(crate::real_mode::plan_drift(tr(
+                "NTFS-Datenstrom geändert",
+                "NTFS data stream changed",
+            )));
+        }
+        writer.sync_all()?;
+    }
+    if dst.copy_streams(target, &created, cancel)? != streams {
+        return Err(io::Error::other(tr(
+            "NTFS-Datenströme unvollständig",
+            "Incomplete NTFS data streams",
+        )));
+    }
+    Ok(None)
+}
+
 struct MoveSnapshotEntry {
-    relative: PathBuf,
+    relative: String,
     is_dir: bool,
     size: u64,
     mtime: Option<i64>,
@@ -1218,6 +1325,8 @@ struct MoveSnapshotEntry {
     content_hash: Option<[u8; 32]>,
     native_version: Option<[u8; 32]>,
     resource_digest: Option<[u8; 32]>,
+    #[cfg(windows)]
+    streams: Vec<crate::metadata::NamedBlobSummary>,
     /// Bei einem Merge gehört der Zielordner schon dem Zielbestand. Sein Modus darf
     /// nicht still an den Quellordner angeglichen werden. `Some` bindet diesen
     /// Vorzustand; `None` bedeutet, dass der Ordner von diesem Move neu entsteht.
@@ -1240,33 +1349,26 @@ fn bind_move_source(
     fn collect(
         src: &dyn Vfs,
         path: &Path,
-        relative: &Path,
+        relative: &str,
         entries: &mut Vec<MoveSnapshotEntry>,
         digest: &mut blake3::Hasher,
         removal_possible: &mut bool,
         cancel: &Cancel,
     ) -> io::Result<()> {
         let metadata = src.stat(path)?;
-        let relative_text = relative.to_str().ok_or_else(|| {
-            coded_error(
-                io::ErrorKind::InvalidData,
-                ErrorCode::InvalidData,
-                tr("Move-Quellbaum enthält einen nicht sicher dekodierbaren relativen Pfad", "The source tree for the move contains a relative path that cannot be decoded safely"),
-            )
-        })?;
         if metadata.is_symlink || (!metadata.is_file && !metadata.is_dir) {
             // Solche Einträge kopiert Doppeldecker bewusst nicht. Wir lesen sie vor
             // dem ersten Zielschreiben trotzdem und markieren den ganzen Quellbaum als
             // nicht entfernbar. Nach dem Kopieren bleibt er vollständig stehen; ein
             // rekursives Löschen anhand seines Pfadnamens findet niemals statt.
-            digest.update(&(relative_text.len() as u64).to_le_bytes());
-            digest.update(relative_text.as_bytes());
+            digest.update(&(relative.len() as u64).to_le_bytes());
+            digest.update(relative.as_bytes());
             digest.update(&[2]);
             *removal_possible = false;
             return Ok(());
         }
-        digest.update(&(relative_text.len() as u64).to_le_bytes());
-        digest.update(relative_text.as_bytes());
+        digest.update(&(relative.len() as u64).to_le_bytes());
+        digest.update(relative.as_bytes());
         digest.update(&[u8::from(metadata.is_dir)]);
         digest.update(&metadata.size.to_le_bytes());
         digest.update(&metadata.mtime.unwrap_or(i64::MIN).to_le_bytes());
@@ -1295,8 +1397,20 @@ fn bind_move_source(
             digest.update(&time.seconds.to_le_bytes());
             digest.update(&time.nanoseconds.to_le_bytes());
         }
+        #[cfg(windows)]
+        let streams = {
+            let streams = src.copy_streams(path, &metadata, cancel)?;
+            digest.update(&(streams.len() as u64).to_le_bytes());
+            for stream in &streams {
+                digest.update(&(stream.name.len() as u64).to_le_bytes());
+                digest.update(&stream.name);
+                digest.update(&stream.value.size.to_le_bytes());
+                digest.update(&stream.value.digest);
+            }
+            streams
+        };
         entries.push(MoveSnapshotEntry {
-            relative: relative.to_path_buf(),
+            relative: relative.to_owned(),
             is_dir: metadata.is_dir,
             size: metadata.size,
             mtime: metadata.mtime,
@@ -1306,6 +1420,8 @@ fn bind_move_source(
             content_hash,
             native_version,
             resource_digest,
+            #[cfg(windows)]
+            streams,
             destination_preexisting_mode: None,
         });
 
@@ -1320,8 +1436,12 @@ fn bind_move_source(
             for child in children {
                 collect(
                     src,
-                    &path.join(&child.entry.name),
-                    &relative.join(&child.entry.name),
+                    &src.child_path(path, &child.entry.name),
+                    &if relative.is_empty() {
+                        child.entry.name.clone()
+                    } else {
+                        format!("{relative}/{}", child.entry.name)
+                    },
                     entries,
                     digest,
                     removal_possible,
@@ -1338,7 +1458,7 @@ fn bind_move_source(
     collect(
         src,
         source,
-        Path::new(""),
+        "",
         &mut entries,
         &mut digest,
         &mut removal_possible,
@@ -1379,10 +1499,10 @@ fn bind_existing_move_destination_directories(
         if !expected.is_dir {
             continue;
         }
-        let path = if expected.relative.as_os_str().is_empty() {
+        let path = if expected.relative.is_empty() {
             destination.to_path_buf()
         } else {
-            destination.join(&expected.relative)
+            dst.child_path(destination, &expected.relative)
         };
         match dst.stat(&path) {
             Ok(entry) if entry.is_dir && !entry.is_symlink => {
@@ -1406,10 +1526,10 @@ fn verify_move_destination(
     cancel: &Cancel,
 ) -> io::Result<()> {
     for expected in &binding.entries {
-        let path = if expected.relative.as_os_str().is_empty() {
+        let path = if expected.relative.is_empty() {
             destination.to_path_buf()
         } else {
-            destination.join(&expected.relative)
+            dst.child_path(destination, &expected.relative)
         };
         let actual = dst.stat(&path).map_err(|error| {
             coded_error(
@@ -1461,6 +1581,20 @@ fn verify_move_destination(
                         )
                     },
                 ));
+            }
+        }
+        #[cfg(windows)]
+        if !expected.streams.is_empty() {
+            let actual_streams = dst.copy_streams(&path, &actual, cancel)?;
+            if expected
+                .streams
+                .iter()
+                .any(|item| !actual_streams.contains(item))
+            {
+                return Err(io::Error::other(tr(
+                    "NTFS-Datenströme am Ziel fehlen oder weichen ab. Quelle bleibt erhalten.",
+                    "Missing or changed NTFS streams at destination. Source retained.",
+                )));
             }
         }
         if let Some(resource) = expected.resource_digest {
@@ -1542,6 +1676,23 @@ fn verify_move_destination(
     Ok(())
 }
 
+#[cfg(windows)]
+fn verify_source_streams(
+    src: &dyn Vfs,
+    path: &Path,
+    entry: &Entry,
+    expected: &MoveSnapshotEntry,
+    cancel: &Cancel,
+) -> io::Result<()> {
+    if src.copy_streams(path, entry, cancel)? != expected.streams {
+        return Err(crate::real_mode::plan_drift(tr(
+            "NTFS-Datenströme der Quelle geändert",
+            "Source NTFS data streams changed",
+        )));
+    }
+    Ok(())
+}
+
 fn verify_move_source_entry(
     src: &dyn Vfs,
     source: &Path,
@@ -1572,6 +1723,8 @@ fn verify_move_source_entry(
             },
         ));
     }
+    #[cfg(windows)]
+    verify_source_streams(src, source, &actual, expected, cancel)?;
     if let Some(version) = expected.native_version {
         if src
             .read_copy_metadata(source, &actual, cancel)?
@@ -1614,10 +1767,10 @@ fn remove_move_source_best_effort(
     on_first_remove: impl FnOnce(),
 ) -> io::Result<()> {
     for expected in &binding.entries {
-        let path = if expected.relative.as_os_str().is_empty() {
+        let path = if expected.relative.is_empty() {
             source.to_path_buf()
         } else {
-            source.join(&expected.relative)
+            src.child_path(source, &expected.relative)
         };
         verify_move_source_entry(src, &path, expected, cancel)?;
         if expected.is_dir {
@@ -1633,13 +1786,11 @@ fn remove_move_source_best_effort(
                 .entries
                 .iter()
                 .filter_map(|candidate| {
-                    candidate
+                    let (parent, name) = candidate
                         .relative
-                        .parent()
-                        .filter(|parent| *parent == expected.relative)
-                        .and_then(|_| candidate.relative.file_name())
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
+                        .rsplit_once('/')
+                        .unwrap_or(("", &candidate.relative));
+                    (!name.is_empty() && parent == expected.relative).then(|| name.to_owned())
                 })
                 .collect::<Vec<_>>();
             expected_names.sort();
@@ -1664,10 +1815,10 @@ fn remove_move_source_best_effort(
 
     let mut on_first_remove = Some(on_first_remove);
     for expected in binding.entries.iter().rev() {
-        let path = if expected.relative.as_os_str().is_empty() {
+        let path = if expected.relative.is_empty() {
             source.to_path_buf()
         } else {
-            source.join(&expected.relative)
+            src.child_path(source, &expected.relative)
         };
         if expected.is_dir {
             let listing = src.list_complete(&path)?;
@@ -1682,6 +1833,8 @@ fn remove_move_source_best_effort(
                     },
                 ));
             }
+            #[cfg(windows)]
+            verify_source_streams(src, &path, &src.stat(&path)?, expected, cancel)?;
             if let Some(mark_started) = on_first_remove.take() {
                 mark_started();
             }
@@ -2684,7 +2837,15 @@ fn validate_transfer_targets_resolved(
                         },
                     ));
                 }
-                if dst_vfs.anchored_root() == Some(path) {
+                // Windows kann dieselbe gehaltene Wurzel mit Verbatim-Präfix
+                // und den sichtbaren Zielpfad ohne dieses Präfix liefern.
+                if dst_vfs.anchored_root().is_some_and(|root| {
+                    root == path
+                        || (cfg!(windows)
+                            && dst_vfs.is_local()
+                            && crate::path::strip_windows_verbatim_prefix(root)
+                                == crate::path::strip_windows_verbatim_prefix(path))
+                }) {
                     break;
                 }
                 ancestor = path.parent();
@@ -2924,8 +3085,11 @@ fn subtree_totals(
                 allow_name_omissions,
             )?;
             for child in listing.entries {
-                let (f, b) =
-                    subtree_totals(vfs, &path.join(&child.entry.name), allow_name_omissions)?;
+                let (f, b) = subtree_totals(
+                    vfs,
+                    &vfs.child_path(path, &child.entry.name),
+                    allow_name_omissions,
+                )?;
                 files = files.saturating_add(f);
                 bytes = bytes.saturating_add(b);
             }
@@ -4639,7 +4803,7 @@ fn is_safe_source_name(item: &ProofListEntry) -> bool {
         && !name.contains('\0')
         && matches!(
             (components.next(), components.next()),
-            (Some(std::path::Component::Normal(_)), None)
+            (Some(std::path::Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
         )
         && !item.raw_name.is_empty()
         && !item.raw_name.contains(&0)
@@ -6225,8 +6389,22 @@ fn copy_file_stream(
                 "The source size changed during copying",
             )));
         }
+        #[cfg(windows)]
+        let stream_note = copy_new_streams(
+            src,
+            src_path,
+            source_entry,
+            dst,
+            &temp_path,
+            target_metadata.as_ref(),
+            cancel,
+        )?;
         metadata_report =
             apply_copy_metadata(source_metadata.as_ref(), target_metadata.as_ref(), cancel)?;
+        #[cfg(windows)]
+        if let Some(note) = stream_note {
+            metadata_report.limitations.push(note.into());
+        }
         let mode_write = dst.supports_mode_write_at(temp_path.parent().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,

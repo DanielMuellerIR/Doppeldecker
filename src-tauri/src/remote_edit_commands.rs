@@ -481,6 +481,7 @@ pub(crate) fn close_remote_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -606,6 +607,7 @@ mod tests {
             hash,
             doppeldecker_core::remote_edit::working_copy_hash(&source, &Cancel::new()).unwrap()
         );
+        #[cfg(unix)]
         assert_eq!(copy.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::write(&source, "Später".as_bytes()).unwrap();
         assert_eq!(std::fs::read(copy).unwrap(), b"Original");

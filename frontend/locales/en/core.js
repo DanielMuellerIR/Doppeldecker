@@ -158,6 +158,12 @@ export default Object.freeze({
   "sync.exclude.legend": "Exclusions",
   "sync.exclude.label": "Exclude files and folders",
   "sync.exclude.help": "One pattern per line. Matches on either side remain untouched during sync.",
+  "sync.exclude.anyLevel": "matches at any level.",
+  "sync.exclude.folder": "matches the folder",
+  "sync.exclude.root": "and its contents directly under the selected root.",
+  "sync.exclude.star": "matches any number of characters,",
+  "sync.exclude.question": "matches one character and",
+  "sync.exclude.recursive": "matches any number of folder levels. Matching is case-sensitive.",
   "sync.exclude.examplesSummary": "Patterns and Examples",
   "sync.backupNote": "Sync is not a backup: it transfers only the current state without version history.",
 

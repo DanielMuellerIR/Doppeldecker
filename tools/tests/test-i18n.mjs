@@ -104,3 +104,12 @@ test("applyDomTranslations übersetzt Text, Titel mit Kürzel, ARIA und Placehol
   assert.equal(attrs.get("aria-label"), "Inspector");
   assert.equal(attrs.get("placeholder"), "Filter name or extension");
 });
+
+test("Datumsbreiten behalten den Kalender, Zahlen folgen ihrer eigenen Region", () => {
+  initI18n({ language: "en", regionalLocale: "th-TH" });
+  const stamp = new Date(2026, 1, 1, 12).getTime() / 1000;
+  for (const stage of [3, 4]) assert.match(formatEntryDate(stamp, stage, false), /2026/);
+  initI18n({ language: "en", regionalLocale: "de-DE", numericLocale: "en-US" });
+  assert.equal(formatDecimal(12.5, 2), "12.50");
+  assert.match(formatEntryDate(stamp, 3, false), /01\.02\.2026/);
+});

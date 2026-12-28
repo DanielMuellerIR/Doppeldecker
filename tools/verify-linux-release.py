@@ -91,7 +91,8 @@ def require_artifact_digest(path: Path, expected: str, label: str) -> None:
 
 def elf_architecture(path: Path) -> str:
     """Liest Klasse, Bytefolge und Maschine direkt aus dem ELF-Kopf."""
-    header = path.read_bytes()[:20]
+    with path.open("rb") as handle:
+        header = handle.read(20)
     if len(header) < 20 or header[:4] != b"\x7fELF":
         fail(f"{path.name} ist keine ELF-Datei")
     if header[4] != 2 or header[5] != 1:
@@ -107,15 +108,53 @@ def verify_appimage_host_libraries(root: Path) -> None:
         fail("AppImage enthält einen Wayland-Client statt der Host-Grafikbibliothek")
 
 
+def appimage_shared_libraries(root: Path) -> list[str]:
+    """Erfasst dynamische Bibliotheken und ihre Paketlinks aus dem entpackten Image."""
+    libraries = []
+    root = root.resolve(strict=True)
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            children = list(directory.iterdir())
+        except OSError as error:
+            fail(f"AppImage-Ordner ist nicht vollständig lesbar: {directory.relative_to(root)}: {error}")
+        for path in children:
+            if stat.S_ISDIR(path.lstat().st_mode):
+                pending.append(path)
+                continue
+            if not re.search(r"\.so(?:\.|$)", path.name):
+                continue
+            relative = path.relative_to(root).as_posix()
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError):
+                fail(f"AppImage-Bibliothekslink ist nicht auflösbar: {relative}")
+            if not target.is_relative_to(root) or not target.is_file():
+                fail(f"AppImage-Bibliothek hat kein reguläres Ziel im Paket: {relative}")
+            with target.open("rb") as handle:
+                if handle.read(4) != b"\x7fELF":
+                    fail(f"AppImage-Bibliothek ist keine ELF-Datei: {relative}")
+            libraries.append(relative)
+    if not libraries:
+        fail("AppImage enthält keine dynamischen Bibliotheken")
+    return sorted(libraries)
+
+
 def verify_layout(root: Path, label: str) -> None:
     binary = require_file(root, "usr/bin/doppeldecker", executable=True)
     cli = require_file(root, "usr/bin/doppeldecker-cli", executable=True)
     helper = require_file(root, "usr/bin/doppeldecker-metadata-helper", executable=True)
     require_file(root, "usr/share/applications/Doppeldecker.desktop")
     require_file(root, "usr/share/icons/hicolor/1024x1024/apps/doppeldecker.png")
-    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+    notice_sources = {
+        "LICENSE": "LICENSE",
+        "THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+        "Geist-OFL.txt": "frontend/fonts/Geist-OFL.txt",
+    }
+    for notice, source in notice_sources.items():
         bundled = require_file(root, f"usr/lib/Doppeldecker/{notice}")
-        expected = ROOT / notice
+        expected = ROOT / source
         if bundled.stat().st_size == 0 or bundled.read_bytes() != expected.read_bytes():
             fail(f"{label}-Lizenzdatei {notice} ist leer oder weicht vom Repository ab")
     elf_architecture(binary)
@@ -186,10 +225,11 @@ def write_appimage_attestation(
     version: str,
     environment: dict[str, str],
     *,
+    shared_libraries: list[str],
     expected_digest: str | None = None,
     sign=sign_update_artifact,
 ) -> Path:
-    """Bindet die auf Linux geprüfte Version und Architektur an den SHA-256-Hash."""
+    """Bindet Version, Architektur und Bibliotheksliste an den SHA-256-Hash."""
     digest = expected_digest or sha256_file(appimage)
     require_artifact_digest(appimage, digest, "AppImage")
     architecture = elf_architecture(appimage)
@@ -203,6 +243,7 @@ def write_appimage_attestation(
         "sha256": digest,
         "version": version,
         "elf_architecture": architecture,
+        "shared_libraries": shared_libraries,
     }
     temporary = attestation.with_name(f".{attestation.name}.tmp")
     temporary.write_text(json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n")
@@ -219,6 +260,7 @@ def finalize_linux_release(
     environment: dict[str, str],
     *,
     cli_payloads: tuple[tuple[str, Path], ...],
+    shared_libraries: list[str],
     expected_digests: dict[str, str] | None = None,
     sign=sign_update_artifact,
 ) -> Path:
@@ -254,6 +296,7 @@ def finalize_linux_release(
         appimage,
         version,
         environment,
+        shared_libraries=shared_libraries,
         expected_digest=digests["AppImage"],
         sign=sign,
     )
@@ -326,6 +369,7 @@ def verify_release(environment: dict[str, str]) -> tuple[str, Path, Path]:
         appimage_root = temporary_root / "squashfs-root"
         require_appimage_desktop(appimage_root)
         verify_appimage_host_libraries(appimage_root)
+        shared_libraries = appimage_shared_libraries(appimage_root)
         require_file(appimage_root, "Doppeldecker.png")
         verify_layout(appimage_root, "AppImage")
         appimage_cli = appimage_root / "usr/bin/doppeldecker-cli"
@@ -338,6 +382,7 @@ def verify_release(environment: dict[str, str]) -> tuple[str, Path, Path]:
             version,
             environment,
             cli_payloads=(("DEB", deb_cli), ("AppImage", appimage_cli)),
+            shared_libraries=shared_libraries,
             expected_digests=expected_digests,
         )
     return version, appimage, attestation

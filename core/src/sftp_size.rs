@@ -28,7 +28,10 @@ impl SftpVfs {
         cancel: &Cancel,
         on_result: &mut dyn FnMut(&DirectorySizeResult),
     ) -> io::Result<DirectorySizeStats> {
-        let paths = names.iter().map(|name| root.join(name)).collect::<Vec<_>>();
+        let paths = names
+            .iter()
+            .map(|name| crate::path::join_remote_path(root, name))
+            .collect::<Vec<_>>();
         crate::sftp::validate_interactive_content_selection(root, &paths)?;
         let bounded = cancel.clone();
         let generation = self.session_generation();

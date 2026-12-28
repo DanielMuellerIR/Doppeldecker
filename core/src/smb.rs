@@ -1333,6 +1333,16 @@ impl Vfs for SmbVfs {
         self.read_directory_dacl_recovery(path, expected_root)
     }
 
+    #[cfg(windows)]
+    fn copy_streams(
+        &self,
+        path: &Path,
+        _entry: &crate::vfs::Entry,
+        _cancel: &crate::Cancel,
+    ) -> io::Result<Vec<crate::metadata::NamedBlobSummary>> {
+        move_streams(self, path)
+    }
+
     fn metadata_manifest(&self, path: &Path) -> io::Result<crate::metadata::MetadataManifest> {
         self.stream_manifest(path)
     }
@@ -3319,6 +3329,30 @@ mod tests {
         assert_eq!(no_replace[0], 0);
         assert_eq!(&replace[16..20], &8u32.to_le_bytes());
     }
+}
+
+/// Liefert die Quellbindung und den Zielvergleich für SMB-Moves unter Windows.
+/// Ein unbekannter Befund ist kein Nachweis einer leeren Strommenge.
+#[cfg(windows)]
+fn move_streams(vfs: &dyn Vfs, path: &Path) -> io::Result<Vec<crate::metadata::NamedBlobSummary>> {
+    let manifest = vfs.metadata_manifest(path)?;
+    if let Some(streams) = manifest.named_streams {
+        return Ok(streams);
+    }
+    if vfs
+        .metadata_capabilities(path.parent().unwrap_or(path))?
+        .named_streams
+        == crate::metadata::Capability::Unsupported
+    {
+        return Ok(Vec::new());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        crate::i18n::tr(
+            "SMB-Datenströme nicht prüfbar. Quelle bleibt erhalten.",
+            "Cannot verify SMB streams. Source retained.",
+        ),
+    ))
 }
 
 #[path = "smb_interactive.rs"]

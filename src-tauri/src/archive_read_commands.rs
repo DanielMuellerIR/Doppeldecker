@@ -2406,6 +2406,7 @@ mod tests {
                 .is_ok());
         }
     }
+    #[cfg(unix)]
     #[test]
     fn sandbox_sperrt_pane_root_und_dateisymlinks_in_kunstlichen_aussenordner() {
         let sandbox = tempfile::tempdir().unwrap();

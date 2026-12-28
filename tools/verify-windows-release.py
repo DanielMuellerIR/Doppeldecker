@@ -93,7 +93,7 @@ def main() -> None:
             f"Windows-Release-Prüfung: generiertes NSIS-Skript fehlt: {expected_script}"
         )
     script_text = expected_script.read_text(encoding="utf-8", errors="replace")
-    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "Geist-OFL.txt"):
         pattern = re.compile(rf'^\s*File\b.*(?:[\\/]|"){re.escape(notice)}"?\s*$', re.MULTILINE)
         if not pattern.search(script_text):
             raise SystemExit(

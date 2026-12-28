@@ -119,7 +119,8 @@ Browser tests require Node 20+, `pnpm install --frozen-lockfile`,
 [MIT](LICENSE), © 2026 Daniel Müller.
 
 The app packages include [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for
-components such as Tauri and the patched copy of `smb2`.
+components such as Tauri and the patched copy of `smb2`. Builds from the current
+source tree include Geist and Geist Mono on Linux and Windows.
 
 [Report an issue](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Legal notice](https://dm0.de/impressum.html) ·

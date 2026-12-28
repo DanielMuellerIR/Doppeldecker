@@ -239,7 +239,7 @@ pub(crate) fn detect_system_ui_language() -> Option<String> {
     None
 }
 
-fn detect_system_regional_locale() -> Option<String> {
+fn detect_system_regional_locale(category: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         if let Some(raw) = read_macos_locale_string(dd_current_regional_locale) {
@@ -254,73 +254,20 @@ fn detect_system_regional_locale() -> Option<String> {
             return Some(win_lang);
         }
     }
-    for key in ["LC_ALL", "LC_TIME", "LC_NUMERIC", "LANG"] {
-        if let Ok(value) = std::env::var(key) {
-            if let Some(normalized) = normalize_bcp47(&value) {
-                return Some(normalized);
-            }
-        }
-    }
-    None
+    posix_region(category, |key| std::env::var(key).ok())
+}
+
+fn posix_region(category: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    // Auch C/POSIX überschreibt LANG. Erst nach der Auswahl normalisieren.
+    ["LC_ALL", category, "LANG"]
+        .into_iter()
+        .filter_map(get)
+        .find(|value| !value.trim().is_empty())
+        .and_then(|value| normalize_bcp47(&value))
 }
 
 #[cfg(target_os = "windows")]
-fn detect_windows_ui_language() -> Option<String> {
-    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-    let mut num_languages: u32 = 0;
-    let mut buf_len: u32 = 0;
-    // SAFETY: Null-Zeiger fragt gemäß Win32-Vertrag die benötigte Puffergröße in UTF-16-Codeunits ab.
-    let ok = unsafe {
-        GetUserPreferredUILanguages(
-            MUI_LANGUAGE_NAME,
-            &mut num_languages,
-            std::ptr::null_mut(),
-            &mut buf_len,
-        )
-    };
-    if ok == 0 || buf_len == 0 {
-        return None;
-    }
-    let mut buffer = vec![0u16; buf_len as usize];
-    // SAFETY: `buffer` besitzt genau `buf_len` UTF-16-Codeunits für die Doppel-NUL-Sprachliste.
-    let ok = unsafe {
-        GetUserPreferredUILanguages(
-            MUI_LANGUAGE_NAME,
-            &mut num_languages,
-            buffer.as_mut_ptr(),
-            &mut buf_len,
-        )
-    };
-    if ok == 0 || buf_len == 0 {
-        return None;
-    }
-    let used = &buffer[..(buf_len as usize).min(buffer.len())];
-    for entry in used.split(|&unit| unit == 0) {
-        if entry.is_empty() {
-            break;
-        }
-        if let Ok(text) = String::from_utf16(entry) {
-            if let Some(normalized) = normalize_bcp47(&text) {
-                return Some(normalized);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn detect_windows_user_locale() -> Option<String> {
-    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-    let mut buffer = [0u16; 85];
-    // SAFETY: buffer bietet Platz für LOCALE_NAME_MAX_LENGTH (85) UTF-16-Codeunits.
-    let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
-    if len <= 1 {
-        return None;
-    }
-    let slice = &buffer[..(len as usize - 1)];
-    let text = String::from_utf16(slice).ok()?;
-    normalize_bcp47(&text)
-}
+use doppeldecker_core::i18n::{detect_windows_ui_language, detect_windows_user_locale};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -578,6 +525,7 @@ struct DesktopStore {
     active_language: ResolvedLanguage,
     system_ui_language: Option<String>,
     regional_locale: String,
+    numeric_locale: String,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -589,6 +537,7 @@ pub(crate) struct PreferencesSnapshot {
     load_error: Option<AppError>,
     active_language: ResolvedLanguage,
     regional_locale: String,
+    numeric_locale: String,
     language_restart_required: bool,
 }
 
@@ -781,6 +730,11 @@ impl DesktopStore {
             needs_migration: !self.document.initialized,
             load_error: self.load_error.clone(),
             active_language: self.active_language,
+            numeric_locale: if self.numeric_locale.is_empty() {
+                regional_locale.clone()
+            } else {
+                self.numeric_locale.clone()
+            },
             regional_locale,
             language_restart_required: resolved_next != self.active_language,
         }
@@ -801,12 +755,14 @@ pub(crate) fn initialize(app: &tauri::AppHandle) -> Result<(), AppError> {
         Err(error) => store.load_error = Some(error),
     }
     let system_ui = detect_system_ui_language();
-    let system_regional = detect_system_regional_locale();
+    let system_regional = detect_system_regional_locale("LC_TIME");
+    let system_numeric = detect_system_regional_locale("LC_NUMERIC");
     let active = resolve_ui_language(store.document.preferences.language, system_ui.as_deref());
     let regional = resolve_regional_locale(system_regional.as_deref(), active);
     store.system_ui_language = system_ui;
     store.active_language = active;
     store.regional_locale = regional;
+    store.numeric_locale = resolve_regional_locale(system_numeric.as_deref(), active);
     *state.active_language.lock_recover() = active;
     *state.current_icon.lock_recover() = store.document.preferences.icon;
     *state.current_theme.lock_recover() = store.document.preferences.theme;
@@ -1465,14 +1421,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(snapshot).unwrap(),
             serde_json::json!({
-                "preferences": patch,
-                "revision": 1,
-                "needsMigration": false,
-                "loadError": null,
-                "activeLanguage": "de",
-                "regionalLocale": "de-DE",
-                "languageRestartRequired": true
-            })
+                        "preferences": patch,
+                        "revision": 1,
+                        "needsMigration": false,
+                        "loadError": null,
+                        "activeLanguage": "de",
+                        "regionalLocale": "de-DE",
+            "numericLocale": "de-DE",
+                        "languageRestartRequired": true
+                    })
         );
     }
 
@@ -2056,7 +2013,13 @@ mod tests {
         };
         assert!(store.commit(DesktopDocument::default()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"kaputt");
-        let link = dir.path().join("link.json");
+        #[cfg(unix)]
+        assert_linked_settings_keep_their_targets(dir.path(), &path);
+    }
+
+    #[cfg(unix)]
+    fn assert_linked_settings_keep_their_targets(dir: &std::path::Path, path: &std::path::Path) {
+        let link = dir.join("link.json");
         std::os::unix::fs::symlink(path, &link).unwrap();
         assert!(read_document(&link).is_err());
 
@@ -2064,7 +2027,7 @@ mod tests {
         // aber niemals verfolgt werden. So prüft der Test den Schreibpfad selbst:
         // Das fremde Linkziel bleibt unverändert, während am Einstellungsnamen eine
         // neue reguläre Datei erscheint.
-        let valid_target = dir.path().join("gueltig.json");
+        let valid_target = dir.join("gueltig.json");
         let mut valid = DesktopDocument::default();
         valid.preferences.icon = IconChoice::Storm;
         assert!(write_document(&valid_target, &valid).unwrap().is_none());
@@ -2072,7 +2035,7 @@ mod tests {
             read_document(&valid_target).unwrap().preferences.icon,
             IconChoice::Storm
         );
-        let valid_link = dir.path().join("gueltig-link.json");
+        let valid_link = dir.join("gueltig-link.json");
         std::os::unix::fs::symlink(&valid_target, &valid_link).unwrap();
         assert!(read_document(&valid_link).is_err());
         assert!(write_document(&valid_link, &DesktopDocument::default())
@@ -2106,6 +2069,21 @@ mod tests {
 
     #[test]
     fn sprache_auto_und_regionalformat_folgen_systemvorgaben() {
+        let get = |key: &str| match key {
+            "LC_TIME" => Some("de_DE.UTF-8".into()),
+            "LC_NUMERIC" => Some("en_US.UTF-8".into()),
+            _ => None,
+        };
+        assert_eq!(posix_region("LC_TIME", get).as_deref(), Some("de-DE"));
+        assert_eq!(posix_region("LC_NUMERIC", get).as_deref(), Some("en-US"));
+        assert_eq!(
+            posix_region("LC_NUMERIC", |k| if k == "LC_ALL" {
+                Some("C".into())
+            } else {
+                get(k)
+            }),
+            None
+        );
         assert_eq!(Preferences::default().language, UiLanguage::Auto);
         let legacy: Preferences = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy.language, UiLanguage::Auto);

@@ -158,6 +158,7 @@ def write_attestation(path: Path, appimage: Path, version: str) -> None:
         "sha256": hashlib.sha256(appimage.read_bytes()).hexdigest(),
         "version": version,
         "elf_architecture": "x86_64",
+        "shared_libraries": ["usr/lib/libfixture.so.1"],
     }
     path.write_text(json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n")
 
@@ -578,6 +579,24 @@ class UpdateReleaseContractTests(unittest.TestCase):
                 module.build_manifest(
                     "0.1.124", "2026-08-06T18:00:00Z", public_key=test_public_key()
                 )
+
+    def test_manifest_verlangt_eine_signierte_bibliotheksliste_mit_paketpfaden(self) -> None:
+        module = load_manifest_module()
+        with tempfile.TemporaryDirectory() as temporary:
+            bundle = self.stage_bundle(Path(temporary), "0.1.124")
+            appimage = next((bundle / "appimage").glob("*.AppImage"))
+            attestation = appimage.with_name(appimage.name + ".attestation.json")
+            signature = attestation.with_name(attestation.name + ".sig")
+            document = json.loads(attestation.read_text())
+            module.verify_appimage(appimage, "0.1.124", test_public_key())
+            for entries in ([], ["/usr/lib/libfixture.so"], ["usr/../libfixture.so"],
+                            ["usr/lib/libfixture.so", "usr/lib/libfixture.so"]):
+                with self.subTest(entries=entries):
+                    document["shared_libraries"] = entries
+                    attestation.write_text(json.dumps(document))
+                    write_signature(signature, attestation)
+                    with self.assertRaisesRegex(SystemExit, "Bibliotheksliste"):
+                        module.verify_appimage(appimage, "0.1.124", test_public_key())
 
     def test_linux_manifest_lehnt_ungepruefte_signatur_ab(self) -> None:
         module = load_manifest_module()

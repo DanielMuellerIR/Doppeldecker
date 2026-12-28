@@ -153,6 +153,48 @@ pub(crate) fn write_json(
     )
 }
 
+/// Register liegen direkt im gebundenen Konfigurationsordner. Nur ein
+/// sichtbarer, unveränderter Stand darf nach dem Flush als dauerhaft gelten.
+pub(crate) fn read_synced_ledger(config: &RootHandle, name: &str) -> io::Result<serde_json::Value> {
+    let path = config.path().join(name);
+    #[cfg(windows)]
+    let file = config.open_child_rdwr_nofollow(std::ffi::OsStr::new(name))?;
+    #[cfg(not(windows))]
+    let file = crate::local_fs::open_read_beneath(config, &path)?;
+    let read = |handle: &std::fs::File| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        handle
+            .take(MAX_RECORD_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(io::Error::other(crate::i18n::tr(
+                "Register zu groß",
+                "Registry too large",
+            )));
+        }
+        Ok(bytes)
+    };
+    let bytes = read(&file)?;
+    let value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    file.sync_all()?;
+    crate::local_fs::accept_windows_dir_sync_gap(crate::local_fs::sync_dir_beneath(
+        config,
+        config.path(),
+    ))?;
+    let visible = crate::local_fs::open_read_beneath(config, &path).map_err(io::Error::other)?;
+    if !config.is_current()?
+        || !crate::os_io::file_handle_identity(&file)?
+            .same_object(crate::os_io::file_handle_identity(&visible)?)
+        || read(&visible)? != bytes
+    {
+        return Err(io::Error::other(crate::i18n::tr(
+            "Register während der Prüfung geändert",
+            "Registry changed during verification",
+        )));
+    }
+    Ok(value)
+}
+
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
     config: &RootHandle,
     path: &Path,

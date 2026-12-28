@@ -3,18 +3,19 @@
 
 use super::*;
 use crate::i18n::tr;
+use crate::path::join_remote_path;
 use crate::vfs::{InteractiveSourceTree, SourceReadOmission};
 #[derive(Clone)]
 pub(super) struct DirectoryProof {
     pub node: FileProof,
     pub observed: BTreeMap<String, Attributes>,
-    pub children: Vec<PathBuf>,
+    pub children: Vec<String>,
 }
 
 type PreparedTree = (
-    BTreeMap<PathBuf, FileProof>,
-    BTreeMap<PathBuf, DirectoryProof>,
-    BTreeMap<PathBuf, FileProof>,
+    BTreeMap<String, FileProof>,
+    BTreeMap<String, DirectoryProof>,
+    BTreeMap<String, FileProof>,
     Option<TreeSummary>,
 );
 
@@ -90,9 +91,8 @@ pub(super) async fn prepare(
     let mut direct_counts = BTreeMap::<String, usize>::new();
     if purpose == ReadPurpose::Contents {
         for path in items {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
+            let name = virtual_parent_name(path)
+                .map(|(_, name)| name)
                 .ok_or_else(|| {
                     invalid(tr(
                         "SFTP-Auswahlname ist nicht UTF-8",
@@ -107,15 +107,15 @@ pub(super) async fn prepare(
     let grouped_paths = items
         .iter()
         .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
+            virtual_parent_name(path)
+                .map(|(_, name)| name)
                 .is_some_and(|name| {
                     direct_counts
                         .get(&crate::remote_rename::folded_name(name))
                         .is_some_and(|count| *count > 1)
                 })
         })
-        .cloned()
+        .map(|path| path.as_os_str())
         .collect::<std::collections::BTreeSet<_>>();
     let mut pending = items
         .iter()
@@ -167,12 +167,12 @@ pub(super) async fn prepare(
                 "SFTP child attributes changed between READDIR and LSTAT",
             )));
         }
-        if grouped_paths.contains(&path) {
+        if grouped_paths.contains(path.as_os_str()) {
             omitted.push(SourceReadOmission {
                 path: path_to_text(&path)?,
                 reason: "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte direkte Namensgruppe nicht übertragen".into(),
             });
-            omitted_selections.insert(path, node);
+            omitted_selections.insert(path_to_text(&path)?, node);
             continue;
         }
         if node.entry.is_file {
@@ -182,7 +182,7 @@ pub(super) async fn prepare(
                     "The total SFTP size cannot be represented",
                 ))
             })?;
-            files.insert(path, node);
+            files.insert(path_to_text(&path)?, node);
         } else {
             let observed = read_directory(context, raw, &node.remote, cancel)
                 .await
@@ -212,6 +212,19 @@ pub(super) async fn prepare(
                 }
             }
             for (name, attributes) in observed.iter().rev() {
+                #[cfg(windows)]
+                if purpose == ReadPurpose::Contents
+                    && crate::path::validate_windows_file_name(name).is_err()
+                {
+                    count += 1;
+                    omitted.push(SourceReadOmission {
+                        path: path_to_text(&join_remote_path(&path, name))?,
+                        reason:
+                            "Der SFTP-Name ist im lokalen Windows-Dateisystem nicht darstellbar"
+                                .into(),
+                    });
+                    continue;
+                }
                 if purpose == ReadPurpose::Contents
                     && name_counts
                         .get(&crate::remote_rename::folded_name(name))
@@ -221,15 +234,18 @@ pub(super) async fn prepare(
                     // READDIR-Bestand bleibt trotzdem im Elternbeleg gebunden.
                     count += 1;
                     omitted.push(SourceReadOmission {
-                        path: path_to_text(&path.join(name))?,
+                        path: path_to_text(&join_remote_path(&path, name))?,
                         reason: "Am lokalen Ziel möglicherweise gleichwertige Case-/Unicode-Namen; gesamte Namensgruppe nicht übertragen".into(),
                     });
                 } else {
-                    pending.push((path.join(name), Some(Attributes::from(attributes))));
+                    pending.push((
+                        join_remote_path(&path, name),
+                        Some(Attributes::from(attributes)),
+                    ));
                 }
             }
             directories.insert(
-                path,
+                path_to_text(&path)?,
                 DirectoryProof {
                     node,
                     observed: observed
@@ -247,15 +263,17 @@ pub(super) async fn prepare(
     {
         let omitted_paths = omitted
             .iter()
-            .map(|item| Path::new(&item.path))
+            .map(|item| item.path.as_str())
             .collect::<std::collections::HashSet<_>>();
         for (path, directory) in &mut directories {
             directory.children = directory
                 .observed
                 .keys()
-                .map(|name| path.join(name))
-                .filter(|path| !omitted_paths.contains(path.as_path()))
-                .collect();
+                .map(|name| path_to_text(&join_remote_path(Path::new(path), name)))
+                .collect::<io::Result<Vec<_>>>()?;
+            directory
+                .children
+                .retain(|path| !omitted_paths.contains(path.as_str()));
         }
     }
     omitted.sort_by(|a, b| a.path.cmp(&b.path));

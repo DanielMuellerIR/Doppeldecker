@@ -58,7 +58,10 @@ def install(source: Path, prefix: Path, expected: str | None = None) -> dict:
     for path in paths:
         if path.is_symlink() or path.exists() and not path.is_file():
             raise ValueError(f"Installationsdatei ist verlinkt oder ungültig: {path}")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # Die Rückfallpflege des Updaters braucht einen Ordner ohne Schreibzugriff
+        # für Gruppe oder andere. Bestehende Ordner behalten ihre Berechtigungen.
+        mode = 0o755 if path.parent == app_dir else 0o777
+        path.parent.mkdir(mode=mode, parents=True, exist_ok=True)
     if manifest.exists():
         previous = json.loads(manifest.read_text())
         if previous.get("schema") != 1 or previous.get("appimage") != str(app):

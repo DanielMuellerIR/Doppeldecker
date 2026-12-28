@@ -178,8 +178,10 @@ impl PreparedRemoteBatchRename {
         for (index, (row, proof)) in rows.iter_mut().zip(&mut proofs).enumerate() {
             check_cancel(cancel)?;
             if row.status == BatchRenameStatus::Ready {
-                let (entry, observed) =
-                    endpoint.remote_batch_source(&root.join(&row.old_name), cancel)?;
+                let (entry, observed) = endpoint.remote_batch_source(
+                    &crate::path::join_remote_path(&root, &row.old_name),
+                    cancel,
+                )?;
                 if !listed[index]
                     .as_ref()
                     .is_some_and(|expected| crate::batch_rename::same_source(expected, &entry))
@@ -435,7 +437,7 @@ impl PreparedRemoteBatchRename {
                 on_progress(completed + 1, total);
                 continue;
             }
-            let old = self.root.join(&self.rows[index].old_name);
+            let old = crate::path::join_remote_path(&self.root, &self.rows[index].old_name);
             // Eine begonnene Einzelaktion erhält einen eigenen Token und wird
             // vollständig bilanziert; Benutzerabbruch stoppt die nächste Zeile.
             let attempt = Cancel::new();
@@ -620,7 +622,8 @@ impl PreparedRemoteBatchRename {
                 }
                 Ok((_, refreshed)) => {
                     if self.ftp_spelling[index] {
-                        let new_path = self.root.join(&self.rows[index].new_name);
+                        let new_path =
+                            crate::path::join_remote_path(&self.root, &self.rows[index].new_name);
                         let readback = verify_ftp_spelling(
                             context.as_ref(),
                             FtpSpellingProof {
@@ -672,7 +675,8 @@ impl PreparedRemoteBatchRename {
                         continue;
                     }
                     if self.sftp_spelling[index] {
-                        let new_path = self.root.join(&self.rows[index].new_name);
+                        let new_path =
+                            crate::path::join_remote_path(&self.root, &self.rows[index].new_name);
                         let readback = (|| {
                             let proof = self.proofs[index].as_ref().expect("Bereite Quelle");
                             verify_sftp_spelling(
@@ -740,7 +744,8 @@ impl PreparedRemoteBatchRename {
                         continue;
                     }
                     if self.endpoint.kind() == ProviderKind::Smb {
-                        let new_path = self.root.join(&self.rows[index].new_name);
+                        let new_path =
+                            crate::path::join_remote_path(&self.root, &self.rows[index].new_name);
                         let readback = (|| {
                             let (entry, _) =
                                 self.endpoint.remote_batch_source(&new_path, &attempt)?;
@@ -1225,7 +1230,7 @@ fn execute_smb_spelling(
             "SMB source, root, or session changed before execution",
         )));
     }
-    let to = root.join(&row.new_name);
+    let to = crate::path::join_remote_path(root, &row.new_name);
     let unclear = |message: String| {
         crate::coded_error(
             io::ErrorKind::Other,

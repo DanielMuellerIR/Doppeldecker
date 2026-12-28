@@ -338,66 +338,6 @@ pub(crate) fn prepared_update_status(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn replace_appimage(current: &std::path::Path, version: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::{
-        fs,
-        io::{self, Write},
-        os::unix::fs::{MetadataExt, PermissionsExt},
-    };
-
-    if !bytes.starts_with(b"\x7fELF") || bytes.get(8..11) != Some(&b"AI\x02"[..]) {
-        return Err(io::Error::other(doppeldecker_core::i18n::tr(
-            "Die signierte Nutzlast ist kein AppImage",
-            "The signed payload is not an AppImage",
-        )));
-    }
-    let filename = current
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    let active = fs::symlink_metadata(current)?;
-    // SAFETY: geteuid liest die effektive Benutzer-ID ohne Argumente oder Zeiger.
-    let uid = unsafe { libc::geteuid() };
-    if !current.is_absolute()
-        || filename.ends_with(".previous.AppImage")
-        || !active.is_file()
-        || active.uid() != uid
-    {
-        return Err(io::Error::other(doppeldecker_core::i18n::tr(
-            "Die aktive AppImage-Datei gehört keinem aktualisierbaren Benutzerpaket",
-            "The active AppImage file does not belong to an updatable user package",
-        )));
-    }
-    let directory = current.parent().ok_or_else(|| {
-        io::Error::other(doppeldecker_core::i18n::tr(
-            "AppImage-Ordner fehlt",
-            "AppImage folder is missing",
-        ))
-    })?;
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    staged.write_all(bytes)?;
-    staged
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(active.mode() & 0o777))?;
-    staged.as_file().sync_all()?;
-
-    let previous = current.with_file_name(format!("Doppeldecker-{version}.previous.AppImage"));
-    if let Err(error) = fs::hard_link(current, &previous) {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error);
-        }
-        let saved = fs::symlink_metadata(&previous)?;
-        if !saved.is_file() || saved.dev() != active.dev() || saved.ino() != active.ino() {
-            return Err(error);
-        }
-    }
-    // Erst wenn die vorige Fassung erreichbar ist, wird der aktive Dateiname
-    // in einem atomaren Schritt auf das fertig geschriebene Paket umgelegt.
-    staged.persist(current).map_err(|error| error.error)?;
-    Ok(())
-}
-
 /// Der Windows-Installer beendet den ganzen Prozess ohne das normale
 /// ExitRequested-Ereignis. Erst nach der Signaturprüfung alle Fenster sperren
 /// und dieselben laufenden Arbeiten wie beim regulären Beenden berücksichtigen.
@@ -570,8 +510,14 @@ pub(crate) async fn install_update(
                 )
             })?;
             let current = window.package_info().version.to_string();
+            let next = prepared.offer.version.clone();
             return tauri::async_runtime::spawn_blocking(move || {
-                replace_appimage(std::path::Path::new(&active), &current, &bytes)
+                crate::appimage_update::replace_appimage(
+                    std::path::Path::new(&active),
+                    &current,
+                    &next,
+                    &bytes,
+                )
             })
             .await
             .map_err(|error| {
@@ -725,24 +671,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "test");
         assert!(reserve_operation(&other).is_ok());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn atomic_appimage_install_retains_original_and_rejects_bad_payloads() {
-        let work = tempfile::tempdir().unwrap();
-        let current = work.path().join("Doppeldecker.AppImage");
-        let previous = work.path().join("Doppeldecker-1.0.3.previous.AppImage");
-        let new = b"\x7fELF\x00\x00\x00\x00AI\x02updated";
-        std::fs::write(&current, b"original").unwrap();
-        assert!(replace_appimage(&current, "1.0.3", b"invalid").is_err());
-        assert_eq!(std::fs::read(&current).unwrap(), b"original");
-        assert!(!previous.exists());
-        replace_appimage(&current, "1.0.3", new).unwrap();
-        assert_eq!(std::fs::read(&previous).unwrap(), b"original");
-        assert_eq!(std::fs::read(&current).unwrap(), new);
-        assert!(replace_appimage(&current, "1.0.3", new).is_err());
-        assert_eq!(std::fs::read(&previous).unwrap(), b"original");
     }
 
     #[test]

@@ -7,6 +7,7 @@ interface TrashJournalReviewWire {
   name: string;
   entry_count: number | null;
   effects_unclear: boolean;
+  manual_review?: { digest: string; originals: string[] };
   error: string | null;
 }
 

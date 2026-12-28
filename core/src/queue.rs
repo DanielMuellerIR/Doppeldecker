@@ -5199,7 +5199,11 @@ impl OperationQueue {
                 ),
             )
         })?;
+        #[cfg(not(windows))]
         let path = parent.path().join(name);
+        #[cfg(windows)]
+        let file = parent.open_child_rdwr_nofollow(name)?;
+        #[cfg(not(windows))]
         let file = crate::local_fs::open_read_beneath(parent, &path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file()

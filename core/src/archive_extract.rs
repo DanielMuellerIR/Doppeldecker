@@ -789,8 +789,7 @@ fn prepare(
             if let Some(actual) = &actual {
                 if Some(source_identity.volume) == actual.device
                     && Some(source_identity.file_id_lo) == actual.inode
-                    && (source_identity.file_id_hi == 0
-                        || actual.inode_high == Some(source_identity.file_id_hi))
+                    && source_identity.file_id_hi == actual.inode_high
                 {
                     issue(
                         &mut preview,

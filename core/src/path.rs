@@ -108,17 +108,89 @@ pub fn join_remote_path(base: &Path, child: &str) -> PathBuf {
     }
 }
 
+/// Windows-Pfadmethoden würden einen wörtlichen Backslash als Trenner behandeln.
+pub(crate) fn remote_parent_name(path: &Path) -> Option<(&Path, &str)> {
+    let (parent, name) = path.to_str()?.rsplit_once('/')?;
+    if name.is_empty() {
+        return None;
+    }
+    let parent = Path::new(if parent.is_empty() { "/" } else { parent });
+    Some((parent, name))
+}
+
+/// Behandelt einen virtuellen Remote-Pfad auch auf Windows als POSIX-Pfad.
+pub(crate) fn file_parent(path: &Path) -> Option<&Path> {
+    if !path.is_absolute() && is_remote_absolute(path) {
+        remote_parent_name(path).map(|(parent, _)| parent)
+    } else {
+        path.parent()
+    }
+}
+
 /// Entfernt das Win32-Verbatim-Präfix (`\\?\` / `\\?\UNC\`) für konsistente Anzeige
 /// und Präfixvergleiche. Auf Unix eine unveränderte Kopie.
 pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        // Pfade aus CF_HDROP und NTFS können ungepaarte Surrogate enthalten.
+        // Ein Ersatzzeichen würde hier eine andere Datei bezeichnen.
+        let raw: Vec<_> = path.as_os_str().encode_wide().collect();
+        if let Some(unc) = raw.strip_prefix(&r"\\?\UNC\".encode_utf16().collect::<Vec<_>>()[..]) {
+            let units: Vec<_> = r"\\".encode_utf16().chain(unc.iter().copied()).collect();
+            return std::ffi::OsString::from_wide(&units).into();
+        }
+        if matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)))
+        {
+            let rest = &raw[4..];
+            return std::ffi::OsString::from_wide(rest).into();
+        }
     }
     path.to_path_buf()
+}
+
+/// CF_HDROP enthält native Pfade. Ein Umweg über Datei-URIs würde UNC-Hosts
+/// wie fremde Datei-URIs behandeln und könnte einen Namen verändern.
+/// Nur eine als Ganzes verlustfrei darstellbare Auswahl weitergeben.
+#[cfg(windows)]
+pub fn windows_clipboard_paths<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+    max_files: usize,
+    max_bytes: usize,
+) -> Option<Vec<String>> {
+    use std::collections::HashSet;
+    use std::path::Prefix;
+    let mut seen = HashSet::new();
+    let mut bytes = 0usize;
+    let mut result = Vec::new();
+    for (index, path) in paths.enumerate() {
+        let path = strip_windows_verbatim_prefix(path);
+        let text = path.to_str()?;
+        bytes = bytes.saturating_add(text.len());
+        if index >= max_files
+            || bytes > max_bytes
+            || text.contains('\0')
+            || !path.is_absolute()
+            || path.parent().is_none()
+            || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::UNC(_, _)))
+            || path.components().any(|c| match c {
+                Component::Normal(name) => name
+                    .to_str()
+                    .is_none_or(|s| validate_windows_file_name(s).is_err()),
+                Component::ParentDir | Component::CurDir => true,
+                _ => false,
+            })
+        {
+            return None;
+        }
+        if seen.insert(text.to_owned()) {
+            result.push(text.to_owned());
+        }
+    }
+    if result.is_empty() {
+        return None;
+    }
+    Some(result)
 }
 
 /// Prüft einen einzelnen Dateinamen gegen reservierte Windows-Gerätenamen,
@@ -222,6 +294,9 @@ pub(crate) fn validate_relative_path(path: &Path) -> io::Result<()> {
 /// Hängt erst nach vollständiger Komponentenprüfung an eine gebundene Wurzel an.
 pub(crate) fn checked_join(root: &Path, relative: impl AsRef<Path>) -> io::Result<PathBuf> {
     let relative = relative.as_ref();
+    if !root.is_absolute() && is_remote_absolute(root) {
+        return Ok(join_remote_path(root, &relative_path_string(relative)?));
+    }
     validate_relative_path(relative)?;
     Ok(root.join(relative))
 }

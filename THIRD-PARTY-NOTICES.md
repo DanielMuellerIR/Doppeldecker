@@ -2,18 +2,21 @@
 
 Diese Datei nennt Drittkomponenten von `doppeldecker`, `doppeldecker-cli` und dem
 Metadatenhelfer für macOS und Linux. Sie enthält Lizenz- und Urheberrechtshinweise
-für Rust-Abhängigkeiten, die angepasste Kopie von `smb2` sowie
+für Rust-Abhängigkeiten, die angepasste Kopie von `smb2`, Schriften sowie
 Hinweise zu Plattform-Laufzeiten. Der genaue Umfang eines Pakets hängt von
 Plattform und Paketformat ab.
 
 Doppeldecker selbst steht unter der MIT-Lizenz, © 2026 Daniel Müller (siehe `LICENSE`).
 
-Das Frontend (`frontend/`) verwendet reines HTML, CSS und JavaScript mit
-Systemschriften und projeksteigenen SVG-Glyphen ohne gebündelte
-Dritt-JavaScript-, Font- oder Icon-Bibliotheken.
+Das Frontend (`frontend/`) verwendet HTML, CSS, JavaScript und eigene SVG-Glyphen.
+Windows und Linux verwenden die mitgelieferten variablen Schriften Geist und
+Geist Mono 1.10.0. © 2026 The Geist Project Authors. Bezugsquelle ist das
+[Geist-Release 1.10.0](https://github.com/vercel/geist-font/releases/tag/v1.10.0).
+Der vollständige Text der SIL Open Font License 1.1 liegt in
+[`frontend/fonts/Geist-OFL.txt`](frontend/fonts/Geist-OFL.txt).
 
 Stand 2026-12-27. Die Versionen der Rust-Komponenten beziehen sich auf
-[`Cargo.lock`](Cargo.lock) für Doppeldecker 1.1.1.
+[`Cargo.lock`](Cargo.lock) im Quellstand nach Doppeldecker 1.1.1.
 
 ## Übersicht der Kernkomponenten
 
@@ -71,7 +74,7 @@ Stand 2026-12-27. Die Versionen der Rust-Komponenten beziehen sich auf
 
 - **macOS (`Doppeldecker.app` / DMG):** Linkt dynamisch gegen Apple-Systemframeworks (WebKit/WKWebView, AppKit, Foundation, CoreFoundation, CoreServices, Security, ServiceManagement). Diese sind Bestandteil von macOS und werden nicht im Bundle ausgeliefert.
 - **Linux DEB:** Deklariert `libwebkit2gtk-4.1-0` und `libgtk-3-0` als Systempaketabhängigkeiten; die Bibliotheken stammen vom Zielsystem.
-- **Linux AppImage:** Neben Doppeldeckers Rust-Binaries bündelt `linuxdeploy-plugin-gtk` unveränderte dynamische Laufzeitbibliotheken des Ubuntu-24.04-LTS-Buildhosts (insbesondere WebKitGTK 4.1, GTK 3, GStreamer 1.0 und GIO-TLS-Module unter ihren jeweiligen Upstream-Lizenzen, darunter LGPL-2.1+, MIT, BSD und Apache-2.0). Diese gemeinsam genutzten Bibliotheken lassen sich im entpackten AppImage (`--appimage-extract`) austauschen; die Pakete und Quellen der Build-Distribution lassen sich über das Ubuntu-Paketarchiv (<https://packages.ubuntu.com/noble/> und <https://archive.ubuntu.com/ubuntu/pool/>) zuordnen. Der Wayland-Client (`libwayland-client`) kommt vom Zielsystem. Welche `.so`-Dateien enthalten sind, hängt vom konkreten AppImage ab.
+- **Linux AppImage:** Neben Doppeldeckers Rust-Binaries bündelt `linuxdeploy-plugin-gtk` unveränderte dynamische Laufzeitbibliotheken des Ubuntu-24.04-LTS-Buildhosts (insbesondere WebKitGTK 4.1, GTK 3, GStreamer 1.0 und GIO-TLS-Module unter ihren jeweiligen Upstream-Lizenzen, darunter LGPL-2.1+, MIT, BSD und Apache-2.0). Diese gemeinsam genutzten Bibliotheken lassen sich im entpackten AppImage (`--appimage-extract`) austauschen; die Pakete und Quellen der Build-Distribution lassen sich über das Ubuntu-Paketarchiv (<https://packages.ubuntu.com/noble/> und <https://archive.ubuntu.com/ubuntu/pool/>) zuordnen. Der Wayland-Client (`libwayland-client`) kommt vom Zielsystem. Der signierte Paketnachweis `<AppImage-Dateiname>.attestation.json` enthält unter `shared_libraries` die exakten relativen Pfade der im jeweiligen AppImage enthaltenen `.so`-Bibliotheken und ihrer internen Links. Der Prüfer liest die Liste aus dem entpackten AppImage und bindet sie mit der Prüfsumme an die veröffentlichte Datei.
 - **Windows NSIS (`arm64` / `x64`):** Verwendet den Tauri-NSIS-Installer (NSIS steht unter der zlib/libpng-Lizenz) sowie die Microsoft-WebView2-Systemkomponente (auf Windows 11 vorinstalliert; falls sie fehlt, lädt der Installer den offiziellen Microsoft Evergreen WebView2 Bootstrapper herunter).
 
 ---

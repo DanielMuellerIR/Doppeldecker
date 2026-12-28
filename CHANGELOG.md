@@ -5,6 +5,27 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+- Die Oberfläche verwendet unter Linux und Windows Geist. Pfade, Rechte und technische Details verwenden Geist Mono.
+- AppImage-Updates behalten die zuletzt laufende Fassung als Rückweg. Beim nächsten erfolgreichen Wechsel werden nachweislich eigene ältere Sicherungen abgebaut.
+- Verschieben unter Windows prüft benannte Datenströme vor der Quellentfernung. Typwechsel im beidseitigen Sync lassen sich nach den einzelnen Umbenennungen wieder aufnehmen.
+- Mirror schützt ausgeschlossene und nicht unterstützte Einträge auch in verschachtelten Zielordnern. ZIP-Archive und virtuelle Remote-Pfade verwenden einheitliche Trenner. SFTP erhält Backslashes in Datei- und Ordnernamen.
+- Der Windows-Papierkorb teilt große Aufträge auf. Ungeklärte Vorgänge lassen sich nach Prüfung archivieren und blockieren unabhängige Kopien nicht mehr.
+- Windows verarbeitet UNC-Pfade in der Zwischenablage direkt und weist nicht eindeutig darstellbare Namen ab. Unterbrochene Kopien und gespeicherte Zugriffslisten lassen sich wieder öffnen. Scheitert das Löschen, stellt Doppeldecker den Schreibschutz wieder her oder meldet den Fehler.
+- Beim Öffnen von Remote-Dateien bleibt der Manifestname auch in anderer Schreibweise reserviert. Unvollständige eigene Manifeste werden bei Fehlern aufgeräumt.
+- Die Musterhilfe ist auch auf Englisch verfügbar. Datumsanzeigen verwenden durchgängig den gregorianischen Kalender. Linux berücksichtigt getrennte Regionen für Zeit und Zahlen.
+- SFTP verwendet auch auf Windows dieselben POSIX-Pfade für Ordneranlage,
+  Größenmessung, Download und Sync. Benannte Backslashes bleiben von
+  Verzeichnistrennern unterscheidbar.
+- Windows bindet die Teilschritte eines Typwechsels an denselben Elternordner
+  und nennt bei unklarer Wirkung die drei betroffenen Namen. Beim Zusammenführen
+  vorhandener Ordner meldet Doppeldecker ausgelassene NTFS-Datenströme.
+- Windows archiviert Papierkorb-Journale über das geprüfte Handle. Die
+  Wiederherstellung verlangt zusätzlich zur Objektidentität den belegten
+  Originalpfad im Papierkorb.
+- AppImage-Bereinigung erhält vorhandene Benutzer-Sicherungen. Ein unlesbarer
+  Unterordner bricht den Linux-Paketnachweis ab. Ältere Remote-Snapshots mit
+  einem eigenständigen Dateinamen in abweichender Großschreibung bleiben nutzbar.
+
 ## [1.1.1] - 2026-12-26
 
 - Neue Profile starten mit der Farbwelt Petrol und folgen der Systemhelligkeit. Bestehende Profile behalten ihre Farbwelt und Darstellung.

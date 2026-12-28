@@ -1650,6 +1650,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn testsandbox_cache_verfolgt_keine_symlinks_in_neuen_ebenen() {
         use std::os::unix::fs::{symlink, PermissionsExt};

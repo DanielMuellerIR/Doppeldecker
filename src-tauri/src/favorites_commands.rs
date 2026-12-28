@@ -201,7 +201,7 @@ pub(crate) struct FinderImportSummary {
 }
 
 /// Obergrenze für die Finder-Favoritendatei; echte Dateien sind wenige KiB groß.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 const MAX_FINDER_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Sucht die Finder-Favoritendatei, neueste Formatvariante zuerst (macOS schreibt
@@ -212,7 +212,7 @@ fn finder_favorites_file(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     finder_favorites_file_at_home(&app.path().home_dir()?)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn finder_favorites_file_at_home(home: &std::path::Path) -> Result<PathBuf, AppError> {
     let base = home.join("Library/Application Support/com.apple.sharedfilelist");
     for extension in ["sfl4", "sfl3", "sfl2"] {
@@ -500,6 +500,7 @@ mod tests {
         assert_eq!(value["favorites"][1]["profile_id"], json!("profil"));
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "nur im isolierten Gegenlauf nach Austausch der ausgewählten Testdatei"]
     fn finder_fifo_child() {
@@ -524,6 +525,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn qa_local_finder_austausch_durch_fifo_blockiert_nicht() {
         use std::os::unix::ffi::OsStrExt;

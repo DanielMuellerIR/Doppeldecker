@@ -485,12 +485,7 @@ pub fn prepare_archive_pack(
                     "ZIP source left the held root",
                 ))
             })?;
-            let name = relative.to_str().ok_or_else(|| {
-                invalid(tr(
-                    "ZIP-Quellname nicht UTF-8",
-                    "ZIP source name is not UTF-8",
-                ))
-            })?;
+            let name = crate::path::relative_path_string(relative)?;
             if name.len().saturating_add(usize::from(entry.is_dir)) > u16::MAX as usize
                 || relative
                     .components()
@@ -557,7 +552,7 @@ pub fn prepare_archive_pack(
             }
             entries.push(PackEntry {
                 path: path.clone(),
-                name: name.to_string(),
+                name,
                 entry,
             });
         }

@@ -961,6 +961,55 @@ fn mirror_simulation_does_not_treat_a_diagnostic_label_as_a_delete_path() {
 }
 
 #[test]
+fn mirror_schuetzt_verschachtelte_ausschluesse_und_zeigt_unterstuetzte_geschwister() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    write_file(dst.path(), "Archiv/privat.txt", b"privat");
+    write_file(dst.path(), "Archiv/extra.txt", b"extra");
+    let vfs = LocalVfs::new();
+    for pattern in ["Archiv/privat.txt", "privat.txt"] {
+        let options = SyncOptions {
+            mode: SyncMode::Mirror,
+            exclude: vec![pattern.into()],
+            ..Default::default()
+        };
+        let p = plan(&vfs, src.path(), &vfs, dst.path(), &options).unwrap();
+        assert_eq!(p.exclusions.target_paths, ["Archiv/privat.txt"]);
+        assert_eq!(p.delete_count, 1);
+        assert!(p
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::DeleteFile { path, .. } if path == "Archiv/extra.txt")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mirror_bilanziert_symlink_im_ueberzaehligen_teilbaum() {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    write_file(dst.path(), "Archiv/Unter/extra", b"extra");
+    std::os::unix::fs::symlink("extra", dst.path().join("Archiv/Unter/link")).unwrap();
+    let vfs = LocalVfs::new();
+    let p = plan(
+        &vfs,
+        src.path(),
+        &vfs,
+        dst.path(),
+        &SyncOptions {
+            mode: SyncMode::Mirror,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(p.skip_count, 1);
+    assert!(p
+        .actions
+        .iter()
+        .any(|a| matches!(a, Action::SkipSymlink {path} if path == "Archiv/Unter/link")));
+}
+
+#[test]
 fn ausschluesse_werden_beobachtet_und_sperren_mirror_nicht() {
     let src = tempfile::tempdir().unwrap();
     let dst = tempfile::tempdir().unwrap();

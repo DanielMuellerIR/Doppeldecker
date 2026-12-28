@@ -9,11 +9,13 @@ use super::*;
 use crate::error::{coded_error, with_recovery_context, ErrorCode};
 use crate::i18n::{is_en, tr};
 use crate::local_staging::RemoteTempIntent;
+use crate::path::join_remote_path;
 use crate::remote_real_mode::InteractiveFileOwner;
 use crate::vfs::{FileCommitClass, FileReplaceClass, ProofListEntry};
 use crate::Cancel;
 use russh_sftp::protocol::{FileType, OpenFlags, Packet};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub const SFTP_WRITE_LIMITATION: &str = "SFTP · Best Effort: Gleichzeitige serverseitige Pfadänderungen können die Aktion auf ein anderes Ziel im selben Konto umlenken, auch außerhalb dieses Ordners.";
@@ -52,9 +54,9 @@ pub(super) struct InteractiveMutations {
 
 #[derive(Default)]
 struct WriteState {
-    observed_types: BTreeMap<PathBuf, FileType>,
-    completed: BTreeMap<PathBuf, (u64, blake3::Hash)>,
-    intents: BTreeMap<PathBuf, Arc<RemoteTempIntent>>,
+    observed_types: BTreeMap<OsString, FileType>,
+    completed: BTreeMap<OsString, (u64, blake3::Hash)>,
+    intents: BTreeMap<OsString, Arc<RemoteTempIntent>>,
 }
 
 impl SftpVfs {
@@ -68,9 +70,8 @@ impl SftpVfs {
         let context = self.mutation_context(root, cancel, None)?;
         let attrs = context.attributes(path)?;
         let entry = entry_from_attributes(
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
+            virtual_parent_name(path)
+                .map_or("", |(_, name)| name)
                 .to_owned(),
             &attrs,
         )?;
@@ -174,17 +175,17 @@ impl SftpVfs {
         let mut context = self.mutation_context(root, cancel, owner)?;
         context.move_target = Some(validate_write_root(target)?);
         context.directory(target)?;
-        if selection_has_omissions(&context, root, items, cancel)? {
+        if selection_has_omissions(&context, items, cancel)? {
             return Ok(None);
         }
         for item in items {
-            let name = item.file_name().ok_or_else(|| {
+            let (_, name) = virtual_parent_name(item).ok_or_else(|| {
                 invalid(tr(
                     "SFTP-Movequelle ohne Namen",
                     "The SFTP move source has no name",
                 ))
             })?;
-            if context.optional(&target.join(name))?.is_some() {
+            if context.optional(&join_remote_path(target, name))?.is_some() {
                 return Ok(None);
             }
         }
@@ -242,12 +243,10 @@ impl SftpVfs {
 }
 
 fn selection_has_omissions(
-    vfs: &dyn Vfs,
-    root: &Path,
+    vfs: &InteractiveMutations,
     items: &[PathBuf],
     cancel: &Cancel,
 ) -> io::Result<bool> {
-    crate::fileops::validate_file_operation_scope(root, items)?;
     let mut pending = items.to_vec();
     while let Some(path) = pending.pop() {
         check_sftp_cancel(Some(cancel))?;
@@ -257,15 +256,19 @@ fn selection_has_omissions(
         }
         if entry.is_dir {
             let listing = vfs.list_complete(&path)?;
-            crate::fileops::require_complete_safe_listing(
-                &listing,
-                tr("SFTP-Movebestand", "SFTP move listing"),
-            )?;
+            // Dieser Kontext belegt vollständige, eindeutige SFTP-Namen.
+            // Ein gemeinsamer Server-Rename übernimmt keine lokalen Namensregeln.
+            if !listing.complete {
+                return Err(drift(tr(
+                    "SFTP-Movebestand ist unvollständig",
+                    "The SFTP move listing is incomplete",
+                )));
+            }
             pending.extend(
                 listing
                     .entries
                     .into_iter()
-                    .map(|child| path.join(&child.entry.name)),
+                    .map(|child| join_remote_path(&path, &child.entry.name)),
             );
         }
     }
@@ -292,7 +295,10 @@ pub fn validate_interactive_write_selection(root: &Path, items: &[PathBuf]) -> i
     let mut seen = std::collections::BTreeSet::new();
     for path in items {
         validate_write_root(path)?;
-        if path.parent() != Some(root) || !seen.insert(path) {
+        if virtual_parent_name(path)
+            .is_none_or(|(parent, _)| parent.as_os_str() != root.as_os_str())
+            || !seen.insert(path.as_os_str())
+        {
             return Err(invalid(tr(
                 "SFTP-Dateiaktionen benötigen eindeutige direkte Einträge des Pane-Roots",
                 "SFTP file operations require unique direct entries of the pane root",
@@ -389,19 +395,19 @@ impl InteractiveMutations {
     }
 
     fn path(&self, path: &Path, mutate: bool) -> io::Result<String> {
-        let normalized = normalize_virtual_path(path)?;
-        if !crate::path::is_remote_absolute(path) || path != Path::new(&normalized) {
-            return Err(invalid(tr(
-                "SFTP-Dateipfad ist nicht normalisiert",
-                "The SFTP file path is not normalized",
-            )));
-        }
-        let within_target = self
+        validate_write_root(path)?;
+        let components = virtual_components(path)?;
+        let root = virtual_components(&self.root)?;
+        let target = self
             .move_target
+            .as_deref()
+            .map(virtual_components)
+            .transpose()?;
+        let within_target = target
             .as_ref()
-            .is_some_and(|root| path.starts_with(root));
-        if (!path.starts_with(&self.root) && !within_target)
-            || (mutate && (path == self.root || self.move_target.as_deref() == Some(path)))
+            .is_some_and(|root| components.starts_with(root));
+        if (!components.starts_with(&root) && !within_target)
+            || (mutate && (components == root || target.as_ref() == Some(&components)))
         {
             return Err(invalid(tr(
                 "SFTP-Dateiaktion verlässt den gewählten Pane-Root",
@@ -409,7 +415,7 @@ impl InteractiveMutations {
             )));
         }
         let mut remote = self.identity.canonical_root.clone();
-        for component in virtual_components(path)? {
+        for component in components {
             remote = append_sftp_component(&remote, component);
         }
         Ok(remote)
@@ -436,17 +442,18 @@ impl InteractiveMutations {
 
     fn parent(&self, path: &Path) -> io::Result<String> {
         let remote = self.path(path, true)?;
-        self.directory(path.parent().ok_or_else(|| {
+        let (parent, _) = virtual_parent_name(path).ok_or_else(|| {
             invalid(tr(
                 "SFTP-Pfad ohne Elternordner",
                 "The SFTP path has no parent directory",
             ))
-        })?)?;
+        })?;
+        self.directory(parent)?;
         Ok(remote)
     }
 
     fn attributes(&self, path: &Path) -> io::Result<FileAttributes> {
-        let remote = if path == self.root {
+        let remote = if path.as_os_str() == self.root.as_os_str() {
             self.directory(path)?
         } else {
             self.parent(path)?
@@ -467,15 +474,19 @@ impl InteractiveMutations {
             // Ein abgeschlossener eigener Tempstrom ist unabhängig von späteren
             // Pfadbeobachtungen eine Datei. Andere Metadatenziele benötigen den
             // zuvor durch stat/proof gebundenen Typ des Aufrufpfads.
-            if state.completed.contains_key(path) {
+            if state.completed.contains_key(path.as_os_str()) {
                 FileType::File
             } else {
-                state.observed_types.get(path).copied().ok_or_else(|| {
-                    drift(tr(
-                        "SFTP-Metadatenziel besitzt keinen gebundenen erwarteten Typ",
-                        "The SFTP metadata target has no bound expected type",
-                    ))
-                })?
+                state
+                    .observed_types
+                    .get(path.as_os_str())
+                    .copied()
+                    .ok_or_else(|| {
+                        drift(tr(
+                            "SFTP-Metadatenziel besitzt keinen gebundenen erwarteten Typ",
+                            "The SFTP metadata target has no bound expected type",
+                        ))
+                    })?
             }
         };
         let attrs = self.attributes(path)?;
@@ -496,10 +507,8 @@ impl InteractiveMutations {
 
     fn proof(&self, path: &Path) -> io::Result<ProofListEntry> {
         let attrs = self.attributes(path)?;
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("")
+        let name = virtual_parent_name(path)
+            .map_or("", |(_, name)| name)
             .to_owned();
         let entry = entry_from_attributes(name.clone(), &attrs)?;
         if entry.is_file && attrs.size.is_none() {
@@ -513,7 +522,7 @@ impl InteractiveMutations {
             // beobachteten Austausch nicht still neu binden.
             lock(&self.state)
                 .observed_types
-                .entry(path.to_path_buf())
+                .entry(path.as_os_str().to_os_string())
                 .or_insert(attrs.file_type());
         }
         Ok(ProofListEntry {
@@ -681,7 +690,7 @@ impl InteractiveMutations {
                     "The SFTP rename destination has a different type",
                 )));
             }
-            let expected = { lock(&self.state).completed.get(from).copied() };
+            let expected = { lock(&self.state).completed.get(from.as_os_str()).copied() };
             if let Some(expected) = expected {
                 if current.size != expected.0 || (self.verify_content && self.hash(to)? != expected)
                 {
@@ -696,7 +705,7 @@ impl InteractiveMutations {
         readback.map_err(|error| {
             self.unclear(tr("Rename-Readback", "rename readback"), error, &[from, to])
         })?;
-        let intent = lock(&self.state).intents.remove(from);
+        let intent = lock(&self.state).intents.remove(from.as_os_str());
         if let Some(intent) = intent {
             intent.finish().map_err(|error| {
                 self.unclear(
@@ -706,7 +715,7 @@ impl InteractiveMutations {
                 )
             })?;
         }
-        lock(&self.state).completed.remove(from);
+        lock(&self.state).completed.remove(from.as_os_str());
         Ok(())
     }
 
@@ -860,17 +869,16 @@ impl Vfs for InteractiveMutations {
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         self.path(path, false)?;
         let mut current = self.root.clone();
-        for component in path
-            .strip_prefix(&self.root)
-            .map_err(|_| {
-                invalid(tr(
-                    "SFTP-Ordner außerhalb Root",
-                    "The SFTP directory is outside the root",
-                ))
-            })?
-            .components()
-        {
-            current.push(component);
+        let parts = virtual_components(path)?;
+        let root = virtual_components(&self.root)?;
+        let relative = parts.strip_prefix(root.as_slice()).ok_or_else(|| {
+            invalid(tr(
+                "SFTP-Ordner außerhalb Root",
+                "The SFTP directory is outside the root",
+            ))
+        })?;
+        for component in relative {
+            current = join_remote_path(&current, component);
             match self.optional(&current)? {
                 Some(entry) if entry.is_dir && !entry.is_symlink => {}
                 Some(_) => {
@@ -886,16 +894,12 @@ impl Vfs for InteractiveMutations {
     }
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         let remote = self.parent(path)?;
-        let parent = path.parent().unwrap();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                invalid(tr(
-                    "SFTP-Ordnername fehlt",
-                    "The SFTP directory name is missing",
-                ))
-            })?;
+        let (parent, name) = virtual_parent_name(path).ok_or_else(|| {
+            invalid(tr(
+                "SFTP-Ordnername fehlt",
+                "The SFTP directory name is missing",
+            ))
+        })?;
         if self
             .list_complete(parent)?
             .entries
@@ -1038,7 +1042,7 @@ impl Vfs for InteractiveMutations {
         if let Some(intent) = intent {
             lock(&self.state)
                 .intents
-                .insert(path.to_path_buf(), Arc::new(intent));
+                .insert(path.as_os_str().to_os_string(), Arc::new(intent));
         }
         Ok(Box::new(Writer {
             context: self.clone(),
@@ -1052,7 +1056,7 @@ impl Vfs for InteractiveMutations {
     fn sync_file(&self, path: &Path) -> io::Result<()> {
         let expected = lock(&self.state)
             .completed
-            .get(path)
+            .get(path.as_os_str())
             .copied()
             .ok_or_else(|| {
                 drift(tr(
@@ -1537,9 +1541,10 @@ impl Write for Writer {
             )
         })?;
         if !self.failed {
-            lock(&self.context.state)
-                .completed
-                .insert(self.path.clone(), (self.offset, self.hash.finalize()));
+            lock(&self.context.state).completed.insert(
+                self.path.as_os_str().to_os_string(),
+                (self.offset, self.hash.finalize()),
+            );
         }
         Ok(())
     }

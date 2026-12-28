@@ -2458,7 +2458,7 @@ fn scan_tree_digest(
                 }
                 visit(
                     vfs,
-                    &path.join(&child.entry.name),
+                    &vfs.child_path(path, &child.entry.name),
                     &relative.join(&child.entry.name),
                     hasher,
                     files,

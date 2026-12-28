@@ -74,7 +74,7 @@ function assertShape(value, shape) {
   }
 }
 
-async function runCase(name, query, test, contextOptions = {}) {
+async function runCase(name, query, test, contextOptions = {}, platform) {
   // Ein optionaler Namensausschnitt hält neue Gegenbelege gezielt und schnell
   // ausführbar. Ohne Argument läuft unverändert die vollständige Suite.
   if (requestedCase && !name.includes(requestedCase)) return;
@@ -86,6 +86,11 @@ async function runCase(name, query, test, contextOptions = {}) {
   if (!browser) await startBrowser();
   const context = await browser.newContext({ colorScheme: "light", userAgent: "Mozilla/5.0 (Macintosh)", ...contextOptions });
   const page = await context.newPage();
+  if (platform) {
+    await page.addInitScript(value => {
+      Object.defineProperty(navigator, "platform", { get: () => value });
+    }, platform);
+  }
   const browserErrors = [];
   page.on("pageerror", error => browserErrors.push(error.message));
   page.on("console", message => {
@@ -3545,6 +3550,39 @@ try {
     await page.locator("#splitter").dblclick();
     assert.equal(await width(), 190);
   });
+
+  for (const [platform, expected] of [["Win32", "windows"], ["Linux x86_64", "linux"]]) {
+    await runCase(`Geist und Spaltenbreite · ${expected}`, "?keyboard=1", async page => {
+      const pane = page.locator('.pane[data-side="left"]');
+      const readings = await pane.evaluate(async element => {
+        await document.fonts.ready;
+        return {
+          platform: document.documentElement.dataset.platform,
+          font: getComputedStyle(element.querySelector(".r-size")).fontFamily,
+          fonts: [...document.fonts].map(face => [face.family, face.status]),
+        };
+      });
+      assert.equal(readings.platform, expected);
+      assert.match(readings.font, /^Geist,/);
+      assert.deepEqual(readings.fonts.map(([name, status]) => [name.replaceAll('"', ''), status]), [
+        ["Geist", "loaded"], ["Geist Mono", "loaded"],
+      ]);
+
+      await pane.locator(".view-options-toggle").click();
+      const panel = pane.getByRole("dialog", { name: "Darstellung" });
+      await panel.getByLabel("Berechtigungen", { exact: true }).check();
+      await page.keyboard.press("Escape");
+      const permissions = pane.locator(".row", { hasText: "Alpha.txt" }).locator(".r-permissions");
+      assert.match(await permissions.evaluate(cell => getComputedStyle(cell).fontFamily), /^"Geist Mono",/);
+      const handle = pane.getByRole("separator", { name: /Berechtigungen/ });
+      await handle.dblclick();
+      const visiblePermissions = await permissions.evaluate(cell => ({
+        text: cell.textContent,
+        fits: cell.scrollWidth <= cell.clientWidth,
+      }));
+      assert.deepEqual(visiblePermissions, { text: "rw-r--r--", fits: true });
+    }, {}, platform);
+  }
 
   await runCase("Größenspalte: festes Format und Anpassen an den Inhalt", "?keyboard=1", async page => {
     const rows = page.getByRole("listbox", { name: /Linke Dateiliste/ }).locator('[role="option"]');
@@ -9654,6 +9692,30 @@ try {
     assert.equal(await row.evaluate(element => element.contains(document.activeElement)), true);
     assert.ok((await page.evaluate(() => window.__RECOVERY_CALLS__)).every(command =>
       ["inspect_recovery", "list_operation_queue", "list_quarantine_runs"].includes(command)));
+  });
+
+  await runCase("Wiederherstellung quittiert nur den geprüften Windows-Papierkorbstand", "", async page => {
+    await page.setViewportSize({ width: 395, height: 710 });
+    await page.evaluate(() => {
+      const original = window.__TAURI__.core.invoke;
+      const journal = { name: "trash-123.json", effects_unclear: true, entry_count: 1, error: null,
+        manual_review: { digest: "stand-1", originals: ["C:\\Archiv\\<Entwurf>.txt"] } };
+      window.__TRASH_ACK__ = [];
+      window.__TAURI__.core.invoke = async (command, args) => {
+        if (command === "inspect_recovery") return { queue: [], trash: { Ok: window.__TRASH_ACK__.length ? [] : [journal] } };
+        if (command === "acknowledge_trash_journal") { window.__TRASH_ACK__.push(args); return; }
+        return original(command, args);
+      };
+      window.__MOCK_EMIT__("menu", "recovery");
+    });
+    const recovery = page.getByRole("dialog", { name: "Wiederherstellung", exact: true });
+    await recovery.getByText("Pfade prüfen").press("Enter");
+    await recovery.getByText("C:\\Archiv\\<Entwurf>.txt").waitFor();
+    assert.equal(await recovery.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.deepEqual(await page.evaluate(() => window.__TRASH_ACK__), []);
+    await recovery.getByRole("button", { name: "Geprüft und Journal archivieren" }).click();
+    await recovery.locator(".recovery-trash-review").waitFor({ state: "detached" });
+    assert.deepEqual(await page.evaluate(() => window.__TRASH_ACK__), [{ name: "trash-123.json", digest: "stand-1" }]);
   });
 
   await runCase("Wiederherstellung unterscheidet leere und nicht verfügbare Befunde", "", async page => {

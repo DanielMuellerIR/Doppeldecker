@@ -167,7 +167,7 @@ fn complete_listing(vfs: &dyn Vfs, path: &Path) -> io::Result<Vec<ProofListEntry
             || name.components().count() != 1
             || !matches!(
                 name.components().next(),
-                Some(std::path::Component::Normal(_))
+                Some(std::path::Component::Normal(part)) if part == name.as_os_str()
             )
         {
             return Err(io::Error::new(

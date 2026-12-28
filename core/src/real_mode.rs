@@ -1822,7 +1822,13 @@ pub(crate) fn build_listing_proof_with_cancel(
             child.push(listed.raw_name.clone());
             hash_listing_entry(&mut state.listing, &child, &listed);
             if listed.entry.is_dir && !listed.entry.is_symlink {
-                visit(vfs, &path.join(&listed.entry.name), &child, state, cancel);
+                visit(
+                    vfs,
+                    &vfs.child_path(path, &listed.entry.name),
+                    &child,
+                    state,
+                    cancel,
+                );
             }
         }
         state.completed = state.completed.saturating_add(1);

@@ -60,7 +60,10 @@ pub(crate) struct AppState {
     queue_process_lock_init: Mutex<()>,
     /// Papierkorb-Recovery betrifft gemeinsame lokale Pfade. Sie läuft einmal
     /// pro Prozess, bevor ein Queue-Worker seinen ersten Eintrag übernimmt.
+    #[cfg(not(windows))]
     trash_recovery: OnceLock<Result<(), String>>,
+    #[cfg(windows)]
+    trash_recovery: OnceLock<()>,
     /// Prozessweite Sperre für den gemeinsamen Papierkorb-Journalordner.
     ///
     /// Die Single-Flight-Schranke eines Fensters reicht hier nicht: Alle Fenster
@@ -1971,30 +1974,41 @@ fn initialize_queue_worker(
     let queue = operation_queue(app, state, label)?;
     let config_dir = app_config_dir(app)?;
     let trash_journal_dir = config_dir.join("trash-journals");
-    let recovery = app_state.trash_recovery.get_or_init(|| {
-        // Dieselbe prozessweite Sperre wie die Papierkorboperation selbst.
+    #[cfg(windows)]
+    app_state.trash_recovery.get_or_init(|| {
+        // Ein unbestätigter Shell-Auftrag hat keinen offenen Claim im Quellbaum.
+        // Die Anzeige liest erhaltene Journale frisch, trash_paths prüft sie vor
+        // jeder weiteren Papierkorbwirkung. Unabhängige Transfers dürfen laufen.
         let _journals = app_state.trash_journal_guard.lock_recover();
-        match recover_trash_journals(&trash_journal_dir) {
-            Ok(recovery) if recovery.is_clean() => Ok(()),
-            Ok(recovery) => Err(if doppeldecker_core::i18n::is_en() {
-                format!(
-                    "Trash recovery is unresolved before queue start: {}{}",
-                    recovery.recovery_paths.join(", "),
-                    recovery.errors.join("; ")
-                )
-            } else {
-                format!(
-                    "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
-                    recovery.recovery_paths.join(", "),
-                    recovery.errors.join("; ")
-                )
-            }),
-            Err(error) => Err(error.to_string()),
-        }
+        let _ = recover_trash_journals(&trash_journal_dir);
     });
-    recovery
-        .as_ref()
-        .map_err(|error| AppError::new("queue", error.clone()))?;
+    #[cfg(not(windows))]
+    {
+        let recovery = app_state.trash_recovery.get_or_init(|| {
+            // Dieselbe prozessweite Sperre wie die Papierkorboperation selbst.
+            let _journals = app_state.trash_journal_guard.lock_recover();
+            match recover_trash_journals(&trash_journal_dir) {
+                Ok(recovery) if recovery.is_clean() => Ok(()),
+                Ok(recovery) => Err(if doppeldecker_core::i18n::is_en() {
+                    format!(
+                        "Trash recovery is unresolved before queue start: {}{}",
+                        recovery.recovery_paths.join(", "),
+                        recovery.errors.join("; ")
+                    )
+                } else {
+                    format!(
+                        "Papierkorb-Recovery ist vor Queue-Start ungeklärt: {}{}",
+                        recovery.recovery_paths.join(", "),
+                        recovery.errors.join("; ")
+                    )
+                }),
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        recovery
+            .as_ref()
+            .map_err(|error| AppError::new("queue", error.clone()))?;
+    }
     Ok((queue, config_dir))
 }
 

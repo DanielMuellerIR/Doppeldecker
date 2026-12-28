@@ -711,6 +711,16 @@ impl Vfs for OrdinarySmb {
         }
         Ok(())
     }
+    #[cfg(windows)]
+    fn copy_streams(
+        &self,
+        path: &Path,
+        _entry: &crate::vfs::Entry,
+        _cancel: &crate::Cancel,
+    ) -> io::Result<Vec<crate::metadata::NamedBlobSummary>> {
+        move_streams(self, path)
+    }
+
     fn metadata_manifest(&self, path: &Path) -> io::Result<crate::metadata::MetadataManifest> {
         self.provider
             .validate_stream_scope(path, Some(&self.root))?;

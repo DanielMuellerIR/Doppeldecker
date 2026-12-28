@@ -16,8 +16,12 @@ use legacy::*;
 mod native;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod windows_journal;
 #[cfg(windows)]
-pub use windows::{inspect_trash_journals, recover_trash_journals, trash_items};
+pub use windows::{
+    acknowledge_trash_journal, inspect_trash_journals, recover_trash_journals, trash_items,
+};
 
 #[cfg(unix)]
 use std::collections::HashSet;
@@ -155,10 +159,18 @@ pub fn trash_items(
     native::trash(items, sandbox, journal_dir)
 }
 
+#[derive(Debug, Serialize)]
+pub struct TrashManualReview {
+    pub digest: String,
+    pub originals: Vec<String>,
+}
+
 /// Der Befund beschreibt ausschließlich den gespeicherten Zustand. Die
 /// tatsächliche Lage von Claim, Original und Papierkorb prüft die Recovery.
 #[derive(Debug, Serialize)]
 pub struct TrashJournalReview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual_review: Option<TrashManualReview>,
     pub name: String,
     pub entry_count: Option<usize>,
     pub effects_unclear: bool,
@@ -207,12 +219,14 @@ pub fn inspect_trash_journals(journal_dir: &Path) -> io::Result<Vec<TrashJournal
             let name = name.to_string_lossy().into_owned();
             match inspect_trash_journal(&path) {
                 Ok((entry_count, effects_unclear)) => TrashJournalReview {
+                    manual_review: None,
                     name,
                     entry_count: Some(entry_count),
                     effects_unclear,
                     error: None,
                 },
                 Err(error) => TrashJournalReview {
+                    manual_review: None,
                     name,
                     entry_count: None,
                     effects_unclear: false,

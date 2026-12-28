@@ -7,10 +7,11 @@
 //! aufgelöst und anschließend durch [`SecretString`] beim Drop überschrieben.
 
 use crate::i18n::{is_en, tr};
+use crate::path::remote_parent_name as virtual_parent_name;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1497,27 +1498,28 @@ fn normalize_virtual_path(path: &Path) -> io::Result<String> {
 
 fn virtual_components(path: &Path) -> io::Result<Vec<&str>> {
     let mut result = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::Normal(value) => {
-                let value = value.to_str().ok_or_else(|| {
-                    invalid(tr(
-                        "SFTP-Pfad ist nicht gültiges UTF-8",
-                        "The SFTP path is not valid UTF-8",
-                    ))
-                })?;
-                validate_remote_name(value)?;
-                result.push(value);
-            }
-            Component::ParentDir | Component::Prefix(_) => {
+    let text = path.to_str().ok_or_else(|| {
+        invalid(tr(
+            "SFTP-Pfad ist nicht gültiges UTF-8",
+            "The SFTP path is not valid UTF-8",
+        ))
+    })?;
+    // Auf einem POSIX-Server ist ein Backslash Teil des Namens, auch unter Windows.
+    for value in text.split('/') {
+        match value {
+            "" | "." => continue,
+            ".." => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     tr(
                         "SFTP-Pfad darf den gebundenen Root nicht verlassen",
                         "The SFTP path must stay within the bound root",
                     ),
-                ));
+                ))
+            }
+            _ => {
+                validate_remote_name(value)?;
+                result.push(value);
             }
         }
     }
@@ -2069,7 +2071,38 @@ mod tests {
     }
 
     #[test]
+    fn posix_pane_pfade_unterscheiden_backslash_vom_verzeichnistrenner() {
+        let root = Path::new("/Pane");
+        let nested = crate::path::join_remote_path(root, "Ordner/Bild");
+        let literal = crate::path::join_remote_path(root, r"Ordner\Bild");
+        assert_eq!(
+            virtual_components(&nested).unwrap(),
+            ["Pane", "Ordner", "Bild"]
+        );
+        assert_eq!(
+            virtual_parent_name(&nested),
+            Some((Path::new("/Pane/Ordner"), "Bild"))
+        );
+        assert_eq!(virtual_parent_name(&literal), Some((root, r"Ordner\Bild")));
+        assert!(validate_interactive_content_selection(root, &[literal.clone()]).is_ok());
+        assert!(validate_interactive_write_selection(root, &[literal]).is_ok());
+        assert!(validate_interactive_write_selection(root, &[nested]).is_err());
+        let target = crate::path::checked_join(root, "Ordner/Bild").unwrap();
+        assert_eq!(target.to_str(), Some("/Pane/Ordner/Bild"));
+        assert!(crate::path::checked_join(root, "../a").is_err());
+        let temporary = crate::atomic_file::sibling_candidate(&target, "tmp").unwrap();
+        assert_eq!(
+            virtual_parent_name(&temporary).unwrap().0.to_str(),
+            Some("/Pane/Ordner")
+        );
+    }
+
+    #[test]
     fn virtuelle_pfade_bleiben_normalisiert_ohne_elternausbruch() {
+        assert_eq!(
+            virtual_components(Path::new(r"/a\b/c")).unwrap(),
+            [r"a\b", "c"]
+        );
         assert_eq!(
             normalize_virtual_path(Path::new("/ordner/./datei.txt")).unwrap(),
             "/ordner/datei.txt"

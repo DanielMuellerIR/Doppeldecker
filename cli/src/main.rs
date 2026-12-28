@@ -839,64 +839,8 @@ fn detect_macos_locale() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn detect_windows_locale() -> Option<String> {
-    const MUI_LANGUAGE_NAME: u32 = 0x8;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetUserPreferredUILanguages(
-            dw_flags: u32,
-            pul_num_languages: *mut u32,
-            pwsz_languages_buffer: *mut u16,
-            pcch_languages_buffer: *mut u32,
-        ) -> i32;
-        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
-    }
-    let mut num_languages: u32 = 0;
-    let mut buf_len: u32 = 0;
-    // SAFETY: Null-Zeiger fragt gemäß Win32-Vertrag die benötigte Puffergröße in UTF-16-Codeunits ab.
-    let ok = unsafe {
-        GetUserPreferredUILanguages(
-            MUI_LANGUAGE_NAME,
-            &mut num_languages,
-            std::ptr::null_mut(),
-            &mut buf_len,
-        )
-    };
-    if ok != 0 && buf_len > 0 {
-        let mut buffer = vec![0u16; buf_len as usize];
-        // SAFETY: `buffer` besitzt genau `buf_len` UTF-16-Codeunits für die Doppel-NUL-Sprachliste.
-        let ok = unsafe {
-            GetUserPreferredUILanguages(
-                MUI_LANGUAGE_NAME,
-                &mut num_languages,
-                buffer.as_mut_ptr(),
-                &mut buf_len,
-            )
-        };
-        if ok != 0 && buf_len > 0 {
-            let used = &buffer[..(buf_len as usize).min(buffer.len())];
-            for entry in used.split(|&unit| unit == 0) {
-                if entry.is_empty() {
-                    break;
-                }
-                if let Ok(text) = String::from_utf16(entry) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    let mut buffer = [0u16; 85];
-    // SAFETY: `buffer` bietet Platz für LOCALE_NAME_MAX_LENGTH (85) UTF-16-Codeunits.
-    let len = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
-    if len <= 1 {
-        return None;
-    }
-    let slice = &buffer[..(len as usize - 1)];
-    let text = String::from_utf16(slice).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    use doppeldecker_core::i18n::{detect_windows_ui_language, detect_windows_user_locale};
+    detect_windows_ui_language().or_else(detect_windows_user_locale)
 }
 
 fn detect_system_locale() -> Option<String> {

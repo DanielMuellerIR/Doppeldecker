@@ -382,7 +382,16 @@ fn prepare_copies<'a>(
                 "Unsafe or ambiguously encoded filename",
             )));
         }
-        let source = source_root.join(name);
+        let source = if source_root.is_absolute() {
+            source_root.join(name)
+        } else {
+            // Ein virtueller Root beginnt auch unter Windows mit einem Slash.
+            crate::path::join_remote_path(
+                source_root,
+                name.to_str()
+                    .ok_or_else(|| input(tr("Ungültiger Quellname", "Invalid source name")))?,
+            )
+        };
         let target = target_root.join(name);
         if !names.insert(target.clone()) {
             return Err(input(tr(
@@ -539,13 +548,29 @@ impl ResumeCopyPlan {
     }
 
     pub(crate) fn validate(&self, checkpoint: Option<&CopyCheckpoint>) -> io::Result<()> {
-        for path in [&self.source, &self.target] {
-            if !path.is_absolute()
-                || path.components().any(|c| {
-                    !matches!(
-                        c,
-                        std::path::Component::Normal(_) | std::path::Component::RootDir
-                    )
+        use std::path::{Component, Prefix};
+        for (path, remote) in [
+            (&self.source, self.remote_endpoint().is_some()),
+            (&self.target, false),
+        ] {
+            // Laufwerk und UNC-Freigabe sind Teil der lokalen Windows-Wurzel.
+            // Gerätepfade und relative Laufwerkspfade bleiben unzulässig.
+            let absolute = if remote {
+                crate::path::is_remote_absolute(path)
+            } else {
+                path.is_absolute()
+            };
+            if !absolute
+                || path.components().any(|c| match c {
+                    Component::RootDir | Component::Normal(_) => false,
+                    Component::Prefix(prefix) if !remote => !matches!(
+                        prefix.kind(),
+                        Prefix::Disk(_)
+                            | Prefix::VerbatimDisk(_)
+                            | Prefix::UNC(_, _)
+                            | Prefix::VerbatimUNC(_, _)
+                    ),
+                    _ => true,
                 })
                 || path
                     .file_name()
@@ -1255,7 +1280,9 @@ pub(crate) fn execute_with_source(
                     "The partial copy record no longer matches the working folder.",
                 )));
             }
-            let file = open_payload(&held, false, *sealed)?;
+            // Nur die Abschlussöffnung braucht unter Windows für FlushFileBuffers
+            // Schreibzugriff. Reine Identitätsprüfungen bleiben lesend.
+            let file = open_payload(&held, false, *sealed && !cfg!(windows))?;
             if identity(&file)? != *file_id || file.metadata()?.len() < *written {
                 return Err(drift(tr(
                     "Teilkopie hat sich geändert.",
@@ -1809,6 +1836,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2, 1]
         );
+    }
+
+    #[test]
+    fn resumable_copy_finishes_sealed_payload_before_rename() {
+        let (_temp, source, destination, original) = fixture();
+        let plan = prepare_resume_copy(&source, &destination, None).unwrap();
+        let mut sealed = None;
+        let result = execute(
+            &plan,
+            "before-rename",
+            None,
+            None,
+            &Cancel::new(),
+            |next| {
+                if matches!(next, CopyCheckpoint::Bytes { sealed: true, .. }) {
+                    sealed = Some(next);
+                    return Err(io::Error::other("Abbruch unmittelbar vor Rename"));
+                }
+                Ok(())
+            },
+            &mut |_| {},
+        );
+        assert!(result.is_err());
+        assert!(!plan.target.try_exists().unwrap());
+        let sealed = sealed.unwrap();
+        let outcome = execute(
+            &plan,
+            "before-rename",
+            Some(&sealed),
+            None,
+            &Cancel::new(),
+            |_| panic!("Versiegelte Datei nicht erneut kopieren"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!outcome.paused);
+        assert_eq!(std::fs::read(&plan.target).unwrap(), original);
     }
 
     #[test]

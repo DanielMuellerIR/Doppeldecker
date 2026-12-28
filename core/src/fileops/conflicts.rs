@@ -148,11 +148,12 @@ fn file_conflict_views_inner(
         let source = items
             .iter()
             .find_map(|item| {
-                let root = destination.join(item.file_name()?);
-                Path::new(&proof.path)
-                    .strip_prefix(&root)
-                    .ok()
-                    .map(|tail| item.join(tail))
+                let root = dst.child_path(destination, &file_name(item)?);
+                let tail = Path::new(&proof.path).strip_prefix(&root).ok()?;
+                if tail.as_os_str().is_empty() {
+                    return Some(item.clone());
+                }
+                Some(src.child_path(item, &crate::path::relative_path_string(tail).ok()?))
             })
             .ok_or_else(|| {
                 invalid_transfer(tr(
@@ -375,7 +376,7 @@ pub fn prepare_keep_both_targets(
         })?;
         targets.push(FileKeepBothTarget {
             source: source_text,
-            target: path_to_utf8(&destination.join(name))?,
+            target: path_to_utf8(&dst.child_path(destination, &name))?,
             source_proof: proof,
         });
     }
@@ -701,7 +702,7 @@ fn capture_native_directory_content_hash(src: &dyn Vfs, path: &Path) -> io::Resu
     listing.entries.sort_by(|a, b| a.raw_name.cmp(&b.raw_name));
     let mut children = Vec::with_capacity(listing.entries.len());
     for child in listing.entries.iter().filter(|child| child.safely_decoded) {
-        let child_path = path.join(&child.entry.name);
+        let child_path = src.child_path(path, &child.entry.name);
         let hash = if child.entry.is_symlink {
             None
         } else if child.entry.is_dir {
@@ -794,7 +795,7 @@ fn capture_interactive_directory_proof(
     )?;
     let paths = children
         .iter()
-        .map(|child| path_to_utf8(&path.join(&child.entry.name)))
+        .map(|child| path_to_utf8(&src.child_path(path, &child.entry.name)))
         .collect::<io::Result<Vec<_>>>()?;
     let children = capture_file_source_proofs(src, &paths)?;
     let namespace = src.interactive_source_tree()?.map(|tree| tree.digest);
@@ -956,9 +957,9 @@ fn validate_best_effort_replacement(
         for child in listing.entries {
             validate_best_effort_replacement(
                 src,
-                &source.join(&child.entry.name),
+                &src.child_path(source, &child.entry.name),
                 dst,
-                &target.join(&child.entry.name),
+                &dst.child_path(target, &child.entry.name),
             )?;
         }
         return Ok(());
@@ -1009,9 +1010,9 @@ fn collect_conflicts(
         for child in listing.entries {
             collect_conflicts(
                 src,
-                &source.join(&child.entry.name),
+                &src.child_path(source, &child.entry.name),
                 dst,
-                &target.join(&child.entry.name),
+                &dst.child_path(target, &child.entry.name),
                 conflicts,
             )?;
         }

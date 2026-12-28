@@ -51,6 +51,13 @@ struct NeighborRecord {
     directory_dacl: Option<DirectoryDaclIntentBinding>,
 }
 
+fn remote_intent_parent(path: &Path) -> Option<&str> {
+    if !crate::path::is_remote_absolute(path) {
+        return None;
+    }
+    crate::path::remote_parent_name(path).and_then(|(parent, _)| parent.to_str())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum DirectoryDaclIntentPhase {
     Prepared,
@@ -1125,7 +1132,10 @@ impl RemoteTempIntent {
         };
         if !config.is_current()?
             || !config.has_exclusive_namespace()?
-            || candidate.is_some_and(|candidate| candidate.parent() != target.parent())
+            || candidate.is_some_and(|candidate| {
+                remote_intent_parent(candidate).is_none()
+                    || remote_intent_parent(candidate) != remote_intent_parent(target)
+            })
         {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr("Remote-Tempintent benötigt einen privaten gehaltenen Queueordner und genau einen Zielordner", "Remote temporary file intent requires an open private queue folder and exactly one destination folder")));
         }
@@ -2799,14 +2809,22 @@ fn read_neighbor(config: &RootHandle, path: &Path) -> io::Result<(NeighborRecord
     Ok((record, data))
 }
 fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<()> {
+    let paths_valid = if record.remote {
+        crate::path::is_remote_absolute(&record.target)
+            && record.candidate.as_ref().is_none_or(|path| {
+                remote_intent_parent(path).is_some()
+                    && remote_intent_parent(path) == remote_intent_parent(&record.target)
+            })
+    } else {
+        record.target.is_absolute()
+            && record.candidate.as_ref().is_none_or(|path| {
+                path.is_absolute() && path.parent() == record.target.parent()
+            })
+    };
     if !matches!(record.version, 1..=5)
         || record.owner.queue.parent() != Some(config_path)
         || record.owner.operation.is_empty()
-        || !record.target.is_absolute()
-        || record
-            .candidate
-            .as_ref()
-            .is_some_and(|path| !path.is_absolute() || path.parent() != record.target.parent())
+        || !paths_valid
         || (record.version != 5 && record.directory_dacl.is_some())
         || (record.version == 5
             && (!record.remote

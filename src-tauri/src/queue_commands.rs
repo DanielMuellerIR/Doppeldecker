@@ -133,6 +133,39 @@ pub(crate) async fn inspect_recovery(
 }
 
 #[tauri::command]
+pub(crate) async fn acknowledge_trash_journal(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    name: String,
+    digest: String,
+) -> Result<(), AppError> {
+    #[cfg(windows)]
+    {
+        let label = window.label().to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            let window_state = state.window(&label);
+            let _queue = operation_queue(&app, &window_state, &label)?;
+            let _guard = state.trash_journal_guard.lock_recover();
+            let directory =
+                crate::app_support::app_config_dir_for_inspection(&app)?.join("trash-journals");
+            doppeldecker_core::trash::acknowledge_trash_journal(&directory, &name, &digest)
+                .map_err(AppError::from)
+        })
+        .await
+        .map_err(|error| AppError::new("app", error.to_string()))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window, name, digest);
+        Err(AppError::new(
+            "unsupported",
+            doppeldecker_core::i18n::tr("Nur unter Windows verfügbar", "Available only on Windows"),
+        ))
+    }
+}
+
+#[tauri::command]
 pub(crate) fn set_queue_paused(
     app: tauri::AppHandle,
     window: WebviewWindow,
@@ -570,18 +603,21 @@ mod tests {
             .into()]),
             trash: Ok(vec![
                 doppeldecker_core::TrashJournalReview {
+                    manual_review: None,
                     name: "trash-available.json".into(),
                     entry_count: Some(2),
                     effects_unclear: false,
                     error: None,
                 },
                 doppeldecker_core::TrashJournalReview {
+                    manual_review: None,
                     name: "trash-probe.json".into(),
                     entry_count: None,
                     effects_unclear: false,
                     error: Some("Prüfjournal nicht lesbar".into()),
                 },
                 doppeldecker_core::TrashJournalReview {
+                    manual_review: None,
                     name: "trash-unclear.json".into(),
                     entry_count: Some(1),
                     effects_unclear: true,

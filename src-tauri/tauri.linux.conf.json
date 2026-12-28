@@ -1,5 +1,8 @@
 {
   "bundle": {
+    "resources": {
+      "../frontend/fonts/Geist-OFL.txt": "Geist-OFL.txt"
+    },
     "linux": {
       "appimage": {
         "bundleMediaFramework": true

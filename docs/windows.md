@@ -1,6 +1,6 @@
 # Windows: Funktionen, Sicherheit, Installation und Updates
 
-Stand: 2026-12-25. Windows 11 (ARM64 und x64) nutzt denselben Rust-Kern,
+Stand: 2026-12-27. Windows 11 (ARM64 und x64) nutzt denselben Rust-Kern,
 dieselbe Tauri-v2-App, dieselbe CLI (`doppeldecker-cli.exe`) und dieselbe
 Oberfläche wie macOS und Linux. Die [Funktionsmatrix](function-audit.md) gilt
 gemeinsam; Abweichungen und Windows-spezifische Grenzen sind unten benannt.
@@ -13,12 +13,24 @@ gemeinsam; Abweichungen und Windows-spezifische Grenzen sind unten benannt.
 | Verzeichnis-Flush (Persistenzvertrag) | Datei-Flushes (`FlushFileBuffers`), atomares NTFS-No-Replace sowie Quarantäne samt Restore-Probe sind aktiv; `directory_flush` wird ehrlich als `false` gemeldet, weil NTFS keinen äquivalenten POSIX-`fsync(dirfd)`-Vertrag bietet |
 | Papierkorb | Nativer Windows-Papierkorb über COM `IFileOperation` (`FOFX_RECYCLEONDELETE`) mit Handle-Vor-/Nachprüfung als ehrlich benanntes Best-Effort; Test-Sandbox bleibt strikt im isolierten `<Sandbox>\.doppeldecker-test-trash`, kein stiller Rückfall auf Dauerlöschen |
 | Stapelumbenennen (Tausch/Zyklen) | Journalgestützter, handle-relativer Drei-Schritt-Tausch (`.doppeldecker-swap-<id>.journal.json`) mit Readback und ehrlich ausgewiesener fehlender NTFS-Atomarität für Zyklen |
-| Metadaten, Rechte & Streams | NTFS-DACLs (`GetSecurityInfo`), benannte Datenströme (ADS via `FindFirstStreamW`), Sparse-Extents (`FSCTL_QUERY_ALLOCATED_RANGES`), Hardlinks, `Hidden`/`ReadOnly`, Creation-/Write-Zeit; owner-only `PROTECTED_DACL` für private Arbeitsordner |
+| Metadaten, Rechte & Streams | NTFS-DACLs (`GetSecurityInfo`), benannte Datenströme (ADS über `FileStreamInfo` am gehaltenen Handle), Sparse-Extents (`FSCTL_QUERY_ALLOCATED_RANGES`), Hardlinks, `Hidden`/`ReadOnly`, Creation-/Write-Zeit; owner-only `PROTECTED_DACL` für private Arbeitsordner |
 | exFAT, FAT32 und UNC | Ehrlich geprüfte Best-Effort-Fähigkeiten (kein vorgetäuschtes NTFS-No-Replace oder NTFS-ACL) |
 | Remote-Provider | SFTP (inkl. Windows-OpenSSH-Named-Pipe `\\.\pipe\openssh-ssh-agent` und Pageant), FTP/FTPS, WebDAV (`std::io::pipe()`), SMB 3.1.1, mDNS/LAN-Suche |
 | Gespeicherte Passwörter | Windows-Anmeldeinformationsverwaltung (`keyring`) und nativer Win32-Passwortdialog (`CredUIPromptForWindowsCredentialsW`); kein Geheimnis in Profildateien, WebView oder Logs |
 | Desktop-Integration | Explorer („Im Explorer anzeigen“), Standard-App (`ShellExecuteExW`), Dateityp- und `.exe`/`.lnk`/`.msi`-Icons (`SHGetFileInfoW`), Bildminiaturen (WIC mit 64-MP- und Platzhalterschutz), Laufwerke & Auswerfen/Trennen, native Datei-Zwischenablage (`CF_HDROP` + `Preferred DropEffect`), Drag & Drop mit HiDPI-Korrektur, dunkle Titelleiste (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Windows-Tastaturkürzel (`Entf`, `Alt+Pfeile`, `Alt+Enter`, `Strg+…`) |
 | macOS-/Linux-spezifische Felder | Finder-Tags, Finder-Kommentare, macOS-Dateiflags und Polkit-Eigentümerhelfer sind unter Windows nicht vorhanden und werden nicht vorgetäuscht |
+
+## Unterbrochene Papierkorb-Aktionen
+
+Große Auswahlen erhalten vor der ersten Dateiaktion mehrere Journale mit je
+höchstens 4 MiB einschließlich Platz für spätere Fehlertexte. Bei einem Abbruch
+prüft Doppeldecker den Originalpfad und die Objektidentität im persönlichen
+Papierkorb des Laufwerks. Ein fehlendes Original allein belegt keinen Erfolg.
+
+Bleibt die Wirkung offen, zeigt die Wiederherstellung die betroffenen Pfade.
+Nach eigener Prüfung lässt sich der angezeigte Journalstand als
+`reviewed-trash-…json` archivieren. Das bewegt keine Nutzdaten und verbucht
+keinen Erfolg. Andere Kopieraufträge können während der Klärung weiterlaufen.
 
 ## Pakete, Installation und CLI
 
@@ -30,7 +42,8 @@ Administratorrechte (`installMode: currentUser`, deutsch/englisch):
 
 Das Paket installiert `Doppeldecker.exe` samt dem gebündelten CLI-Sidecar
 `doppeldecker-cli.exe` sowie `LICENSE` und `THIRD-PARTY-NOTICES.md` in das
-Benutzerverzeichnis (`%LOCALAPPDATA%\Doppeldecker`).
+Benutzerverzeichnis (`%LOCALAPPDATA%\Doppeldecker`). Pakete aus dem Quellstand
+nach 1.1.1 enthalten zusätzlich `Geist-OFL.txt`.
 Benutzerkonfiguration, Favoriten, Verbindungen und Journale liegen unter
 `%APPDATA%\Doppeldecker` (bzw. `com.doppeldecker.desktop`) und bleiben bei
 Upgrades und Deinstallationen erhalten. Die Oberfläche nutzt das System-WebView2

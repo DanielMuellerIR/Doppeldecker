@@ -48,12 +48,17 @@ function queueRows(queue) {
 function trashRows(trash) {
   if (trash?.Err) return note(errText(trash.Err));
   if (!trash?.Ok?.length) return note(t("syncui.recovery.trashEmpty"));
-  return trash.Ok.map(journal => row(journal.name, journal.error
+  return trash.Ok.map((journal, index) => row(journal.name, journal.error
     ? t("syncui.recovery.trashUnreadable", { error: journal.error })
     : t("syncui.recovery.trashJournalDetail", {
       count: journal.entry_count,
       state: journal.effects_unclear ? t("syncui.recovery.reason.outcomeUnclear") : t("syncui.recovery.trashJournalPresent"),
-    }))).join("");
+    }), journal.manual_review ? `<details class="recovery-trash-review">
+      <summary>${escapeHtml(t("syncui.recovery.reviewTrash"))}</summary>
+      ${note(t("syncui.recovery.reviewTrashNote"))}
+      <ul>${journal.manual_review.originals.map(path => `<li>${escapeHtml(path)}</li>`).join("")}</ul>
+      <button class="btn ghost small" type="button" data-trash-review="${index}">${escapeHtml(t("syncui.recovery.ackTrash"))}</button>
+      <p role="alert"></p></details>` : "")).join("");
 }
 
 function quarantineRows(overview) {
@@ -89,6 +94,21 @@ export function createRecoveryUi({ openQueue, inspectQuarantine }) {
             <h3>${escapeHtml(t("syncui.recovery.sectionTrash"))}</h3>${trashRows(data.trash)}
           </section>`;
         body.onclick = event => {
+          const review = event.target.closest("[data-trash-review]");
+          if (review) {
+            /** @type {RecoveryOverviewWire["trash"]} */
+            const trash = data.trash;
+            const journal = trash.Ok?.[Number(review.dataset.trashReview)];
+            if (!journal?.manual_review) return;
+            review.disabled = true;
+            void invoke("acknowledge_trash_journal", {
+              name: journal.name, digest: journal.manual_review.digest,
+            }).then(() => reload(token)).catch(error => {
+              review.disabled = false;
+              review.nextElementSibling.textContent = errText(error);
+            });
+            return;
+          }
           const button = event.target.closest("[data-recovery-queue]");
           if (button) {
             const selected = data.queue[Number(button.dataset.recoveryQueue)];

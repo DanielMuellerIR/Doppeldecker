@@ -738,7 +738,7 @@ export function createPaneController({
       return "";
     };
     return pane.entries.reduce(
-      (width, entry) => Math.max(width, measureText(text(entry), pane.el)),
+      (width, entry) => Math.max(width, measureText(text(entry), pane.el, key)),
       0,
     );
   }

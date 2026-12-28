@@ -372,6 +372,7 @@
       loadError,
       activeLanguage: mockActiveLanguage,
       regionalLocale: mockRegionalLocale,
+      numericLocale: mockRegionalLocale,
       languageRestartRequired: resolveMockLanguage(desktopPreferences.language) !== mockActiveLanguage,
     };
   }

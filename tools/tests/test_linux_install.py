@@ -44,6 +44,15 @@ class LinuxInstallTests(unittest.TestCase):
         desktop = self.prefix / "share/applications/com.doppeldecker.desktop.desktop"
         self.assertIn(self.module.exec_value(app), desktop.read_text())
 
+    def test_install_directory_stays_owner_writable_under_shared_umask(self):
+        old_umask = self.module.os.umask(0o002)
+        try:
+            state = self.module.install(self.source, self.prefix)
+        finally:
+            self.module.os.umask(old_umask)
+        app_directory = Path(state["appimage"]).parent
+        self.assertEqual(app_directory.stat().st_mode & 0o777, 0o755)
+
     def test_failed_initial_install_removes_its_inserted_files(self):
         replace = self.module.os.replace
         calls = 0

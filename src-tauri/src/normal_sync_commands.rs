@@ -514,11 +514,15 @@ mod tests {
 
     #[test]
     fn verworfene_lokale_vorbereitung_kann_keinen_neueren_slot_ersetzen() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+        let builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::PermissionsExt;
+            let mut builder = builder;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+            builder
+        };
+        let temp = builder.tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
         let queue = OperationQueue::open(root.join("operations-queue.json")).unwrap();
         let make = |name: &str| {

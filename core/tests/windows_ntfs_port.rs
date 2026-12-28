@@ -380,3 +380,278 @@ fn windows_queue_process_lock_and_system_mounts() {
     );
     let _ = (MetadataProfile::Portable, SyncMode::AddOnly);
 }
+
+#[test]
+fn ntfs_merge_move_preserves_streams_and_mirror_excludes_nested_files() {
+    use doppeldecker_core::fileops::{move_items, FileOperationRequest, OverwritePolicy};
+    let (_tmp, root) = canonical_tempdir();
+    let src = root.join("src");
+    let dst = root.join("dst");
+    let folder = src.join("Archiv");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dst.join("Archiv")).unwrap();
+    std::fs::write(folder.join("privat.txt"), b"Basis").unwrap();
+    std::fs::write(folder.join("privat.txt:info"), b"Zusatz").unwrap();
+    let vfs = LocalVfs::rooted(&root).unwrap();
+    move_items(
+        FileOperationRequest {
+            src: &vfs,
+            dst: &vfs,
+            items: std::slice::from_ref(&folder),
+            dst_dir: &dst,
+            sandbox: &Some(root.clone()),
+            policy: OverwritePolicy::Overwrite,
+        },
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!folder.try_exists().unwrap());
+    assert_eq!(
+        std::fs::read(dst.join("Archiv/privat.txt:info")).unwrap(),
+        b"Zusatz"
+    );
+    for pattern in ["Archiv/privat.txt", "privat.txt"] {
+        let options = doppeldecker_core::SyncOptions {
+            mode: SyncMode::Mirror,
+            exclude: vec![pattern.into()],
+            ..Default::default()
+        };
+        let plan = doppeldecker_core::plan(&vfs, &src, &vfs, &dst, &options).unwrap();
+        assert_eq!(plan.delete_count, 0);
+        assert_eq!(plan.exclusions.target_paths, ["Archiv/privat.txt"]);
+    }
+}
+
+#[test]
+fn ntfs_archive_has_portable_nested_names() {
+    use doppeldecker_core::archive_pack::prepare_archive_pack;
+    let (_tmp, root) = canonical_tempdir();
+    let source = root.join("source");
+    let target = root.join("target");
+    std::fs::create_dir_all(source.join("Fotos/2026")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(source.join("Fotos/2026/a.jpg"), b"foto").unwrap();
+    prepare_archive_pack(
+        &source,
+        &[source.join("Fotos")],
+        &target,
+        "test.zip",
+        Default::default(),
+        None,
+        &Cancel::new(),
+    )
+    .unwrap()
+    .execute(None, &mut |_| {})
+    .unwrap();
+    let mut zip =
+        zip::ZipArchive::new(std::fs::File::open(target.join("test.zip")).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    zip.by_name("Fotos/2026/a.jpg")
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"foto");
+}
+
+#[test]
+fn ntfs_unresolved_recycle_review_is_bound_to_the_displayed_journal() {
+    use doppeldecker_core::trash::acknowledge_trash_journal;
+    let (_tmp, root) = canonical_tempdir();
+    let name = "trash-interrupted.json";
+    let original = root.join("original.txt");
+    std::fs::write(&original, b"unberuehrt").unwrap();
+    let mut journal = serde_json::json!({
+        "version": 1, "batch_id": "interrupted", "sandbox_mode": false,
+        "entries": [{"original": original, "is_dir": false, "status": "executing"}]
+    });
+    let store = |value: &serde_json::Value| {
+        std::fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap()
+    };
+    let review = || {
+        inspect_trash_journals(&root)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .manual_review
+            .unwrap()
+    };
+    store(&journal);
+    let shown = review();
+    assert_eq!(shown.originals, [original.to_str().unwrap()]);
+    journal["entries"][0]["status"] = "unclear".into();
+    store(&journal);
+    assert!(acknowledge_trash_journal(&root, name, &shown.digest).is_err());
+    acknowledge_trash_journal(&root, name, &review().digest).unwrap();
+    assert!(inspect_trash_journals(&root).unwrap().is_empty());
+    assert!(root.join(format!("reviewed-{name}")).is_file());
+    assert_eq!(std::fs::read(original).unwrap(), b"unberuehrt");
+}
+
+#[test]
+fn ntfs_copy_reports_missing_or_changed_streams_in_a_merged_directory() {
+    use doppeldecker_core::fileops::{copy_items, FileOperationRequest, OverwritePolicy};
+    let (_tmp, root) = canonical_tempdir();
+    let source = root.join("source");
+    let target = root.join("target");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir_all(target.join("source")).unwrap();
+    std::fs::write(root.join("source:info"), b"quelle").unwrap();
+    std::fs::write(root.join("source:missing"), b"nur quelle").unwrap();
+    std::fs::write(target.join("source:info"), b"ziel").unwrap();
+    std::fs::write(source.join("kind.txt"), b"kind").unwrap();
+    let vfs = LocalVfs::rooted(&root).unwrap();
+    let stats = copy_items(
+        FileOperationRequest {
+            src: &vfs,
+            dst: &vfs,
+            items: std::slice::from_ref(&source),
+            dst_dir: &target,
+            sandbox: &Some(root),
+            policy: OverwritePolicy::Overwrite,
+        },
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(stats
+        .target_write_limitations
+        .iter()
+        .any(|note| note.contains("NTFS")
+            && (note.contains("ausgelassen") || note.contains("skipped"))));
+    assert_eq!(std::fs::read(target.join("source:info")).unwrap(), b"ziel");
+    assert_eq!(
+        std::fs::read(target.join("source/kind.txt")).unwrap(),
+        b"kind"
+    );
+    assert!(!target.join("source:missing").try_exists().unwrap());
+}
+
+#[test]
+fn ntfs_move_keeps_the_source_when_an_existing_directory_lacks_its_stream() {
+    use doppeldecker_core::fileops::{move_items, FileOperationRequest, OverwritePolicy};
+    let (_tmp, root) = canonical_tempdir();
+    let source = root.join("source");
+    let target = root.join("target");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir_all(target.join("source")).unwrap();
+    std::fs::write(root.join("source:info"), b"quelle").unwrap();
+    std::fs::write(target.join("source:info"), b"ziel").unwrap();
+    std::fs::write(source.join("kind.txt"), b"kind").unwrap();
+    let vfs = LocalVfs::rooted(&root).unwrap();
+    let error = move_items(
+        FileOperationRequest {
+            src: &vfs,
+            dst: &vfs,
+            items: std::slice::from_ref(&source),
+            dst_dir: &target,
+            sandbox: &Some(root.clone()),
+            policy: OverwritePolicy::Overwrite,
+        },
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("NTFS"), "{error}");
+    assert_eq!(std::fs::read(root.join("source:info")).unwrap(), b"quelle");
+    assert_eq!(std::fs::read(target.join("source:info")).unwrap(), b"ziel");
+    assert_eq!(std::fs::read(source.join("kind.txt")).unwrap(), b"kind");
+}
+
+#[test]
+fn ntfs_failed_removal_keeps_readonly_and_typical_name_swap_is_rejected() {
+    let (_tmp, root) = canonical_tempdir();
+    let vfs = LocalVfs::rooted(&root).unwrap();
+    let dir = root.join("ordner");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("kind"), b"bleibt").unwrap();
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&dir, readonly).unwrap();
+    assert!(vfs.remove_dir(&dir).is_err());
+    assert!(std::fs::metadata(&dir).unwrap().permissions().readonly());
+    std::fs::set_permissions(&dir, original).unwrap();
+
+    let a = root.join("original");
+    std::fs::write(&a, b"alt").unwrap();
+    let expected = vfs.stat(&a).unwrap();
+    std::fs::rename(&a, root.join("gesichert")).unwrap();
+    std::fs::write(&a, b"fremd").unwrap();
+    let temp = root.join("temp");
+    let held = vfs.bind_type_exchange_parent(&root).unwrap();
+    assert!(held.rename_type_entry(&a, &temp, &expected).is_err());
+    assert_eq!(std::fs::read(&a).unwrap(), b"fremd");
+    assert!(!temp.try_exists().unwrap());
+}
+
+#[test]
+fn native_paths_preserve_unc_and_reject_unpaired_surrogates() {
+    use doppeldecker_core::path::windows_clipboard_paths;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::Path;
+    let paths = [
+        Path::new(r"C:\a.txt"),
+        Path::new(r"\\?\UNC\server\share\b.txt"),
+    ];
+    assert_eq!(
+        windows_clipboard_paths(paths.into_iter(), 2, 1024).unwrap(),
+        [r"C:\a.txt", r"\\server\share\b.txt"]
+    );
+    let units: Vec<_> = r"\\?\C:\".encode_utf16().chain([0xd800]).collect();
+    let bad = OsString::from_wide(&units);
+    assert!(windows_clipboard_paths([paths[0], Path::new(&bad)].into_iter(), 2, 1024).is_none());
+}
+
+#[test]
+fn ntfs_resumable_copy_reopens_the_queue_and_finishes_after_pause() {
+    use doppeldecker_core::queue::{execute_local_queue_entry, LocalQueueExecution, QueueState};
+    use doppeldecker_core::resumable_copy::prepare_resume_copies;
+    let (_tmp, root) = canonical_tempdir();
+    let source = root.join("original.bin");
+    let destination = root.join("ziel");
+    std::fs::create_dir(&destination).unwrap();
+    let bytes = vec![37; 1024 * 1024];
+    std::fs::write(&source, &bytes).unwrap();
+    let plans = prepare_resume_copies(std::slice::from_ref(&source), &destination, None).unwrap();
+    let execution = LocalQueueExecution {
+        sandbox: None,
+        sync_quarantine: None,
+        max_delete_entries: 0,
+        max_delete_fraction: 0.0,
+    };
+    let journal = root.join("queue.json");
+    let queue = OperationQueue::open(&journal).unwrap();
+    let ids = queue.enqueue_resumable_copies(plans, &[]).unwrap();
+    let stop = Cancel::new();
+    execute_local_queue_entry(
+        &queue,
+        queue.claim_next().unwrap().unwrap(),
+        &execution,
+        &stop,
+        &mut |progress| {
+            if progress.bytes_done > 0 {
+                stop.cancel();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Interrupted);
+    drop(queue);
+    let queue = OperationQueue::open(&journal).unwrap();
+    queue.retry(&ids[0]).unwrap();
+    execute_local_queue_entry(
+        &queue,
+        queue.claim_next().unwrap().unwrap(),
+        &execution,
+        &Cancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(queue.snapshot().entries[0].state, QueueState::Completed);
+    assert_eq!(
+        std::fs::read(destination.join("original.bin")).unwrap(),
+        bytes
+    );
+}
