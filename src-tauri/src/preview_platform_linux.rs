@@ -296,9 +296,9 @@ fn deny_sockets() -> io::Result<()> {
         len: code.len() as u16,
         filter: code.as_mut_ptr(),
     };
-    // SAFETY: Programm und Anweisungen bleiben gültig, bis der Kernel den
-    // statischen Filter geprüft und für diesen Worker übernommen hat.
     syscall_ok(
+        // SAFETY: Programm und Anweisungen bleiben gültig, bis der Kernel den
+        // statischen Filter geprüft und für diesen Worker übernommen hat.
         unsafe {
             libc::prctl(
                 libc::PR_SET_SECCOMP,
