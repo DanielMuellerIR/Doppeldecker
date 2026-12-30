@@ -26,7 +26,7 @@ export async function runVisibilityCases(runCase) {
       }, theme);
       await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
       await page.keyboard.press("ControlOrMeta+I");
-      const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
+      const dialog = page.getByRole("region", { name: "Informationen · Alpha.txt" });
       await dialog.locator('[data-file-info-editor="visibility"] summary').click();
       await dialog.getByText(/bleibt auch ohne Markierung ausgeblendet/).waitFor();
       const checkbox = dialog.getByRole("checkbox",{name:"Verstecktmarkierung (macOS)",exact:true});
@@ -69,12 +69,13 @@ export async function runVisibilityCases(runCase) {
         }
         return original(command,args);
       };
+      document.querySelector("#inspector").hidden = false;
       const {createFileInformationUi}=await import("/file-information.js");
       const entries=Array.from({length:41},(_,i)=>({name:`Objekt-${String(i).padStart(2,"0")}`,is_file:true}));
       entries.push({name:"Link",is_symlink:true},{name:"�",safely_decoded:false,is_file:true});
-      createFileInformationUi({panes:{left:{provider:"local",path:"/mock/quelle"}},selectedEntries:()=>entries}).open("left");
+      createFileInformationUi({panes:{left:{provider:"local",path:"/mock/quelle"}},selectedEntries:()=>entries}).open("left", document.querySelector("#inspector-body"));
     });
-    const dialog=page.getByRole("dialog",{name:"Informationen · 43 Objekte"});
+    const dialog=page.getByRole("region",{name:"Informationen · 43 Objekte"});
     await dialog.locator('[data-file-info-editor="visibility"] summary').click();
     await dialog.getByRole("navigation",{name:"Sichtbarkeitsansicht"}).getByText("Seite 1 von 2",{exact:true}).waitFor();
     assert.equal(await dialog.locator('.file-info-tag-objects > li').count(),40);

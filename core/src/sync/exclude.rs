@@ -222,7 +222,7 @@ fn path_components_match(pattern: &[PatternComponent], value: &[&str]) -> bool {
     matches[pattern.len()][value.len()]
 }
 
-fn wildcard_component_matches(pattern: &str, value: &str) -> bool {
+pub(crate) fn wildcard_component_matches(pattern: &str, value: &str) -> bool {
     let value = value.chars().collect::<Vec<_>>();
     let mut current = vec![false; value.len() + 1];
     current[0] = true;

@@ -4,8 +4,9 @@ import {
 } from "./ui-utils.js";
 
 import { fileGlyph } from "./glyphs.js";
+import { byteUnitsMode } from "./byte-units.js";
 
-export const VIRTUALIZE_AFTER = 2000;
+export const VIRTUALIZE_AFTER = 300;
 const VIRTUAL_OVERSCAN = 8;
 
 export function rowHeightForPane(element) {
@@ -31,27 +32,36 @@ function span(className, text = "") {
   return node;
 }
 
-function optionNode(side, pane, index, className) {
+function writeAttribute(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
+function optionNode(className) {
   const node = document.createElement("div");
-  node.id = optionId(side, index);
   node.className = className;
   node.setAttribute("role", "option");
-  node.setAttribute("aria-selected", String(pane.sel.has(index)));
-  node.setAttribute("aria-posinset", String(index + 1));
-  node.setAttribute("aria-setsize", String(pane.entries.length));
   return node;
 }
 
-function rowNode(side, pane, entry, index) {
+function updateOption(side, pane, node, index) {
+  writeAttribute(node, "id", optionId(side, index));
+  writeAttribute(node, "aria-selected", String(pane.sel.has(index)));
+  writeAttribute(node, "aria-posinset", String(index + 1));
+  writeAttribute(node, "aria-setsize", String(pane.entries.length));
+}
+
+function dateCell(className, seconds, stage, relative, now) {
+  const cell = span(className, fmtEntryDate(seconds, stage, relative, now));
+  if (cell.textContent) cell.title = fmtEntryDate(seconds, 4, false, now);
+  return cell;
+}
+
+function rowNode(pane, entry, now) {
   const safeName = isEntryNameSafe(entry);
   const classes = ["row", entry.is_dir ? "dir" : "file"];
-  if (pane.viewOptions.zebraRows && index % 2 === 1) classes.push("stripe");
-  if (pane.sel.has(index)) classes.push("selected");
-  if (index === pane.cursor) classes.push("cursor");
   if (!safeName) classes.push("unsafe-name");
 
-  const row = optionNode(side, pane, index, classes.join(" "));
-  row.dataset.i = String(index);
+  const row = optionNode(classes.join(" "));
   // Sicher benannte Einträge sind Kopierquellen für die andere Pane. Echte
   // Ordner tragen zusätzlich den bisherigen Payload für die Favoritenliste.
   if (safeName) row.draggable = true;
@@ -67,6 +77,14 @@ function rowNode(side, pane, entry, index) {
   }
   const name = span("r-name", entry.displayName || entry.name);
   if (entry.displayName) name.title = entry.name;
+  const difference = pane.comparison?.get(entry);
+  if (difference) {
+    const hint = span("compare-tag", difference.mark);
+    hint.setAttribute("aria-label", difference.label);
+    hint.title = difference.label;
+    row.dataset.comparison = difference.kind;
+    name.prepend(hint);
+  }
   if (!safeName) {
     const badge = span("unsafe-name-badge", "!");
     badge.setAttribute("aria-label", t("ws.rows.unsafeNameAria"));
@@ -82,8 +100,9 @@ function rowNode(side, pane, entry, index) {
     row.append(separator, cell);
   }
 
+  let sizeCell = null;
   if (columns.size) {
-    const sizeCell = span("r-size");
+    sizeCell = span("r-size");
     if (entry.is_dir) {
       const sizeControl = directorySizeNode(pane, entry);
       if (sizeControl) sizeCell.append(sizeControl);
@@ -94,23 +113,21 @@ function rowNode(side, pane, entry, index) {
   }
   if (columns.kind) addCell(span("r-kind", fmtEntryKind(entry)));
   if (columns.modified) {
-    addCell(span("r-date", fmtEntryDate(
-      entry.mtime,
-      pane.dateStages.modified,
-      pane.viewOptions.relativeDates,
-    )));
+    addCell(dateCell("r-date", entry.mtime, pane.dateStages.modified, pane.viewOptions.relativeDates, now));
   }
   if (columns.created) {
-    addCell(span("r-created", fmtEntryDate(
-      entry.created,
-      pane.dateStages.created,
-      pane.viewOptions.relativeDates,
-    )));
+    addCell(dateCell("r-created", entry.created, pane.dateStages.created, pane.viewOptions.relativeDates, now));
   }
   if (columns.owner) addCell(span("r-owner", entry.owner || ""));
   if (columns.group) addCell(span("r-group", entry.group || ""));
   if (columns.permissions) addCell(span("r-permissions", fmtEntryPermissions(entry.mode)));
-  return row;
+  return { row, sizeCell, directorySize: entry.directorySize };
+}
+
+export function knownDirectorySize(value) {
+  return (value?.status === "complete" || value?.status === "observed") && Number.isFinite(value.bytes)
+    ? value.bytes
+    : null;
 }
 
 export function directorySizeDisplayText(value) {
@@ -173,30 +190,18 @@ function directorySizeNode(pane, entry) {
 
 // Die CSP verbietet Inline-Styles. Ein leeres SVG mit numerischer Höhe hält den
 // nicht gerenderten Scrollbereich deshalb ohne Style-Attribut frei.
-function appendVirtualSpacer(fragment, height) {
-  if (height <= 0) return;
+function virtualSpacer() {
   const spacer = document.createElement("div");
   spacer.className = "virtual-spacer";
   spacer.setAttribute("aria-hidden", "true");
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("width", "1");
-  svg.setAttribute("height", String(Math.ceil(height)));
-  svg.setAttribute("aria-hidden", "true");
   spacer.append(svg);
-  fragment.append(spacer);
+  return spacer;
 }
 
-/** Die sichtbaren Zeilen dürfen klein bleiben, der semantisch aktive Eintrag
- * muss für Hilfstechniken aber im DOM bleiben. Diese knappe Ersatzoption liegt
- * nur außerhalb des sichtbaren Ausschnitts und verwendet dieselbe stabile ID. */
-function appendVirtualActiveOption(fragment, side, pane, start, end) {
-  if (pane.cursor < 0 || pane.cursor >= pane.entries.length
-    || (pane.cursor >= start && pane.cursor < end)) {
-    return;
-  }
-  const option = optionNode(side, pane, pane.cursor, "virtual-active-option");
-  option.textContent = pane.entries[pane.cursor].name;
-  fragment.append(option);
+function setSpacerHeight(spacer, height) {
+  writeAttribute(spacer.firstChild, "height", String(height));
 }
 
 /**
@@ -212,56 +217,163 @@ function syncListGutter(pane) {
   pane.el.style.setProperty("--list-gutter", `${gutter}px`);
 }
 
-export function renderPaneRows(side, pane) {
-  // Die Datumsstufe folgt der tatsächlich gerenderten Spaltenbreite und wird vor
-  // dem Aufbau der Zeilen bestimmt — damit wirkt jedes Ziehen und jeder
-  // Fensterresize sofort.
-  if (pane.columns) {
-    pane.dateStages.modified = pane.columns.dateStage("date");
-    pane.dateStages.created = pane.columns.dateStage("created");
+// Jeder Cache hält nur die gerade montierten Zeilen. Unveränderte Zeilen
+// überleben Scrollen, Auswahl und Resultate in anderen Größen-Zellen.
+const rendered = new WeakMap();
+
+function renderState(pane) {
+  let state = rendered.get(pane);
+  if (!state) {
+    state = {
+      rows: new Map(),
+      top: virtualSpacer(),
+      bottom: virtualSpacer(),
+      proxy: optionNode("virtual-active-option"),
+    };
+    rendered.set(pane, state);
   }
+  return state;
+}
+
+function updateRow(side, pane, row, index) {
+  writeAttribute(row, "data-i", String(index));
+  row.classList.toggle("stripe", pane.viewOptions.zebraRows && index % 2 === 1);
+  row.classList.toggle("selected", pane.sel.has(index));
+  row.classList.toggle("cursor", index === pane.cursor);
+  updateOption(side, pane, row, index);
+}
+
+export function updatePaneRowSelection(side, pane) {
+  const state = renderState(pane);
+  for (const { row } of state.rows.values()) {
+    const index = Number(row.dataset.i);
+    row.classList.toggle("selected", pane.sel.has(index));
+    row.classList.toggle("cursor", index === pane.cursor);
+    writeAttribute(row, "aria-selected", String(pane.sel.has(index)));
+  }
+  updateActiveOption(side, pane, state);
+}
+
+function updateActiveOption(side, pane, state) {
+  // Ein aktiver, weggescrollter Eintrag bleibt für Hilfstechniken in der
+  // Listbox vorhanden. Er teilt seine ID mit der sichtbaren Zeile.
+  const active = pane.entries[pane.cursor];
+  const proxy = state.proxy;
+  if (active && !state.rows.has(active)) {
+    updateOption(side, pane, proxy, pane.cursor);
+    const name = active.displayName || active.name;
+    if (proxy.textContent !== name) proxy.textContent = name;
+    if (!proxy.parentNode) pane.listing.append(proxy);
+  } else {
+    proxy.remove();
+  }
+  if (active) writeAttribute(pane.listing, "aria-activedescendant", optionId(side, pane.cursor));
+  else pane.listing.removeAttribute("aria-activedescendant");
+}
+
+export function renderPaneRows(side, pane, { measure = true, scrollOnly = false } = {}) {
+  const state = renderState(pane);
+  const listing = pane.listing;
   const total = pane.entries.length;
+  const virtualized = total > VIRTUALIZE_AFTER;
+  writeAttribute(listing, "data-virtualized", String(virtualized));
   if (total === 0) {
-    pane.renderStart = 0;
-    pane.renderEnd = 0;
-    pane.listing.dataset.virtualized = "false";
-    pane.listing.removeAttribute("aria-activedescendant");
-    const emptyLabel = pane.filterText.trim() || pane.filterKind !== "all"
+    const emptyLabel = pane.filterText.trim() || pane.filterKind !== "all" || pane.hideMatches
       ? t("ws.rows.emptyFiltered")
       : pane.listingOmissions.length ? t("ws.rows.emptyOmitted") : t("ws.rows.emptyFolder");
-    const empty = document.createElement("div");
+    const hadFocus = listing.contains(document.activeElement);
+    const empty = state.empty ??= document.createElement("div");
     empty.className = "empty";
-    empty.textContent = emptyLabel;
-    pane.listing.replaceChildren(empty);
+    if (empty.textContent !== emptyLabel) empty.textContent = emptyLabel;
+    if (!empty.parentNode) listing.replaceChildren(empty);
+    state.rows.clear();
+    state.entries = pane.entries;
+    pane.renderStart = 0;
+    pane.renderEnd = 0;
+    updateActiveOption(side, pane, state);
+    if (hadFocus && document.activeElement !== listing) listing.focus({ preventScroll: true });
     syncListGutter(pane);
     return;
   }
+  state.empty?.remove();
 
-  const virtualized = total > VIRTUALIZE_AFTER;
-  const rowHeight = rowHeightForPane(pane.el);
-  const visibleRows = Math.max(1, Math.ceil(pane.listing.clientHeight / rowHeight));
-  const firstVisible = Math.max(0, Math.floor(pane.listing.scrollTop / rowHeight));
+  // Nur Breitenänderungen und reguläre Aufbauten messen die Datumsspalten.
+  // Scrollen und Streaming-Resultate benutzen die bereits gemessene Stufe.
+  if (measure && pane.columns) {
+    pane.dateStages.modified = pane.columns.dateStage("date");
+    pane.dateStages.created = pane.columns.dateStage("created");
+  }
+  const rowHeight = measure || !state.rowHeight ? rowHeightForPane(pane.el) : state.rowHeight;
+  const visibleRows = virtualized ? Math.max(1, Math.ceil(listing.clientHeight / rowHeight)) : total;
+  const firstVisible = virtualized
+    ? Math.max(0, Math.min(total - visibleRows, Math.floor(listing.scrollTop / rowHeight))) : 0;
   const start = virtualized ? Math.max(0, firstVisible - VIRTUAL_OVERSCAN) : 0;
-  const end = virtualized
-    ? Math.min(total, firstVisible + visibleRows + VIRTUAL_OVERSCAN)
-    : total;
+  const end = virtualized ? Math.min(total, firstVisible + visibleRows + VIRTUAL_OVERSCAN) : total;
+  if (scrollOnly && state.entries === pane.entries && start === pane.renderStart && end === pane.renderEnd) return;
   pane.renderStart = start;
   pane.renderEnd = end;
-  pane.listing.dataset.virtualized = String(virtualized);
-  pane.listing.dataset.renderStart = String(start);
-  pane.listing.dataset.renderEnd = String(end);
-  const rows = document.createDocumentFragment();
-  appendVirtualSpacer(rows, start * rowHeight);
+  writeAttribute(listing, "data-render-start", String(start));
+  writeAttribute(listing, "data-render-end", String(end));
+  state.rowHeight = rowHeight;
+
+  const now = new Date();
+  const day = pane.viewOptions.relativeDates ? now.toDateString() : "";
+  const style = [
+    byteUnitsMode(), pane.dateStages.modified, pane.dateStages.created,
+    pane.viewOptions.iconPreviews, day,
+    ...Object.values(pane.viewOptions.columns),
+  ].join("|");
+  const refreshRows = style !== state.style || state.comparison !== pane.comparison;
+  state.comparison = pane.comparison;
+  const activeElement = document.activeElement;
+  const activeRow = listing.contains(activeElement) ? activeElement.closest(".row") : null;
+  const activeEntry = activeRow ? state.entries?.[Number(activeRow.dataset.i)] : null;
+  const previous = state.rows;
+  const next = new Map();
   for (let index = start; index < end; index += 1) {
-    rows.append(rowNode(side, pane, pane.entries[index], index));
+    const entry = pane.entries[index];
+    const cached = !refreshRows && previous.get(entry);
+    const node = cached || rowNode(pane, entry, now);
+    if (node.sizeCell && entry.is_dir && node.directorySize !== entry.directorySize) {
+      const control = directorySizeNode(pane, entry);
+      node.sizeCell.replaceChildren(...(control ? [control] : []));
+      node.directorySize = entry.directorySize;
+    }
+    next.set(entry, node);
+    updateRow(side, pane, node.row, index);
   }
-  appendVirtualSpacer(rows, (total - end) * rowHeight);
-  if (virtualized) appendVirtualActiveOption(rows, side, pane, start, end);
-  pane.listing.replaceChildren(rows);
-  if (pane.cursor >= 0 && pane.cursor < total) {
-    pane.listing.setAttribute("aria-activedescendant", optionId(side, pane.cursor));
+  for (const [entry, { row }] of previous) {
+    if (row !== next.get(entry)?.row) row.remove();
+  }
+
+  // Erst alte Nachfahren entfernen, bevor ihre IDs von sichtbaren Zeilen
+  // übernommen werden. Überlappende Zeilen behalten dabei ihre DOM-Identität.
+  if (state.proxy.parentNode && next.has(pane.entries[pane.cursor])) state.proxy.remove();
+  if (virtualized) {
+    setSpacerHeight(state.top, start * rowHeight);
+    setSpacerHeight(state.bottom, (total - end) * rowHeight);
+  }
+  const order = Array.from(next.values(), ({ row }) => row);
+  if (virtualized) {
+    order.unshift(state.top);
+    order.push(state.bottom);
   } else {
-    pane.listing.removeAttribute("aria-activedescendant");
+    state.top.remove();
+    state.bottom.remove();
   }
-  syncListGutter(pane);
+  let child = listing.firstChild;
+  for (const node of order) {
+    if (node !== child) listing.insertBefore(node, child);
+    child = node.nextSibling;
+  }
+
+  state.rows = next;
+  state.entries = pane.entries;
+  state.style = style;
+  updateActiveOption(side, pane, state);
+  if (activeRow && document.activeElement !== activeElement) {
+    const control = next.get(activeEntry)?.sizeCell?.querySelector("button");
+    (control || listing).focus({ preventScroll: true });
+  }
+  if (measure) syncListGutter(pane);
 }

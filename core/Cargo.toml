@@ -13,6 +13,7 @@ workspace = true
 serde = { version = "1", features = ["derive"] }   # Serialisierung der DTOs für die UI
 serde_json = "1"
 socket2 = "0.6.4"                                    # geteilter mDNS-Empfangsport neben dem Linux-Systemresolver
+tempfile = "3"                                       # private, kurzlebige Vorschau-Eingaben und Testverzeichnisse
 filetime = "0.2"                                     # mtime plattformübergreifend setzen
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] } # vorhandener Rust-Deflate-Backend für ZIP-Streaming
 tar = { version = "0.4", default-features = false }
@@ -70,7 +71,6 @@ windows = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-tempfile = "3"                                        # temporäre Verzeichnisse für die Sync-Tests
 proptest = "1"                                        # generative Invarianten für Plan, Ausführung und Idempotenz
 rcgen = "0.14"                                        # kurzlebiges selbstsigniertes Testzertifikat
 hyper = { version = "1", features = ["http1", "server"] }

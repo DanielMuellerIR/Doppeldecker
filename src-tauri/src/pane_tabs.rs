@@ -89,7 +89,7 @@ impl Default for TabViewOptions {
             bold_folders: true,
             zebra_rows: false,
             icon_previews: true,
-            relative_dates: false,
+            relative_dates: true,
             show_hidden: false,
             density: "compact".into(),
             text_size: "m".into(),
@@ -224,7 +224,10 @@ impl SavedTab {
                     | "permissions"
             )
             || !matches!(self.sort.dir, -1 | 1)
-            || !matches!(self.view_options.density.as_str(), "compact" | "normal")
+            || !matches!(
+                self.view_options.density.as_str(),
+                "compact" | "normal" | "relaxed"
+            )
             || !matches!(self.view_options.text_size.as_str(), "s" | "m" | "l")
         {
             return Err(invalid(doppeldecker_core::i18n::tr(

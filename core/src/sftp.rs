@@ -2084,7 +2084,14 @@ mod tests {
             Some((Path::new("/Pane/Ordner"), "Bild"))
         );
         assert_eq!(virtual_parent_name(&literal), Some((root, r"Ordner\Bild")));
-        assert!(validate_interactive_content_selection(root, &[literal.clone()]).is_ok());
+        assert!(
+            validate_interactive_content_selection(root, std::slice::from_ref(&literal)).is_ok()
+        );
+        assert!(validate_interactive_content_selection(
+            root,
+            &[std::path::PathBuf::from("/Pane/.")]
+        )
+        .is_err());
         assert!(validate_interactive_write_selection(root, &[literal]).is_ok());
         assert!(validate_interactive_write_selection(root, &[nested]).is_err());
         let target = crate::path::checked_join(root, "Ordner/Bild").unwrap();

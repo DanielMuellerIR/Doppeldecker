@@ -1,7 +1,14 @@
 # Dateieigenschaften bearbeiten
 
-Stand: 2026-11-07. Der Informationsdialog übernimmt die verfügbaren Editoren vom
-Backend. Links und Spezialdateien bleiben unverändert; andere Objekte einer
+Stand: 2026-12-29. **⌘I** auf dem Mac oder **Strg+I** unter Linux und Windows
+öffnet **Datei-Informationen** im Inspektor. Mit ↑ und ↓ durch die Auswahl
+blättern, mit Bild ↑ und Bild ↓ die Informationen lesen. Tab erreicht die
+Abschnitte und ihre Eingabefelder. Return öffnet und schließt die Abschnitte.
+Beim Dateiwechsel bleibt ihr Aufklappzustand erhalten. Nur ausdrücklich
+angewendete Änderungen werden gespeichert. Eine bereits gestartete Änderung
+bleibt an ihre ursprüngliche Auswahl gebunden.
+
+Das Backend bestimmt die verfügbaren Bearbeitungsfunktionen. Links und Spezialdateien bleiben unverändert; andere Objekte einer
 Auswahl bleiben unabhängig bearbeitbar.
 
 | Eigenschaft | Verfügbar | Wirkung |
@@ -43,7 +50,7 @@ gilt als übereinstimmend. Höchstens 16 KiB UTF-8 pro Kommentar.
 ## Administratorfreigabe auf macOS
 
 Das signierte und notarisierte App-Paket enthält einen optionalen Metadatenhelfer.
-Im Informationsdialog zuerst den Administratorzugriff einrichten und in den
+Im Inspektor zuerst den Administratorzugriff einrichten und in den
 Systemeinstellungen erlauben. Anschließend lässt sich die Administratorfreigabe
 für Rechte- oder Eigentümeränderungen ausdrücklich anwählen. Der Helfer führt
 ausschließlich diese lokalen Metadatenaktionen aus; gewöhnliche Dateiaktionen
@@ -58,7 +65,7 @@ am root-eigenen Objekt und Rückwechsel ohne Inhalts- oder Zeitänderung.
 
 ## Administratorfreigabe auf Linux
 
-Der Informationsdialog bietet denselben ausdrücklichen Administratorzugriff für
+Der Inspektor bietet denselben ausdrücklichen Administratorzugriff für
 lokale Rechte und Eigentümer/Gruppe. `pkexec` holt die Polkit-Systemfreigabe ein
 und startet den mitgelieferten Helfer ausschließlich für einen typisierten
 Metadatenauftrag. Eine Diensteinrichtung ist nicht nötig. Ohne Polkit bleiben

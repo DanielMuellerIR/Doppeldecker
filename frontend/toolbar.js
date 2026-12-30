@@ -3,8 +3,15 @@ import { openMenu } from "./context-menu.js";
 import { t } from "./i18n.js";
 
 const STORAGE = "doppeldecker-toolbar-v1";
-const defaults = ["sync", "queue", "inspector"];
+const fixedButtons = ["sync", "queue", "inspector"];
+const defaults = ["sidebar", "copy_over", "move_over", "sync", "queue", "inspector", "commands"];
 const tools = new Map([
+  ["sidebar", [() => t("work.sidebar"), "sidebar"]],
+  ["copy_over", [() => t("ws.actions.copy"), "copyOver"]],
+  ["move_over", [() => t("ws.actions.move"), "moveOver"]],
+  ["commands", [() => t("work.commands"), "commands"]],
+  ["link_folders", [() => t("work.link"), "linked"]],
+  ["compare_folders", [() => t("work.compare"), "compare"]],
   ["sync", [() => t("toolbar.tool.sync"), "sync"]],
   ["queue", [() => t("toolbar.tool.queue"), "queue"]],
   ["inspector", [() => t("toolbar.tool.inspector"), "info"]],
@@ -63,6 +70,11 @@ export function wireToolbar(onMenu, customize) {
     caption.className = "tool-caption";
     caption.textContent = label;
     text.replaceWith(caption);
+    if (id === "copy_over" || id === "move_over") {
+      const shortcut = document.createElement("kbd");
+      shortcut.textContent = id === "copy_over" ? "F5" : "F6";
+      button.append(shortcut);
+    }
   }
 
   function fit() {
@@ -74,7 +86,7 @@ export function wireToolbar(onMenu, customize) {
     for (const [id, button] of buttons) {
       if (layout.order.includes(id)) continue;
       // Sync und Inspektor bleiben für Menü, Tastatur und Zustandsanzeige im DOM.
-      if (defaults.includes(id)) button.hidden = true;
+      if (fixedButtons.includes(id)) button.hidden = true;
       else button.remove();
     }
     for (const id of layout.order) {
@@ -82,14 +94,22 @@ export function wireToolbar(onMenu, customize) {
       button.hidden = false;
       head.insertBefore(button, settings);
     }
-    for (const id of defaults) {
+    for (const id of fixedButtons) {
       if (!layout.order.includes(id)) head.insertBefore(buttons.get(id), settings);
     }
     fit();
+    head.dispatchEvent(new Event("toolbar-layout"));
   };
   applyLayout();
-  new ResizeObserver(fit).observe(head);
-  new ResizeObserver(fit).observe(head.querySelector(".window-title"));
+  // fit() schaltet selbst zwischen Text und Symbolen um. Während einer
+  // ResizeObserver-Zustellung würde das die beobachtete Titelbreite ändern.
+  let pendingFit = 0;
+  const observer = new ResizeObserver(() => {
+    pendingFit ||= requestAnimationFrame(() => { pendingFit = 0; fit(); });
+  });
+  window.addEventListener("resize", fit);
+  observer.observe(head);
+  observer.observe(head.querySelector(".window-title"));
   new MutationObserver(fit).observe(document.querySelector("#queue-count"), { childList: true });
   new MutationObserver(fit).observe(document.querySelector("#app"), { attributes: true, attributeFilter: ["class"] });
   window.addEventListener("storage", event => {

@@ -1,12 +1,12 @@
 {
   "name": "doppeldecker-ui-tests",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
   "scripts": {
     "check:ipc": "tsc --project tsconfig.ipc.json && node tools/check-ipc-names.mjs && node --test tools/tests/test-ipc-arguments.mjs",
     "check:i18n": "node tools/check-i18n.mjs",
-    "test:ui": "node tools/check-i18n.mjs && node --test tools/tests/test-i18n.mjs && node --test tools/tests/test-pane-tabs.mjs && node --test tools/tests/test-file-icons.mjs && node --test tools/tests/test-windows-frontend.mjs && node tools/tests/test-localization-ui.mjs && node tools/test-mock-ui.mjs && node tools/test-name-search-ui.mjs && node tools/tests/test-duplicate-ui.mjs && node tools/tests/test-archive-pack-ui.mjs && node tools/tests/test-archive-read-ui.mjs && node tools/tests/test-archive-extract-ui.mjs",
+    "test:ui": "node tools/check-i18n.mjs && node --test tools/tests/test-i18n.mjs && node --test tools/tests/test-pane-tabs.mjs && node --test tools/tests/test-file-icons.mjs && node --test tools/tests/test-windows-frontend.mjs && node tools/tests/test-localization-ui.mjs && node tools/test-mock-ui.mjs && node tools/test-name-search-ui.mjs && node tools/tests/test-file-analysis-ui.mjs && node tools/tests/test-duplicate-ui.mjs && node tools/tests/test-archive-pack-ui.mjs && node tools/tests/test-archive-read-ui.mjs && node tools/tests/test-archive-extract-ui.mjs",
     "tauri": "tauri",
     "release:check": "python3 tools/check-release.py",
     "bundle:macos": "python3 tools/check-release.py && python3 tools/build-release.py macos && python3 tools/verify-release-privacy.py && sh tools/verify-macos-release.sh --allow-adhoc && python3 tools/write-release-checksums.py",

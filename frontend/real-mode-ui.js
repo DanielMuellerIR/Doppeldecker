@@ -3,6 +3,8 @@ import { fingerprint } from "./connections-ui.js";
 import { t } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { syncExclusionReportHtml } from "./plan-view.js";
+import { boundSyncEndpoint, oneWayRouteHtml } from "./sync-route.js";
+import { syncEffectBreakdownHtml, syncStartText } from "./sync-effects.js";
 import { remoteSyncCommands } from "./provider-command-names.js";
 import { invoke } from "./tauri-api.js";
 import { $, digestHex, escapeHtml, fmtTransferBytes } from "./ui-utils.js";
@@ -86,18 +88,20 @@ async function prepareRemote({ protocol, request }) {
  * kurzlebigen Frontendzustand. Das nicht serialisierbare Permit bleibt im Backend.
  * @param {{
  * currentSourceTarget: () => {source: string, target: string},
+ * currentSyncRoute?: () => Parameters<typeof oneWayRouteHtml>[2],
  * dockRevision?: () => number, syncScope: () => string, endProgress: () => void,
  * ensureContentHash: () => void, mode: () => import("./local-sync-wire.js").SyncModeWire,
  * onProgressStart: (plan: import("./local-sync-wire.js").SyncPlanWire) => void,
  * remoteSyncContext: () => RemoteSyncContext | null, running: () => boolean,
  * showDock: (message: string, options: {closable?: boolean}) => void,
  * showError: (title: string, error: unknown) => void,
- * showPlan: (plan: import("./local-sync-wire.js").SyncPlanWire, options?: {permanentRemovals?: boolean | null}) => void,
+ * showPlan: (plan: import("./local-sync-wire.js").SyncPlanWire, presentation?: object) => void,
  * syncOptions: () => SyncOptionsWire,
  * }} dependencies
  */
 export function createRealModeUi({
   currentSourceTarget,
+  currentSyncRoute = () => ({}),
   dockRevision = () => 0,
   syncScope,
   endProgress,
@@ -225,6 +229,17 @@ export function createRealModeUi({
     hideBanner();
   }
 
+  function preparedPresentation(preview, route) {
+    const endpoint = (identity, listing) => boundSyncEndpoint(identity, "",
+      t("syncui.realMode.listingComplete", { mount: mountSummary(identity.identity), count: listing.entries_seen }));
+    return {
+      routeHtml: oneWayRouteHtml(endpoint(preview.source_identity, preview.source_listing),
+        endpoint(preview.target_identity, preview.target_listing), route),
+      effects: { savedReplacements: preview.impact.replacements, savedRemovals: preview.plan.delete_count },
+      permanentRemovals: false,
+    };
+  }
+
   /** @param {RemoteSyncContext} remote */
   function prepareRemotePreview(remote) {
     if (remote.protocol !== "content" && (mode() !== "AddOnly" || isStrictWebDavSource(remote))) {
@@ -237,6 +252,7 @@ export function createRealModeUi({
       if (prepared) throw new Error(t("syncui.realMode.previousDiscardFailed"));
       if (!current()) return;
       const scope = syncScope();
+      const route = currentSyncRoute();
       const request = remotePreparationRequest(remote, syncOptions());
       const next = await prepareRemote(request);
       prepared = next;
@@ -244,7 +260,8 @@ export function createRealModeUi({
       preparedScope = scope;
       if (!await checkCurrent(current)) return;
       showBanner(next.preview);
-      showPlan(next.preview.plan, next.protocol === "content" ? contentSyncPlanPresentation(next.preview) : {});
+      showPlan(next.preview.plan, next.protocol === "content" ? contentSyncPlanPresentation(next.preview, route)
+        : preparedPresentation(next.preview, route));
       return next.preview;
     });
   }
@@ -274,6 +291,7 @@ export function createRealModeUi({
             ? t("syncui.realMode.identity.smb")
             : t("syncui.realMode.identity.other");
     showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.securityCheckPill", { label }))}</span>${escapeHtml(t("syncui.realMode.securityCheckDetail", { identityCheck }))}`, {});
+    const route = currentSyncRoute();
     const request = remotePreparationRequest(remote, syncOptions());
     const actionKey = stableKey(request);
     let next = preparedKey === actionKey && prepared?.protocol === protocol
@@ -295,14 +313,15 @@ export function createRealModeUi({
     }
     if (!await checkCurrent(current)) return;
     showBanner(next.preview);
-    showPlan(next.preview.plan, next.protocol === "content" ? contentSyncPlanPresentation(next.preview) : {});
-    if (!next.preview.plan.actions.length) {
+    showPlan(next.preview.plan, next.protocol === "content" ? contentSyncPlanPresentation(next.preview, route)
+        : preparedPresentation(next.preview, route));
+    if (!next.preview.plan.actions.some(action => !action.type.startsWith("Skip"))) {
       await discardPrepared();
       return;
     }
     const confirmation = next.protocol === "content"
-      ? { protocol: next.protocol, effects: await confirmContentSync(next.preview), digest: next.preview.digest }
-      : { protocol: next.protocol, effects: await confirmationModal(next.preview, t("syncui.realMode.remoteSyncTitle", { label })) };
+      ? { protocol: next.protocol, effects: await confirmContentSync(next.preview, route), digest: next.preview.digest }
+      : { protocol: next.protocol, effects: await confirmationModal(next.preview, route, t("syncui.realMode.remoteSyncTitle", { label })) };
     if (!await checkCurrent(current)) return;
     if (!confirmation.effects) {
       await discardPrepared();
@@ -340,15 +359,14 @@ export function createRealModeUi({
    * @param {RealRunPreviewWire} preview
    * @returns {Promise<{effectsConfirmed: true} | null>}
    */
-  function confirmationModal(preview, title = t("syncui.common.runSyncTitle")) {
+  function confirmationModal(preview, route, title = t("syncui.common.runSyncTitle")) {
     return new Promise(resolve => {
       showOwnedModal("real-mode", leaseToken => {
       const modal = $("#modal .modal");
       modal.classList.remove("quarantine-modal");
       modal.classList.add("real-mode-modal");
       $("#modal-title").textContent = title;
-      const source = preview.source_identity.identity;
-      const target = preview.target_identity.identity;
+      const presentation = preparedPresentation(preview, route);
       const impact = preview.impact;
       const restoreText = preview.restore_probe_ok
         ? t("syncui.realMode.restore.passed")
@@ -369,12 +387,10 @@ export function createRealModeUi({
           })) +
           `</small></div>`
         : "";
-      $("#modal-body").innerHTML = `
+      $("#modal-body").innerHTML = `${presentation.routeHtml}${syncEffectBreakdownHtml(presentation.effects)}
         <p>${escapeHtml(t("syncui.realMode.confirmIntro"))}</p>
         ${warningsHtml}
         <div class="real-grid">
-          <div class="real-card"><strong>${escapeHtml(t("syncui.common.source"))}</strong><code title="${escapeHtml(identityDisplay(preview.source_identity))}">${escapeHtml(identityDisplay(preview.source_identity))}</code><small>${escapeHtml(t("syncui.realMode.listingComplete", { mount: mountSummary(source), count: preview.source_listing.entries_seen }))}</small></div>
-          <div class="real-card"><strong>${escapeHtml(t("syncui.common.target"))}</strong><code title="${escapeHtml(identityDisplay(preview.target_identity))}">${escapeHtml(identityDisplay(preview.target_identity))}</code><small>${escapeHtml(t("syncui.realMode.listingComplete", { mount: mountSummary(target), count: preview.target_listing.entries_seen }))}</small></div>
           <div class="real-card"><strong>${escapeHtml(t("syncui.realMode.impactTitle"))}</strong><small>${escapeHtml(t("syncui.realMode.impactDetail", { newFiles: impact.new_files, newBytes: fmtTransferBytes(impact.new_bytes), replacements: impact.replacements, oldBytes: fmtTransferBytes(impact.replacement_old_bytes), quarantineEntries: impact.quarantine_entries, quarantineBytes: fmtTransferBytes(impact.quarantine_bytes) }))}</small></div>
           <div class="real-card"><strong>${escapeHtml(t("syncui.realMode.checksTitle"))}</strong><small>${escapeHtml(t("syncui.realMode.checksDetail", { restore: restoreText, space: spaceText }))}</small></div>
           ${capabilityHtml}
@@ -390,11 +406,12 @@ export function createRealModeUi({
       cancel.textContent = t("syncui.realMode.btnDiscard");
       const start = document.createElement("button");
       start.className = "btn danger";
-      start.textContent = preview.plan.delete_count > 0
+      const startLabel = preview.plan.delete_count > 0
         ? t("syncui.realMode.btnConfirmRemove")
         : impact.replacements > 0
           ? t("syncui.localSync.btnConfirmReplacements")
           : t("syncui.common.startSync");
+      syncStartText(start, startLabel, preview.plan.actions.filter(action => !action.type.startsWith("Skip")).length);
       bar.append(cancel, start);
       let finished = false;
       const finish = value => {
@@ -429,6 +446,7 @@ export function createRealModeUi({
       return showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.unavailablePill"))}</span>${escapeHtml(t("syncui.realMode.unavailableDetail"))}`, { closable: true });
     }
     const { source, target } = currentSourceTarget();
+    const route = currentSyncRoute();
     if (!source || !target || source === target) {
       return showDock(`<span class="pill delete">${escapeHtml(t("syncui.realMode.invalidRootsPill"))}</span>${escapeHtml(t("syncui.realMode.invalidRootsDetail"))}`, { closable: true });
     }
@@ -455,8 +473,8 @@ export function createRealModeUi({
     }
     if (!await checkCurrent(current)) return;
     showBanner(next);
-    showPlan(next.plan);
-    const confirmation = await confirmationModal(next);
+    showPlan(next.plan, preparedPresentation(next, route));
+    const confirmation = await confirmationModal(next, route);
     if (!await checkCurrent(current)) return;
     if (!confirmation) {
       await discardPrepared();

@@ -25,7 +25,7 @@ export async function runFileFlagCases(runCase) {
         },theme);
         await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();
         await page.keyboard.press("ControlOrMeta+I");
-        const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"});
+        const dialog=page.getByRole("region",{name:"Informationen · Alpha.txt"});
         const editor=dialog.locator(`[data-file-info-editor="${id}"]`);
         await editor.locator("summary").click();
         const checkbox=editor.getByRole("checkbox",{name:label,exact:true});
@@ -57,7 +57,7 @@ export async function runFileFlagCases(runCase) {
       };
     });
     await page.getByRole("listbox",{name:/Linke Dateiliste/}).getByRole("option",{name:/Alpha.txt/}).click();await page.keyboard.press("ControlOrMeta+I");
-    const dialog=page.getByRole("dialog",{name:"Informationen · Alpha.txt"});
+    const dialog=page.getByRole("region",{name:"Informationen · Alpha.txt"});
     await dialog.locator('[data-file-info-editor="locked"] summary').click();
     const checkbox=dialog.getByRole("checkbox",{name:"Gesperrt (macOS)",exact:true});await checkbox.check();
     await page.waitForFunction(()=>Boolean(window.__EXTENSION_READ__));await page.evaluate(()=>window.__EXTENSION_READ__());
@@ -78,10 +78,11 @@ export async function runFileFlagCases(runCase) {
         }
         return original(command,args);
       };
+      document.querySelector("#inspector").hidden = false;
       const {createFileInformationUi}=await import("/file-information.js");const entries=Array.from({length:41},(_,i)=>({name:`Objekt-${i}`,is_file:true}));entries.push({name:"Link",is_symlink:true},{name:"�",safely_decoded:false,is_file:true});
-      createFileInformationUi({panes:{left:{provider:"local",path:"/mock/quelle"}},selectedEntries:()=>entries}).open("left");
+      createFileInformationUi({panes:{left:{provider:"local",path:"/mock/quelle"}},selectedEntries:()=>entries}).open("left", document.querySelector("#inspector-body"));
     });
-    const dialog=page.getByRole("dialog",{name:"Informationen · 43 Objekte"}),editor=dialog.locator('[data-file-info-editor="locked"]');
+    const dialog=page.getByRole("region",{name:"Informationen · 43 Objekte"}),editor=dialog.locator('[data-file-info-editor="locked"]');
     await editor.locator("summary").click();await editor.getByRole("navigation",{name:"Dateisperre",exact:true}).getByText("Seite 1 von 2",{exact:true}).waitFor();assert.equal(await editor.locator(".file-info-tag-objects > li").count(),40);
     await editor.getByRole("button",{name:"Weitere Objekte",exact:true}).click();await editor.getByText(/Link bleibt unverändert/).waitFor();await editor.getByRole("button",{name:"Bei allen 42 aktivieren",exact:true}).click();await editor.getByRole("button",{name:"Änderung abbrechen",exact:true}).click();
     const report=dialog.getByRole("region",{name:"Ergebnis der Änderung der Dateisperre"});await report.getByText("0 von 42 bestätigt · Seite 1 von 2",{exact:true}).waitFor();assert.equal(await report.locator("b").count(),0);await report.getByRole("button",{name:"Weiter",exact:true}).click();await report.getByText("0 von 42 bestätigt · Seite 2 von 2",{exact:true}).waitFor();

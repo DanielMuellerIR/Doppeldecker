@@ -1,11 +1,9 @@
-// Informationsdialog und gewöhnliche Metadatenänderungen für die aktuelle Pane-Auswahl.
+// Inspektor und gewöhnliche Metadatenänderungen für die aktuelle Pane-Auswahl.
 //
 // Metadaten stammen aus dem gebundenen Listing oder bestätigten Backendänderungen. Ordnerinhalte kommen aus derselben fenster- und panegebundenen Größenmessung
 // wie die Größenspalte; partielle Resultate werden nie zu einer exakten Summe erklärt.
 
-import { fileGlyph, glyph } from "./glyphs.js";
 import { formatNumber, t, tn } from "./i18n.js";
-import { hideModal, showOwnedModal } from "./modal.js";
 import { invoke } from "./tauri-api.js";
 import { createFinderCommentEditor } from "./file-information-comments.js";
 import { createFileFlagEditor } from "./file-information-flags.js";
@@ -263,7 +261,23 @@ function issueHtml(entries) {
 export function createFileInformationUi({ panes, selectedEntries, requestDirectorySizes, refreshPane, showDock }) {
   /** @type {FileInformationSnapshot | null} */
   let current = null;
-  let modalToken = null;
+  let body = null;
+  const expanded = new Map();
+  /** @type {FileInformationSnapshot | null} */
+  let pendingEdit = null;
+  const editProgress = $("#property-edit-progress");
+  const cancelEditButton = $("#btn-cancel-property-edit");
+  function cancelEdit() {
+    const requestId = pendingEdit?.propertyRequestId;
+    if (requestId == null) return false;
+    void invoke("cancel_file_property_edit", { requestId }).catch(error =>
+      showDock?.(escapeHtml(error.message || String(error)), { closable: true }));
+    return true;
+  }
+  cancelEditButton?.addEventListener("click", cancelEdit);
+
+  let refreshingPane = false;
+  let adminStatusSequence = 0;
   let active = false;
   let propertyBusy = false;
 
@@ -321,28 +335,35 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     </details>`;
   }
   async function loadAdministratorStatus(snapshot = current, { clearMessage = false } = {}) {
+    const sequence = ++adminStatusSequence;
     try {
       const status = await invoke("get_metadata_admin_status");
-      if (current !== snapshot || !active || !currentScopeMatches()) return;
+      if (sequence !== adminStatusSequence || current !== snapshot || !currentScopeMatches()) return;
       snapshot.adminStatus = status;
       if (clearMessage) snapshot.adminMessage = "";
       refresh();
     } catch (error) {
-      if (current !== snapshot || !active) return;
+      if (sequence !== adminStatusSequence || current !== snapshot) return;
       snapshot.adminMessage = error.message || String(error); refresh();
     }
   }
   /** @param {boolean} enabled */
   async function changeAdministratorService(enabled) {
     if (propertyBusy || !currentScopeMatches()) return;
-    const snapshot = current; propertyBusy = true;
+    const snapshot = current;
+    propertyBusy = true;
+    adminStatusSequence++;
     snapshot.propertyKind = "administrator";
     snapshot.propertyRequestId = null;
     snapshot.adminMessage = enabled ? t("tools.fileInfo.admin.enabling") : t("tools.fileInfo.admin.disabling");
     refresh();
     try { snapshot.adminStatus = await invoke("set_metadata_admin_service", { enabled }); snapshot.adminMessage = ""; }
     catch (error) { snapshot.adminMessage = error.message || String(error); }
-    finally { propertyBusy = false; if (current === snapshot && active) { await loadAdministratorStatus(snapshot); refresh(); } }
+    finally {
+      propertyBusy = false;
+      if (current === snapshot) await loadAdministratorStatus(snapshot);
+      else if (current) loadCapabilities(current);
+    }
   }
 
   function permissionEditorHtml() {
@@ -415,10 +436,6 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const entries = current.entries;
     const single = entries.length === 1;
     const unsafe = entries.some(entry => !isEntryNameSafe(entry));
-    const name = single
-      ? (unsafe ? t("tools.fileInfo.undecodableTag", { name: entries[0].name }) : entries[0].name)
-      : tn("tools.fileInfo.count.objects", entries.length);
-    const icon = single ? fileGlyph(entries[0], { provider: current.provider, path: current.parent }) : glyph("table");
     // Ein verlustbehafteter Anzeigename darf niemals als eindeutiger Dateipfad
     // ausgegeben werden: Zwei verschiedene Byte-Namen können gleich aussehen.
     const path = single && !unsafe
@@ -434,11 +451,9 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     const detailEntries = entries.length > 1
       ? entries
       : folderDetails.filter(entry => entry.directorySize?.status === "partial");
-    return `<div class="file-info-heading">
-      <span class="file-info-icon" aria-hidden="true">${icon.outerHTML}</span>
-      <div><strong>${escapeHtml(name)}</strong><span>${escapeHtml(selectionKind(entries))}</span></div>
-    </div>
+    return `${single && unsafe ? `<p class="file-info-note">${escapeHtml(t("tools.fileInfo.undecodableTag", { name: entries[0].name }))}</p>` : ""}
     <dl class="file-info-grid">
+      ${row(t("tools.fileInfo.row.kind"), selectionKind(entries))}
       ${row(t("tools.fileInfo.row.path"), path)}
       ${row(t("tools.fileInfo.row.location"), providerText(current))}
       ${current.provider === "local" ? "" : row(t("tools.fileInfo.row.session"), current.sessionGeneration == null ? "—" : String(current.sessionGeneration))}
@@ -451,6 +466,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       ${row(t("tools.fileInfo.row.permissions"), permissionsText(entries))}
       ${hardLinks}
     </dl>
+    ${pendingEdit && current !== pendingEdit ? `<button type="button" class="btn ghost" data-file-info-property-cancel="pending">${escapeHtml(t("tools.fileInfo.common.cancelEdit"))} · ${escapeHtml(pendingEdit.entries[0].name)}</button>` : ""}
     ${!current.propertyCapabilities ? `<p class="file-info-note" role="status">${escapeHtml(current.propertyCapabilitiesError || t("tools.fileInfo.loadingCapabilities"))}</p>` : !current.propertyCapabilities.permissions ? `<p class="file-info-note">${(current.propertyCapabilities.limitations || []).map(escapeHtml).join(" ")}</p>` : ""}
     ${permissionEditorHtml()}
     ${ownershipEditorHtml()}
@@ -489,31 +505,49 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
   }
 
   function refresh() {
-    if (!current || !modalToken || !active || $("#modal").hidden) return;
-    const body = $("#modal-body");
+    if (!current || !active) return;
     const focused = document.activeElement;
     const restoreBodyFocus = body.contains(focused);
     const editors = [...body.querySelectorAll(".file-info-editor")].map(editor => ({
-      kind: editor.dataset.fileInfoEditor, open: editor.open,
+      kind: editor.dataset.fileInfoEditor, open: editor.open, draft: !editor.querySelector(".file-info-draft").hidden,
       fields: [...editor.querySelectorAll("input, select, textarea")].map(input => ({ id: input.id, value: input.value,
         checked: input.checked, start: input.selectionStart, end: input.selectionEnd })),
-      focus: editor.contains(focused) ? focused.id ? `#${focused.id}` : focused.matches("summary") ? "summary" : "[data-file-info-edit-action]" : null,
+      focus: editor.contains(focused) ? focused : null,
     }));
     body.innerHTML = bodyHtml();
     body.onclick = handleBodyClick;
     commentEditor.connect(body);
+    // Nur der Aufklappzustand gilt auch für das nächste Objekt. Entwürfe,
+    // Rekursion und Administratorfreigabe bleiben an diese Auswahl gebunden.
+    for (const editor of body.querySelectorAll(".file-info-editor")) {
+      editor.open = expanded.get(editor.dataset.fileInfoEditor) ?? false;
+      const hint = document.createElement("p");
+      hint.className = "file-info-draft";
+      hint.textContent = t("tools.fileInfo.draft");
+      hint.hidden = true;
+      editor.querySelector("summary").after(hint);
+    }
     let restoredEditorFocus = null;
     for (const saved of editors) {
       const editor = body.querySelector(`[data-file-info-editor="${saved.kind}"]`);
       if (!editor) continue;
       editor.open = saved.open;
+      editor.querySelector(".file-info-draft").hidden = !saved.draft;
       for (const field of saved.fields) {
         const input = editor.querySelector(`#${field.id}`);
         if (!input) continue;
         input.value = field.value; input.checked = field.checked;
         if (field.start != null) input.setSelectionRange(field.start, field.end);
       }
-      if (saved.focus) restoredEditorFocus = editor.querySelector(saved.focus);
+      if (saved.focus) {
+        const old = saved.focus;
+        const match = old.id ? editor.querySelector("#" + old.id)
+          : [...editor.querySelectorAll("summary, button, [role=status]")].find(node =>
+            node.tagName === old.tagName && node.textContent === old.textContent &&
+            node.getAttribute("aria-label") === old.getAttribute("aria-label"));
+        restoredEditorFocus = match && !match.disabled && !match.hidden ? match : editor.querySelector("summary");
+        if (restoredEditorFocus.matches("[role=status]")) restoredEditorFocus.tabIndex = -1;
+      }
     }
     if (propertyBusy) for (const control of body.querySelectorAll("button:not([data-file-info-property-cancel]), input, select, textarea")) control.disabled = true;
     if (restoredEditorFocus && !restoredEditorFocus.disabled) {
@@ -521,21 +555,24 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     } else if (restoreBodyFocus) {
       // Der Größenstart ersetzt den gerade fokussierten Berechnen-Knopf durch
       // seinen deaktivierten Ladezustand. Der Fokus bleibt dann am nächsten
-      // bedienbaren Element des Modals statt auf den Dokumentrumpf zu fallen.
+      // bedienbaren Element im Inspektor.
       const target = body.querySelector("[data-file-info-calculate]:not([disabled])")
-        || $("#modal .modal-buttons button:not([disabled])");
+        || body.querySelector("summary") || body;
       target?.focus({ preventScroll: true });
     }
   }
 
   function close() {
-    if (propertyBusy) return false;
-    const token = modalToken;
-    if (!token || !hideModal(token)) return false;
+    if (!body) return false;
+    for (const editor of body.querySelectorAll(".file-info-editor")) {
+      expanded.set(editor.dataset.fileInfoEditor, editor.open);
+    }
+    body.onclick = null;
+    body.oninput = null;
+    body.replaceChildren();
     active = false;
-    modalToken = null;
+    body = null;
     current = null;
-    $("#modal .modal").classList.remove("file-information-modal");
     return true;
   }
 
@@ -546,11 +583,10 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       const snapshot = current;
       const kind = editor.dataset.fileInfoEditor;
       requestAnimationFrame(() => {
-        if (!active || current !== snapshot) return;
-        const body = $("#modal-body");
+        if (!active || current !== snapshot || body.closest("[hidden]")) return;
         const expanded = body.querySelector(`details[data-file-info-editor="${kind}"]`);
         if (expanded?.open) {
-          expanded.scrollIntoView({ block: expanded.offsetHeight <= body.clientHeight ? "nearest" : "start" });
+          expanded.scrollIntoView({ block: expanded.offsetHeight <= $("#inspector-body").clientHeight ? "nearest" : "start" });
         }
       });
       return;
@@ -563,10 +599,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       void invoke("open_metadata_admin_settings").catch(error => { if (current !== snapshot || !active) return; snapshot.adminMessage = error.message || String(error); refresh(); }); return;
     }
     if (event.target.closest("[data-file-info-property-cancel]")) {
-      const requestId = current?.propertyRequestId;
-      if (propertyBusy && requestId != null) {
-        void invoke("cancel_file_property_edit", { requestId }).catch(error => showDock?.(error.message || String(error), { closable: true }));
-      }
+      cancelEdit();
       return;
     }
     if (tagEditor.click(event) || visibilityEditor.click(event) || flagEditors.some(editor => editor.click(event)) || commentEditor.click(event)) return;
@@ -578,7 +611,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       current[`${kind}Page`] = Math.max(0, Math.min(Math.ceil(current[`${kind}Report`].length / 40) - 1,
         (current[`${kind}Page`] || 0) + Number(pageButton.dataset.fileInfoPermissionPage)));
       refresh();
-      const report = $("#modal-body").querySelector(`[data-file-info-report="${kind}"]`)?.closest("section");
+      const report = body.querySelector(`[data-file-info-report="${kind}"]`)?.closest("section");
       const next = report?.querySelector(`[data-file-info-permission-page="${pageButton.dataset.fileInfoPermissionPage}"]:not([disabled])`)
         || report?.querySelector("[data-file-info-permission-page]:not([disabled])");
       next?.focus({ preventScroll: true });
@@ -592,7 +625,7 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     if (!event.target.closest("[data-file-info-calculate]")) return;
     if (!currentScopeMatches()) {
       // Die Pane kann durch `connections-updated` synchron auf einen anderen
-      // Endpunkt wechseln, während dieser Dialog offen bleibt. Der alte Dialog
+      // Endpunkt wechseln, während der Inspektor offen bleibt. Die alte Auswahl
       // darf den einzigen Größenlauf der neuen Pane nicht ersetzen.
       close();
       return;
@@ -667,10 +700,15 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     if (propertyBusy || !currentScopeMatches()) return;
     const snapshot = current;
     propertyBusy = true;
+    pendingEdit = snapshot;
     snapshot.propertyKind = kind;
     const requestId = crypto.randomUUID();
     snapshot.propertyRequestId = requestId;
-    const controls = [...$("#modal").querySelectorAll("button:not([data-file-info-property-cancel]), input, select, textarea")].map(control => [control, control.disabled]);
+    if (editProgress) {
+      $("#property-edit-status").textContent = progressText;
+      editProgress.hidden = false;
+    }
+    const controls = [...body.querySelectorAll("button:not([data-file-info-property-cancel]), input, select, textarea")].map(control => [control, control.disabled]);
     for (const [control] of controls) control.disabled = true;
     $(`[data-file-info-property-cancel="${kind}"]`).hidden = false;
     snapshot[`${kind}Status`] = progressText;
@@ -684,6 +722,10 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       for (const row of report) {
         const entry = snapshot.entries.find(entry => entry.name === row.name);
         if (entry) updateEntry(entry, row);
+      }
+      if (current === snapshot && report.every(row => !row.code)) {
+        const hint = body.querySelector(`[data-file-info-editor="${kind}"] .file-info-draft`);
+        if (hint) hint.hidden = true;
       }
       snapshot[`${kind}Report`] = report; snapshot[`${kind}Page`] = 0; snapshot[`${kind}Status`] = "";
       const label = kind === "permission" ? t("tools.fileInfo.dock.permission")
@@ -702,43 +744,62 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
         { closable: true },
       );
       if (current === snapshot && currentScopeMatches()) refresh();
-      if (panes[snapshot.side].provider === snapshot.provider && panes[snapshot.side].path === snapshot.parent) await refreshPane?.(snapshot.side);
+      // Nur den noch sichtbaren Endpunkt nachladen. Dabei die gerade
+      // bestätigte Bilanz und weitere Entwürfe derselben Auswahl erhalten.
+      if (scopeMatches(snapshot)) {
+        refreshingPane = true;
+        await refreshPane?.(snapshot.side);
+      }
       return report;
     } catch (error) {
       if (current === snapshot && active) {
         snapshot[`${kind}Status`] = error.message || String(error);
         $(`[data-file-info-${kind}-status]`).textContent = snapshot[`${kind}Status`];
+      } else {
+        showDock?.(escapeHtml(error.message || String(error)), { closable: true });
       }
     } finally {
+      refreshingPane = false;
+      pendingEdit = null;
+      if (editProgress) editProgress.hidden = true;
       propertyBusy = false;
       if (current === snapshot && active) {
+        const restoreFocus = body.contains(document.activeElement);
         for (const [control, disabled] of controls) if (control.isConnected) control.disabled = disabled;
         refresh();
-        if (snapshot[`${kind}Status`]) {
+        if (restoreFocus && snapshot[`${kind}Status`]) {
           const failureStatus = $(`[data-file-info-${kind}-status]`);
           failureStatus.tabIndex = -1;
           failureStatus.focus();
           failureStatus.scrollIntoView({ block: "nearest" });
-        } else {
-          ($(`[data-file-info-editor="${kind}"] summary`) || $("#modal .modal-buttons button"))?.focus({ preventScroll: true });
+        } else if (restoreFocus) {
+          body.querySelector(`[data-file-info-editor="${kind}"] summary`)?.focus({ preventScroll: true });
         }
-      }
+      } else if (current) loadCapabilities(current);
     }
   }
 
+  function scopeMatches(snapshot) {
+    const pane = panes[snapshot.side];
+    return Boolean(pane) && !pane.navigationPending
+      && pane.provider === snapshot.provider
+      && pane.profileId === snapshot.profileId
+      && pane.profileRevision === snapshot.profileRevision
+      && pane.sessionGeneration === snapshot.sessionGeneration
+      && pane.path === snapshot.parent;
+  }
+
   function currentScopeMatches() {
-    if (!current) return false;
-    const pane = panes[current.side];
-    return Boolean(pane)
-      && pane.provider === current.provider
-      && pane.profileId === current.profileId
-      && pane.profileRevision === current.profileRevision
-      && pane.sessionGeneration === current.sessionGeneration
-      && pane.path === current.parent;
+    if (!current || !scopeMatches(current)) return false;
+    const selected = selectedEntries(current.side);
+    const names = new Set(current.entries.map(entry => entry.name));
+    return names.size === current.entries.length && selected.length === names.size
+      && selected.every(entry => names.delete(entry.name));
   }
 
   /** @param {PaneSide} side */
-  function open(side) {
+  function open(side, target) {
+    close();
     const pane = panes[side];
     const entries = selectedEntries(side).map(cloneEntry);
     if (!pane || !entries.length) return;
@@ -755,34 +816,29 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
       entries,
     };
     current = snapshot;
-    active = false;
-    modalToken = showOwnedModal("file-information", token => {
-      modalToken = token;
-      current = snapshot;
-      active = true;
-      const modal = $("#modal .modal");
-      modal.classList.remove("quarantine-modal", "real-mode-modal");
-      modal.classList.add("file-information-modal");
-      $("#modal-title").textContent = entries.length === 1
-        ? t("tools.fileInfo.modalTitleSingle", { name: entries[0].name })
-        : t("tools.fileInfo.modalTitleMulti", { objects: tn("tools.fileInfo.count.objects", entries.length) });
-      const body = $("#modal-body");
-      body.innerHTML = bodyHtml();
-      body.onclick = handleBodyClick;
-      commentEditor.connect(body);
-      const buttons = $("#modal .modal-buttons");
-      buttons.replaceChildren();
-      const closeButton = document.createElement("button");
-      closeButton.type = "button";
-      closeButton.className = "btn primary";
-      closeButton.textContent = t("tools.common.close");
-      closeButton.addEventListener("click", close);
-      buttons.appendChild(closeButton);
-      return {
-        focusTarget: body.querySelector("[data-file-info-calculate]:not([disabled])") || closeButton,
-        onEscape: close,
-      };
-    });
+    body = target;
+    active = true;
+    body.setAttribute("role", "region");
+    body.setAttribute("aria-label", entries.length === 1
+      ? t("tools.fileInfo.modalTitleSingle", { name: entries[0].name })
+      : t("tools.fileInfo.modalTitleMulti", { objects: tn("tools.fileInfo.count.objects", entries.length) }));
+    body.tabIndex = -1;
+    body.oninput = event => {
+      const editor = event.target.closest(".file-info-editor");
+      if (!editor || event.target.matches("#file-info-recursive, [id^=file-info-admin-]")) return;
+      const hint = editor.querySelector(".file-info-draft");
+      if (hint.hidden) {
+        hint.hidden = false;
+        if (editor.offsetHeight <= $("#inspector-body").clientHeight) editor.scrollIntoView({ block: "nearest" });
+        else event.target.scrollIntoView({ block: "nearest" });
+      }
+    };
+    refresh();
+    if (!propertyBusy) loadCapabilities(snapshot);
+  }
+
+  /** @param {FileInformationSnapshot} snapshot */
+  function loadCapabilities(snapshot) {
     void invoke("get_file_property_capabilities", { provider: snapshot.provider }).then(capabilities => {
       if (current !== snapshot || !active || !currentScopeMatches()) return;
       snapshot.propertyCapabilities = capabilities;
@@ -798,17 +854,25 @@ export function createFileInformationUi({ panes, selectedEntries, requestDirecto
     });
   }
 
-  function onDirectorySizeChange(side, entry) {
-    if (!current || side !== current.side || !entry) return;
+  function onDirectorySizeChange(side, entries) {
+    if (!current || side !== current.side) return;
     if (!currentScopeMatches()) {
       close();
       return;
     }
-    const index = current.entries.findIndex(item => item.name === entry.name);
-    if (index < 0) return;
-    current.entries[index].directorySize = cloneEntry(entry).directorySize;
-    refresh();
+    const changed = new Map(Array.from(entries, entry => [entry.name, entry]));
+    let refreshNeeded = false;
+    for (const entry of current.entries) {
+      const updated = changed.get(entry.name);
+      if (!updated) continue;
+      entry.directorySize = cloneEntry(updated).directorySize;
+      refreshNeeded = true;
+    }
+    if (refreshNeeded) refresh();
   }
 
-  return { close, onDirectorySizeChange, open };
+  return {
+    close, onDirectorySizeChange, open, refresh,
+    retainsSelection: side => refreshingPane && current === pendingEdit && current?.side === side && currentScopeMatches(),
+  };
 }

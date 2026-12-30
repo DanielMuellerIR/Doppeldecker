@@ -3,7 +3,7 @@
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("pair.json");
         let mut inherited = BaselineStore::open(&path).unwrap();
-        let parent_descriptor = inherited.process_lock.try_clone().unwrap();
+        let parent_descriptor = inherited.process_lock.as_ref().unwrap().try_clone().unwrap();
         // Simuliert die abweichende PID eines geerbten Objekts, während ein
         // Deskriptor des ursprünglichen Besitzers dieselbe flock-Bindung hält.
         inherited.lock_owner ^= 1;

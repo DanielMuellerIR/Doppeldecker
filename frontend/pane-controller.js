@@ -11,8 +11,10 @@ import { createPaneTabsView } from "./pane-tabs-ui.js";
 import {
   directorySizeDisplayText,
   directorySizeEligible,
+  knownDirectorySize,
   optionId,
   renderPaneRows,
+  updatePaneRowSelection,
   rowHeightForPane,
   VIRTUALIZE_AFTER,
 } from "./pane-rows.js";
@@ -55,6 +57,12 @@ function makePane() {
     parent: null,
     entries: [],
     allEntries: [],
+    directoriesByName: new Map(),
+    allDirectoryCount: 0,
+    directoryCount: 0,
+    directorySizeEntries: new Set(),
+    frame: null,
+    footerSelection: null,
     filterOpen: false,
     filterText: "",
     filterKind: "all",
@@ -108,6 +116,8 @@ export function createPaneController({
   invalidateQuarantineBadge,
   onDirectorySizeChange = () => {},
   onPanesChanged = () => {},
+  navigateFolder = null,
+  availableSpace = () => null,
   onStateChanged = () => {},
   onSelectionChanged = () => {},
   onGlobalPreferenceChange = () => {},
@@ -132,7 +142,7 @@ export function createPaneController({
     onDirectorySizeDone,
     onDirectorySizeError,
   } = createPaneDirectorySizes({
-    panes, onDirectorySizeChange, onGlobalPreferenceChange, renderDirectorySizeChange, showError,
+    panes, onGlobalPreferenceChange, renderDirectorySizeChange, showError,
   });
 
   function saveActiveTab(pane) {
@@ -157,7 +167,6 @@ export function createPaneController({
     tab.scrollTop = pane.listing?.scrollTop || 0;
     tab.sort = { ...pane.sort };
     tab.viewOptions = structuredClone(pane.viewOptions);
-    tab.runtime.entries = pane.allEntries;
     tab.runtime.displayName = pane.displayNames?.get(pane.path);
   }
 
@@ -376,6 +385,11 @@ export function createPaneController({
     pane.parent = null;
     pane.entries = [];
     pane.allEntries = [];
+    pane.directoriesByName = new Map();
+    pane.allDirectoryCount = 0;
+    pane.directoryCount = 0;
+    pane.directorySizeEntries.clear();
+    pane.footerSelection = null;
     pane.filterOpen = false;
     pane.filterText = "";
     pane.filterKind = "all";
@@ -398,17 +412,11 @@ export function createPaneController({
   }
 
   function sortValue(entry, key) {
-    if (key === "name") return entry.displayName || entry.name;
     if (key === "size") {
       // Nur eine abgeschlossene Bilanz ohne Auslassungen wird nach Bytes sortiert.
       // Beobachtete SFTP-Größen bleiben dabei sichtbar als Best Effort markiert; laufende,
       // fehlgeschlagene und partielle Werte bleiben in beiden Richtungen am Ende.
-      if (entry.is_dir) {
-        return ["complete", "observed"].includes(entry.directorySize?.status)
-          && Number.isFinite(entry.directorySize.bytes)
-          ? entry.directorySize.bytes
-          : null;
-      }
+      if (entry.is_dir) return knownDirectorySize(entry.directorySize);
       return Number.isFinite(entry.size) ? entry.size : null;
     }
     if (key === "kind") return fmtEntryKind(entry);
@@ -427,8 +435,11 @@ export function createPaneController({
 
   function sortEntries(entries, pane) {
     const { key, dir } = pane.sort;
+    const options = pane.viewOptions;
+    // Artbezeichnungen werden lokalisiert, weshalb sich die Aufbereitung pro
+    // Eintrag lohnt. Name und Zahlenfelder sind direkt verfügbar.
+    const kinds = key === "kind" ? new Map(entries.map(entry => [entry, fmtEntryKind(entry)])) : null;
     return entries.slice().sort((a, b) => {
-      const options = pane.viewOptions;
       if (options.foldersFirst) {
         if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
         // Alphabetisch ist bewusst eine Unteroption des zusammenhängenden
@@ -438,8 +449,9 @@ export function createPaneController({
           return compareEntryNames(a, b);
         }
       }
-      const left = sortValue(a, key);
-      const right = sortValue(b, key);
+      if (key === "name") return compareEntryNames(a, b) * dir;
+      const left = kinds ? kinds.get(a) : sortValue(a, key);
+      const right = kinds ? kinds.get(b) : sortValue(b, key);
       const leftMissing = left == null || left === "";
       const rightMissing = right == null || right === "";
       // Unbekannte Providerwerte bleiben in beiden Richtungen am Ende. Andernfalls
@@ -463,6 +475,7 @@ export function createPaneController({
     // Navigation besitzt Vorrang, auch solange Home noch seinen Zielpfad auflöst.
     if (opts.passive && pane.navigationPending) return false;
     const seq = ++pane.loadSeq;
+    pane.selectionHandoff = Boolean(opts.duplicateHandoff || opts.revealName);
     pane.navigationPending = opts.push !== false || path !== pane.path
       || opts.historyPosition != null || Boolean(opts.tabRestore);
     if (opts.push !== false || path !== pane.path || opts.historyPosition != null) {
@@ -513,7 +526,7 @@ export function createPaneController({
       // einmal kurz ansprechen und seine Sitzung dabei lazy öffnen.
       if (seq !== pane.loadSeq) return false;
       const listing = requestedProvider === "local"
-        ? await scanDir({ path: requestedPath, showHidden: requestedOptions.showHidden })
+        ? await scanDir({ path: requestedPath, showHidden: requestedOptions.showHidden, duplicateHandoff: opts.duplicateHandoff })
         : await scanRemoteDir(requestedProvider, {
           profileId: requestedProfileId,
           profileRevision: requestedProfileRevision,
@@ -540,6 +553,18 @@ export function createPaneController({
           .quarantine_capabilities
         : null;
       if (seq !== pane.loadSeq) return false;
+      const observed = opts.duplicateHandoff ? new Set(listing.verified_duplicate_names || []) : null;
+      if (observed && (listing.path !== requestedPath || !listing.entries.some(entry => observed.has(entry.name)))) {
+        // Bei einer veralteten Übergabe weder navigieren noch auf irgendeine
+        // andere Cursorzeile zurückfallen. Der bestehende Pane-Ort bleibt aktiv.
+        opts.onSelectionRestored(0);
+        if (tabRead) pane.tabs.finishRead(tabRead, () => {});
+        pane.navigationPending = false;
+        renderTabs(side);
+        onPanesChanged();
+        startAutomaticDirectorySizes(side);
+        return false;
+      }
       if (leaveInspection) {
         delete activeTab.runtime.generatedSource;
         pane.history = [listing.path];
@@ -583,20 +608,37 @@ export function createPaneController({
           anchorName: pane.entries[pane.anchor]?.name,
           scrollTop: pane.listing?.scrollTop || 0 }
         : null);
-      if (!refreshingVisibleLocation) {
-        pane.filterOpen = false;
+      if (!refreshingVisibleLocation) pane.filterOpen = false;
+      if (!refreshingVisibleLocation || observed || opts.revealName) {
         pane.filterText = "";
         pane.filterKind = "all";
       }
       pane.allEntries = sortEntries(listing.entries, pane);
       pane.entries = pane.allEntries;
+      pane.directoriesByName = new Map();
+      pane.allDirectoryCount = 0;
+      pane.directorySizeEntries.clear();
+      for (const entry of pane.allEntries) {
+        if (entry.is_dir) pane.allDirectoryCount += 1;
+        if (directorySizeEligible(entry) && !pane.directoriesByName.has(entry.name)) {
+          pane.directoriesByName.set(entry.name, entry);
+        }
+      }
       restoreCursor(pane, keepSelName);
       if (viewRestore) {
         const saved = viewRestore;
         const selectedNames = new Set(saved.selectedNames);
-        pane.sel = new Set(pane.entries.flatMap((entry, index) => selectedNames.has(entry.name) ? [index] : []));
-        pane.cursor = Math.max(0, pane.entries.findIndex(entry => entry.name === saved.cursorName));
-        pane.anchor = Math.max(0, pane.entries.findIndex(entry => entry.name === saved.anchorName));
+        pane.sel = new Set();
+        for (const [index, entry] of pane.entries.entries()) {
+          if (selectedNames.has(entry.name) && (!observed || observed.has(entry.name))) pane.sel.add(index);
+        }
+        if (observed) {
+          pane.cursor = pane.sel.values().next().value ?? -1;
+          pane.anchor = pane.cursor;
+        } else {
+          pane.cursor = Math.max(0, pane.entries.findIndex(entry => entry.name === saved.cursorName));
+          pane.anchor = Math.max(0, pane.entries.findIndex(entry => entry.name === saved.anchorName));
+        }
       }
       pane.typeBuffer = "";
       applyFilter(side, { renderNow: false });
@@ -604,8 +646,9 @@ export function createPaneController({
       if (viewRestore) {
         pane.listing.scrollTop = viewRestore.scrollTop;
         renderRows(side);
+        if (observed) scrollCursorIntoView(side);
       }
-      if (tabRead) pane.tabs.finishRead(tabRead, tab => { tab.runtime.entries = pane.allEntries; });
+      if (tabRead) pane.tabs.finishRead(tabRead, () => {});
       saveActiveTab(pane);
       renderTabs(side);
       onStateChanged();
@@ -644,6 +687,21 @@ export function createPaneController({
       if (side === targetSide() && panes.left.path && panes.right.path) refreshQuarantineBadge();
       if (seq === pane.loadSeq) pane.navigationPending = false;
       onPanesChanged();
+      if (observed || opts.revealName) {
+        // Erst nach dem abschließenden Listenvergleich bestätigen. Der
+        // normale Filter-Fallback darf keine fremde Datei zum Treffer machen.
+        pane.sel = new Set(pane.entries.flatMap((entry, index) =>
+          (observed ? observed.has(entry.name)
+            : entry.name === opts.revealName && isEntryNameSafe(entry)) ? [index] : []));
+        pane.cursor = pane.sel.values().next().value ?? -1;
+        pane.anchor = pane.cursor;
+        renderRows(side);
+        updatePaneFooter(pane);
+        onSelectionChanged(side);
+        saveActiveTab(pane);
+        if (pane.sel.size) scrollCursorIntoView(side);
+        opts.onSelectionRestored?.(pane.sel.size);
+      }
       return true;
     } catch (error) {
       if (seq !== pane.loadSeq) return false;
@@ -663,17 +721,33 @@ export function createPaneController({
       }
       return false;
     } finally {
-      if (seq === pane.loadSeq) pane.navigationPending = false;
+      if (seq === pane.loadSeq) {
+        pane.navigationPending = false;
+        pane.selectionHandoff = false;
+      }
     }
   }
 
   function revealEntry(side, parent, name, isHidden = false) {
     const pane = panes[side];
     clearFilter(side);
-    return loadPane(side, parent, { keepSelName: name, tabRestore: {
+    return loadPane(side, parent, { keepSelName: name, revealName: name, tabRestore: {
       selectedNames: [name], cursorName: name, anchorName: name, scrollTop: 0,
       viewOptions: { ...pane.viewOptions, showHidden: pane.viewOptions.showHidden || isHidden || name.startsWith(".") },
     } });
+  }
+
+  function revealAnalysisSelection(side, parent, files, duplicateHandoff) {
+    const pane = panes[side];
+    const selectedNames = files.map(file => file.name);
+    let found = null;
+    return loadPane(side, parent, {
+      duplicateHandoff, onSelectionRestored: count => { found = count; },
+      tabRestore: {
+        selectedNames, cursorName: selectedNames[0], anchorName: selectedNames[0], scrollTop: 0,
+        viewOptions: { ...pane.viewOptions, showHidden: true },
+      },
+    }).then(() => found);
   }
 
   function restoreCursor(pane, keepSelName) {
@@ -748,42 +822,85 @@ export function createPaneController({
     panes[side].columns?.refreshDefaults();
   }
 
-  function resortPane(side) {
+  function resortPane(side, { preserveAnchor = false } = {}) {
     const pane = panes[side];
     pane.allEntries = sortEntries(pane.allEntries, pane);
     applyFilter(side, { renderNow: false });
-    pane.anchor = pane.cursor;
+    if (!preserveAnchor) pane.anchor = pane.cursor;
+  }
+
+  // Suchschlüssel entstehen erst bei Bedarf. Der WeakMap gehören keine
+  // Listings, die nach einem Ortswechsel ansonsten freigegeben werden können.
+  const searchKeys = new WeakMap();
+  function entrySearchKeys(entry) {
+    let keys = searchKeys.get(entry);
+    if (!keys) {
+      keys = [normalizeSearchText(entry.name), entry.displayName ? normalizeSearchText(entry.displayName) : ""];
+      searchKeys.set(entry, keys);
+    }
+    return keys;
   }
 
   function filteredEntries(pane) {
     const query = normalizeSearchText(pane.filterText.trim());
-    return pane.allEntries.filter(entry =>
-      (!query || normalizeSearchText(entry.name).includes(query)
-        || (entry.displayName != null && normalizeSearchText(entry.displayName).includes(query)))
-      && (pane.filterKind === "all"
-        || (pane.filterKind === "files" && entry.is_file)
-        || (pane.filterKind === "folders" && entry.is_dir)));
+    const kind = pane.filterKind;
+    if (!query && kind === "all" && !pane.hideMatches) {
+      pane.directoryCount = pane.allDirectoryCount;
+      return pane.allEntries;
+    }
+    let directories = 0;
+    const entries = pane.allEntries.filter(entry => {
+      if (pane.hideMatches && pane.comparison?.get(entry)?.kind === "match") return false;
+      if ((kind === "files" && !entry.is_file) || (kind === "folders" && !entry.is_dir)) return false;
+      if (query) {
+        const [name, label] = entrySearchKeys(entry);
+        if (!name.includes(query) && !label.includes(query)) return false;
+      }
+      if (entry.is_dir) directories += 1;
+      return true;
+    });
+    pane.directoryCount = directories;
+    return entries;
   }
 
-  function applyFilter(side, { renderNow = true } = {}) {
+  function applyFilter(side, { renderNow = true, preserveScroll = false } = {}) {
     const pane = panes[side];
-    const cursorEntry = pane.entries[pane.cursor];
-    const anchorEntry = pane.entries[pane.anchor];
-    const selected = new Set([...pane.sel].map(index => pane.entries[index]));
+    const previous = pane.entries;
+    const scrollTop = preserveScroll ? pane.listing.scrollTop : 0;
+    const rowHeight = preserveScroll ? rowHeightForPane(pane.el) : 1;
+    const topEntry = previous[Math.floor(scrollTop / rowHeight)];
     pane.entries = filteredEntries(pane);
-    pane.cursor = Math.max(0, pane.entries.indexOf(cursorEntry));
-    pane.anchor = Math.max(0, pane.entries.indexOf(anchorEntry));
-    // Sortierung und Filterung ordnen dieselben Eintragsobjekte neu. Ihre
-    // Referenzen sind eindeutig, auch wenn ein unsicherer Rohname genauso aussieht
-    // wie ein echter UTF-8-Name. Anzeigenamen dürfen keine Auswahlidentität bilden.
-    // Ausgeblendete Zeilen gehören nie zur wirksamen Auswahl.
-    pane.sel = new Set(pane.entries.flatMap((entry, index) => selected.has(entry) ? [index] : []));
-    if (!pane.sel.size && pane.entries.length) pane.sel.add(pane.cursor);
+    if (pane.entries !== previous) {
+      const cursorEntry = previous[pane.cursor];
+      const anchorEntry = previous[pane.anchor];
+      const selected = new Set();
+      for (const index of pane.sel) selected.add(previous[index]);
+      pane.cursor = pane.selectionHandoff ? -1 : 0;
+      pane.anchor = pane.cursor;
+      pane.sel = new Set();
+      // Objektreferenzen bleiben beim Sortieren und Filtern eindeutig, auch wenn
+      // ein unsicherer Rohname genauso aussieht wie ein echter UTF-8-Name.
+      for (const [index, entry] of pane.entries.entries()) {
+        if (entry === cursorEntry) pane.cursor = index;
+        if (entry === anchorEntry) pane.anchor = index;
+        if (selected.has(entry)) pane.sel.add(index);
+      }
+    }
+    if (!pane.selectionHandoff && !pane.sel.size && pane.entries.length) pane.sel.add(pane.cursor);
     if (renderNow) {
       pane.typeBuffer = "";
       pane.typeTime = 0;
-      pane.listing.scrollTop = 0;
-      render(side);
+      renderFilter(pane);
+      if (preserveScroll) {
+        const nextTop = topEntry ? pane.entries.indexOf(topEntry) : -1;
+        renderRows(side);
+        pane.listing.scrollTop = nextTop < 0 ? scrollTop : nextTop * rowHeight + scrollTop % rowHeight;
+      } else {
+        pane.listing.scrollTop = 0;
+      }
+      renderRows(side);
+      updatePaneFooter(pane);
+      onSelectionChanged(side);
       onStateChanged();
     }
   }
@@ -811,16 +928,50 @@ export function createPaneController({
     applyFilter(side);
   }
 
-  /** Bei aktiver Größensortierung muss jedes Streaming-Ergebnis die Rohwertreihenfolge
-   * sofort neu bilden. In allen anderen Spalten reicht das billigere Zeilenrendern. */
-  function renderDirectorySizeChange(side) {
+  function schedulePaneFrame(side, { scroll = false, sizeEntries = null, sizeOrderChanged = false } = {}) {
     const pane = panes[side];
-    if (pane.sort.key === "size") {
-      resortPane(side);
-      render(side);
-    } else {
-      renderRows(side);
+    if (!pane.frame) {
+      pane.frame = { scroll: false, sizes: new Set(), sizeOrderChanged: false, listing: null };
+      requestAnimationFrame(() => {
+        const frame = pane.frame;
+        pane.frame = null;
+        const sizesChanged = frame.listing === pane.directoriesByName && frame.sizes.size > 0;
+        if (sizesChanged) {
+          const sort = frame.sizeOrderChanged && pane.sort.key === "size"
+            && !(pane.viewOptions.foldersFirst && pane.viewOptions.foldersAlphabetical);
+          if (sort) {
+            // Laufende, unvollständige und fehlende Werte bilden dieselbe
+            // Sortiergruppe. Nur geänderte sortierbare Größen können sie verlassen.
+            resortPane(side, { preserveAnchor: true });
+          }
+          renderRows(side, { measure: false });
+          if (pane.footerSelection && [...frame.sizes].some(entry => pane.footerSelection.folders.has(entry))) {
+            pane.footerSelection = null;
+          }
+          updatePaneFooter(pane);
+          onDirectorySizeChange(side, frame.sizes);
+          if (sort) onSelectionChanged(side);
+        } else if (frame.scroll && pane.entries.length > VIRTUALIZE_AFTER) {
+          renderRows(side, { measure: false, scrollOnly: true });
+        }
+        if (frame.scroll) onStateChanged();
+      });
     }
+    const frame = pane.frame;
+    frame.scroll ||= scroll;
+    if (sizeEntries) {
+      if (frame.listing !== pane.directoriesByName) {
+        frame.listing = pane.directoriesByName;
+        frame.sizes.clear();
+        frame.sizeOrderChanged = false;
+      }
+      for (const entry of sizeEntries) frame.sizes.add(entry);
+      frame.sizeOrderChanged ||= sizeOrderChanged;
+    }
+  }
+
+  function renderDirectorySizeChange(side, sizeEntries, sizeOrderChanged) {
+    schedulePaneFrame(side, { sizeEntries, sizeOrderChanged });
   }
 
   function applyViewOptions(side, { renderNow = true } = {}) {
@@ -854,20 +1005,77 @@ export function createPaneController({
         keepSelName: selected ? selected.name : null,
       });
     }
-    render(side);
+    renderSortedListing(side);
     onStateChanged();
   }
 
-  function renderRows(side) {
-    renderPaneRows(side, panes[side]);
+  function renderRows(side, options) {
+    const pane = panes[side];
+    renderPaneRows(side, pane, options);
+  }
+
+  function paneSelectionSize(pane) {
+    const cached = pane.footerSelection;
+    if (cached?.selection === pane.sel && cached.entries === pane.entries) return cached;
+    const summary = { selection: pane.sel, entries: pane.entries, known: 0, bytes: 0,
+      unknown: 0, approximate: false, folders: new Set() };
+    for (const index of pane.sel) {
+      const entry = pane.entries[index];
+      if (!entry) continue;
+      if (entry.is_dir) summary.folders.add(entry);
+      const bytes = entry.is_symlink ? null
+        : entry.is_dir ? knownDirectorySize(entry.directorySize)
+        : entry.is_file && Number.isFinite(entry.size) ? entry.size : null;
+      if (bytes == null || bytes < 0) {
+        summary.unknown += 1;
+      } else {
+        summary.known += 1;
+        summary.bytes += bytes;
+        summary.approximate ||= entry.directorySize?.status === "observed";
+      }
+    }
+    pane.footerSelection = summary;
+    return summary;
   }
 
   function updatePaneFooter(pane) {
-    const dirs = pane.entries.filter(entry => entry.is_dir).length;
+    const dirs = pane.directoryCount;
     const files = pane.entries.length - dirs;
-    $(".count", pane.el).textContent = `${tn("ws.pane.footer.dirs", dirs, { count: dirs })} · ${tn("ws.pane.footer.files", files, { count: files })}`
-      + (pane.filterText.trim() || pane.filterKind !== "all" ? ` · ${t("ws.pane.footer.filtered", { shown: pane.entries.length, total: pane.allEntries.length })}` : "")
-      + (pane.sel.size > 1 ? ` · ${t("ws.pane.footer.selected", { count: pane.sel.size })}` : "");
+    const parts = [tn("ws.pane.footer.dirs", dirs), tn("ws.pane.footer.files", files)];
+    if (pane.filterText.trim() || pane.filterKind !== "all" || pane.hideMatches) {
+      parts.push(t("ws.pane.footer.filtered", { shown: pane.entries.length, total: pane.allEntries.length }));
+    }
+    if (pane.sel.size > 0) {
+      parts.push(t("ws.pane.footer.selected", { count: pane.sel.size }));
+      const size = paneSelectionSize(pane);
+      if (size.known > 0) parts.push(`${size.approximate ? "≈ " : ""}${fmtEntrySize(size.bytes)}`);
+      if (size.unknown > 0) parts.push(tn("ws.pane.footer.unknownSize", size.unknown));
+    } else {
+      pane.footerSelection = null;
+    }
+    const count = $(".count", pane.el);
+    const text = parts.join(" · ");
+    if (count.textContent !== text) count.textContent = text;
+  }
+
+  function refreshPaneStatus() {
+    for (const side of ["left", "right"]) {
+      const pane = panes[side];
+      if (!pane.el) continue;
+      updatePaneFooter(pane);
+      const opposite = panes[side === "left" ? "right" : "left"];
+      const mount = availableSpace(opposite);
+      const status = $(".pane-target-space", pane.el);
+      status.hidden = !mount;
+      const size = mount ? fmtEntrySize(mount.available_bytes) : "";
+      const text = mount ? t("ws.pane.footer.oppositeFree", { size }) : "";
+      if (status.textContent !== text) status.textContent = text;
+      status.title = mount ? t("ws.pane.footer.oppositeFreeTitle",
+        { name: mount.name, path: mount.path, size }) : "";
+    }
+  }
+
+  function updateListingOmissions(pane) {
     const button = $(".listing-omissions-toggle", pane.el);
     const reportField = $(".listing-omissions-text", pane.el);
     const omissions = pane.listingOmissions;
@@ -884,13 +1092,18 @@ export function createPaneController({
     if (reportField.value !== pane.listingOmissionText) reportField.value = pane.listingOmissionText;
   }
 
+  function renderFilter(pane) {
+    showFilter(pane, pane.filterOpen || Boolean(pane.filterText) || pane.filterKind !== "all");
+    const text = $(".pane-filter-text", pane.el);
+    if (text.value !== pane.filterText) text.value = pane.filterText;
+    $(".pane-filter-kind", pane.el).value = pane.filterKind;
+    $(".pane-filter-clear", pane.el).disabled = !pane.filterText && pane.filterKind === "all";
+  }
+
   function render(side) {
     const pane = panes[side];
     $(".path", pane.el).value = pane.path;
-    showFilter(pane, pane.filterOpen || Boolean(pane.filterText) || pane.filterKind !== "all");
-    $(".pane-filter-text", pane.el).value = pane.filterText;
-    $(".pane-filter-kind", pane.el).value = pane.filterKind;
-    $(".pane-filter-clear", pane.el).disabled = !pane.filterText && pane.filterKind === "all";
+    renderFilter(pane);
     const providerLabel = pane.provider === "ftps" && pane.securityStatus === "plaintext"
       ? "FTP"
       : pane.provider.toUpperCase();
@@ -909,6 +1122,13 @@ export function createPaneController({
         void loadPane(side, path);
       }
     }, () => focusPath(side));
+    renderSortedListing(side);
+    updateListingOmissions(pane);
+    refreshPaneStatus();
+  }
+
+  function renderSortedListing(side) {
+    const pane = panes[side];
     renderRows(side);
     $$(".list-header .col[data-sort]", pane.el).forEach((column) => {
       const selected = column.dataset.sort === pane.sort.key;
@@ -929,30 +1149,7 @@ export function createPaneController({
 
   function refreshSelection(side) {
     const pane = panes[side];
-    const activeId = optionId(side, pane.cursor);
-    const staleProxy = $(".virtual-active-option", pane.listing);
-    if (staleProxy && staleProxy.id !== activeId) {
-      // Ein Mausklick kann den Cursor auf eine bereits sichtbare Zeile setzen,
-      // ohne den Scrollausschnitt zu verändern. Dann muss die Ersatzoption des
-      // alten, wegvirtualisierten Cursors vor der ARIA-Aktualisierung verschwinden.
-      renderRows(side);
-    }
-    $$(".row", pane.listing).forEach((row) => {
-      const index = Number(row.dataset.i);
-      row.classList.toggle("selected", pane.sel.has(index));
-      row.classList.toggle("cursor", index === pane.cursor);
-      row.setAttribute("aria-selected", String(pane.sel.has(index)));
-    });
-    const activeOption = pane.entries.length ? document.getElementById(activeId) : null;
-    if (activeOption) {
-      // Bei virtualisierten Listen kann der semantische aktive Eintrag ein eigener
-      // unsichtbarer Optionsknoten sein. Seine Auswahl ändert sich trotzdem mit
-      // Escape beziehungsweise Cmd/Ctrl+A und muss für Screenreader aktuell bleiben.
-      activeOption.setAttribute("aria-selected", String(pane.sel.has(pane.cursor)));
-      pane.listing.setAttribute("aria-activedescendant", activeId);
-    } else {
-      pane.listing.removeAttribute("aria-activedescendant");
-    }
+    updatePaneRowSelection(side, pane);
     updatePaneFooter(pane);
     onSelectionChanged(side);
     onStateChanged();
@@ -970,7 +1167,7 @@ export function createPaneController({
       else if (itemBottom > viewportBottom) {
         pane.listing.scrollTop = Math.max(0, itemBottom - pane.listing.clientHeight);
       }
-      renderRows(side);
+      renderRows(side, { measure: false, scrollOnly: true });
       return;
     }
     const row = $(`.row[data-i="${pane.cursor}"]`, pane.listing);
@@ -989,7 +1186,7 @@ export function createPaneController({
     if (!pane.entries.length) return;
     index = Math.max(0, Math.min(index, pane.entries.length - 1));
     pane.cursor = index;
-    if (extend) pane.sel = rangeSet(pane.anchor, index);
+    if (extend && pane.anchor >= 0) pane.sel = rangeSet(pane.anchor, index);
     else {
       pane.anchor = index;
       pane.sel = new Set([index]);
@@ -1030,7 +1227,7 @@ export function createPaneController({
       return showDock(`<span class="pill delete">${escapeHtml(t("ws.common.unsafeFilenamePill"))}</span>${escapeHtml(t("ws.pane.unsafeNameOpenBody"))}`, { closable: true });
     }
     const path = joinPath(pane.path, entry.name, pane.provider);
-    if (entry.is_dir) return loadPane(side, path);
+    if (entry.is_dir) return navigateFolder ? navigateFolder(side, entry.name, path) : loadPane(side, path);
     if (!entry.is_file || entry.is_symlink) {
       return showDock(`<span class="pill none">${escapeHtml(t("ws.pane.notOpenedPill"))}</span>${escapeHtml(t("ws.pane.notOpenedBody"))}`, { closable: true });
     }
@@ -1053,7 +1250,8 @@ export function createPaneController({
     const pane = panes[side];
     if (pane.parent) {
       const cameFrom = baseName(pane.path, pane.provider);
-      loadPane(side, pane.parent, { keepSelName: cameFrom });
+      if (navigateFolder) return navigateFolder(side, null, pane.parent, { keepSelName: cameFrom });
+      return loadPane(side, pane.parent, { keepSelName: cameFrom });
     }
   }
 
@@ -1216,7 +1414,7 @@ export function createPaneController({
     if (pane.sort.key === key) pane.sort.dir = -pane.sort.dir;
     else pane.sort = { key, dir: 1 };
     resortPane(side);
-    render(side);
+    renderSortedListing(side);
     onStateChanged();
   }
 
@@ -1235,7 +1433,7 @@ export function createPaneController({
     const now = performance.now();
     if (now - pane.typeTime > TYPE_RESET_MS) pane.typeBuffer = "";
     pane.typeTime = now;
-    const next = char.toLowerCase();
+    const next = normalizeSearchText(char);
     const repeated = pane.typeBuffer.length >= 1
       && [...pane.typeBuffer].every(value => value === pane.typeBuffer[0]);
     const cycling = repeated && next === pane.typeBuffer[0];
@@ -1253,7 +1451,8 @@ export function createPaneController({
     for (let offset = 0; offset < pane.entries.length; offset += 1) {
       const index = (start + offset) % pane.entries.length;
       const entry = pane.entries[index];
-      if (entry.name.toLowerCase().startsWith(prefix) || entry.displayName?.toLowerCase().startsWith(prefix)) {
+      const [name, label] = entrySearchKeys(entry);
+      if (name.startsWith(prefix) || label.startsWith(prefix)) {
         moveCursorTo(side, index, false);
         return;
       }
@@ -1293,7 +1492,7 @@ export function createPaneController({
     $(".listing-omissions-toggle", pane.el).setAttribute("aria-controls", omissionsReport.id);
     $(".listing-omissions-toggle", pane.el).addEventListener("click", event => {
       pane.listingOmissionsExpanded = !pane.listingOmissionsExpanded;
-      updatePaneFooter(pane);
+      updateListingOmissions(pane);
       // Die Pane-Aktivierung setzt zuvor Listenfokus; der betätigte Knopf
       // benötigt ihn auch nach nativer AX-/Mausbedienung ausdrücklich zurück.
       event.currentTarget.focus();
@@ -1357,6 +1556,7 @@ export function createPaneController({
         pane.cursor = index;
         pane.sel = rangeSet(pane.anchor, index);
       } else if (isMac ? event.metaKey : event.ctrlKey) {
+        pane.sel = new Set(pane.sel);
         if (pane.sel.has(index)) pane.sel.delete(index);
         else pane.sel.add(index);
         pane.cursor = index;
@@ -1426,9 +1626,8 @@ export function createPaneController({
     });
 
     pane.listing.addEventListener("scroll", () => {
-      if (pane.entries.length > VIRTUALIZE_AFTER) renderRows(side);
       hideContextMenu();
-      onStateChanged();
+      schedulePaneFrame(side, { scroll: true });
     });
     $(".up", pane.el).addEventListener("click", () => goUp(side));
     $(".nav-back", pane.el).addEventListener("click", () => back(side));
@@ -1455,6 +1654,7 @@ export function createPaneController({
   }
 
   return {
+    applyFilter,
     addTab,
     closeCleanedGeneratedSources,
     closeTab,
@@ -1473,6 +1673,7 @@ export function createPaneController({
     goUp,
     loadPane,
     revealEntry,
+    revealAnalysisSelection,
     moveCursor,
     moveCursorTo,
     onDirectorySizeDone,
@@ -1486,6 +1687,7 @@ export function createPaneController({
     rangeSet,
     refresh,
     refreshColumnDefaults,
+    refreshPaneStatus,
     refreshSelection,
     startDirectorySizes,
     renderRows,

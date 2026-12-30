@@ -160,6 +160,7 @@ function panelHtml(side) {
         <legend>${escapeHtml(t("ws.viewOptions.density"))}</legend>
         <label><input type="radio" name="${radio("density")}" value="compact" data-view-option="density">${escapeHtml(t("ws.viewOptions.density.compact"))}</label>
         <label><input type="radio" name="${radio("density")}" value="normal" data-view-option="density">${escapeHtml(t("ws.viewOptions.density.normal"))}</label>
+        <label><input type="radio" name="${radio("density")}" value="relaxed" data-view-option="density">${escapeHtml(t("ws.viewOptions.density.relaxed"))}</label>
       </fieldset>
       <fieldset>
         <legend>${escapeHtml(t("ws.viewOptions.textSize"))}</legend>

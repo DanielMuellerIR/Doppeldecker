@@ -1,6 +1,6 @@
 # Funktionsaudit: Datei- und Sync-Operationen
 
-Stand: 2026-12-17. Diese Matrix beschreibt das implementierte Verhalten;
+Stand: 2026-12-29. Diese Matrix beschreibt das implementierte Verhalten;
 [Roadmap](roadmap.md) und [Backlog](../backlog.md) nennen die offene Arbeit.
 Frühere Prüfberichte gelten für ihren datierten Stand. Grundlage bleiben die
 [Produktprinzipien](product-principles.md) und das
@@ -29,6 +29,9 @@ sperren. Simulierte Browserantworten geben keine Serverfähigkeit frei.
 | --- | --- | --- | --- | --- | --- |
 | Listing, Refresh, Verlauf, Sortierung | A | BE | A | A | A |
 | Mehrere Tabs je Pane | A | A | A | A | A |
+| [Suche mit Name, Größe, Zeitraum, UTF-8-Inhalt](name-search.md) | A | BE | A | A | A |
+| [Inspektor und Dateivorschau](file-preview.md) | A | BE | A | A | A |
+| [Ordnerpaare und Listenvergleich](schnellstart.md) | A | A | A | A | A |
 | Reguläre Datei öffnen / geprüfter Nur-Lese-Snapshot | A | BE | A | A | A |
 | ZIP-, TAR-, TAR.GZ- und TGZ-Inhalt anzeigen / passive Inhaltsvorschau | A | BE | A | A | A |
 | Ordnerreferenz als Favorit speichern | A | A | A | A | A |
@@ -47,6 +50,42 @@ das erste OPEN bleibt pfadbasiert. [Lesevertrag](sftp-contents.md).
 [Ordnergrößen](sftp-directory-sizes.md) sind gesonderte Metadatenbeobachtungen.
 Nicht bedienbare Namen oder fehlende Dateitypen werden sichtbar ausgelassen;
 doppelte Namen und Protokollfehler bleiben Fehler. [Listing](sftp-listing.md).
+
+### Lokale Dateianalyse
+
+**Prüfsummen vergleichen** verwendet zwei markierte Dateien in der aktiven
+Liste oder je eine Datei in jeder Liste. Größe und BLAKE3-Prüfsumme entscheiden,
+ob die Inhalte übereinstimmen. Andere Eigenschaften können abweichen. Beide
+Dateien dürfen zusammen bis zu 64 GiB groß sein. Der Vergleich prüft die
+Identität und die erfassten Änderungsmerkmale nach dem Lesen erneut.
+
+**Duplikate suchen** prüft Dateien gleicher Größe nach dem Inhalt. Mehrere
+Namen desselben Objekts (Hardlinks) zählen einmal. Die Suche liest höchstens
+64 GiB und zeigt bis zu 1.000 Dateien in Gruppen. Mindestens eine Datei je
+Gruppe bleibt abgewählt. Markierungen lassen sich je Ordner in die Dateiliste
+übernehmen. Erst dort entscheidet der Benutzer über das Löschen.
+
+**Speicherplatz analysieren** zeigt bis zu 50 große Dateien und 50 große
+Unterordner. Die Ordnergrößen schließen Unterordner ein. Die Balken lassen
+sich daher nicht addieren. Die Anzeige summiert die logischen Größen je
+Dateiname. Hardlinks, Kompression oder gemeinsam genutzte Blöcke können den
+tatsächlichen Platzbedarf verändern.
+
+Beide Ordnerscans erfassen höchstens 100.000 Einträge, 25.000 Ordner und 256
+Ebenen. Für die erfassten Pfade gelten 16 MiB. Auslassungen und erreichte
+Grenzen kennzeichnen ein Teilergebnis. Bei einer sehr großen Sammlung lässt
+sich die Prüfung in einem Unterordner neu starten.
+
+### Dateiaktionen rückgängig machen
+
+Der [Fensterverlauf](schnellstart.md#zurückholen-und-aufräumen) merkt sich bis
+zu 20 erfolgreiche einzelne lokale Umbenennungen oder Verschiebungen. Das
+Objekt muss auf demselben Volume geblieben sein. Vor dem Rückweg prüft der
+Core beide Elternordner, das Objekt und den ursprünglichen Namen. Bei einer
+Kollision wird nichts ersetzt. Nach einem bestätigten Versuch wird der
+Verlaufseintrag verbraucht, auch bei unklarem Ausgang. Schließen des Fensters
+beendet den Verlauf. Für Sync-Sicherungen gibt es die getrennte
+[Wiederherstellung](local-sync.md#frühere-versionen-und-große-datenmengen).
 
 ## 2. Interaktive Dateioperationen
 
@@ -169,6 +208,9 @@ Löschphrase. Stat-/Providerfehler beweisen keine Abwesenheit.
 [Mutationsvertrag](webdav-mutation-boundary.md).
 
 ## 4. Synchronisation und Richtungen
+
+Der [Delta-Pfad](delta-sync.md) kann bei geeigneten lokalen Updates Schreibarbeit
+sparen. Er gilt nur für die dort aufgeführten Ziele und Profile.
 
 Die Tabelle bezeichnet den **Zielprovider**; alle angebotenen Provider können
 Quellen sein. Gewöhnlicher Remote-Inhaltssync verwendet vollständige Listings,

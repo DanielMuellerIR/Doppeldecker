@@ -255,6 +255,12 @@ pub(crate) struct RegisteredBidirectionalPair {
     visible_left_role: EndpointSide,
 }
 
+impl RegisteredBidirectionalPair {
+    pub(crate) fn matches_request(&self, request: &PrepareBidirectionalRequest) -> bool {
+        self.pair_id == request.pair_id && self.left == request.left && self.right == request.right
+    }
+}
+
 fn normalized_registry_root(root: &str, is_local: bool) -> Result<String, AppError> {
     if root.contains('\0') || root.chars().any(char::is_control) {
         return Err(AppError::new(
@@ -845,11 +851,22 @@ fn ensure_pair_registry_loaded(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn register_bidirectional_pair_at(
     registry: &mut BidirectionalPairRegistry,
     path: &Path,
     first: BoundRegistryEndpoint,
     second: BoundRegistryEndpoint,
+) -> Result<RegisteredBidirectionalPair, AppError> {
+    resolve_bidirectional_pair_at(registry, path, first, second, true)
+}
+
+pub(crate) fn resolve_bidirectional_pair_at(
+    registry: &mut BidirectionalPairRegistry,
+    path: &Path,
+    first: BoundRegistryEndpoint,
+    second: BoundRegistryEndpoint,
+    persist: bool,
 ) -> Result<RegisteredBidirectionalPair, AppError> {
     ensure_pair_registry_loaded(registry, path)?;
     let visible_first_binding = first.binding.clone();
@@ -926,8 +943,10 @@ pub(crate) fn register_bidirectional_pair_at(
             };
             let mut next = registry.entries.clone();
             next.insert(key, pair.clone());
-            write_pair_registry(path, &next)?;
-            registry.entries = next;
+            if persist {
+                write_pair_registry(path, &next)?;
+                registry.entries = next;
+            }
             pair
         }
     } else if let Some((legacy_key, legacy_pair, legacy_left_is_current_left)) = {
@@ -988,12 +1007,18 @@ pub(crate) fn register_bidirectional_pair_at(
         let mut next = registry.entries.clone();
         next.remove(&legacy_key);
         next.insert(key, pair.clone());
-        write_pair_registry(path, &next)?;
-        registry.entries = next;
+        if persist {
+            write_pair_registry(path, &next)?;
+            registry.entries = next;
+        }
         pair
     } else {
         let pair = StoredBidirectionalPair {
-            pair_id: new_pair_id()?,
+            pair_id: if persist {
+                new_pair_id()?
+            } else {
+                PairId::preview_for_key(&key)
+            },
             left: left.endpoint,
             right: right.endpoint,
             left_binding: Some(left.binding),
@@ -1009,8 +1034,10 @@ pub(crate) fn register_bidirectional_pair_at(
                 || candidate.right != pair.right
         });
         next.insert(key, pair.clone());
-        write_pair_registry(path, &next)?;
-        registry.entries = next;
+        if persist {
+            write_pair_registry(path, &next)?;
+            registry.entries = next;
+        }
         pair
     };
     let visible_left_role = if pair.left_binding.as_ref() == Some(&visible_first_binding) {
@@ -1144,6 +1171,7 @@ pub(crate) fn register_bidirectional_pair(
     state: State<AppState>,
     left: BidirectionalEndpointRequest,
     right: BidirectionalEndpointRequest,
+    preview_only: Option<bool>,
 ) -> Result<RegisteredBidirectionalPair, AppError> {
     // Beide Requests und Profile werden vollständig geprüft, bevor der erste
     // Provider ein Secret liest oder eine Verbindung aufbaut. Erst danach darf
@@ -1162,11 +1190,12 @@ pub(crate) fn register_bidirectional_pair(
     let left = bound_registry_endpoint(left, &left_provider)?;
     let right = bound_registry_endpoint(right, &right_provider)?;
     let path = pair_registry_path(&app)?;
-    register_bidirectional_pair_at(
+    resolve_bidirectional_pair_at(
         &mut state.bidirectional_pairs.lock_recover(),
         &path,
         left,
         right,
+        !preview_only.unwrap_or_default(),
     )
 }
 
@@ -2263,6 +2292,7 @@ pub(crate) async fn prepare_bidirectional_sync(
     app: tauri::AppHandle,
     window: WebviewWindow,
     request: PrepareBidirectionalRequest,
+    preview_only: Option<bool>,
 ) -> Result<LocalBidirectionalPreview, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -2296,6 +2326,23 @@ pub(crate) async fn prepare_bidirectional_sync(
                 resolve_endpoint(&app, &state, &normalized_right)?;
             let profile_bindings =
                 crate::queue_runtime::merge_profile_bindings([left_profiles, right_profiles]);
+            if preview_only.unwrap_or_default() {
+                let pair = resolve_bidirectional_pair_at(
+                    &mut state.bidirectional_pairs.lock_recover(),
+                    &pair_registry_path(&app)?,
+                    bound_registry_endpoint(normalized_left, &left_endpoint)?,
+                    bound_registry_endpoint(normalized_right, &right_endpoint)?,
+                    false,
+                )?;
+                if !pair.matches_request(&request) {
+                    return Err(AppError::new("plan_drift", tr("Paarbindung änderte sich vor der Vorschau", "Pair binding changed before the preview")));
+                }
+                let baseline = baseline_path(&app, request.pair_id)?;
+                return doppeldecker_core::bidirectional::preview_local_bidirectional_for_queue(
+                    &queue, request.pair_id, &request.pair_name, Path::new(request.left.root()),
+                    Path::new(request.right.root()), &baseline,
+                ).map_err(AppError::from);
+            }
             let left_binding = bind_bidirectional_endpoint(&left_endpoint).map_err(AppError::from)?;
             let right_binding = bind_bidirectional_endpoint(&right_endpoint).map_err(AppError::from)?;
             let registry_path = pair_registry_path(&app)?;

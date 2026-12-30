@@ -133,7 +133,7 @@ fn check_cancel(cancel: &Cancel) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_range_reply(
+pub(super) fn verify_range_reply(
     status: StatusCode,
     headers: &HeaderMap,
     version: &WebDavFileVersion,

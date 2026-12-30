@@ -21,8 +21,10 @@ mod desktop_settings;
 mod directory_size_commands;
 mod duplicate_commands;
 mod favorites_commands;
+mod file_analysis_commands;
 mod file_clipboard;
 mod file_commands;
+mod file_history;
 mod file_icons;
 mod file_intents;
 mod file_property_commands;
@@ -43,6 +45,7 @@ mod normal_sync_commands;
 mod operation_events;
 mod pane_tabs;
 mod preview_commands;
+mod preview_stream;
 mod provider_sync_commands;
 mod quarantine_commands;
 mod queue_commands;
@@ -52,6 +55,7 @@ mod remote_edit_commands;
 mod saved_sync_jobs;
 mod sftp_commands;
 mod smb_commands;
+mod storage_commands;
 mod system_mount_commands;
 mod update_commands;
 mod webdav_commands;
@@ -212,6 +216,11 @@ macro_rules! with_frontend_commands {
             browser_commands::open_project_page,
             browser_commands::open_remote_snapshot,
             preview_commands::prepare_file_preview,
+            preview_commands::inspect_file_information,
+            preview_commands::release_file_preview,
+            preview_commands::file_preview_range_failure,
+            storage_commands::inspect_storage,
+            storage_commands::cleanup_storage_cache,
             batch_rename_commands::prepare_batch_rename,
             metadata_admin::get_metadata_admin_status,
             metadata_admin::set_metadata_admin_service,
@@ -239,8 +248,11 @@ macro_rules! with_frontend_commands {
             system_mount_commands::list_system_mounts,
             system_mount_commands::eject_system_mount,
             network_discovery_commands::discover_network_services,
+            file_analysis_commands::analyze_files_in_window,
+            file_analysis_commands::cancel_file_analysis,
             name_search_commands::start_name_search,
             name_search_commands::cancel_name_search,
+            name_search_commands::verify_name_search_hits,
             directory_size_commands::start_directory_sizes,
             directory_size_commands::cancel_directory_sizes,
             local_sync_commands::plan_sync,
@@ -411,6 +423,8 @@ macro_rules! with_frontend_commands {
             file_commands::create_provider_folder,
             file_commands::provider_folder_contract,
             file_commands::rename_path,
+            file_history::list_name_changes,
+            file_history::undo_name_change,
             file_commands::rename_provider_path,
             file_commands::provider_rename_contract,
             favorites_commands::list_favorites,
@@ -484,6 +498,9 @@ fn ipc_registry_matches_the_frontend_command_manifest() {
 }
 
 fn main() {
+    if preview_commands::run_platform_preview_worker() {
+        return;
+    }
     // Schon Fehler beim Laden der Einstellungen oder Sperren der Queue
     // müssen ohne lesbare Sprachpräferenz in der Systemsprache erscheinen.
     desktop_settings::resolve_ui_language(
@@ -491,11 +508,30 @@ fn main() {
         desktop_settings::detect_system_ui_language().as_deref(),
     )
     .activate();
+    let mut context = tauri::generate_context!();
+    // Bei gesperrtem lokalem Listener bleiben Dateiarbeit und alle übrigen
+    // Vorschauarten verfügbar. Nur die Playeransicht meldet den Fehler.
+    let previews =
+        preview_stream::Hub::start(&mut context.config_mut().app.security.csp).unwrap_or_default();
     tauri::Builder::default()
+        .manage(previews)
+        .on_page_load(|view, event| {
+            if matches!(event.event(), tauri::webview::PageLoadEvent::Started) {
+                view.state::<preview_stream::Hub>()
+                    .release(view.label(), None);
+            }
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_menu_event(menu::handle_menu_event)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<preview_stream::Hub>()
+                    .release(window.label(), None);
+                window
+                    .app_handle()
+                    .state::<file_analysis_commands::FileAnalysisState>()
+                    .cancel(window.label(), None);
                 window
                     .app_handle()
                     .state::<archive_read_commands::ArchiveReadState>()
@@ -632,6 +668,7 @@ fn main() {
             desktop_settings::schedule_forget_closed_window(app, window.label(), preserve_for_exit);
         })
         .manage(AppState::default())
+        .manage(file_analysis_commands::FileAnalysisState::default())
         .manage(batch_rename_commands::BatchRenameState::default())
         .manage(archive_read_commands::ArchiveReadState::default())
         .manage(desktop_settings::DesktopState::default())
@@ -699,7 +736,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(with_frontend_commands!(frontend_invoke_handler))
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Fehler beim Starten von Doppeldecker")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
@@ -709,6 +746,10 @@ fn main() {
             } = &event
             {
                 let _ = window_commands::new_default_app_window(app);
+                return;
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<preview_stream::Hub>().shutdown();
                 return;
             }
             let tauri::RunEvent::ExitRequested { code, api, .. } = event else {

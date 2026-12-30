@@ -1,7 +1,13 @@
 # Aktiver Backlog
 
-Stand: 2026-11-18. Nur offene Arbeit; Reihenfolge und Releaseumfang stehen in der
+Stand: 2026-12-29. Nur offene Arbeit; Reihenfolge und Releaseumfang stehen in der
 [Roadmap](docs/roadmap.md). Verfügbares Verhalten: [Funktionsmatrix](docs/function-audit.md).
+
+## Nächste Prüfungen
+
+- Für lokale Delta-Updates auf XFS mit Reflinks die Schreibmenge messen und
+  Sicherung, Abbruch und Rückfall auf eine Vollkopie auf diesem Dateisystem
+  belegen. [Delta-Sync](docs/delta-sync.md).
 
 ## Später, ohne Releasepflicht
 

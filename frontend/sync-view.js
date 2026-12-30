@@ -1,5 +1,7 @@
 import { t } from "./i18n.js";
 import { $ } from "./ui-utils.js";
+import { syncRouteHtml } from "./sync-route.js";
+import { wireBidirectionalPlan } from "./sync-bidirectional-plan.js";
 
 /** Eigenständiger Sync-Modus: ein bewusst betretener Overlay-Zustand mit
  * Optionen-Panel und Plan-Vorschau. Hält ausschließlich die sichtbare Auswahl und
@@ -8,6 +10,7 @@ import { $ } from "./ui-utils.js";
 export function createSyncView({
   discardPreparation,
   endpoints,
+  displayEndpoints,
   onDirectionChanged,
   onMetadataChanged,
   remoteSyncContext,
@@ -77,17 +80,8 @@ export function createSyncView({
   }
 
   // ---------------------------------------------------------------------
-  // Kopf-Chips: Wer ist Quelle, wer ist Ziel?
+  // Darstellung der Auswahl und ihrer Ausführung.
   // ---------------------------------------------------------------------
-  function protoLabel(pane) {
-    if (!pane || pane.provider === "local" || !pane.provider) return t("syncui.common.local");
-    if (pane.provider === "ftps" && pane.securityStatus === "plaintext") return t("syncui.syncView.protoFtpPlaintext");
-    if (pane.provider === "ftps" && pane.securityStatus === "tls_identity_unverified") {
-      return t("syncui.syncView.protoFtpsUnverified");
-    }
-    return { sftp: "SFTP", ftps: "FTPS", webdav: "WebDAV", smb: "SMB" }[pane.provider] || pane.provider;
-  }
-
   function renderExecution() {
     const fast = $("#sync-compare-group [value=SizeAndTime]");
     fast.disabled = metadata !== "Portable";
@@ -98,6 +92,7 @@ export function createSyncView({
     const remote = remoteSyncContext();
     const both = direction === "both";
     $("#sync-job-save").disabled = both;
+    $("#sync-special").hidden = both;
     $("#sync-metadata-group").title = remote?.protocol === "content"
       ? t("syncui.syncView.metadataContentTitle")
       : t("syncui.syncView.metadataDefaultTitle");
@@ -131,25 +126,9 @@ export function createSyncView({
       : t("sync.note.previewSimulate");
   }
 
-  function renderChips() {
+  function renderRoute() {
     renderExecution();
-    const { source, target, sourcePane, targetPane } = endpoints();
-    const both = direction === "both";
-    // Bei „in beide Richtungen" gibt es keine Quelle/Ziel-Rollen; die Chips
-    // zeigen dann neutral die beiden Panes (endpoints() liefert links zuerst).
-    $("#sync-source-role").textContent = both ? t("sync.role.left") : t("sync.role.source");
-    $("#sync-target-role").textContent = both ? t("sync.role.right") : t("sync.role.target");
-    $("#sync-arrow").textContent = both ? "↔" : "→";
-    // Die Chips ellipsieren lange Pfade vorn (CSS direction: rtl), damit das
-    // aussagekräftige Ende sichtbar bleibt. Damit dabei führende/abschließende
-    // Slashes nicht umsortiert werden, bleibt der Pfad ein expliziter LTR-Lauf.
-    const ltr = text => "\u202A" + (text || "") + "\u202C";
-    $("#sync-source-path").textContent = ltr(source);
-    $("#sync-source-path").title = source || "";
-    $("#sync-target-path").textContent = ltr(target);
-    $("#sync-target-path").title = target || "";
-    $("#sync-source-proto").textContent = protoLabel(sourcePane);
-    $("#sync-target-proto").textContent = protoLabel(targetPane);
+    $("#sync-route").innerHTML = syncRouteHtml(displayEndpoints());
   }
 
   // ---------------------------------------------------------------------
@@ -160,6 +139,10 @@ export function createSyncView({
     $("#sync-summary").innerHTML = "";
     $("#sync-plan-exclusions").hidden = true;
     $("#sync-plan-exclusions").innerHTML = "";
+    $("#sync-bidi-preview").replaceChildren();
+    $("#sync-bidi-preview").hidden = true;
+    $("#sync-action-filters").innerHTML = "";
+    $("#sync-action-filters").hidden = true;
     $("#sync-actions").innerHTML = "";
     $("#sync-actions").hidden = false;
     $("#sync-comparison").hidden = true;
@@ -167,11 +150,24 @@ export function createSyncView({
     $("#sync-comparison-categories").textContent = "";
   }
 
-  function showHint(text, { remoteButton = false } = {}) {
+  function showHint(text, { previewButton = false } = {}) {
     clearPlanArea();
     $("#sync-hint-text").textContent = text;
-    $("#sync-preview-remote").hidden = !remoteButton;
+    $("#sync-preview-remote").hidden = !previewButton;
     $("#sync-hint").hidden = false;
+  }
+
+  function showBidirectionalPreview({ routeHtml, detailsHtml, permanentRemovals }) {
+    if (!isOpen() || direction !== "both") return;
+    clearPlanArea();
+    $("#sync-route").innerHTML = routeHtml;
+    $("#sync-actions").hidden = true;
+    const result = $("#sync-bidi-preview");
+    result.innerHTML = detailsHtml;
+    result.hidden = false;
+    wireBidirectionalPlan(result, permanentRemovals);
+    // Die Vorschau bleibt erneut abrufbar und der Knopf behält den Fokus.
+    $("#sync-hint-text").textContent = t("syncui.bidi.previewLoaded");
   }
 
   function schedulePreview() {
@@ -180,7 +176,7 @@ export function createSyncView({
     previewTimer = setTimeout(() => {
       if (!isOpen() || running()) return;
       if (direction === "both") {
-        showHint(t("syncui.syncView.hintBidirectional"));
+        showHint(t("syncui.syncView.hintBidirectional"), { previewButton: true });
         return;
       }
       const remote = remoteSyncContext();
@@ -189,7 +185,7 @@ export function createSyncView({
           skipLocalBackup()
             ? t("syncui.syncView.hintRemoteSkipBackup")
             : t("syncui.syncView.hintRemoteDefault"),
-          { remoteButton: true },
+          { previewButton: true },
         );
         return;
       }
@@ -232,7 +228,7 @@ export function createSyncView({
     $("#btn-sync-mode").setAttribute("aria-pressed", "true");
     view().hidden = false;
     reconcileOptions();
-    renderChips();
+    renderRoute();
     clearPlanArea();
     schedulePreview();
     $("#sync-direction-group input:checked")?.focus();
@@ -279,7 +275,7 @@ export function createSyncView({
       resetBackup();
       direction = event.target.value;
       onDirectionChanged();
-      renderChips();
+      renderRoute();
       optionChanged();
     });
 
@@ -310,13 +306,16 @@ export function createSyncView({
       optionChanged();
     });
 
-    $("#sync-preview-remote").addEventListener("click", () => actions.preview());
+    $("#sync-preview-remote").addEventListener("click", () => {
+      if (direction === "both") void actions.bidirectionalPreview();
+      else void actions.preview();
+    });
 
     $("#btn-sync-close").addEventListener("click", () => close());
 
     $("#btn-sync").addEventListener("click", async () => {
       if (running()) return;
-      if (direction === "both") return actions.bidirectional();
+      if (direction === "both") return start(actions.bidirectional);
       // Nach erfolgreichem Einreihen in die Queue schließt sich der Modus; bei
       // abgebrochenen Bestätigungen bleibt er mit dem sichtbaren Plan offen.
       await start(actions.sync);
@@ -337,7 +336,7 @@ export function createSyncView({
     if (!isOpen()) return;
     reconcileOptions();
     revision += 1;
-    renderChips();
+    renderRoute();
     const { sourcePane, targetPane } = endpoints();
     if (sourcePane?.navigationPending || targetPane?.navigationPending) {
       clearTimeout(previewTimer);
@@ -361,6 +360,7 @@ export function createSyncView({
     onPanesChanged,
     open,
     reopenForJob,
+    showBidirectionalPreview,
     revision: () => revision,
     options: () => ({ mode, compare, metadata, mtime_tolerance: mtimeTolerance, exclude: direction === "both" ? [] : [...exclude] }),
     toggle: () => (isOpen() ? close() : open()),

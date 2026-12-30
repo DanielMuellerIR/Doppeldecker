@@ -8,10 +8,12 @@
 use super::*;
 use crate::error::{coded_error, ErrorCode};
 use crate::i18n::tr;
+use crate::vfs::PreviewRanges;
 use crate::Cancel;
 use russh_sftp::protocol::{OpenFlags, Packet};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 #[path = "sftp_tree.rs"]
 mod tree;
@@ -284,8 +286,9 @@ pub fn validate_interactive_content_selection(root: &Path, items: &[PathBuf]) ->
     for path in items {
         validate_content_path(path)?;
         if !crate::path::is_remote_absolute(path)
-            || virtual_parent_name(path)
-                .is_none_or(|(parent, _)| parent.as_os_str() != root.as_os_str())
+            || virtual_parent_name(path).is_none_or(|(parent, name)| {
+                matches!(name, "." | "..") || parent.as_os_str() != root.as_os_str()
+            })
             || !seen.insert(path.as_os_str())
         {
             return Err(invalid(tr(
@@ -534,6 +537,7 @@ struct ContentReader {
     offset: u64,
     verified: bool,
     failed: bool,
+    close_in_background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -677,6 +681,17 @@ impl ContentReader {
             {
                 Ok(Vec::new())
             }
+            Err(russh_sftp::client::error::Error::Status(status))
+                if status.status_code == StatusCode::OpUnsupported =>
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    tr(
+                        "SFTP-Server unterstützt den angeforderten Lesezugriff nicht.",
+                        "The SFTP server does not support the requested read.",
+                    ),
+                ))
+            }
             Err(error) => Err(sftp_error(error)),
         }
     }
@@ -748,14 +763,176 @@ impl Read for ContentReader {
 impl Drop for ContentReader {
     fn drop(&mut self) {
         if !self.handle.is_empty() {
+            let handle = std::mem::take(&mut self.handle);
+            if self.close_in_background {
+                // Das Schließen der Vorschau darf keinen GUI-Thread auf eine
+                // Netzwerkantwort warten lassen. Die Sitzung verarbeitet CLOSE
+                // unabhängig vom letzten Besitzer der Vorschau.
+                let raw = self.raw.clone();
+                drop(self.files.provider.runtime.spawn(async move {
+                    let _ = raw.close(handle).await;
+                }));
+                return;
+            }
             let result = self
                 .files
                 .provider
                 .runtime
-                .block_on(self.raw.close(std::mem::take(&mut self.handle)))
+                .block_on(self.raw.close(handle))
                 .map_err(sftp_error);
             let _ = self.files.record_failure(result);
         }
+    }
+}
+
+#[derive(Clone)]
+struct SftpPreviewRanges {
+    reader: Arc<ContentReader>,
+    cancel: Cancel,
+    drifted: Arc<AtomicBool>,
+}
+
+impl SftpPreviewRanges {
+    fn check(&self) -> io::Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(preview_cancelled());
+        }
+        if self.drifted.load(Ordering::Acquire) {
+            return Err(drift(tr(
+                "Die SFTP-Datei hat sich während der Vorschau geändert.",
+                "The SFTP file changed during preview.",
+            )));
+        }
+        self.reader
+            .files
+            .check_session()
+            .map_err(preview_read_error)
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        self.check()?;
+        let reader = &self.reader;
+        self.record(
+            reader
+                .files
+                .record_failure(reader.files.provider.runtime.block_on(reader.finish()))
+                .map_err(preview_read_error),
+        )?;
+        self.check()
+    }
+
+    fn record<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                crate::error_code(error),
+                ErrorCode::PlanDrift | ErrorCode::NotFound
+            )
+        }) {
+            self.drifted.store(true, Ordering::Release);
+        }
+        result
+    }
+}
+
+impl PreviewRanges for SftpPreviewRanges {
+    fn open(&self, offset: u64, length: u64) -> io::Result<Box<dyn Read + Send>> {
+        let end = offset
+            .checked_add(length)
+            .filter(|&end| length > 0 && end <= self.reader.proof.entry.size)
+            .ok_or_else(|| {
+                invalid(tr(
+                    "SFTP-Vorschauabschnitt liegt außerhalb der Datei.",
+                    "The SFTP preview range is outside the file.",
+                ))
+            })?;
+        self.verify()?;
+        Ok(Box::new(SftpPreviewRange {
+            file: self.clone(),
+            offset,
+            end,
+            next_check: offset,
+            failed: false,
+        }))
+    }
+}
+
+struct SftpPreviewRange {
+    file: SftpPreviewRanges,
+    offset: u64,
+    end: u64,
+    next_check: u64,
+    failed: bool,
+}
+
+fn preview_cancelled() -> io::Error {
+    // Read::read_exact und read_to_end wiederholen Interrupted automatisch.
+    coded_error(
+        io::ErrorKind::Other,
+        ErrorCode::Interrupted,
+        tr("SFTP-Vorschau abgebrochen.", "SFTP preview canceled."),
+    )
+}
+
+fn preview_read_error(error: io::Error) -> io::Error {
+    if crate::error_code(&error) == ErrorCode::Interrupted {
+        preview_cancelled()
+    } else {
+        error
+    }
+}
+
+impl Read for SftpPreviewRange {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.failed {
+            return Err(drift(tr(
+                "Der SFTP-Vorschauabschnitt ist nach einem Fehler beendet.",
+                "The SFTP preview range ended after an error.",
+            )));
+        }
+        if buffer.is_empty() || self.offset == self.end {
+            return Ok(0);
+        }
+        let result = (|| {
+            self.file.check()?;
+            let reader = &self.file.reader;
+            let length = (self.end - self.offset)
+                .min(buffer.len() as u64)
+                .min(u64::from(READ_CHUNK)) as u32;
+            let runtime = &reader.files.provider.runtime;
+            // Jedes READ trägt seine eigene Byteposition. Gleichzeitige Bereiche
+            // teilen nur den geprüften Handle, keinen veränderlichen Dateizeiger.
+            let data = reader
+                .files
+                .record_failure(runtime.block_on(reader.read_at(
+                    &reader.handle,
+                    self.offset,
+                    length,
+                )))?;
+            if data.is_empty() {
+                return Err(drift(tr(
+                    "SFTP-Vorschau erreichte vorzeitig das Dateiende.",
+                    "The SFTP preview reached the end of the file early.",
+                )));
+            }
+            let next_offset = self.offset + data.len() as u64;
+            if next_offset == self.end {
+                self.file.verify()?;
+            } else if next_offset >= self.next_check {
+                // FSTAT beim ersten Block und danach regelmäßig. Die
+                // Bereichsgrenzen prüfen den Pfad, der Stream nutzt den Handle.
+                reader
+                    .files
+                    .record_failure(runtime.block_on(reader.verify_handle(&reader.handle)))?;
+                self.next_check = next_offset.saturating_add(1024 * 1024);
+            }
+            self.file.check()?;
+            buffer[..data.len()].copy_from_slice(&data);
+            self.offset = next_offset;
+            Ok(data.len())
+        })()
+        .map_err(preview_read_error);
+        self.failed = result.is_err();
+        self.file.record(result)
     }
 }
 
@@ -790,6 +967,7 @@ impl InteractiveFiles {
             offset: 0,
             verified: false,
             failed: false,
+            close_in_background: false,
         };
         self.record_failure(
             self.provider
@@ -806,6 +984,56 @@ impl InteractiveFiles {
 }
 
 impl Vfs for InteractiveFiles {
+    fn preview_ranges(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        cancel: &Cancel,
+    ) -> io::Result<Arc<dyn PreviewRanges>> {
+        if cancel.is_cancelled() {
+            return Err(preview_cancelled());
+        }
+        let entry = &self.proof(path)?.entry;
+        if !expected.is_file
+            || expected.is_symlink
+            || expected.name != entry.name
+            || expected.size != entry.size
+            || expected.mtime != entry.mtime
+        {
+            return Err(drift(tr(
+                "Die gewählte SFTP-Datei hat sich vor der Vorschau geändert.",
+                "The selected SFTP file changed before preview.",
+            )));
+        }
+        let mut reader = self.open_bound_reader(path).map_err(preview_read_error)?;
+        reader.close_in_background = true;
+        let reader = Arc::new(reader);
+        let ranges = SftpPreviewRanges {
+            reader: reader.clone(),
+            cancel: cancel.clone(),
+            drifted: Arc::new(AtomicBool::new(false)),
+        };
+        ranges.check()?;
+        // READ am belegten Dateiende muss EOF liefern. So wird ein Server
+        // erkannt, der die Byteposition ignoriert und vom Anfang liefert.
+        let probe = self.record_failure(self.provider.runtime.block_on(reader.read_at(
+            &reader.handle,
+            entry.size,
+            1,
+        )))?;
+        ranges.verify()?;
+        if !probe.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                tr(
+                    "Der SFTP-Server hat die geprüfte Byteposition ignoriert.",
+                    "The SFTP server ignored the verified byte offset.",
+                ),
+            ));
+        }
+        Ok(Arc::new(ranges))
+    }
+
     fn interactive_additive_only(&self) -> bool {
         true
     }

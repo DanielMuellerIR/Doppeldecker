@@ -68,7 +68,7 @@ test("Namenssuche prüft Suchoptionen und unterscheidet Standardwerte von null",
   assert.deepEqual([...valid.issues, ...valid.open], []);
   assert.deepEqual([...invalid.open], []);
   assert.deepEqual([...invalid.issues], [
-    "„request.options.query“ erwartet String, erhält 7.",
+    "„request.options.query“ erwartet Default<String>, erhält 7.",
     "„request.options.caseSensitive“ erwartet Default<bool>, erhält null.",
     '„request.options.includeHidden“ erwartet Default<bool>, erhält "ja".',
     "Unbekanntes Argument „request.options.case_sensitive“.",

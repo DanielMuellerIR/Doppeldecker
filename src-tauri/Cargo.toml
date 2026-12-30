@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+tempfile = "3" # kurzlebige private Vorschau- und Inspektionsdateien
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
@@ -50,7 +51,6 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 sha2 = "0.10"
 gtk = "0.18.2"
-tempfile = "3" # kurzlebiger Administratorhelfer außerhalb des FUSE-Mounts
 # Nur Linux und Windows setzen Fenstericons über `tauri::image` (PNG-Bytes);
 # macOS setzt das Dockicon direkt über AppKit.
 tauri = { version = "2", features = ["image-png"] }
@@ -65,14 +65,18 @@ windows-sys = { version = "0.59", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_NetworkManagement_WNet",
+  "Win32_Security",
   "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_System_IO",
   "Win32_System_Ioctl",
+  "Win32_System_JobObjects",
   "Win32_System_Memory",
   "Win32_System_Ole",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
@@ -89,5 +93,4 @@ heck = "0.5"
 quote = "1"
 syn = { version = "2", features = ["full", "visit"] }
 tauri = { version = "2", features = ["test"] }
-tempfile = "3" # isolierte Tests der markierten Sandbox-Pfadprüfung
 plist = "1" # macOS-Info.plist samt LAN-Deklaration strukturell prüfen

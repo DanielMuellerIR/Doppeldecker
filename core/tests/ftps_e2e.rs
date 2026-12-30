@@ -2107,6 +2107,9 @@ struct FaultControl {
     retr_payload_override: std::sync::Mutex<Option<Vec<u8>>>,
     drop_retr_completion: std::sync::atomic::AtomicBool,
     enable_resume: std::sync::atomic::AtomicBool,
+    enable_preview_ranges: std::sync::atomic::AtomicBool,
+    ignore_preview_rest: std::sync::atomic::AtomicBool,
+    retr_offsets: std::sync::Mutex<Vec<usize>>,
     unique_overrides: std::sync::Mutex<std::collections::HashMap<String, String>>,
     deny_retr: std::sync::atomic::AtomicBool,
     reject_probe_mkdir: std::sync::atomic::AtomicBool,
@@ -2221,6 +2224,9 @@ fn fault_ftp_server_transport(
         retr_payload_override: std::sync::Mutex::new(None),
         drop_retr_completion: std::sync::atomic::AtomicBool::new(false),
         enable_resume: std::sync::atomic::AtomicBool::new(false),
+        enable_preview_ranges: std::sync::atomic::AtomicBool::new(false),
+        ignore_preview_rest: std::sync::atomic::AtomicBool::new(false),
+        retr_offsets: std::sync::Mutex::new(Vec::new()),
         unique_overrides: std::sync::Mutex::new(Default::default()),
         deny_retr: std::sync::atomic::AtomicBool::new(false),
         reject_probe_mkdir: std::sync::atomic::AtomicBool::new(false),
@@ -2342,6 +2348,11 @@ fn fault_session_transport(
             Ok(_) => {}
         }
         let command = line.trim_end_matches(['\r', '\n']);
+        // Für den Vorschauversuch gilt REST nur unmittelbar vor RETR.
+        // Insbesondere löscht ein dazwischen eingeschobenes EPSV die Marke.
+        if state.enable_preview_ranges.load(Ordering::SeqCst) && !command.starts_with("RETR ") {
+            restart_offset = 0;
+        }
         if [
             "MKD", "RMD", "STOU", "STOR", "RNFR", "RNTO", "DELE", "MFMT", "SITE",
         ]
@@ -2453,6 +2464,8 @@ fn fault_session_transport(
                     },
                     if state.enable_resume.load(Ordering::SeqCst) {
                         " REST STREAM\r\n HASH SHA-256*;\r\n"
+                    } else if state.enable_preview_ranges.load(Ordering::SeqCst) {
+                        " REST STREAM\r\n"
                     } else {
                         ""
                     }
@@ -2472,8 +2485,14 @@ fn fault_session_transport(
                     Sha256::digest(bytes)
                 )
             }
-            value if value.starts_with("REST ") && state.enable_resume.load(Ordering::SeqCst) => {
-                restart_offset = value[5..].parse().unwrap();
+            value
+                if value.starts_with("REST ")
+                    && (state.enable_resume.load(Ordering::SeqCst)
+                        || state.enable_preview_ranges.load(Ordering::SeqCst)) =>
+            {
+                if !state.ignore_preview_rest.load(Ordering::SeqCst) {
+                    restart_offset = value[5..].parse().unwrap();
+                }
                 "350 Restart marker accepted\r\n".into()
             }
             value if value.starts_with("SITE CHMOD ") => {
@@ -2658,6 +2677,7 @@ fn fault_session_transport(
                     .clone()
                     .unwrap_or(content);
                 let offset = std::mem::take(&mut restart_offset);
+                state.retr_offsets.lock().unwrap().push(offset);
                 if data.write_all(&content[offset..]).is_err() {
                     return;
                 }
@@ -4559,6 +4579,20 @@ fn ftps_pin_mlsd_stream_und_reconnect_bleiben_gebunden() {
         .read_to_end(&mut bytes)
         .unwrap();
     assert_eq!(bytes, b"FTPS Testinhalt\n");
+    {
+        let path = Path::new("/inhalt.txt");
+        let expected = vfs.stat(path).unwrap();
+        let ranges = Arc::new(vfs.clone())
+            .preview_ranges(path, &expected, &Cancel::new())
+            .unwrap();
+        let mut partial = Vec::new();
+        ranges
+            .open(5, 4)
+            .unwrap()
+            .read_to_end(&mut partial)
+            .unwrap();
+        assert_eq!(partial, b"Test");
+    }
     {
         use doppeldecker_core::batch_rename::BatchRenameOptions;
         use doppeldecker_core::ftp_batch_rename::PreparedFtpBatchRename;
@@ -8174,6 +8208,168 @@ fn fault_transport_config(tls: bool) -> (FtpsConnectionConfig, Arc<FaultControl>
         config.certificate_policy = Some(FtpsCertificatePolicy::PinnedCertificate);
     }
     (config, control)
+}
+
+#[test]
+fn preview_ranges_ftp_und_ftps_springen_ohne_vollread_oder_hash() {
+    use std::sync::atomic::Ordering;
+    for tls in [false, true] {
+        let (connection, control) = fault_transport_config(tls);
+        control.enable_preview_ranges.store(true, Ordering::SeqCst);
+        fault_cancel_source(&control, false);
+        let data: Vec<u8> = (0..512 * 1024).map(|offset| (offset % 251) as u8).collect();
+        control
+            .contents
+            .lock()
+            .unwrap()
+            .insert("/from/file.txt".into(), data.clone());
+        let vfs = Arc::new(FtpsVfs::connect(connection, Arc::new(TestSecrets)).unwrap());
+        let path = Path::new("/from/file.txt");
+        let expected = vfs.stat(path).unwrap();
+        let cancel = Cancel::new();
+        let endpoint = ProviderEndpoint::ftps(vfs.clone(), Path::new("/from")).unwrap();
+        let source = doppeldecker_core::preview::PreviewSource::bind(&endpoint, path, &cancel).unwrap();
+        let ranges = source.ranges(&cancel).unwrap();
+        let probe = data.len() - 4096;
+        assert_eq!(*control.retr_offsets.lock().unwrap(), [probe], "TLS={tls}");
+
+        let head = 55;
+        let tail = data.len() - 731;
+        let first = ranges.open(head as u64, 64 * 1024 + 9).unwrap();
+        let second = ranges.open(tail as u64, 731).unwrap();
+        let (near_start, near_end) = std::thread::scope(|scope| {
+            let read = |mut stream: Box<dyn Read + Send>| {
+                let mut bytes = Vec::new();
+                stream.read_to_end(&mut bytes).unwrap();
+                bytes
+            };
+            let first = scope.spawn(move || read(first));
+            let second = scope.spawn(move || read(second));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!(near_start, data[head..head + 64 * 1024 + 9], "TLS={tls}");
+        assert_eq!(near_end, data[tail..], "TLS={tls}");
+        let mut offsets = control.retr_offsets.lock().unwrap().clone();
+        offsets.sort_unstable();
+        assert_eq!(offsets, [head, probe, probe, probe, tail]);
+        assert!(ranges.open(tail as u64, 732).is_err());
+        assert!(ranges.open(0, 0).is_err());
+
+        let mut reader = ranges.open(12, 4096).unwrap();
+        cancel.cancel();
+        assert_eq!(
+            error_code(&reader.read_to_end(&mut Vec::new()).unwrap_err()),
+            ErrorCode::Interrupted
+        );
+        assert_eq!(vfs.stat(path).unwrap().size, expected.size);
+        assert!(control.mutations.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn preview_ranges_ftp_lehnt_fehlendes_und_wirkungsloses_rest_ab() {
+    use std::sync::atomic::Ordering;
+    for advertised in [false, true] {
+        let (connection, control) = fault_transport_config(false);
+        control
+            .enable_preview_ranges
+            .store(advertised, Ordering::SeqCst);
+        control.ignore_preview_rest.store(true, Ordering::SeqCst);
+        fault_cancel_source(&control, false);
+        let vfs = Arc::new(FtpsVfs::connect(connection, Arc::new(TestSecrets)).unwrap());
+        let path = Path::new("/from/file.txt");
+        let expected = vfs.stat(path).unwrap();
+        let error = vfs
+            .clone()
+            .preview_ranges(path, &expected, &Cancel::new())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            control.retr_offsets.lock().unwrap().len(),
+            usize::from(advertised)
+        );
+        assert_eq!(vfs.stat(path).unwrap().size, expected.size);
+        let mut copy = Vec::new();
+        vfs.open_read(path).unwrap().read_to_end(&mut copy).unwrap();
+        assert_eq!(copy, b"source");
+    }
+}
+
+#[test]
+fn preview_ranges_ftp_prueft_die_dateiversion_vor_abschluss_eines_bereichs() {
+    use std::sync::atomic::Ordering;
+    let (connection, control) = fault_transport_config(false);
+    control.enable_preview_ranges.store(true, Ordering::SeqCst);
+    fault_cancel_source(&control, false);
+    control
+        .unique_overrides
+        .lock()
+        .unwrap()
+        .insert("/from/file.txt".into(), "old".into());
+    let vfs = Arc::new(FtpsVfs::connect(connection, Arc::new(TestSecrets)).unwrap());
+    let path = Path::new("/from/file.txt");
+    let expected = vfs.stat(path).unwrap();
+    let ranges = vfs.preview_ranges(path, &expected, &Cancel::new()).unwrap();
+    let mut reader = ranges.open(1, 2).unwrap();
+    control
+        .unique_overrides
+        .lock()
+        .unwrap()
+        .insert("/from/file.txt".into(), "new".into());
+    let mut bytes = Vec::new();
+    assert_eq!(
+        error_code(&reader.read_to_end(&mut bytes).unwrap_err()),
+        ErrorCode::PlanDrift
+    );
+    assert!(bytes.is_empty());
+    control
+        .unique_overrides
+        .lock()
+        .unwrap()
+        .insert("/from/file.txt".into(), "old".into());
+    assert_eq!(
+        error_code(&ranges.open(1, 2).err().unwrap()),
+        ErrorCode::PlanDrift
+    );
+}
+
+#[test]
+fn name_search_liest_ftp_und_ftps_inhalte_ohne_schreibprobe() {
+    use doppeldecker_core::name_search::{
+        search_names, ContentSearchReader, NameSearchContentSource, NameSearchLimits,
+        NameSearchOptions, NameSearchStatus, VfsNameSearchReader,
+    };
+    for tls in [false, true] {
+        let (connection, control) = fault_transport_config(tls);
+        fault_cancel_source(&control, false);
+        let vfs = Arc::new(FtpsVfs::connect(connection, Arc::new(TestSecrets)).unwrap());
+        let reader = ContentSearchReader {
+            listing: &VfsNameSearchReader(vfs.as_ref()),
+            source: &NameSearchContentSource::Ftps(vfs.clone()),
+        };
+        let mut updates = Vec::new();
+        search_names(
+            &reader,
+            Path::new("/"),
+            &NameSearchOptions {
+                query: "*.txt".into(),
+                wildcard: true,
+                content: Some("source".into()),
+                ..Default::default()
+            },
+            NameSearchLimits::default(),
+            &Cancel::new(),
+            &mut |update| updates.push(update.clone()),
+        )
+        .unwrap();
+        let hits: Vec<_> = updates.iter().flat_map(|update| &update.hits).collect();
+        assert_eq!(hits.len(), 1, "TLS={tls}: {updates:?}");
+        assert_eq!(hits[0].relative_path, Path::new("from/file.txt"));
+        assert_eq!(updates.last().unwrap().status, NameSearchStatus::Complete);
+        assert_eq!(*control.retr_paths.lock().unwrap(), ["/from/file.txt"]);
+        assert!(control.mutations.lock().unwrap().is_empty());
+    }
 }
 
 #[test]

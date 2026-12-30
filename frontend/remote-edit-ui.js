@@ -122,5 +122,5 @@ export function createRemoteEditUi({ showDock, showError, refreshQueue }) {
   }
 
   $("#btn-remote-edits").addEventListener("click", open);
-  return { onOpened, refresh };
+  return { onOpened, open, refresh };
 }

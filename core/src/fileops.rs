@@ -34,6 +34,7 @@ use crate::atomic_file::{
     StreamCopyProgress, SyncedRenameFailure,
 };
 use crate::error::{coded_error, error_code, with_recovery_context, ErrorCode};
+use crate::path::{file_parent, file_path_within};
 use crate::progress::{Cancel, Progress};
 use crate::remote_rename::names_may_collide;
 use crate::vfs::{
@@ -624,7 +625,7 @@ fn copy_tree(
         })
         .and_then(|proof| proof.parent_inheritance.as_ref())
     {
-        if dst_abs.parent() != Some(expected.identity.display_path.as_path())
+        if file_parent(dst_abs) != Some(expected.identity.display_path.as_path())
             || dst
                 .local_parent_inheritance(&expected.identity.display_path)?
                 .as_ref()
@@ -637,7 +638,7 @@ fn copy_tree(
             ));
         }
     }
-    if let Some(parent) = dst_abs.parent() {
+    if let Some(parent) = file_parent(dst_abs) {
         guard_vfs(dst, sandbox, parent)?;
         dst.create_dir_all(parent)?;
     }
@@ -902,6 +903,10 @@ fn copy_tree(
                     if cancel.is_cancelled() {
                         return Ok(());
                     }
+                    #[cfg(windows)]
+                    if src.is_local() || dst.is_local() {
+                        crate::path::validate_windows_file_name(&child.entry.name)?;
+                    }
                     copy_tree(
                         request,
                         &src.child_path(src_abs, &child.entry.name),
@@ -1061,11 +1066,14 @@ fn copy_tree(
 
             if !created_destination {
                 #[cfg(windows)]
-                if src.is_local() && dst.is_local() {
+                if src.is_local() {
                     let complete = (|| -> io::Result<bool> {
                         let source_streams = src.copy_streams(src_abs, &meta, cancel)?;
                         if source_streams.is_empty() {
                             return Ok(true);
+                        }
+                        if !dst.is_local() {
+                            return Ok(false);
                         }
                         let target = dst.stat(dst_abs)?;
                         let target_streams = dst.copy_streams(dst_abs, &target, cancel)?;
@@ -1074,7 +1082,12 @@ fn copy_tree(
                             .all(|source| target_streams.contains(source)))
                     })();
                     if !matches!(complete, Ok(true)) {
-                        let note = if complete.is_err() {
+                        let note = if !dst.is_local() {
+                            tr(
+                                "Benannte NTFS-Datenströme des Quellordners konnten beim Zusammenführen am Remote-Ziel nicht übernommen werden.",
+                                "The source folder's named NTFS streams could not be preserved when merging into a remote destination.",
+                            )
+                        } else if complete.is_err() {
                             tr(
                                 "Benannte NTFS-Datenströme konnten beim Zusammenführen nicht vollständig geprüft werden und wurden ausgelassen.",
                                 "NTFS named streams could not be fully verified during the merge and were skipped.",
@@ -1260,17 +1273,32 @@ fn copy_new_streams(
 ) -> io::Result<Option<&'static str>> {
     // Fremde Merge-Ordner bleiben unverändert. Nur neue Ordner und eigene
     // Tempdateien dürfen vor der Übernahme zusätzliche Ströme erhalten.
-    if !src.is_local() || !dst.is_local() {
+    if !src.is_local() {
         return Ok(None);
     }
-    let streams = src.copy_streams(source, entry, cancel)?;
+    let streams = match src.copy_streams(source, entry, cancel) {
+        Ok(streams) => streams,
+        Err(error) if dst.is_local() || cancel.is_cancelled() => return Err(error),
+        Err(_) => {
+            return Ok(Some(tr(
+                "Benannte NTFS-Datenströme konnten für das Remote-Ziel nicht geprüft werden.",
+                "Named NTFS streams could not be inspected for the remote destination.",
+            )))
+        }
+    };
     if streams.is_empty() {
         return Ok(None);
+    }
+    if !dst.is_local() {
+        return Ok(Some(tr(
+            "Benannte NTFS-Datenströme wurden am Remote-Ziel ausgelassen.",
+            "Named NTFS streams were skipped on the remote destination.",
+        )));
     }
     let directory = if entry.is_dir {
         target
     } else {
-        target.parent().ok_or_else(undecodable_name_error)?
+        file_parent(target).ok_or_else(undecodable_name_error)?
     };
     // Für FAT/exFAT bleibt die normale Inhaltskopie möglich. Beim Move
     // verhindert der unabhängige Zielvergleich weiterhin den Quellabbau.
@@ -2513,6 +2541,9 @@ pub fn create_dir(
 
 /// Reinen Dateinamen (letzte Pfadkomponente) als String holen.
 fn file_name(p: &Path) -> Option<String> {
+    if !p.is_absolute() && crate::path::is_remote_absolute(p) {
+        return crate::path::remote_parent_name(p).map(|(_, name)| name.to_owned());
+    }
     p.file_name()
         .and_then(|name| name.to_str())
         .map(str::to_owned)
@@ -2606,11 +2637,18 @@ pub fn validate_file_operation_paths(items: &[PathBuf], destination: &Path) -> i
 
 fn validate_nonoverlapping_file_items(items: &[PathBuf]) -> io::Result<()> {
     let mut ordered = items.to_vec();
-    ordered.sort();
+    ordered.sort_by(|left, right| {
+        if let (Some(left), Some(right)) = (left.to_str(), right.to_str()) {
+            if left.starts_with('/') && right.starts_with('/') {
+                return left.split('/').cmp(right.split('/'));
+            }
+        }
+        left.cmp(right)
+    });
     for pair in ordered.windows(2) {
         let parent = &pair[0];
         let candidate = &pair[1];
-        if candidate == parent || candidate.starts_with(parent) {
+        if file_path_within(candidate, parent) {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
@@ -2656,7 +2694,7 @@ pub fn validate_file_operation_scope(
     for item in items {
         path_to_utf8(item)?;
         let item = normalize_absolute(item)?;
-        if item == root || !item.starts_with(&root) {
+        if item.as_os_str() == root.as_os_str() || !file_path_within(&item, &root) {
             return Err(coded_error(
                 io::ErrorKind::PermissionDenied,
                 ErrorCode::SandboxViolation,
@@ -2757,20 +2795,14 @@ fn validate_transfer_targets_resolved(
         (src_vfs.is_local() && dst_vfs.is_local()) || std::ptr::eq::<dyn Vfs>(src_vfs, dst_vfs);
     for source in items {
         let source = normalize_absolute(source)?;
-        let name = source.file_name().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                tr(
-                    "Quelle besitzt keinen Dateinamen",
-                    "The source has no filename",
-                ),
-            )
-        })?;
+        let name = file_name(&source).ok_or_else(undecodable_name_error)?;
         let target = if targets.is_empty() {
             if dst_vfs.is_local() {
+                #[cfg(windows)]
+                crate::path::validate_windows_file_name(&name)?;
                 destination.join(name)
             } else {
-                crate::path::join_remote_path(&destination, &name.to_string_lossy())
+                crate::path::join_remote_path(&destination, &name)
             }
         } else {
             transfer_target(&destination, &source, targets)?
@@ -2784,7 +2816,7 @@ fn validate_transfer_targets_resolved(
         if same_namespace
             && items
                 .iter()
-                .any(|selected| target == *selected || target.starts_with(selected))
+                .any(|selected| file_path_within(&target, selected))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2848,7 +2880,7 @@ fn validate_transfer_targets_resolved(
                 }) {
                     break;
                 }
-                ancestor = path.parent();
+                ancestor = file_parent(path);
             }
         }
     }
@@ -2867,22 +2899,16 @@ fn guard_transfer_scope(
     removes_source: bool,
 ) -> io::Result<()> {
     for source in items {
-        let name = source.file_name().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                tr(
-                    "Quelle besitzt keinen Dateinamen",
-                    "The source has no filename",
-                ),
-            )
-        })?;
+        let name = file_name(source).ok_or_else(undecodable_name_error)?;
         if removes_source {
             guard_vfs(src, sandbox, source)?;
         }
         let dst_target = if dst.is_local() {
+            #[cfg(windows)]
+            crate::path::validate_windows_file_name(&name)?;
             dst_dir.join(name)
         } else {
-            crate::path::join_remote_path(dst_dir, &name.to_string_lossy())
+            crate::path::join_remote_path(dst_dir, &name)
         };
         guard_vfs(dst, sandbox, &dst_target)?;
     }
@@ -3078,13 +3104,35 @@ fn subtree_totals(
         Ok(m) if m.is_dir => {
             let mut files = 0_u64;
             let mut bytes = 0_u64;
-            let listing = copy_source_listing(
-                vfs,
-                path,
-                tr("Fortschritts-Quelllisting", "Source listing for progress"),
-                allow_name_omissions,
-            )?;
-            for child in listing.entries {
+            let action = tr("Fortschritts-Quelllisting", "Source listing for progress");
+            let entries = if !vfs.is_local() && !allow_name_omissions {
+                let entries = match vfs.interactive_copy_children(path)? {
+                    Some(entries) => entries,
+                    None => {
+                        let listing = vfs.list_complete(path)?;
+                        if !listing.complete {
+                            return Err(invalid_transfer(action));
+                        }
+                        listing.entries
+                    }
+                };
+                let mut seen = std::collections::HashSet::new();
+                for item in &entries {
+                    let name = item.entry.name.as_str();
+                    if !item.safely_decoded
+                        || matches!(name, "" | "." | "..")
+                        || name.contains(['/', '\0'])
+                        || name.as_bytes() != item.raw_name
+                        || !seen.insert(name)
+                    {
+                        return Err(invalid_transfer(action));
+                    }
+                }
+                entries
+            } else {
+                copy_source_listing(vfs, path, action, allow_name_omissions)?.entries
+            };
+            for child in entries {
                 let (f, b) = subtree_totals(
                     vfs,
                     &vfs.child_path(path, &child.entry.name),
@@ -3438,7 +3486,7 @@ fn verify_expected_replacement(
     let listed = match listed {
         Some(listed) => listed,
         None => {
-            let parent = dst_path.parent().ok_or_else(|| {
+            let parent = file_parent(dst_path).ok_or_else(|| {
                 coded_error(
                     io::ErrorKind::InvalidInput,
                     ErrorCode::InvalidInput,
@@ -3732,15 +3780,14 @@ impl TempCommitFailure {
                 let mut paths = vec![dst_path];
                 // Nur ein vollständiges, sicher dekodiertes Listing belegt die
                 // Abwesenheit des Tempnamens. Sonst bleibt auch dieser Prüfpfad nötig.
-                if temp_path.parent() != dst_path.parent()
+                if file_parent(temp_path) != file_parent(dst_path)
                     || require_complete_safe_listing(
                         listing,
                         tr("Commit-Recovery", "Commit recovery"),
                     )
                     .is_err()
-                    || listing.entries.iter().any(|item| {
-                        Some(item.entry.name.as_str())
-                            == temp_path.file_name().and_then(|n| n.to_str())
+                    || file_name(temp_path).is_none_or(|name| {
+                        listing.entries.iter().any(|item| item.entry.name == name)
                     })
                 {
                     paths.push(temp_path);
@@ -3964,7 +4011,7 @@ fn exchange_assured_replacement(
     }
 
     let verify_old = (|| -> io::Result<ProofListEntry> {
-        let parent = temp_path.parent().ok_or_else(|| {
+        let parent = file_parent(temp_path).ok_or_else(|| {
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
@@ -4361,7 +4408,7 @@ fn best_effort_replace_file_with_phase(
     expected_hash: Option<[u8; 32]>,
     name_verification: Option<&Cancel>,
 ) -> Result<(), TempCommitFailure> {
-    let parent = dst_path.parent().ok_or_else(|| {
+    let parent = file_parent(dst_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
@@ -4399,7 +4446,7 @@ fn best_effort_replace_file_with_phase(
         tr("Best-Effort-Ersetzen", "Best-effort replacement"),
     )
     .map_err(TempCommitFailure::TempStillOwned)?;
-    let same_parent = temp_path.parent() == Some(parent);
+    let same_parent = file_parent(temp_path) == Some(parent);
     let excluded = same_parent.then_some(temp_name.as_str());
     let old_target = unique_named_proof(&listing, &dst_name, excluded)
         .map_err(TempCommitFailure::TempStillOwned)?;
@@ -4797,17 +4844,9 @@ fn require_safe_source_names(entries: &[ProofListEntry], action: &str) -> io::Re
 
 fn is_safe_source_name(item: &ProofListEntry) -> bool {
     let name = item.entry.name.as_str();
-    let mut components = Path::new(name).components();
     item.safely_decoded
-        && !name.is_empty()
-        && !name.contains('\0')
-        && matches!(
-            (components.next(), components.next()),
-            (Some(std::path::Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
-        )
-        && !item.raw_name.is_empty()
-        && !item.raw_name.contains(&0)
-        && !item.raw_name.contains(&b'/')
+        && !matches!(name, "" | "." | "..")
+        && !name.contains(['\0', '/'])
         && item.raw_name == name.as_bytes()
 }
 
@@ -5283,7 +5322,7 @@ fn classify_replace_after_connection_loss(
     if let (Some(neighbors), Some(cancel)) = (context.name_neighbors, context.name_verification) {
         listing = refresh_replace_name_readback(
             dst, context.parent, &listing, context.dst_name,
-            (context.temp_path.parent() == Some(context.parent)).then_some(context.temp_name),
+            (file_parent(context.temp_path) == Some(context.parent)).then_some(context.temp_name),
             neighbors, cancel,
         ).map_err(|error| TempCommitFailure::TempMovedOrUnclear(with_recovery_context(
             coded_error(io::ErrorKind::Other, ErrorCode::OutcomeUnclear,
@@ -5303,7 +5342,7 @@ fn classify_replace_after_connection_loss(
     classify_replace_readback(
         &listing,
         (
-            if context.temp_path.parent() == Some(context.parent) {
+            if file_parent(context.temp_path) == Some(context.parent) {
                 context.temp_name
             } else {
                 ""
@@ -5325,7 +5364,7 @@ fn classify_replace_after_connection_loss(
 }
 
 fn target_file_commit_class(dst: &dyn Vfs, target: &Path) -> io::Result<FileCommitClass> {
-    let parent = target.parent().ok_or_else(|| {
+    let parent = file_parent(target).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             tr(
@@ -5346,7 +5385,7 @@ pub(crate) fn commit_new_name(
     expected_size: Option<u64>,
     expected_hash: Option<[u8; 32]>,
 ) -> Result<TargetCommitEffect, TempCommitFailure> {
-    let parent = dst_path.parent().ok_or_else(|| {
+    let parent = file_parent(dst_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(io::Error::new(
             io::ErrorKind::InvalidInput,
             tr(
@@ -5459,7 +5498,7 @@ fn commit_temp_listing(
     dst: &dyn Vfs,
     temp_path: &Path,
 ) -> io::Result<crate::vfs::CompleteDirectoryListing> {
-    let parent = temp_path.parent().ok_or_else(|| {
+    let parent = file_parent(temp_path).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             tr(
@@ -5487,7 +5526,7 @@ fn commit_temp_present(
 ) -> io::Result<bool> {
     let result = (|| {
         let owned;
-        let listing = if temp_path.parent() == dst_path.parent() {
+        let listing = if file_parent(temp_path) == file_parent(dst_path) {
             target_listing
         } else {
             owned = commit_temp_listing(dst, temp_path)?;
@@ -5500,30 +5539,27 @@ fn commit_temp_present(
                 "Temporary file readback for commit",
             ),
         )?;
-        let name = temp_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    tr(
-                        "Tempname ist nicht UTF-8",
-                        "The temporary name is not UTF-8",
-                    ),
-                )
-            })?;
+        let name = file_name(temp_path).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                tr("Tempname ist nicht UTF-8", "The temporary name is not UTF-8"),
+            )
+        })?;
         if listing.entries.iter().any(|item| item.entry.name == name) {
             return Ok(true);
         }
         if !dst.has_exact_names() {
-            let parent = temp_path
-                .parent()
-                .expect("The temporary file listing has a parent folder");
+            let parent =
+                file_parent(temp_path).expect("The temporary file listing has a parent folder");
             let possible: Vec<_> = listing
                 .entries
                 .iter()
-                .filter(|item| names_may_collide(&item.entry.name, name))
-                .map(|item| parent.join(&item.entry.name).to_string_lossy().into_owned())
+                .filter(|item| names_may_collide(&item.entry.name, &name))
+                .map(|item| {
+                    dst.child_path(parent, &item.entry.name)
+                        .to_string_lossy()
+                        .into_owned()
+                })
                 .collect();
             if !possible.is_empty() {
                 // Ein nur normalisiert sichtbarer Name beweist weder Abwesenheit
@@ -5574,7 +5610,7 @@ fn best_effort_commit_new_with_phase(
     expected_size: Option<u64>,
     expected_hash: Option<[u8; 32]>,
 ) -> Result<(), TempCommitFailure> {
-    let parent = dst_path.parent().ok_or_else(|| {
+    let parent = file_parent(dst_path).ok_or_else(|| {
         TempCommitFailure::TempStillOwned(coded_error(
             io::ErrorKind::InvalidInput,
             ErrorCode::InvalidInput,
@@ -5620,7 +5656,7 @@ fn best_effort_commit_new_with_phase(
         ),
     )
     .map_err(TempCommitFailure::TempStillOwned)?;
-    let same_parent = temp_path.parent() == Some(parent);
+    let same_parent = file_parent(temp_path) == Some(parent);
     let temp_listing;
     let temp_listing = if same_parent {
         &listing
@@ -5904,7 +5940,7 @@ fn classify_commit_after_connection_loss(
         })?;
     classify_commit_readback(
         &listing,
-        if context.temp_path.parent() == Some(context.parent) {
+        if file_parent(context.temp_path) == Some(context.parent) {
             context.temp_name
         } else {
             ""
@@ -6302,7 +6338,7 @@ fn copy_file_stream(
     {
         source_created = Some(time);
     }
-    if let Some(parent) = dst_path.parent() {
+    if let Some(parent) = file_parent(dst_path) {
         dst.create_dir_all(parent)?;
     }
     let mut reader = src.open_read(src_path)?;
@@ -6405,15 +6441,16 @@ fn copy_file_stream(
         if let Some(note) = stream_note {
             metadata_report.limitations.push(note.into());
         }
-        let mode_write = dst.supports_mode_write_at(temp_path.parent().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                tr(
-                    "Tempdatei benötigt einen Elternordner",
-                    "The temporary file requires a parent folder",
-                ),
-            )
-        })?)?;
+        let mode_write =
+            dst.supports_mode_write_at(file_parent(&temp_path).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    tr(
+                        "Tempdatei benötigt einen Elternordner",
+                        "The temporary file requires a parent folder",
+                    ),
+                )
+            })?)?;
         apply_copy_mtime(dst, &temp_path, source_mtime, &mut metadata_report)?;
         // mtime kann auf macOS eine jüngere Erstellungszeit mit absenken. Die
         // gebundene Quellzeit wird deshalb danach und vor chmod gesetzt.

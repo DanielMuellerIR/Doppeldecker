@@ -1,6 +1,7 @@
 //! Gemeinsame Sitzungsbindung für unabhängige lesende Pane-Aufträge.
 use crate::bidirectional_commands::BidirectionalEndpointRequest;
 use crate::{require_absolute_remote_parent, AppError, AppState, MutexExt};
+use doppeldecker_core::name_search::NameSearchContentSource;
 use doppeldecker_core::{LocalVfs, Vfs};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub(crate) struct EndpointContext {
     pub(crate) vfs: Arc<dyn Vfs>,
     pub(crate) parent: PathBuf,
     pub(crate) sftp: Option<Arc<doppeldecker_core::SftpVfs>>,
+    pub(crate) search_content: NameSearchContentSource,
 }
 
 pub(crate) fn require_generation(expected: Option<u64>, actual: u64) -> Result<(), AppError> {
@@ -67,6 +69,7 @@ macro_rules! bind_remote_endpoint {
         $profile_id:expr,
         $profile_revision:expr,
         $root:expr,
+        $content:ident,
         $sftp:expr $(,)?
     ) => {{
         require_absolute_remote_parent($root)?;
@@ -88,6 +91,7 @@ macro_rules! bind_remote_endpoint {
                 profile_id: $profile_id.clone(),
                 generation,
             },
+            search_content: NameSearchContentSource::$content(connection.clone()),
             vfs: connection,
             parent: PathBuf::from($root),
             sftp,
@@ -132,6 +136,7 @@ pub(crate) fn resolve_read_endpoint(
                 vfs: Arc::new(LocalVfs::new()),
                 parent: endpoint.root().to_path_buf(),
                 sftp: None,
+                search_content: NameSearchContentSource::Local,
             })
         }
         BidirectionalEndpointRequest::Sftp {
@@ -146,6 +151,7 @@ pub(crate) fn resolve_read_endpoint(
             profile_id,
             *profile_revision,
             root,
+            Sftp,
             |connection: &Arc<doppeldecker_core::SftpVfs>| Some(connection.clone()),
         ),
         BidirectionalEndpointRequest::Ftps {
@@ -160,6 +166,7 @@ pub(crate) fn resolve_read_endpoint(
             profile_id,
             *profile_revision,
             root,
+            Ftps,
             |_| None,
         ),
         BidirectionalEndpointRequest::Webdav {
@@ -174,6 +181,7 @@ pub(crate) fn resolve_read_endpoint(
             profile_id,
             *profile_revision,
             root,
+            Webdav,
             |_| None,
         ),
         BidirectionalEndpointRequest::Smb {
@@ -188,6 +196,7 @@ pub(crate) fn resolve_read_endpoint(
             profile_id,
             *profile_revision,
             root,
+            Smb,
             |_| None,
         ),
     }

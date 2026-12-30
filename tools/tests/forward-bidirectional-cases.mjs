@@ -6,7 +6,7 @@ export async function runForwardBidirectionalCases(runCase) {
     await runCase(`Forward-Bidir ${provider} drei Dateien verwendet eigene Fensterqueue`, "", async page => {
       await page.locator(`#connection-list [data-protocol="${provider}"][data-id="mock_${provider}"]`).click();
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-      await page.getByLabel("In beide Richtungen", { exact: true }).check();
+      await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
       await page.locator("#btn-sync").click();
       const dialog = page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }); await dialog.waitFor();
       assert.match(await dialog.innerText(), /kein universelles automatisches Rollback/);
@@ -27,7 +27,7 @@ export async function runForwardBidirectionalCases(runCase) {
       await page.evaluate(async theme => { const { setTheme } = await import("/theme.js"); setTheme(theme, false); }, theme);
       await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-      await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+      await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
       const dialog = page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }); await dialog.waitFor();
       assert.match(await dialog.innerText(), /lokal gesichert/); assert.match(await dialog.innerText(), /dauerhaft ersetzt/);
       assert.match(await dialog.innerText(), /kein universelles automatisches Rollback/);
@@ -54,7 +54,7 @@ export async function runForwardBidirectionalCases(runCase) {
       };
       window.__MOCK_EMIT__("menu", "sync_mode");
     });
-    await page.getByLabel("In beide Richtungen", { exact: true }).check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Baselineabschluss prüfen" }).getByRole("button", { name: "Baseline abschließen" }).click();
     await page.locator("#dock-summary").filter({ hasText: "Baseline abgeschlossen" }).waitFor();
@@ -103,7 +103,7 @@ export async function runForwardBidirectionalCases(runCase) {
       };
       window.__MOCK_EMIT__("menu", "sync_mode");
     });
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.waitForFunction(() => typeof window.__RELEASE_FORWARD_PROFILE__ === "function");
     await page.evaluate(() => {
       window.__MOCK_SET_PROFILE_REVISION__("sftp", "mock_sftp", 12);
@@ -130,7 +130,7 @@ export async function runForwardBidirectionalCases(runCase) {
       for (const target of [page, other]) {
         await target.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
         await target.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-        await target.getByLabel("In beide Richtungen", { exact: true }).check(); await target.locator("#btn-sync").click();
+        await target.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await target.locator("#btn-sync").click();
       }
       await page.locator("#btn-sync-close").click();
       await page.waitForFunction(() => typeof window.__RELEASE_FIRST_FORWARD_PREPARATION__ === "function");
@@ -147,7 +147,7 @@ export async function runForwardBidirectionalCases(runCase) {
   await runCase("Forward-Bidir Konfliktentscheidung bleibt an unresolved Digest gebunden", "?bidirectionalConflict=1", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Konflikt 1 von 1" }).getByRole("button", { name: "Links behalten", exact: true }).click();
     await page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }).getByRole("button", { name: "Wirkung beider Seiten bestätigen" }).click();
     await page.locator("#dock-summary").filter({ hasText: "Bidirektional als Best Effort fertig" }).waitFor();
@@ -160,7 +160,7 @@ export async function runForwardBidirectionalCases(runCase) {
   await runCase("Forward-Bidir Teilfehler bietet frischen Neuabgleich gegen B0", "?forwardPartial=1", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }).getByRole("button", { name: "Wirkung beider Seiten bestätigen" }).click();
     await page.locator("#dock-summary").filter({ hasText: "B0 bleibt erhalten" }).waitFor();
     await page.locator("#btn-queue").click();
@@ -180,7 +180,7 @@ export async function runForwardBidirectionalCases(runCase) {
   await runCase("Forward-Bidir ungestartete Queuevorbereitung lässt sich sauber verwerfen", "?forwardReopen=1", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }).getByRole("button", { name: "Wirkung beider Seiten bestätigen" }).click();
     await page.locator("#btn-queue").click(); await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
     await page.getByRole("dialog", { name: "Operation verwerfen" }).getByRole("button", { name: "Fortfahren", exact: true }).click();
@@ -190,7 +190,7 @@ export async function runForwardBidirectionalCases(runCase) {
   await runCase("Forward-Bidir Reopen verlangt neuen Previewdigest", "?forwardReopen=1", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }).getByRole("button", { name: "Wirkung beider Seiten bestätigen" }).click();
     await page.locator("#btn-queue").click(); await page.getByRole("button", { name: "Plan bestätigen" }).click();
     const dialog = page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" });
@@ -203,7 +203,7 @@ export async function runForwardBidirectionalCases(runCase) {
   await runCase("Forward-Bidir Scopewechsel verwirft verspätete Vorbereitung", "?forwardPrepareDelay=1", async page => {
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen", { exact: true }).check(); await page.locator("#btn-sync").click();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check(); await page.locator("#btn-sync").click();
     await page.locator("#btn-cancel").waitFor({ state: "visible" }); await page.locator("#btn-sync-close").click();
     await page.waitForFunction(() => window.__MOCK_FORWARD_STATE__().calls.some(call => call.command === "discard_forward_bidirectional_sync") && !window.__MOCK_FORWARD_STATE__().pending && document.querySelector("#btn-cancel").hidden);
     assert.equal(await page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" }).count(), 0);

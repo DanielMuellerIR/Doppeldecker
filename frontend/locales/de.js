@@ -1,4 +1,5 @@
 // Deutscher Sprachkatalog für Doppeldecker — rein statisch gebündelte Teilkataloge, ohne HTML.
+import work from "./de/work.js";
 import core from "./de/core.js";
 import workspace from "./de/workspace.js";
 import tools from "./de/tools.js";
@@ -19,4 +20,4 @@ function mergeCatalogs(parts) {
   return Object.freeze(merged);
 }
 
-export default mergeCatalogs([core, workspace, tools, sync]);
+export default mergeCatalogs([core, workspace, tools, sync, work]);

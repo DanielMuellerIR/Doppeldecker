@@ -680,6 +680,14 @@ pub enum FileReplaceClass {
     BestEffort,
 }
 
+/// Gehaltene, rein lesende Sicht auf eine einzelne Mediendatei. Alle
+/// Teilanfragen gehören zu derselben Auswahl und dürfen parallel eintreffen.
+pub trait PreviewRanges: Send + Sync {
+    /// Liefert genau den Teilbereich ab offset. Ein vorzeitiges Ende oder
+    /// eine geänderte Datei sind Fehler, ein leerer Bereich ist nicht nötig.
+    fn open(&self, offset: u64, length: u64) -> io::Result<Box<dyn Read + Send>>;
+}
+
 /// Abstraktion über ein Dateisystem — lokal oder (später) remote.
 ///
 /// Kopiert wird nie „intern" im Provider, sondern generisch über [`Vfs::open_read`] /
@@ -687,6 +695,47 @@ pub enum FileReplaceClass {
 /// funktioniert auch ein protokollübergreifender Transfer (z. B. lokal → SFTP), ohne
 /// dass ein Provider den anderen kennen muss.
 pub trait Vfs: Send + Sync {
+    /// Nur für die interaktive, lesende Medienvorschau. Provider ohne sicheren
+    /// Sprungzugriff bieten im Aufrufer eine explizite Momentaufnahme an.
+    fn preview_ranges(
+        self: std::sync::Arc<Self>,
+        _path: &Path,
+        _expected: &Entry,
+        _cancel: &crate::Cancel,
+    ) -> io::Result<std::sync::Arc<dyn PreviewRanges>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            tr(
+                "Dieser Speicherort bietet keinen direkten Zugriff auf Teilbereiche.",
+                "This location does not offer direct access to file ranges.",
+            ),
+        ))
+    }
+
+    /// Optionale serverseitige Version aus exakt derselben Beobachtung wie Entry.
+    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
+        self.stat(path).map(|entry| (entry, None))
+    }
+
+    fn preview_ranges_bound(
+        self: std::sync::Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        _version: Option<&[u8]>,
+        cancel: &crate::Cancel,
+    ) -> io::Result<std::sync::Arc<dyn PreviewRanges>> {
+        self.preview_ranges(path, expected, cancel)
+    }
+
+    fn open_preview_read(
+        &self,
+        path: &Path,
+        _version: Option<&[u8]>,
+    ) -> io::Result<Box<dyn Read + Send>> {
+        self.open_read(path)
+    }
+
     /// Optionaler Abschlussbeleg einer gehaltenen Quelle vor dem Zielcommit.
     fn verify_transferred_source(&self, _path: &Path, _hash: &blake3::Hash) -> io::Result<()> {
         Ok(())
@@ -750,6 +799,19 @@ pub trait Vfs: Send + Sync {
 
     fn has_private_staging(&self) -> bool {
         false
+    }
+
+    /// Optionaler Copy-on-Write-Klon eines bestätigten lokalen Ziels im privaten
+    /// Staging. `None` hinterlässt keinen Temp und erlaubt unverändertes Kopieren.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[doc(hidden)]
+    fn open_sync_delta_temp(
+        &self,
+        _target: &Path,
+        _candidate: &Path,
+        _expected: &crate::sync::SyncTargetProof,
+    ) -> io::Result<Option<std::fs::File>> {
+        Ok(None)
     }
 
     fn cleanup_staged_backup(&self, _path: &Path, _proof: &ProofListEntry) -> io::Result<bool> {
@@ -1566,6 +1628,11 @@ pub trait Vfs: Send + Sync {
     #[cfg(windows)]
     fn bind_type_exchange_parent(&self, _parent: &Path) -> io::Result<Box<dyn Vfs>> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(windows)]
+    fn type_exchange_parent_path(&self) -> Option<PathBuf> {
+        None
     }
 
     #[cfg(windows)]
@@ -2789,6 +2856,19 @@ impl Vfs for LocalVfs {
         self.staging.is_some()
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn open_sync_delta_temp(
+        &self,
+        target: &Path,
+        candidate: &Path,
+        expected: &crate::sync::SyncTargetProof,
+    ) -> io::Result<Option<std::fs::File>> {
+        let Some(stage) = &self.staging else {
+            return Ok(None);
+        };
+        crate::local_fs::open_sync_delta_temp(self, stage, target, candidate, expected)
+    }
+
     fn cleanup_staged_backup(&self, path: &Path, proof: &ProofListEntry) -> io::Result<bool> {
         let Some(stage) = self.staging.as_ref().filter(|stage| stage.contains(path)) else {
             return Ok(false);
@@ -3280,6 +3360,11 @@ impl Vfs for LocalVfs {
             root: Some(handle),
             ..Self::default()
         }))
+    }
+
+    #[cfg(windows)]
+    fn type_exchange_parent_path(&self) -> Option<PathBuf> {
+        self.root.as_ref()?.live_path()
     }
 
     #[cfg(windows)]

@@ -10,7 +10,8 @@ import type { DiffToolAvailabilityWire, PreferencesSnapshotWire } from "./deskto
 import type { ContentSyncQueuePreviewWire } from "./content-sync-wire.js";
 import type { DuplicatePreviewWire } from "./duplicate-wire.js";
 import type { RemoteEditViewWire } from "./file-opening-wire.js";
-import type { FilePreviewWire } from "./file-preview-wire.js";
+import type { FileAnalysisResultWire } from "./file-analysis-wire.js";
+import type { FilePreviewWire, TagInspectionResultWire } from "./file-preview-wire.js";
 import type { AdminStatusWire, FileFlagRowWire, FilePropertyCapabilitiesWire, FinderCommentEditRowWire, FinderCommentReadRowWire, FinderTagEditRowWire, FinderTagReadRowWire, OwnerEditRowWire, PermissionEditRowWire, VisibilityEditRowWire, VisibilityReadRowWire } from "./file-property-wire.js";
 import type { ProviderFilePreviewWire } from "./file-transfer-wire.js";
 import type { LocalSyncPreviewWire, SyncPlanWire } from "./local-sync-wire.js";
@@ -24,6 +25,7 @@ import type { SystemMountWire } from "./system-mount-wire.js";
 import type { PreparedUpdateStatusWire, UpdateCheckWire } from "./update-wire.js";
 import type { CliInstallStatusWire, DiscoveredNetworkServiceWire, NameSearchStartedWire } from "./command-read-results.js";
 import type { RecoveryOverviewWire, TrashStatsWire } from "./recovery-trash-wire.js";
+import type { StorageOverviewWire } from "./storage-wire.js";
 import type { DefaultDirsWire, SafetyInfoWire } from "./startup-wire.js";
 
 export interface GeneratedIpcResults {
@@ -34,6 +36,7 @@ export interface GeneratedIpcResults {
   acknowledge_legacy_webdav_delete: QueueSnapshotWire;
   acknowledge_trash_journal: null;
   acknowledge_unclear_queue_outcome: QueueSnapshotWire;
+  analyze_files_in_window: FileAnalysisResultWire;
   app_version: string;
   approve_bidirectional_queue_entry: QueueSnapshotWire;
   approve_content_sync_queue_entry: QueueSnapshotWire;
@@ -48,6 +51,7 @@ export interface GeneratedIpcResults {
   cancel_archive_read: null;
   cancel_batch_rename: boolean;
   cancel_directory_sizes: null;
+  cancel_file_analysis: null;
   cancel_file_property_edit: null;
   cancel_name_search: null;
   cancel_resumable_copy_preparation: null;
@@ -64,6 +68,7 @@ export interface GeneratedIpcResults {
   check_local_file_operation: ProviderFilePreviewWire;
   check_provider_delete: ProviderDeletePreviewWire;
   check_provider_file_operation: ProviderFilePreviewWire;
+  cleanup_storage_cache: number;
   clear_file_clipboard_if_unchanged: boolean;
   cli_install_status: CliInstallStatusWire;
   close_archive_read: null;
@@ -128,6 +133,7 @@ export interface GeneratedIpcResults {
   enqueue_webdav_sync: QueueSnapshotWire;
   execute_batch_rename: BatchRenameReportWire;
   file_type_icons: Array<string>;
+  file_preview_range_failure: "unsupported" | "plan_drift" | "interrupted" | null;
   finish_bidirectional_completion_recovery: QueueSnapshotWire;
   finish_forward_bidirectional_pair_completion: null;
   finish_forward_bidirectional_queue_completion: QueueSnapshotWire;
@@ -140,12 +146,15 @@ export interface GeneratedIpcResults {
   get_file_property_capabilities: FilePropertyCapabilitiesWire;
   get_file_visibility: Array<VisibilityReadRowWire>;
   get_metadata_admin_status: AdminStatusWire;
+  inspect_file_information: TagInspectionResultWire;
   inspect_recovery: RecoveryOverviewWire;
+  inspect_storage: StorageOverviewWire;
   install_cli: null;
   install_update: null;
   list_active_connections: Array<ActiveConnectionWire>;
   list_archive_directory: ArchiveListingWire;
   list_ftps_profiles: Array<VersionedProfileWire<FtpsProfileWire>>;
+  list_name_changes: Array<{ id: string; original: string; current: string }>;
   list_operation_queue: QueueSnapshotWire;
   list_provider_quarantine_entries: Array<QuarantineEntryWire>;
   list_provider_quarantine_runs: Array<QuarantineRunWire>;
@@ -206,6 +215,7 @@ export interface GeneratedIpcResults {
   record_app_error: null;
   register_bidirectional_pair: RegisteredBidirectionalPairWire;
   register_forward_bidirectional_pair: RegisteredBidirectionalPairWire;
+  release_file_preview: null;
   remember_window: null;
   remove_ftps_profile: Array<VersionedProfileWire<FtpsProfileWire>>;
   remove_queue_entry: QueueSnapshotWire;
@@ -246,7 +256,9 @@ export interface GeneratedIpcResults {
   take_startup_queue_error: string | null;
   take_window_start_state: WindowStartStateWire | null;
   trash_paths: TrashStatsWire;
+  undo_name_change: null;
   update_desktop_preferences: PreferencesSnapshotWire;
   verify_ftps_certificate: CertificatePinWire;
+  verify_name_search_hits: null;
   write_file_clipboard: boolean;
 }

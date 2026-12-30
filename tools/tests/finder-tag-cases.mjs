@@ -35,7 +35,7 @@ async function setup(page, theme = "light") {
   const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
   await pane.getByRole("option", { name: /Alpha.txt/ }).click();
   await page.keyboard.press("ControlOrMeta+I");
-  const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
+  const dialog = page.getByRole("region", { name: "Informationen · Alpha.txt" });
   await dialog.locator(".file-info-tags summary").click();
   await dialog.getByText("Projekt <b> · Blau", { exact: true }).waitFor();
   return dialog;
@@ -93,7 +93,7 @@ export async function runFinderTagCases(runCase) {
     assert.equal(await dialog.getByLabel("Unix-Rechte (oktal)").inputValue(), "640");
     assert.equal(await dialog.locator(".file-info-permission-report img").count(), 0);
     assert.equal(await page.evaluate(() => window.__TAG_CALLS__.filter(call => call.command === "change_file_finder_tags").length), 1);
-    assert.equal(await dialog.getByRole("button", { name: "Schließen", exact: true }).isEnabled(), true);
+    assert.equal(await dialog.locator("[data-file-info-permissions]").isEnabled(), true);
   });
 
   await runCase("Finder-Tags binden Abbruch an die Anfrage und sperren parallele Editoren", "?keyboard=1&finderTags=1", async page => {
@@ -111,26 +111,27 @@ export async function runFinderTagCases(runCase) {
     await dialog.getByLabel("Tagname", { exact: true }).fill("Pause");
     await dialog.getByRole("button", { name: "Tag hinzufügen", exact: true }).click();
     assert.equal(await dialog.getByLabel("Tagfarbe", { exact: true }).isDisabled(), true);
-    assert.equal(await dialog.getByRole("button", { name: "Schließen", exact: true }).isDisabled(), true);
+    assert.equal(await dialog.locator("[data-file-info-permissions]").isDisabled(), true);
     await dialog.locator('[data-file-info-property-cancel="tags"]').click();
     await dialog.getByRole("region", { name: "Ergebnis der Finder-Tagänderung" }).getByText(/Vor der Änderung abgebrochen/).waitFor();
     const result = await page.evaluate(() => ({ request: window.__TAG_CALLS__.find(call => call.command === "change_file_finder_tags").request, cancel: window.__TAG_CANCEL__ }));
     assert.deepEqual(result.cancel, { requestId: result.request.requestId });
-    assert.equal(await dialog.getByRole("button", { name: "Schließen", exact: true }).isEnabled(), true);
+    assert.equal(await dialog.locator("[data-file-info-permissions]").isEnabled(), true);
   });
 
   await runCase("Finder-Tags blättern große Auswahlen und ändern nur das benannte Objekt", "?keyboard=1&finderTags=1", async page => {
-    const first = await setup(page);
-    await first.getByRole("button", { name: "Schließen", exact: true }).click();
+    await setup(page);
+    await page.locator("#inspector-close").click();
     await page.evaluate(async () => {
+      document.querySelector("#inspector").hidden = false;
       const { createFileInformationUi } = await import("/file-information.js");
       const pane = { provider: "local", path: "/mock/quelle" };
       const entries = Array.from({ length: 42 }, (_, i) => ({ name: `Objekt-${String(i).padStart(2, "0")}`, is_file: true, is_dir: false, size: 1 }));
       const ui = createFileInformationUi({ panes: { left: pane }, selectedEntries: () => entries, requestDirectorySizes: () => {} });
       window.__TAG_CALLS__ = [];
-      ui.open("left");
+      ui.open("left", document.querySelector("#inspector-body"));
     });
-    const dialog = page.getByRole("dialog", { name: "Informationen · 42 Objekte" });
+    const dialog = page.getByRole("region", { name: "Informationen · 42 Objekte" });
     await dialog.locator(".file-info-tags summary").click();
     await dialog.getByRole("navigation", { name: "Tagansicht" }).getByText("Seite 1 von 2", { exact: true }).waitFor();
     assert.equal(await dialog.locator(".file-info-tag-objects > li").count(), 40);
@@ -153,8 +154,8 @@ export async function runFinderTagCases(runCase) {
   });
 
   await runCase("Finder-Tags lassen problematische Namen aus und erhalten unabhängig bearbeitbare Objekte", "?keyboard=1&finderTags=1", async page => {
-    const first = await setup(page);
-    await first.getByRole("button", { name: "Schließen", exact: true }).click();
+    await setup(page);
+    await page.locator("#inspector-close").click();
     await page.evaluate(async () => {
       const original = window.__TAURI__.core.invoke;
       window.__TAURI__.core.invoke = async (command, args) => {
@@ -162,12 +163,13 @@ export async function runFinderTagCases(runCase) {
         const rows = await original(command, args);
         return rows.map(row => row.name === "Link" ? { ...row, state: null, code: "unsupported", message: "Link bleibt unverändert" } : row);
       };
+      document.querySelector("#inspector").hidden = false;
       const { createFileInformationUi } = await import("/file-information.js");
       const entries = [{ name: "Datei", is_file: true }, { name: "Link", is_symlink: true }, { name: "�", safely_decoded: false, is_file: true }];
       window.__TAG_CALLS__ = [];
-      createFileInformationUi({ panes: { left: { provider: "local", path: "/mock/quelle" } }, selectedEntries: () => entries }).open("left");
+      createFileInformationUi({ panes: { left: { provider: "local", path: "/mock/quelle" } }, selectedEntries: () => entries }).open("left", document.querySelector("#inspector-body"));
     });
-    const dialog = page.getByRole("dialog", { name: "Informationen · 3 Objekte" });
+    const dialog = page.getByRole("region", { name: "Informationen · 3 Objekte" });
     await dialog.locator(".file-info-tags summary").click();
     await dialog.getByText("Link bleibt unverändert (unsupported)", { exact: true }).waitFor();
     assert.equal(await dialog.locator(".file-info-permissions summary").count(), 1);

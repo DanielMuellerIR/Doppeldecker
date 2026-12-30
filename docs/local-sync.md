@@ -1,7 +1,9 @@
 # Normaler lokaler Sync
 
-Stand: 2026-12-17. Der normale lokale Start unterstützt AddOnly und Update über
-eine backendgebundene Vorbereitung und die eigene Fensterqueue.
+Stand: 2026-12-29. Der normale lokale Start unterstützt AddOnly und Update über
+eine backendgebundene Vorbereitung und die eigene Fensterqueue. Bei geeigneten
+großen lokalen Aktualisierungen kann der [Delta-Sync](delta-sync.md) die
+Schreibmenge senken.
 
 ## Frühere Versionen und große Datenmengen
 

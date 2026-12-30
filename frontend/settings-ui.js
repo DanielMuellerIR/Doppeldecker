@@ -1,5 +1,7 @@
 // @ts-check
 
+import { renderWingChoices } from "./wing-marks.js";
+import { bindStorageSettings } from "./storage-settings.js";
 import { renderToolbarEditor } from "./toolbar.js";
 import { setPalette } from "./theme.js";
 import { hideModal, showOwnedModal } from "./modal.js";
@@ -22,6 +24,7 @@ import { automaticUpdatesEnabled, supportsAutomaticUpdates, setAutomaticUpdates 
  * applyTheme: (value: Preferences["theme"], persist: boolean) => void,
  * rememberWindow: () => void,
  * legacyPreferences: () => LegacyPreferences,
+ * storageActions?: Omit<Parameters<typeof bindStorageSettings>[1], "parentToken" | "closeSettings" | "resyncSettings">,
  * showError: (title: string, error: unknown) => void
  * }} SettingsCallbacks */
 
@@ -86,7 +89,7 @@ function patchFromControl(target) {
 
 export function createSettingsUi({
   applyByteUnits, applyLocalFolderSizes, applyNetworkDiscovery, applyTheme,
-  rememberWindow, legacyPreferences, showError,
+  rememberWindow, legacyPreferences, storageActions, showError,
 }) {
   /** @type {PreferencesSnapshot | null} */
   let snapshot = null;
@@ -206,6 +209,8 @@ export function createSettingsUi({
           <label class="icon-choice"><input type="radio" name="icon" value="${id}" ${p.icon === id ? "checked" : ""}>
             <img src="icons/preview/${id}.png" alt=""><span>${escapeHtml(t(key))}</span></label>`).join("")}</div>
         <small>${escapeHtml(t("settings.icon.note"))}</small>
+        <span class="settings-group-label" id="wing-label">${escapeHtml(t("work.wingTitle"))}</span>
+        <div id="wing-choices" role="radiogroup" aria-labelledby="wing-label"></div>
       </fieldset>
       <details class="toolbar-settings">
         <summary>${escapeHtml(t("settings.toolbar.summary"))}</summary>
@@ -223,6 +228,13 @@ export function createSettingsUi({
         <label><input type="checkbox" data-setting="verifyFtpUploads" ${p.verifyFtpUploads ? "checked" : ""}> ${escapeHtml(t("settings.verifyFtpUploads"))}</label>
         <small>${escapeHtml(t("settings.verifyFtpUploads.note"))}</small>
       </fieldset>
+      ${storageActions ? `<details class="settings-storage">
+        <summary>${escapeHtml(t("settings.storage.title"))}</summary>
+        <p class="quarantine-meta">${escapeHtml(t("settings.storage.scope"))}</p>
+        <div class="storage-overview"></div>
+        <p role="status" class="storage-status"></p>
+        <button class="btn ghost small" type="button" data-storage-refresh>${escapeHtml(t("syncui.common.refresh"))}</button>
+      </details>` : ""}
       <fieldset><legend>${escapeHtml(t("settings.section.session"))}</legend>
         <label><input type="checkbox" data-setting="restoreSession" ${p.restoreSession ? "checked" : ""}> ${escapeHtml(t("settings.restoreSession"))}</label>
         <small>${escapeHtml(t("settings.restoreSession.note"))}</small>
@@ -237,7 +249,12 @@ export function createSettingsUi({
       <a href="https://dm0.de/impressum.html" data-project-page="imprint">${escapeHtml(t("settings.links.imprint"))}</a>
       <a href="https://dm0.de/datenschutz.html#doppeldecker" data-project-page="privacy">${escapeHtml(t("settings.links.privacy"))}</a>
     </nav>`;
+    renderWingChoices(body.querySelector("#wing-choices"));
     renderToolbarEditor(body.querySelector("#toolbar-editor"));
+    const storage = body.querySelector("details.settings-storage");
+    if (storageActions && storage instanceof HTMLDetailsElement) {
+      bindStorageSettings(storage, { ...storageActions, parentToken: () => modalToken, closeSettings: close, resyncSettings: syncBody });
+    }
     body.querySelector(".settings-links")?.addEventListener("click", event => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest("[data-project-page]");

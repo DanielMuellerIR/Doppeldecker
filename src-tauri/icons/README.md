@@ -5,8 +5,11 @@
   C2PA-Content-Credentials mit `gpt-image` als Erzeuger.
 - `icon-render.svg` legt die Rasterquelle in einen transparenten SVG-Container,
   damit `rsvg-convert` die von Tauri verlangten RGBA-PNG-Dateien erzeugt.
-- `icon.png` ist die daraus abgeleitete 1024er-Quelle für Tauri und das
-  Linux-Bundle.
+- `icon.png` bleibt die 1024er-Quelle für das Linux-Bundle. In der Tauri-Liste
+  steht die vorhandene 512er-Variante `variants/blue.png` desselben Motivs davor.
+  Tauri bettet unter macOS und Linux das erste PNG als rohe RGBA-Pixel für
+  Fenster ein. Bei 512 × 512 sind das 1 MiB statt 4 MiB. Die hochaufgelösten
+  Paketgrafiken und die sechs wählbaren Laufzeitvarianten bleiben erhalten.
 - `icon.icns` enthält die macOS-Größen von 16 bis 1024 Pixel.
 - `icon.svg` bewahrt die vorherige Vektorversion als Rückweg, erzeugt aber nicht
   mehr die produktiven Dateien.

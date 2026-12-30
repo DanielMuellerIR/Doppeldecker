@@ -41,10 +41,10 @@ Der Paketbau entfernt diese Bibliothek vor dem abschließenden Packen und Signie
 
 Für die Installation aus dem Quellcheckout setze `SHA256` auf die unabhängig
 geprüfte Prüfsumme der heruntergeladenen Datei. Das Beispiel verwendet Version
-1.1.1.
+1.2.0.
 
 ```bash
-./install.sh --appimage /pfad/Doppeldecker_1.1.1_amd64.AppImage --sha256 "$SHA256"
+./install.sh --appimage /pfad/Doppeldecker_1.2.0_amd64.AppImage --sha256 "$SHA256"
 ```
 
 Der Installer verwendet `~/.local/lib/doppeldecker/Doppeldecker.AppImage`, legt
@@ -83,7 +83,7 @@ auf Linux erneut über die sichere Passworteingabe gespeichert werden.
 Die Wahl Hell, Dunkel oder Automatisch gilt auch für die native Menüleiste und
 ihre aufklappenden Menüs. Automatisch folgt dem von WebKit erkannten Systemmodus;
 ein Wechsel zurück von Hell oder Dunkel übernimmt wieder diesen Systemmodus.
-Im Quellstand nach 1.1.1 verwendet die Oberfläche Geist und für Pfade, Rechte
+Die Oberfläche verwendet Geist und für Pfade, Rechte
 und technische Angaben Geist Mono.
 
 ## GitHub-Updates
@@ -93,7 +93,7 @@ läuft täglich im Hintergrund und lässt sich in den Einstellungen abschalten. 
 getrennten Bestätigung lädt und installiert die App das passende signierte
 AppImage beziehungsweise DEB. Linux-Paketarten bleiben getrennt; eine ungültige
 Signatur wird abgelehnt. Der nächste reguläre Start verwendet die neue Version.
-Im Quellstand nach 1.1.1 bleibt vor dem Wechsel das ausgeführte AppImage als
+Seit 1.2.0 bleibt vor dem Wechsel das ausgeführte AppImage als
 `Doppeldecker-VERSION.previous.AppImage` neben der aktiven Datei erhalten. Es
 lässt sich im Fehlerfall direkt starten. Beim nächsten erfolgreichen Wechsel aus
 der nachweislich laufenden Nachfolgeversion räumt die App deren ältere, selbst

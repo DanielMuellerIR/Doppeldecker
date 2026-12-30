@@ -48,7 +48,7 @@ test("Verspätete Antworten nach Wechsel, Schließen und neuer Anfrage veränder
   const old = pane.beginRead(first.id, "listing");
   const newest = pane.beginRead(first.id, "listing");
   assert.equal(pane.finishRead(old, () => assert.fail("überholte Antwort")), false);
-  assert.equal(pane.finishRead(newest, tab => { tab.runtime.entries = ["aktuell"]; }), true);
+  assert.equal(pane.finishRead(newest, tab => { assert.equal(tab.runtime.status, "ready"); }), true);
   const switched = pane.beginRead(first.id, "size");
   const second = pane.add(local("/zweiter"));
   pane.activate(second.id);
@@ -77,10 +77,9 @@ test("Profilwechsel entwertet auch inaktive Tabs, lässt Navigation und andere P
   const tab = pane.add(remote("/entfernt"));
   pane.activate(tab.id);
   const token = pane.beginRead(tab.id, "listing");
-  tab.runtime.entries = ["alt"];
   pane.invalidateProfile("ftps", "fixture");
   assert.equal(pane.finishRead(token, () => assert.fail("altes Profil")), false);
-  assert.deepEqual(tab.runtime.entries, []);
+  assert.equal(Object.hasOwn(tab.runtime, "entries"), false);
   assert.equal(tab.location.path, "/entfernt");
   assert.equal(tab.runtime.status, "unloaded");
   assert.equal(pane.tabs[0].location.path, "/quelle");

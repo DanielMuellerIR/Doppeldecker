@@ -17,11 +17,15 @@ pub(crate) struct BoundFtpsResume {
     remote: String,
 }
 
-pub(super) fn supports_resume(features: &suppaftp::types::Features) -> bool {
+pub(super) fn supports_rest_stream(features: &suppaftp::types::Features) -> bool {
     features
         .get("REST")
         .and_then(Option::as_deref)
         .is_some_and(|mode| mode.eq_ignore_ascii_case("STREAM"))
+}
+
+pub(super) fn supports_resume(features: &suppaftp::types::Features) -> bool {
+    supports_rest_stream(features)
         && features
             .get("HASH")
             .and_then(Option::as_deref)

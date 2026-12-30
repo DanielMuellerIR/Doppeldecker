@@ -28,18 +28,28 @@ async function setup(page, query = "") {
     const original = window.__TAURI__.core.invoke;
     window.__SEARCH_CALLS__ = [];
     window.__SEARCH_CANCELS__ = [];
+    window.__SEARCH_CHECKS__ = [];
+    window.__SEARCH_COPIES__ = [];
     window.__SEARCH_HOLD__ = false;
+    window.__SEARCH_BUSY__ = false;
     window.__SEARCH_RELEASES__ = [];
     window.__TAURI__.core.invoke = async (command, args) => {
       if (command === "start_name_search") {
         const request = structuredClone(args.request);
         const runId = window.__SEARCH_CALLS__.push(request);
+        if (window.__SEARCH_BUSY__) throw {code: "busy", message: "Die andere Seite sucht noch"};
         if (window.__SEARCH_HOLD__) await new Promise(resolve => window.__SEARCH_RELEASES__.push(resolve));
         return { run_id: runId };
       }
       if (command === "cancel_name_search") {
         window.__SEARCH_CANCELS__.push(structuredClone(args)); return null;
       }
+      if (command === "verify_name_search_hits") {
+        window.__SEARCH_CHECKS__.push(structuredClone(args.request));
+        if (window.__SEARCH_STALE__) throw {code: "plan_drift", message: "Suchtreffer hat sich geändert"};
+        return null;
+      }
+      if (command === "copy_paths" || command === "enqueue_provider_file") window.__SEARCH_COPIES__.push(structuredClone(args.request));
       return original(command, args);
     };
     window.__SEARCH_EMIT__ = (index, result, failed = false) => {
@@ -50,13 +60,14 @@ async function setup(page, query = "") {
     };
   });
 }
-const hit = (name, parent = "/mock/quelle") => ({ name, parent, relative_path: name, is_dir: false, is_symlink: false });
+const hit = (name, parent = "/mock/quelle") => ({ name, parent, relative_path: name, is_dir: false, is_symlink: false,
+  observation: { kind: "file", size: "20", mtime: 1680000000, device: null, inode: null, inode_high: null } });
 const update = (status, hits = [], issues = [], extra = {}) => ({ status, hits, issues, limit: null,
   stats: { entries: 101, directories: 3, hits: hits.length, skipped: issues.length, issues: issues.length }, ...extra });
 async function emit(page, index, result) { await page.evaluate(([i, result]) => window.__SEARCH_EMIT__(i, result), [index, result]); }
 async function open(page, side = "left") {
   await page.locator(`[data-side="${side}"] .pane-search`).click();
-  return page.getByRole("dialog", { name: "Namen in Unterordnern suchen" });
+  return page.getByRole("dialog", { name: "Dateien und Ordner suchen" });
 }
 async function start(page, dialog, query = "txt", count = 1) {
   await dialog.getByLabel("Name enthält", { exact: true }).fill(query);
@@ -136,7 +147,7 @@ try {
         revealHit() {},
       }).open("left");
     });
-    const dialog = page.getByRole("dialog", { name: "Namen in Unterordnern suchen" });
+    const dialog = page.getByRole("dialog", { name: "Dateien und Ordner suchen" });
     await dialog.getByLabel("Name enthält", { exact: true }).fill("txt");
     await dialog.getByRole("button", { name: "Suchen", exact: true }).click();
     await page.waitForFunction(() => window.__SEARCH_RELEASE_LISTENER__ !== undefined);
@@ -192,6 +203,65 @@ try {
     await page.waitForFunction(() => document.querySelector('[data-side="left"] .pane-filter-text').value === "");
     assert.equal(await page.locator('[data-side="left"] .path').inputValue(), "/mock/quelle");
     await page.locator('[data-side="left"] [role="option"][aria-selected="true"]').filter({ hasText: "Beispiel.txt" }).waitFor();
+    await page.getByRole("button", { name: "Suchergebnisse (1)", exact: true }).click();
+    await dialog.getByRole("button", { name: "Datei · Beispiel.txt", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__SEARCH_CALLS__.length), 1);
+    assert.deepEqual(await page.evaluate(() => window.__SEARCH_CHECKS__[0].hits.map(item => item.name)), ["Beispiel.txt"]);
+  });
+  await test("Erweiterte Filter senden Typ, Bytegrenzen, Kalendertage, Muster und Text", async page => {
+    const dialog = await open(page);
+    await dialog.getByLabel("Platzhalter * und ? für den ganzen Namen").check();
+    await dialog.getByLabel("Namensmuster", { exact: true }).fill("Rechnung-?.txt");
+    await dialog.getByText("Weitere Filter", { exact: true }).click();
+    await dialog.getByLabel("Typ", { exact: true }).selectOption("file");
+    await dialog.getByLabel("Größe mindestens (Byte)", { exact: true }).fill("0");
+    await dialog.getByLabel("Größe höchstens (Byte)", { exact: true }).fill("1024");
+    await dialog.getByLabel("Geändert ab", { exact: true }).fill("2026-03-29");
+    await dialog.getByLabel("Geändert bis einschließlich", { exact: true }).fill("2026-03-29");
+    await dialog.getByLabel("Dateiinhalt enthält", { exact: true }).fill("Kundennummer");
+    await dialog.getByRole("button", { name: "Suchen", exact: true }).click();
+    await page.waitForFunction(() => window.__SEARCH_CALLS__.length === 1);
+    const values = await page.evaluate(() => ({
+      options: window.__SEARCH_CALLS__[0].options,
+      from: new Date("2026-03-29T00:00:00").getTime() / 1000,
+      before: new Date("2026-03-30T00:00:00").getTime() / 1000,
+    }));
+    assert.deepEqual(values.options, {
+      query: "Rechnung-?.txt", caseSensitive: false, includeHidden: false, wildcard: true,
+      kind: "file", minBytes: 0, maxBytes: 1024, modifiedFrom: values.from,
+      modifiedBefore: values.before, content: "Kundennummer",
+    });
+  });
+  await test("Mehrfachkopie prüft die ausgewählten Treffer frisch und behält ihre Auswahl", async page => {
+    const dialog = await open(page); await start(page, dialog);
+    await emit(page, 0, update("complete", [
+      hit("Beispiel.txt"),
+      { ...hit("Unterordner.txt", "/mock/quelle/Unterordner"), relative_path: "Unterordner/Unterordner.txt" },
+    ]));
+    await dialog.getByRole("button", { name: "Alle Treffer auswählen", exact: true }).click();
+    await dialog.getByRole("button", { name: "In andere Pane kopieren", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => window.__SEARCH_COPIES__.length === 2);
+    const { checks, copies } = await page.evaluate(() => ({ checks: window.__SEARCH_CHECKS__, copies: window.__SEARCH_COPIES__ }));
+    assert.equal(checks.length, 1);
+    assert.equal(checks[0].endpoint.root, "/mock/quelle");
+    assert.deepEqual(checks[0].hits.map(item => item.name), ["Beispiel.txt", "Unterordner.txt"]);
+    assert.deepEqual(copies.map(item => item.items), [
+      ["/mock/quelle/Beispiel.txt"], ["/mock/quelle/Unterordner/Unterordner.txt"],
+    ]);
+    assert.ok(copies.every(item => item.destDir === "/mock/ziel"));
+    await page.getByRole("button", { name: "Suchergebnisse (2)", exact: true }).click();
+    await dialog.getByText("2 ausgewählt", { exact: true }).waitFor();
+  });
+  await test("Ein veralteter Treffer löst keine Kopie aus und bleibt sichtbar", async page => {
+    const dialog = await open(page); await start(page, dialog);
+    await emit(page, 0, update("complete", [hit("Beispiel.txt")]));
+    await page.evaluate(() => { window.__SEARCH_STALE__ = true; });
+    await dialog.getByRole("checkbox", { name: "Beispiel.txt auswählen", exact: true }).check();
+    await dialog.getByRole("button", { name: "In andere Pane kopieren", exact: true }).click();
+    await dialog.getByRole("alert").filter({ hasText: "Suchtreffer hat sich geändert" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__SEARCH_COPIES__), []);
+    assert.equal(await dialog.getByRole("checkbox", { name: "Beispiel.txt auswählen", exact: true }).isChecked(), true);
   });
   await test("Versteckter Treffer wird nach Navigation sichtbar ausgewählt", async page => {
     const dialog = await open(page); await start(page, dialog, "verborgen");
@@ -241,8 +311,11 @@ try {
   });
   await test("Späte Startantwort setzt Folgelauf und seinen Fokus nicht zurück", async page => {
     await page.evaluate(() => { window.__SEARCH_HOLD__ = true; });
-    const dialog = await open(page); await start(page, dialog, "Alt");
+    let dialog = await open(page); await start(page, dialog, "Alt");
     await emit(page, 0, update("complete", [hit("Alt.txt")]));
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    dialog = await open(page);
     await start(page, dialog, "Neu", 2);
     await page.evaluate(() => { window.__SEARCH_RELEASES__[0](); window.__SEARCH_RELEASES__[1](); });
     await emit(page, 1, update("running", [hit("Neu.txt")]));
@@ -253,6 +326,19 @@ try {
     await emit(page, 1, update("complete", [], [], { stats: { hits: 2, entries: 2, directories: 2, skipped: 0, issues: 0 } }));
     assert.equal(await dialog.locator(".name-search-hit").count(), 2);
     assert.doesNotMatch(await dialog.locator(".name-search-results").textContent(), /Alt.txt/);
+  });
+  await test("Abgelehnter Neustart behält wiedergeöffnete Treffer und Auswahl", async page => {
+    let dialog = await open(page);
+    await start(page, dialog);
+    await emit(page, 0, update("complete", [hit("Alt.txt")]));
+    await dialog.getByRole("checkbox", { name: /Alt.txt/ }).check();
+    await dialog.getByRole("button", { name: "Schließen", exact: true }).click();
+    await page.locator('.pane[data-side="left"] .name-search-resume').click();
+    dialog = page.getByRole("dialog", { name: "Dateien und Ordner suchen" });
+    await page.evaluate(() => { window.__SEARCH_BUSY__ = true; });
+    await start(page, dialog, "Neu", 2);
+    await dialog.getByText("Die andere Seite sucht noch").waitFor();
+    assert.equal(await dialog.getByRole("checkbox", { name: /Alt.txt/ }).isChecked(), true);
   });
   for (const provider of ["sftp", "ftps", "webdav", "smb"]) {
     await test(`${provider}: Suche bindet aktive Pane, Profilrevision und Sitzung`, async page => {
@@ -314,7 +400,7 @@ try {
     await page.evaluate(async () => { (await import("/theme.js")).setTheme("dark"); });
     await page.locator('[data-side="right"] .listing').focus();
     await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+f" : "Control+Shift+f");
-    const dialog = page.getByRole("dialog", { name: "Namen in Unterordnern suchen" }); await dialog.waitFor();
+    const dialog = page.getByRole("dialog", { name: "Dateien und Ordner suchen" }); await dialog.waitFor();
     await start(page, dialog);
     await emit(page, 0, update("complete", [hit(`${"LangerName".repeat(18)}.txt`, "/mock/ziel")]));
     const dimensions = await dialog.evaluate(element => ({ width: element.clientWidth, scroll: element.scrollWidth,

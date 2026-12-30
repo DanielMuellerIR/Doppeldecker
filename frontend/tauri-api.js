@@ -6,6 +6,7 @@
 /** @typedef {{
  *   "queue-updated": GeneratedIpcResults["list_operation_queue"],
  *   "update-progress": import("./update-wire.js").UpdateProgressWire,
+ *   "analysis-progress": import("./file-analysis-wire.js").AnalysisProgressWire,
  *   "batch-rename-progress": import("./batch-rename-wire.js").BatchRenameProgressWire,
  *   "desktop-preferences-changed": GeneratedIpcResults["desktop_preferences"],
  * }} IpcEvents */

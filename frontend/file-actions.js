@@ -24,9 +24,10 @@ const resumableProtocols = new Map([["webdav", "WebDAV"], ["ftps", "FTPS"], ["sf
  * showDock: (message: string, options: {closable: boolean}) => void,
  * showDownloadPreparation: (message: string, cancel: () => Promise<null>) => () => void,
  * showError: (context: string, error: unknown, options?: {foldDetails: boolean}) => void,
+ * refreshLocalSpace?: () => void,
  * dockRevision?: () => number
  * }} dependencies */
-export function createFileActions({ panes, activeSide, running, enqueueBlocked = running, loadPane, showDock, showDownloadPreparation, showError, dockRevision = () => 0 }) {
+export function createFileActions({ panes, activeSide, running, enqueueBlocked = running, loadPane, showDock, showDownloadPreparation, showError, refreshLocalSpace = () => {}, dockRevision = () => 0 }) {
   let actionGeneration = 0;
   let downloadPreparing = false;
   const transfer = createFileTransfer({ paneEndpoint, actionIsCurrent, running, showDock, showError, dockRevision });
@@ -80,7 +81,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
    * verloren. Das Backend prüft die erwarteten Konflikte vor jedem Schreiben
    * ohnehin erneut. Echte Navigation entwertet dagegen die verbleibenden Gruppen,
    * auch wenn danach wieder derselbe Zielordner geöffnet wird. */
-  function beginEndpointAction(scope) {
+  function beginEndpointAction(scope, stillCurrent = () => true) {
     const endpointScope = Object.freeze({
       side: scope.side,
       provider: scope.provider,
@@ -90,7 +91,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       navigationRevision: scope.navigationRevision,
     });
     actionGeneration += 1;
-    return Object.freeze({ scopes: [endpointScope], endpointOnly: true });
+    return Object.freeze({ scopes: [endpointScope], endpointOnly: true, stillCurrent });
   }
 
   function sameEndpointScope(scope) {
@@ -99,7 +100,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
   }
 
   function actionIsCurrent(action) {
-    if (action.endpointOnly) return action.scopes.every(sameEndpointScope);
+    if (action.endpointOnly) return action.stillCurrent() && action.scopes.every(sameEndpointScope);
     return action.generation === actionGeneration && action.scopes.every(sameScope);
   }
 
@@ -136,6 +137,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       return { scope, keepSelName: selected ? selected.name : null };
     });
     const affected = context?.affectedEndpoints;
+    if ((affected || requests.map(({ scope }) => scope)).some(endpoint => endpoint.provider === "local")) refreshLocalSpace();
     await Promise.all(requests.map(({ scope, keepSelName }) => {
       if (!sameScope(scope) || !scope.path) {
         return Promise.resolve();
@@ -158,6 +160,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
   }
 
   async function refreshMatchingPanes(mutationScope, keepSelName = null) {
+    if (mutationScope.provider === "local") refreshLocalSpace();
     // Ab dem schreibenden IPC-Aufruf ist eine Dateiaktion nicht mehr abbrechbar.
     // Ein später Abschluss darf keine inzwischen anders verwendete Pane
     // zurücknavigieren. Panes, die JETZT noch denselben Endpunkt und Ordner
@@ -262,13 +265,31 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
   }
 
   async function pastePaths(kind, target, paths, onEnqueued, origin = t("ws.actions.originClipboard")) {
+    return transferPaths(kind, target, paths, onEnqueued, origin);
+  }
+
+  async function copySearchPaths(source, target, hits, sourceIsCurrent) {
+    const folders = new Set(hits.filter(hit => hit.observation.kind === "folder")
+      .map(hit => joinPath(hit.parent, hit.name, source.provider)));
+    const paths = hits.filter(hit => {
+      // Ein kopierter Ordner schließt seine ausgewählten Nachfahren ein.
+      for (let parent = hit.parent; parent !== null; parent = parentPath(parent, source.provider)) {
+        if (folders.has(parent)) return false;
+        if (!pathWithin(parent, source.path, source.provider) || parent === source.path) break;
+      }
+      return true;
+    }).map(hit => joinPath(hit.parent, hit.name, source.provider));
+    return transferPaths("copy", target, paths, null, t("tools.nameSearch.copyOrigin"), source, sourceIsCurrent);
+  }
+
+  async function transferPaths(kind, target, paths, onEnqueued, origin, sourceEndpoint = null, sourceIsCurrent = () => true) {
     if (enqueueBlocked() || !sameScope(target)) return false;
     // Die native Übergabe kann mehrere Ordner betreffen. Jeder Elternordner
     // bleibt ein eigener Quell-Root, den das Backend prüft.
     const groups = new Map();
     for (const path of new Set(paths)) {
-      if (typeof path !== "string" || path.endsWith("/") || path.endsWith(pathSeparator(path))) continue;
-      const parent = parentPath(path);
+      if (typeof path !== "string" || path.endsWith("/") || path.endsWith(pathSeparator(path, sourceEndpoint?.provider))) continue;
+      const parent = parentPath(path, sourceEndpoint?.provider);
       if (parent === null) continue;
       if (!groups.has(parent)) groups.set(parent, []);
       groups.get(parent).push(path);
@@ -280,13 +301,13 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
       );
       return;
     }
-    const action = beginEndpointAction(target);
+    const action = beginEndpointAction(target, sourceIsCurrent);
     let handled = 0;
     let unchangedMove = false;
     let stopped;
     for (const [path, items] of groups) {
-      if (!actionIsCurrent(action)) break;
-      const source = { provider: "local", profileId: null, path };
+      if (!actionIsCurrent(action) || !sourceIsCurrent()) break;
+      const source = sourceEndpoint ? { ...sourceEndpoint, path } : { provider: "local", profileId: null, path };
       const result = await transfer(kind, source, target, items, action, onEnqueued);
       // „skipped" (Quelle ist der Zielordner) lässt die übrigen Gruppen weiterlaufen;
       // Abbruch, Sperre oder Fehler beenden den Drop für alle folgenden Gruppen.
@@ -605,6 +626,7 @@ export function createFileActions({ panes, activeSide, running, enqueueBlocked =
     canResumeCopy,
     resumeGeneratedUpload,
     capturePasteTarget: paneScope,
+    copySearchPaths,
     pastePaths,
     captureDrag,
     copyDrop,

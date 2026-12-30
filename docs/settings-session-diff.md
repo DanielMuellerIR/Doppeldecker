@@ -1,6 +1,6 @@
 # Einstellungen, Sitzungswiederherstellung und Dateivergleich
 
-Stand: 2026-12-26.
+Stand: 2026-12-29.
 
 Die zuletzt verwendete Fenstergröße und Maximierung werden unabhängig von der
 optionalen Sitzungswiederherstellung gespeichert. Ohne diese Option bleiben
@@ -19,6 +19,12 @@ Panes. Vorgaben sind automatische Helligkeit, Petrol, blaues Icon, dezimale Grö
 macOS beziehungsweise binäre unter Linux, ausgeschaltete automatische Ordnergrößen
 und Sitzungswiederherstellung sowie eingeschaltete LAN-Suche. Das Diff-Werkzeug
 beginnt mit Xcode; seine tatsächliche Verfügbarkeit wird getrennt geprüft.
+
+Neben dem App-Symbol gibt es vier stilisierte Flugzeuge für die Titelleiste.
+Die Voreinstellung zeigt den Doppeldecker von vorn. „Ohne“ blendet ihn aus.
+Ein Wechsel dieses Zeichens lässt das Symbol im Dock oder in der Taskleiste
+unverändert. Position und Größe des [Inspektors](file-preview.md#inspektor)
+werden direkt am Inspektor eingestellt.
 
 „Farbwelt“ wählt Graphit mit Türkis, Atlantik mit Blau, Kupfer mit Sand oder
 Petrol mit Bernstein.
@@ -134,6 +140,27 @@ Nutzerbeobachtung; der oben beschriebene Testlauf wurde nicht erneut ausgeführt
 Die temporäre Dock-Anheftung wurde entfernt und die ursprüngliche
 Installation unverändert wiederhergestellt; Produktcode wurde bei dieser Abnahme
 nicht geändert.
+
+## Speicherverwaltung
+
+In den Einstellungen zeigt „Speicherverwaltung“ beim Aufklappen den bekannten
+Bestand. Die Übersicht hat drei Geltungsbereiche.
+
+- Das aktuelle Fenster liefert die Zahl offener Serverbearbeitungen und die
+  im Übertragungsjournal erfassten Vorgänge mit Prüfbedarf, Zwischenpfade und
+  Sicherungspfade. Journalpfade sind Hinweise zur Prüfung. Ihre Existenz und
+  Größe auf Servern werden dabei nicht geprüft. Die Schaltflächen öffnen
+  Arbeitskopien beziehungsweise die Wiederherstellung.
+- Am aktuellen Synchronisierungsziel zählt die Übersicht Sicherungsläufe und
+  bekannte Nutzdaten. Der vorhandene Sicherungsdialog bindet Wiederherstellung
+  und endgültige Bereinigung weiterhin an einen konkreten Lauf.
+- Die lokalen Caches für geöffnete Dateien, Vergleiche, Vorschauen und
+  Serverarchive zeigen Kopien und logische Nutzdatengrößen aus Manifest und
+  Dateimetadaten. Fehlende, mehrdeutige oder gesperrte Daten und eine erreichte
+  Prüfgrenze werden gesondert angezeigt. Bei einer Bestätigung für eine
+  Cache-Kategorie prüft der Core mindestens sieben Tage alte Kopien neu mit
+  Dateibindung, Sperre und Inhaltsvergleich. Archivkopien können weiterhin an
+  Übertragungen gebunden sein und haben in der Übersicht keine Löschaktion.
 
 ## Sitzungswiederherstellung
 
@@ -255,9 +282,6 @@ Fastra mindestens 1.119.0 samt Helfer installiert sein.
 
 ### Offene Integrationsprüfung
 
-- [ ] Nach Freigabe des GUI-Fokus den Vergleich aus der installierten
+- [ ] Den Vergleich aus der installierten
   Doppeldecker-App mit zwei Wegwerfdateien an Fastra übergeben, das angezeigte
-  Vergleichsfenster und die unveränderten Eingabedateien prüfen und beide Apps
-  anschließend ausblenden. Der Helfer ist auf dem M5 inzwischen in der
-  installierten Fastra-App 1.126.6 vorhanden; der direkte Helfertest oben
-  ersetzt diesen vollständigen Aufruf nicht.
+  Vergleichsfenster und die unveränderten Eingabedateien prüfen und das Ergebnis mit dem direkten Helferaufruf vergleichen.

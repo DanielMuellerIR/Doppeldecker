@@ -223,6 +223,7 @@ fn wire_type(ty: &Type) -> Option<String> {
         "DiffToolAvailability" => "DiffToolAvailabilityWire",
         "DuplicatePreview" => "DuplicatePreviewWire",
         "FilePreview" => "FilePreviewWire",
+        "TagInspectionResult" => "TagInspectionResultWire",
         "ProviderFilePreview" => "ProviderFilePreviewWire",
         "PreferencesSnapshot" => "PreferencesSnapshotWire",
         "SafetyInfo" => "SafetyInfoWire",
@@ -272,13 +273,16 @@ fn wire_type(ty: &Type) -> Option<String> {
         "OwnerEditRow" => "OwnerEditRowWire",
         "PermissionEditRow" => "PermissionEditRowWire",
         "SavedSyncJob" => "SavedSyncJobWire",
+        "UndoSummary" => "{ id: string; original: string; current: string }",
         "SystemMount" => "SystemMountWire",
         "UpdateCheck" => "UpdateCheckWire",
         "PreparedUpdateStatus" => "PreparedUpdateStatusWire",
         "CliInstallStatus" => "CliInstallStatusWire",
         "DiscoveredNetworkService" => "DiscoveredNetworkServiceWire",
         "NameSearchStarted" => "NameSearchStartedWire",
+        "AnalysisResult" => "FileAnalysisResultWire",
         "RecoveryOverview" => "RecoveryOverviewWire",
+        "StorageOverview" => "StorageOverviewWire",
         "TrashStats" => "TrashStatsWire",
         "String" => "string",
         "bool" => "boolean",
@@ -383,7 +387,8 @@ pub(crate) fn response_types(signatures: &BTreeMap<String, CommandSignature>) ->
          import type { ContentSyncQueuePreviewWire } from \"./content-sync-wire.js\";\n\
          import type { DuplicatePreviewWire } from \"./duplicate-wire.js\";\n\
          import type { RemoteEditViewWire } from \"./file-opening-wire.js\";\n\
-         import type { FilePreviewWire } from \"./file-preview-wire.js\";\n\
+         import type { FileAnalysisResultWire } from \"./file-analysis-wire.js\";\n\
+         import type { FilePreviewWire, TagInspectionResultWire } from \"./file-preview-wire.js\";\n\
          import type { AdminStatusWire, FileFlagRowWire, FilePropertyCapabilitiesWire, FinderCommentEditRowWire, FinderCommentReadRowWire, FinderTagEditRowWire, FinderTagReadRowWire, OwnerEditRowWire, PermissionEditRowWire, VisibilityEditRowWire, VisibilityReadRowWire } from \"./file-property-wire.js\";\n\
          import type { ProviderFilePreviewWire } from \"./file-transfer-wire.js\";\n\
          import type { LocalSyncPreviewWire, SyncPlanWire } from \"./local-sync-wire.js\";\n\
@@ -397,6 +402,7 @@ pub(crate) fn response_types(signatures: &BTreeMap<String, CommandSignature>) ->
          import type { PreparedUpdateStatusWire, UpdateCheckWire } from \"./update-wire.js\";\n\
          import type { CliInstallStatusWire, DiscoveredNetworkServiceWire, NameSearchStartedWire } from \"./command-read-results.js\";\n\
          import type { RecoveryOverviewWire, TrashStatsWire } from \"./recovery-trash-wire.js\";\n\
+         import type { StorageOverviewWire } from \"./storage-wire.js\";\n\
          import type { DefaultDirsWire, SafetyInfoWire } from \"./startup-wire.js\";\n\n\
          export interface GeneratedIpcResults {\n",
     );

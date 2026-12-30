@@ -4,6 +4,7 @@ export interface BatchRenameRequestWire {
   requestId?: string | null;
   endpoint: BidirectionalEndpointRequest;
   names: string[];
+  metadata?: "taken" | "artist" | "album" | "title" | "date";
   options: {
     find: string;
     replacement: string;

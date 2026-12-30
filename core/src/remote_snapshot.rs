@@ -22,6 +22,12 @@ const SNAPSHOT_PREFIX: &str = "snapshot-";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const SNAPSHOT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+fn snapshot_id(name: &str) -> bool {
+    name.strip_prefix(SNAPSHOT_PREFIX).is_some_and(|nonce| {
+        nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
 /// Passive Darstellung und bewusstes Öffnen haben unterschiedliche Formatwirkungen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,9 +96,8 @@ pub struct SnapshotReference {
 }
 impl SnapshotReference {
     pub fn validate(&self) -> io::Result<()> {
-        if !self.id.strip_prefix(SNAPSHOT_PREFIX).is_some_and(|nonce| {
-            nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) || self.manifest_digest == [0; 32]
+        if !snapshot_id(&self.id)
+            || self.manifest_digest == [0; 32]
             || self.blake3.len() != 64
             || !self.blake3.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -209,10 +214,7 @@ impl SnapshotStore {
         id: &str,
         cancel: &Cancel,
     ) -> io::Result<(SnapshotManifest, SnapshotLease)> {
-        if !id.strip_prefix(SNAPSHOT_PREFIX).is_some_and(|nonce| {
-            nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) || !self.root.is_current()?
-        {
+        if !snapshot_id(id) || !self.root.is_current()? {
             return Err(snapshot_drift());
         }
         let directory = RootHandle::open_beneath(&self.root, &self.root.path().join(id))?;
@@ -362,14 +364,13 @@ fn read_bound_manifest(
     Ok((manifest, before))
 }
 
-fn validate_snapshot(
+fn open_sized_snapshot(
     directory: &RootHandle,
     manifest_file: &File,
     manifest: &SnapshotManifest,
-    cancel: &Cancel,
 ) -> io::Result<(File, FileVersion)> {
     let path = directory.path().join(&manifest.file_name);
-    let mut file = local_fs::open_read_beneath(directory, &path)?;
+    let file = local_fs::open_read_beneath(directory, &path)?;
     // Ältere Manifeste durften auf case-sensitiven Volumes eine andere
     // Schreibweise des Manifestnamens für eine eigenständige Nutzdatei nutzen.
     if crate::os_io::file_handle_identity(&file)?
@@ -381,7 +382,18 @@ fn validate_snapshot(
     if !meta.is_file() || meta.len() != manifest.bytes {
         return Err(snapshot_drift());
     }
-    let before = FileVersion::from_file(&file)?;
+    let version = FileVersion::from_file(&file)?;
+    Ok((file, version))
+}
+
+fn validate_snapshot(
+    directory: &RootHandle,
+    manifest_file: &File,
+    manifest: &SnapshotManifest,
+    cancel: &Cancel,
+) -> io::Result<(File, FileVersion)> {
+    let path = directory.path().join(&manifest.file_name);
+    let (mut file, before) = open_sized_snapshot(directory, manifest_file, manifest)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0; 1024 * 1024];
     let mut stream = (&mut file).take(manifest.bytes.saturating_add(1));
@@ -447,9 +459,66 @@ pub(crate) fn download_remote_snapshot_bounded(
     options: SnapshotOptions,
     maximum_bytes: u64,
 ) -> io::Result<RemoteSnapshot> {
-    let entry = vfs
-        .stat(source)
-        .map_err(|error| with_context(error, tr("Quellprüfung", "Source check")))?;
+    download_snapshot(
+        vfs,
+        source,
+        cache_root,
+        cancel,
+        options,
+        maximum_bytes,
+        SnapshotUse::External,
+    )
+}
+
+/// Kurzlebige Vorschau-Eingabe für Decoder und tagx. Es bleibt bei einem
+/// einzigen verifizierten Snapshot. Weder der Name des Originals noch ein
+/// zusätzlicher Hardlink sind dafür nötig. Diese Datei wird nie extern geöffnet.
+pub(crate) fn download_preview_snapshot(
+    vfs: &dyn Vfs,
+    source: &Path,
+    work: &Path,
+    cancel: &Cancel,
+    size: u64,
+    version: Option<&[u8]>,
+) -> io::Result<RemoteSnapshot> {
+    download_snapshot(
+        vfs,
+        source,
+        work,
+        cancel,
+        SnapshotOptions::default(),
+        size,
+        SnapshotUse::Decoder { version },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SnapshotUse<'a> {
+    External,
+    Decoder { version: Option<&'a [u8]> },
+}
+
+fn download_snapshot(
+    vfs: &dyn Vfs,
+    source: &Path,
+    cache_root: &Path,
+    cancel: &Cancel,
+    options: SnapshotOptions,
+    maximum_bytes: u64,
+    use_case: SnapshotUse<'_>,
+) -> io::Result<RemoteSnapshot> {
+    let for_decoder = matches!(use_case, SnapshotUse::Decoder { .. });
+    let observe = || match use_case {
+        SnapshotUse::External => vfs.stat(source),
+        SnapshotUse::Decoder { version } => {
+            let (entry, observed) = vfs.preview_stat(source, cancel)?;
+            if observed.as_deref() != version {
+                return Err(snapshot_drift());
+            }
+            Ok(entry)
+        }
+    };
+    let entry = observe().map_err(|error| with_context(error, tr("Quellprüfung", "Source check")))?;
     if !entry.is_file || entry.is_symlink {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -460,16 +529,23 @@ pub(crate) fn download_remote_snapshot_bounded(
         ));
     }
     if entry.size > maximum_bytes {
+        let mebibytes = maximum_bytes / (1024 * 1024);
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            tr(
-                "Die integrierte Vorschau liest höchstens 8 MiB. Die Datei kann mit der System-App geöffnet werden.",
-                "The built-in preview reads at most 8 MiB. You can open the file with the system app.",
-            ),
+            if crate::i18n::is_en() {
+                format!("This view reads at most {mebibytes} MiB. You can open the file with the system app.")
+            } else {
+                format!("Diese Ansicht liest höchstens {mebibytes} MiB. Die Datei kann mit der System-App geöffnet werden.")
+            },
         ));
     }
     prepare_cache_root(cache_root)?;
     let cache_root = std::fs::canonicalize(cache_root)?;
+    let cache_root = if for_decoder {
+        crate::path::strip_windows_verbatim_prefix(&cache_root)
+    } else {
+        cache_root
+    };
     let available = LocalVfs::new()
         .available_bytes(&cache_root)
         .map_err(|error| {
@@ -486,7 +562,9 @@ pub(crate) fn download_remote_snapshot_bounded(
     }
 
     let (run_dir, nonce) = reserve_run_dir(&cache_root)?;
-    let file_name = if options.open_mode == SnapshotOpenMode::Passive {
+    let file_name = if for_decoder {
+        format!("input{}", safe_extension(source))
+    } else if options.open_mode == SnapshotOpenMode::Passive {
         format!("remote-{nonce}{}", passive_extension(source))
     } else {
         // Der private Laufordner ist bereits eindeutig. Der Originalname erhält
@@ -513,10 +591,12 @@ pub(crate) fn download_remote_snapshot_bounded(
         created_file = true;
         // Ein zusätzliches Byte erkennt Überlänge, ohne einen unbeschränkten
         // Serverstrom erst vollständig auf das lokale Volume zu schreiben.
-        let mut source_stream = vfs
-            .open_read(source)
-            .map_err(|error| with_context(error, tr("Remote-Stream", "Remote stream")))?
-            .take(entry.size.saturating_add(1));
+        let mut source_stream = (match use_case {
+            SnapshotUse::Decoder { version } => vfs.open_preview_read(source, version),
+            SnapshotUse::External => vfs.open_read(source),
+        })
+        .map_err(|error| with_context(error, tr("Remote-Stream", "Remote stream")))?
+        .take(entry.size.saturating_add(1));
         let mut hasher = blake3::Hasher::new();
         let mut copied = 0_u64;
         let mut buffer = vec![0_u8; 1024 * 1024];
@@ -559,7 +639,7 @@ pub(crate) fn download_remote_snapshot_bounded(
                 ),
             ));
         }
-        let final_entry = vfs.stat(source)?;
+        let final_entry = observe()?;
         if !final_entry.is_file
             || final_entry.is_symlink
             || final_entry.size != entry.size
@@ -592,7 +672,7 @@ pub(crate) fn download_remote_snapshot_bounded(
                 ));
             }
         }
-        let local_hash = hash_local(&file_path)?;
+        let local_hash = hash_local(&file_path, cancel)?;
         if source_hash != local_hash {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -708,27 +788,187 @@ pub fn cleanup_remote_snapshots(
     prepare_cache_root(cache_root)?;
     let cache_root = std::fs::canonicalize(cache_root)?;
     let cache = RootHandle::open_nofollow(&cache_root)?;
-    let cutoff = now
+    cleanup_bound_snapshots(&cache, now, retention)
+}
+
+fn snapshot_cutoff(now: SystemTime, retention: Duration) -> io::Result<u128> {
+    Ok(now
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_millis()
-        .saturating_sub(retention.as_millis());
+        .saturating_sub(retention.as_millis()))
+}
+
+fn retired_suffix(directory: &RootHandle) -> String {
+    let identity = directory.bound_identity().object_id();
+    format!("-{:016x}-{:032x}", identity.device, identity.file_id_u128())
+}
+
+fn retired_name_matches(name: &str, directory: &RootHandle) -> bool {
+    name.strip_prefix(".retired-")
+        .and_then(|name| name.strip_suffix(&retired_suffix(directory)))
+        .is_some_and(snapshot_id)
+}
+
+fn unlink_snapshot_child(
+    directory: &RootHandle,
+    name: &str,
+    version: &FileVersion,
+) -> io::Result<()> {
+    #[cfg(windows)]
+    return directory.unlink_child_version(name.as_ref(), version);
+    #[cfg(unix)]
+    {
+        if FileVersion::from_file(&directory.open_child_rdonly_nofollow(name.as_ref())?)?
+            != *version
+        {
+            return Err(snapshot_drift());
+        }
+        directory.unlink_child(name.as_ref())
+    }
+}
+
+fn retire_snapshot(
+    cache: &RootHandle,
+    directory: &RootHandle,
+    name: &str,
+    file_name: &str,
+    manifest_version: &FileVersion,
+    snapshot_version: &FileVersion,
+) -> io::Result<()> {
+    let claim = format!(".retired-{name}{}", retired_suffix(directory));
+    cache.rename_child_to(name.as_ref(), cache, claim.as_ref(), true)?;
+    let retired = cache.path().join(&claim);
+    let unchanged = || -> io::Result<RootHandle> {
+        let held = RootHandle::open_beneath(cache, &retired)?;
+        if held.bound_identity().object_id() != directory.bound_identity().object_id()
+            || FileVersion::from_file(&held.open_child_rdonly_nofollow(MANIFEST.as_ref())?)?
+                != *manifest_version
+            || FileVersion::from_file(&held.open_child_rdonly_nofollow(file_name.as_ref())?)?
+                != *snapshot_version
+            || local_fs::list_beneath(&held, &retired)?.len() != 2
+        {
+            return Err(snapshot_drift());
+        }
+        Ok(held)
+    };
+    let restore = |error| {
+        let still_owned = RootHandle::open_beneath(cache, &retired).is_ok_and(|held| {
+            held.bound_identity().object_id() == directory.bound_identity().object_id()
+        });
+        if !still_owned {
+            return crate::error::with_recovery_context(error, &[], &[&retired]);
+        }
+        if let Err(restore) = cache.rename_child_to(claim.as_ref(), cache, name.as_ref(), true) {
+            return crate::error::with_recovery_context(error, &[&restore], &[&retired]);
+        }
+        error
+    };
+    let held = unchanged().map_err(restore)?;
+    if let Err(error) = unlink_snapshot_child(&held, file_name, snapshot_version) {
+        return Err(if unchanged().is_ok() {
+            restore(error)
+        } else {
+            crate::error::with_recovery_context(error, &[], &[&retired])
+        });
+    }
+    unlink_snapshot_child(&held, MANIFEST, manifest_version)
+        .and_then(|()| cache.rmdir_child(claim.as_ref()))
+        .map_err(|error| crate::error::with_recovery_context(error, &[], &[&retired]))
+}
+
+/// Aktive Wiedergabe hält den Manifestlock. Ist die App abgestürzt, findet
+/// die Speicherverwaltung dieselbe verifizierte Kopie direkt im Cache.
+pub(crate) struct PreviewSnapshot {
+    pub(crate) path: PathBuf,
+    lease: SnapshotLease,
+    cache: RootHandle,
+}
+
+impl PreviewSnapshot {
+    pub(crate) fn new(snapshot: RemoteSnapshot, cache: &Path, cancel: &Cancel) -> io::Result<Self> {
+        let lease = snapshot.lease(cancel)?;
+        let cache = RootHandle::open_nofollow(cache)?;
+        Ok(Self {
+            path: snapshot.path.into(),
+            lease,
+            cache,
+        })
+    }
+}
+
+impl Drop for PreviewSnapshot {
+    fn drop(&mut self) {
+        let lease = &self.lease;
+        let Some(name) = lease
+            .directory
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return;
+        };
+        if !snapshot_id(name)
+            || !matches!(self.cache.is_current(), Ok(true))
+            || lease.ensure_current().is_err()
+        {
+            return;
+        }
+        let _ = retire_snapshot(
+            &self.cache,
+            &lease.directory,
+            name,
+            &lease.file_name,
+            &lease.manifest_version,
+            &lease.snapshot_version,
+        );
+    }
+}
+
+fn cleanup_bound_snapshots(
+    cache: &RootHandle,
+    now: SystemTime,
+    retention: Duration,
+) -> io::Result<u64> {
+    let cache_root = cache.path();
+    let cutoff = snapshot_cutoff(now, retention)?;
     let mut removed = 0_u64;
-    for child in std::fs::read_dir(&cache_root)? {
+    for child in std::fs::read_dir(cache_root)? {
         let child = child?;
         let name = child.file_name();
         let Some(name) = name.to_str() else {
             continue;
         };
-        if !name.starts_with(SNAPSHOT_PREFIX) || !child.file_type()?.is_dir() {
+        if (!snapshot_id(name) && !name.starts_with(".retired-")) || !child.file_type()?.is_dir() {
             continue;
         }
         let run_dir = child.path();
-        let directory = match RootHandle::open_beneath(&cache, &run_dir) {
+        let directory = match RootHandle::open_beneath(cache, &run_dir) {
             Ok(directory) => directory,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
+        let retired = retired_name_matches(name, &directory);
+        if !snapshot_id(name) && !retired {
+            // Ältere Claims ohne Identität werden nur mit vollständigem,
+            // erneut prüfbarem Manifest und Inhalt behandelt.
+            let legacy = name.strip_prefix(".retired-").is_some_and(|nonce| {
+                nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            if !legacy {
+                continue;
+            }
+        }
+        if retired
+            && local_fs::list_beneath(&directory, &run_dir)?.is_empty()
+            && directory.is_current()?
+        {
+            cache
+                .rmdir_child(name.as_ref())
+                .map_err(|error| crate::error::with_recovery_context(error, &[], &[&run_dir]))?;
+            removed += 1;
+            continue;
+        }
         #[cfg(unix)]
         let open_res = local_fs::open_read_beneath(&directory, &run_dir.join(MANIFEST));
         #[cfg(windows)]
@@ -772,6 +1012,17 @@ pub fn cleanup_remote_snapshots(
             continue;
         }
         let entries = local_fs::list_beneath(&directory, &run_dir)?;
+        if retired
+            && entries.len() == 1
+            && matches!(local_fs::stat_beneath(&directory, &run_dir.join(&manifest.file_name)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound)
+        {
+            unlink_snapshot_child(&directory, MANIFEST, &manifest_version)
+                .and_then(|()| cache.rmdir_child(name.as_ref()))
+                .map_err(|error| crate::error::with_recovery_context(error, &[], &[&run_dir]))?;
+            removed += 1;
+            continue;
+        }
         if entries.len() != 2 {
             continue;
         }
@@ -791,15 +1042,29 @@ pub fn cleanup_remote_snapshots(
         {
             continue;
         }
-        // Der exklusive Manifestlock bleibt bis nach allen Löschentscheidungen
-        // gehalten. Ein aktiver Reader besitzt dagegen einen geteilten Lock.
-        local_fs::remove_file_beneath(&directory, &snapshot_path)?;
-        local_fs::remove_file_beneath(&directory, &run_dir.join(MANIFEST))?;
-        local_fs::remove_dir_beneath(&cache, &run_dir)?;
+        if snapshot_id(name) {
+            retire_snapshot(
+                cache,
+                &directory,
+                name,
+                &manifest.file_name,
+                &manifest_version,
+                &snapshot_version,
+            )?;
+        } else {
+            unlink_snapshot_child(&directory, &manifest.file_name, &snapshot_version)
+                .and_then(|()| unlink_snapshot_child(&directory, MANIFEST, &manifest_version))
+                .and_then(|()| cache.rmdir_child(name.as_ref()))
+                .map_err(|error| crate::error::with_recovery_context(error, &[], &[&run_dir]))?;
+        }
         removed += 1;
     }
     Ok(removed)
 }
+
+#[path = "snapshot_storage.rs"]
+mod storage;
+pub use storage::{cleanup_snapshot_cache, inspect_snapshot_cache, SnapshotCacheUsage};
 
 pub(crate) fn prepare_cache_root(cache_root: &Path) -> io::Result<()> {
     std::fs::create_dir_all(cache_root)?;
@@ -911,11 +1176,14 @@ fn safe_manifest_name(name: &str) -> bool {
         && crate::path::validate_windows_file_name(name).is_ok()
 }
 
-fn hash_local(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = File::open(path)?;
+fn hash_local(path: &Path, cancel: &Cancel) -> io::Result<blake3::Hash> {
+    let mut file = crate::os_io::open_regular_read_nofollow(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -1335,7 +1603,9 @@ mod tests {
         std::fs::write(foreign.join("nicht-von-uns"), b"bleibt").unwrap();
         let outside = cache.path().join("ausserhalb");
         std::fs::write(&outside, b"fremd").unwrap();
-        let linked = cache.path().join("snapshot-verlinkt");
+        let linked = cache
+            .path()
+            .join(format!("{SNAPSHOT_PREFIX}{}", "a".repeat(32)));
         std::fs::create_dir(&linked).unwrap();
         symlink(&outside, linked.join("remote-link")).unwrap();
         write_manifest(
@@ -1376,10 +1646,14 @@ mod tests {
         .unwrap();
         let foreign = source.path().join("foreign.json");
         std::fs::write(&foreign, b"fremder Inhalt bleibt erhalten").unwrap();
-        let linked = cache.path().join("snapshot-symlink-manifest");
+        let linked = cache
+            .path()
+            .join(format!("{SNAPSHOT_PREFIX}{}", "a".repeat(32)));
         std::fs::create_dir(&linked).unwrap();
         symlink(&foreign, linked.join(MANIFEST)).unwrap();
-        let special = cache.path().join("snapshot-fifo-manifest");
+        let special = cache
+            .path()
+            .join(format!("{SNAPSHOT_PREFIX}{}", "b".repeat(32)));
         std::fs::create_dir(&special).unwrap();
         use std::os::unix::ffi::OsStrExt;
         let fifo = std::ffi::CString::new(special.join(MANIFEST).as_os_str().as_bytes()).unwrap();

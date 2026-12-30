@@ -14,7 +14,7 @@ function kindLabel(kind) {
 /** Seitenleistenansicht der vom Core frisch erkannten Mounts. Die opaque ID ist die
  * einzige Auswurf-Eingabe; Pfad und Anzeigename dienen ausschließlich Navigation
  * beziehungsweise Erklärung und können keinen Systembefehl frei zusammensetzen. */
-export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocation, showDock, showError }) {
+export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocation, showDock, showError, onSpaceChanged = () => {} }) {
   /** @type {SystemMountWire[]} */
   let mounts = [];
   let loadGeneration = 0;
@@ -62,6 +62,20 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
       mounts.filter(mount => mount.kind === "network"),
       t("ws.devices.emptyShares"),
     );
+    onSpaceChanged();
+  }
+
+  function spaceForPane(pane) {
+    if (pane.provider !== "local" || !pane.path) return null;
+    // Ein spezifischer fehlerhafter Mount darf nicht durch den plausibel
+    // wirkenden Speicherwert seines Elternvolumes ersetzt werden.
+    let match = null;
+    for (const mount of mounts) {
+      if (mount.path && pathWithin(pane.path, mount.path)
+        && (!match || mount.path.length > match.path.length)) match = mount;
+    }
+    return match && !match.space_error && match.total_bytes > 0
+      && Number.isFinite(match.available_bytes) && match.available_bytes >= 0 ? match : null;
   }
 
   async function load({ silent = false } = {}) {
@@ -156,5 +170,5 @@ export function createDevicesUi({ activeSide, disablePane, panes, setPaneLocatio
     wireMountList("#share-list");
   }
 
-  return { load, render, wire };
+  return { load, render, spaceForPane, wire };
 }

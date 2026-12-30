@@ -27,6 +27,7 @@
     "frontend/provider-command-names.js",
     "frontend/pane-directory-sizes.js",
     "frontend/name-search-api.js",
+    "frontend/file-analysis-api.js",
     "tools/tests/ipc-primitive-typecheck.ts"
   ]
 }

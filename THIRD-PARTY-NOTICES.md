@@ -15,8 +15,8 @@ Geist Mono 1.10.0. © 2026 The Geist Project Authors. Bezugsquelle ist das
 Der vollständige Text der SIL Open Font License 1.1 liegt in
 [`frontend/fonts/Geist-OFL.txt`](frontend/fonts/Geist-OFL.txt).
 
-Stand 2026-12-27. Die Versionen der Rust-Komponenten beziehen sich auf
-[`Cargo.lock`](Cargo.lock) im Quellstand nach Doppeldecker 1.1.1.
+Stand 2026-12-30. Die Versionen der Rust-Komponenten beziehen sich auf
+[`Cargo.lock`](Cargo.lock) von Doppeldecker 1.2.0.
 
 ## Übersicht der Kernkomponenten
 

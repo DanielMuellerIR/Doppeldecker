@@ -29,5 +29,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Claude Code lokale Konfig
+# Lokale Einstellungen früherer Entwicklungsumgebungen
 .claude/

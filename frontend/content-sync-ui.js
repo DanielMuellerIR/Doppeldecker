@@ -7,6 +7,8 @@ import { hideModal, showOwnedModal } from "./modal.js";
 import { isReplacingHardlink, localExecutionWarningsHtml } from "./local-execution-ui.js";
 import { metadataClassLabels as metadataLabels } from "./metadata-labels.js";
 import { syncExclusionReportHtml } from "./plan-view.js";
+import { boundSyncEndpoint, oneWayRouteHtml } from "./sync-route.js";
+import { syncEffectBreakdownHtml, syncStartText } from "./sync-effects.js";
 import { $, escapeHtml, fmtTransferBytes } from "./ui-utils.js";
 
 export function identityDisplay(root) {
@@ -45,7 +47,7 @@ function contentSyncActionLabel(action) {
  * @param {import("./real-mode-wire.js").ContentSyncPreviewWire} preview
  * @returns {Promise<false | {effectsConfirmed: true, removalPhrase: string | null}>}
  */
-export function confirmContentSync(preview) {
+export function confirmContentSync(preview, route = {}) {
   return new Promise(resolve => showOwnedModal("content-sync", token => {
     const modal = $("#modal .modal");
     modal.classList.add("local-sync-modal");
@@ -63,8 +65,6 @@ export function confirmContentSync(preview) {
     const savedReplacements = preview.quarantined_replacements || 0;
     const savedRemovals = preview.quarantined_removals || 0;
     const changes = plan.actions.filter(action => ["UpdateFile", "DeleteFile", "DeleteDir"].includes(action.type) || isReplacingHardlink(action));
-    const providerLabel = provider => ({ Local: t("syncui.common.local"), local: t("syncui.common.local"), Sftp: "SFTP", sftp: "SFTP", Ftps: "FTP/FTPS", ftps: "FTP/FTPS", WebDav: "WebDAV", webdav: "WebDAV", web_dav: "WebDAV", Smb: "SMB", smb: "SMB" })[provider] || provider;
-    const root = (role, provider, identity, path) => `<div class="real-card"><strong>${escapeHtml(role)} · ${escapeHtml(providerLabel(provider))}</strong><code>${escapeHtml(identity ? identityDisplay(identity) : path)}</code></div>`;
     const effects = [];
     if (replacements) effects.push(tn("syncui.contentSync.irreversibleReplacements", replacements));
     if (removals) effects.push(tn("syncui.contentSync.irreversibleRemovals", removals, { bytes: fmtTransferBytes(preview.irreversible_removal_bytes ?? plan.delete_bytes ?? 0) }));
@@ -80,8 +80,9 @@ export function confirmContentSync(preview) {
       }
     }
     $("#modal-body").innerHTML = `<section class="local-sync-content" tabindex="0" aria-label="${escapeHtml(t("syncui.contentSync.sectionAria"))}">` +
+      contentSyncRouteHtml(preview, route) +
+      syncEffectBreakdownHtml(contentSyncEffects(preview)) +
       (preview.skip_local_backup ? "" : `<p>${escapeHtml(t("syncui.contentSync.recheckIntro"))}</p>`) +
-      `<div class="real-grid">${root(t("syncui.common.source"), preview.source_provider, preview.source_identity, preview.source_root)}${root(t("syncui.common.target"), preview.target_provider, preview.target_identity, preview.target_root)}</div>` +
       `<p>${escapeHtml(t("syncui.contentSync.countsSummary", { copy: plan.copy_count, update: plan.update_count, del: plan.delete_count, bytes: fmtTransferBytes(plan.bytes_to_transfer || 0) }))}</p>` +
       syncExclusionReportHtml(plan) +
       (savedReplacements || savedRemovals ? `<div class="real-card"><strong>${escapeHtml(t("syncui.contentSync.previousVersionsTitle"))}</strong><p>${escapeHtml(t("syncui.contentSync.previousVersionsBody"))}</p></div>` : "") +
@@ -93,7 +94,9 @@ export function confirmContentSync(preview) {
       localExecutionWarningsHtml(preview.local_execution) +
       (preview.blocked_removals ? `<p class="real-warning">${escapeHtml(t("syncui.contentSync.blockedRemovals", { count: preview.blocked_removals }))}</p>` : "") +
       warnings.map(text => `<p class="real-warning">${escapeHtml(text)}</p>`).join("") +
-      (changes.length ? `<ul>${changes.slice(0, 50).map(action => `<li>${escapeHtml(contentSyncActionLabel(action.type))}: <code>${escapeHtml(action.path)}</code></li>`).join("")}</ul>` : "") +
+      (changes.length ? `<details class="sync-effect-paths"${changes.length <= 6 ? " open" : ""}>` +
+        `<summary>${escapeHtml(t("syncui.effects.paths", { count: changes.length }))}</summary>` +
+        `<ul>${changes.slice(0, 50).map(action => `<li>${escapeHtml(contentSyncActionLabel(action.type))} · <code>${escapeHtml(action.path)}</code></li>`).join("")}</ul></details>` : "") +
       (changes.length > 50 ? `<p>${escapeHtml(t("syncui.contentSync.moreChanges", { count: changes.length - 50 }))}</p>` : "") +
       (details.length ? `<details><summary>${escapeHtml(t("syncui.contentSync.detailsSummary"))}</summary>${details.map(text => `<p>${escapeHtml(text)}</p>`).join("")}</details>` : "") +
       (metadataIssues.length ? `<div class="real-card"><strong>${escapeHtml(t("syncui.contentSync.omittedMetadataTitle"))}</strong><ul>${metadataIssues.slice(0, 50).map(issue => `<li><code>${escapeHtml(issue.path)}</code>: ${escapeHtml(metadataLabels[issue.class] || t("syncui.contentSync.metadataFallback"))} · ${escapeHtml(issue.reason)}</li>`).join("")}</ul></div>` : "") +
@@ -120,11 +123,12 @@ export function confirmContentSync(preview) {
     const buttons = $("#modal .modal-buttons"); buttons.replaceChildren();
     const cancel = document.createElement("button"); cancel.className = "btn ghost"; cancel.textContent = t("syncui.common.cancel");
     const start = document.createElement("button"); start.className = replacements || removals || permanentStreams || daclEffects.length || fileDaclEffects.length || createdDaclEffects.length || beforeChildrenEffects.length || savedReplacements || savedRemovals ? "btn danger" : "btn primary";
-    start.textContent = replacements || removals || permanentStreams || daclEffects.length || fileDaclEffects.length || createdDaclEffects.length || beforeChildrenEffects.length
+    const startLabel = replacements || removals || permanentStreams || daclEffects.length || fileDaclEffects.length || createdDaclEffects.length || beforeChildrenEffects.length
       ? t("syncui.contentSync.btnConfirmPermanent")
       : savedReplacements || savedRemovals
         ? t("syncui.contentSync.btnConfirmWithBackup")
         : t("syncui.contentSync.btnConfirmStart");
+    syncStartText(start, startLabel, plan.actions.filter(action => !action.type.startsWith("Skip")).length);
     const updateStart = () => { start.disabled = Boolean((phraseInput && phraseInput.value !== preview.removal_confirmation) || (objectScopeInput && !objectScopeInput.checked)); };
     phraseInput?.addEventListener("input", updateStart); objectScopeInput?.addEventListener("change", updateStart); updateStart();
     buttons.append(cancel, start);
@@ -135,8 +139,24 @@ export function confirmContentSync(preview) {
   }));
 }
 
-export function contentSyncPlanPresentation(preview) {
+function contentSyncEffects(preview) {
+  return {
+    savedReplacements: preview.quarantined_replacements,
+    savedRemovals: preview.quarantined_removals,
+    permanentReplacements: preview.irreversible_replacements,
+    permanentRemovals: preview.irreversible_removals,
+  };
+}
+
+function contentSyncRouteHtml(preview, route) {
+  const source = { provider: preview.source_provider, ...boundSyncEndpoint(preview.source_identity, preview.source_root) };
+  const target = { provider: preview.target_provider, ...boundSyncEndpoint(preview.target_identity, preview.target_root) };
+  return oneWayRouteHtml(source, target, route);
+}
+
+export function contentSyncPlanPresentation(preview, route) {
   const permanent = preview.irreversible_removals > 0;
   const quarantined = preview.quarantined_removals > 0;
-  return { permanentRemovals: permanent === quarantined ? null : permanent };
+  return { effects: contentSyncEffects(preview), permanentRemovals: permanent === quarantined ? null : permanent,
+    routeHtml: contentSyncRouteHtml(preview, route) };
 }

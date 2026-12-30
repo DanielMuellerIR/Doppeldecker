@@ -2,7 +2,9 @@
 
 import { invoke } from "./tauri-api.js";
 
-/** @typedef {{path: string, showHidden: boolean}} ScanDirRequest */
+/** @typedef {{path: string, version: string}} DuplicateVersion */
+/** @typedef {{root: string, groups: {selected: DuplicateVersion[], retained: DuplicateVersion[]}[]}} DuplicateHandoff */
+/** @typedef {{path: string, showHidden: boolean, duplicateHandoff?: DuplicateHandoff}} ScanDirRequest */
 
 /**
  * @typedef {object} DirectoryEntry
@@ -24,7 +26,7 @@ import { invoke } from "./tauri-api.js";
 
 /** @typedef {DirectoryEntry & {safely_decoded: boolean, is_hidden: boolean}} DirectoryDisplayEntry */
 
-/** @typedef {{path: string, parent: string | null, display_names: [string, string][], entries: DirectoryDisplayEntry[]}} ScanDirListing */
+/** @typedef {{path: string, parent: string | null, display_names: [string, string][], entries: DirectoryDisplayEntry[], verified_duplicate_names?: string[]}} ScanDirListing */
 
 /**
  * @param {ScanDirRequest} request
@@ -34,5 +36,6 @@ export function scanDir(request) {
   return invoke("scan_dir", /** @satisfies {ScanDirRequest} */ ({
     path: request.path,
     showHidden: request.showHidden,
+    ...(request.duplicateHandoff ? { duplicateHandoff: request.duplicateHandoff } : {}),
   }));
 }

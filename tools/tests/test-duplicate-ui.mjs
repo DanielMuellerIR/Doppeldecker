@@ -126,6 +126,8 @@ try {
     const {page} = await pageFor();
     const row = page.getByRole("listbox", {name:/Linke Dateiliste/}).getByRole("option", {name:/Alpha.txt/});
     await row.click({button:"right"});
+    const bounds = await page.getByRole("menu", {name:"Dateiaktionen"}).boundingBox();
+    assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= 480);
     await page.getByRole("menuitem", {name:"Duplizieren", exact:true}).click();
     await page.getByRole("dialog").getByRole("button", {name:"Duplizieren", exact:true}).waitFor();
     await page.keyboard.press("Escape");

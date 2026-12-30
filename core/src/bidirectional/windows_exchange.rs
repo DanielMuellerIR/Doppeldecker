@@ -119,12 +119,15 @@ impl Exchange {
         let temp = self.temp(a);
         let moves = [(a, temp.as_path()), (b, a), (temp.as_path(), b)];
         let mut possible_effect = start != 0;
+        #[cfg(windows)]
+        let mut bound = None;
         (|| {
             let parent = common_parent(a, b)?;
             #[cfg(windows)]
-            let held = vfs.bind_type_exchange_parent(parent)?;
-            #[cfg(windows)]
-            let vfs = held.as_ref();
+            let vfs = {
+                bound = Some(vfs.bind_type_exchange_parent(parent)?);
+                bound.as_deref().expect("gebundener Elternordner")
+            };
 
             let mut current = start;
             loop {
@@ -173,6 +176,18 @@ impl Exchange {
         })()
         .map_err(|error| {
             if possible_effect {
+                #[cfg(windows)]
+                if let Some(parent) = bound
+                    .as_ref()
+                    .and_then(|vfs| vfs.type_exchange_parent_path())
+                {
+                    let current =
+                        [a, b, &temp].map(|path| parent.join(path.file_name().unwrap_or_default()));
+                    return bidirectional_effect_error(
+                        error,
+                        &[a, b, &temp, &current[0], &current[1], &current[2]],
+                    );
+                }
                 bidirectional_effect_error(error, &[a, b, &temp])
             } else {
                 error
@@ -388,5 +403,15 @@ mod tests {
             b"alt"
         );
         assert!(displaced.join("staging").is_dir());
+        let paths = crate::error::recovery_paths(&error);
+        for path in [
+            displaced.join("staging"),
+            displaced.join(exchange.temp(&a).file_name().unwrap()),
+        ] {
+            assert!(
+                paths.iter().any(|entry| Path::new(entry) == path),
+                "{paths:?}"
+            );
+        }
     }
 }

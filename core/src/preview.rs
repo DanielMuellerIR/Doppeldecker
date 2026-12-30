@@ -1,10 +1,17 @@
-//! Passive Inhaltsvorschau aus derselben gebundenen Momentaufnahme wie Dateiöffnen.
+//! Gebundene Bereichsvorschau für Originaldateien und passive Darstellung kleiner Inhalte.
 
 use std::io::{self, Read};
 use std::path::Path;
 
 use crate::i18n::tr;
 use crate::{Cancel, ProviderEndpoint, SnapshotOptions};
+
+#[path = "preview_formats.rs"]
+mod formats;
+
+pub use formats::{
+    heif_brand, rendered_header_size, stream_mime, RenderedFormat, RENDERED_HEADER_LIMIT,
+};
 
 pub const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const TEXT_MAX_BYTES: usize = 1024 * 1024;
@@ -21,6 +28,24 @@ pub enum PreviewContent {
         width: u32,
         height: u32,
     },
+    Media {
+        mime: &'static str,
+        data: String,
+    },
+    /// Kurzlebige, widerrufbare Medienquelle für den Player des Fensters.
+    Stream {
+        id: String,
+        url: String,
+        mime: &'static str,
+    },
+    /// Vor einer zusätzlichen vollständigen Kopie wird die Größe angezeigt.
+    Download {
+        reason: String,
+    },
+    Pdf {
+        pages: Vec<String>,
+        total_pages: Option<usize>,
+    },
     Unsupported {
         reason: String,
     },
@@ -33,12 +58,46 @@ pub struct FilePreview {
     pub limitations: Vec<String>,
 }
 
+#[path = "preview_source.rs"]
+mod source;
+pub use source::{private_work, PreviewCopy, PreviewSource, StagedPreview};
+
+/// Begrenzte, nach dem Snapshot-Readback verifizierte Eingabe für die Darstellung
+/// und optionale Inspektion. Die Auswahl wird ausschließlich über den Provider
+/// geöffnet. Aufrufer erhalten keinen frei verwendbaren Quellpfad.
+pub struct PreviewInput {
+    pub bytes: Vec<u8>,
+    pub limitations: Vec<String>,
+}
+
+impl PreviewInput {
+    pub fn finish(self, content: PreviewContent) -> FilePreview {
+        FilePreview {
+            bytes: self.bytes.len() as u64,
+            content,
+            limitations: self.limitations,
+        }
+    }
+}
+
 pub fn prepare_file_preview(
     endpoint: &ProviderEndpoint,
     source: &Path,
     cache: &Path,
     cancel: &Cancel,
 ) -> io::Result<FilePreview> {
+    let input = read_preview_input(endpoint, source, cache, cancel, PREVIEW_MAX_BYTES)?;
+    let content = classify_preview_bytes(&input.bytes);
+    Ok(input.finish(content))
+}
+
+pub fn read_preview_input(
+    endpoint: &ProviderEndpoint,
+    source: &Path,
+    cache: &Path,
+    cancel: &Cancel,
+    maximum_bytes: u64,
+) -> io::Result<PreviewInput> {
     let normalized = crate::validate_file_operation_root(source)?;
     if normalized.as_os_str() != source.as_os_str()
         || source == endpoint.root()
@@ -59,14 +118,14 @@ pub fn prepare_file_preview(
         cache,
         cancel,
         SnapshotOptions::default(),
-        PREVIEW_MAX_BYTES,
+        maximum_bytes,
     )?;
     // Keine beliebige Frontend-Datei wird gelesen. Der Pfad stammt ausschließlich
     // aus dem gerade erzeugten privaten Snapshot; Hash und Längenlimit binden
     // auch die Übergabe vom Cache an den Betrachter.
     let mut bytes = Vec::new();
     crate::os_io::open_regular_read_nofollow(Path::new(&snapshot.path))?
-        .take(PREVIEW_MAX_BYTES + 1)
+        .take(maximum_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 != snapshot.bytes
         || blake3::hash(&bytes).to_hex().as_str() != snapshot.blake3
@@ -85,14 +144,13 @@ pub fn prepare_file_preview(
             tr("Vorschau wurde abgebrochen", "Preview was cancelled"),
         ));
     }
-    Ok(FilePreview {
-        bytes: snapshot.bytes,
-        content: classify_preview_bytes(&bytes),
+    Ok(PreviewInput {
+        bytes,
         limitations: endpoint.interactive_file_read_limitations(),
     })
 }
 
-fn unsupported(reason: &str) -> PreviewContent {
+pub fn unsupported(reason: &str) -> PreviewContent {
     PreviewContent::Unsupported {
         reason: reason.into(),
     }
@@ -106,7 +164,8 @@ pub fn classify_preview_bytes(bytes: &[u8]) -> PreviewContent {
             "Content exceeds the 8 MiB preview limit.",
         ));
     }
-    if let Some((mime, width, height)) = image_dimensions(bytes) {
+    if let Some((mime, width, height)) = image_dimensions(bytes).or_else(|| formats::raster(bytes))
+    {
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > IMAGE_MAX_PIXELS {
             return unsupported(tr(
                 "Das Bild überschreitet die Vorschaugrenze von 24 Millionen Pixeln oder hat ungültige Abmessungen.",
@@ -119,22 +178,37 @@ pub fn classify_preview_bytes(bytes: &[u8]) -> PreviewContent {
             height,
         };
     }
+    if let Some(content) = media_preview(bytes) {
+        return content;
+    }
     if bytes.len() > TEXT_MAX_BYTES {
         return unsupported(tr(
-            "Textvorschauen sind auf 1 MiB begrenzt. Bilder werden als PNG oder JPEG bis 8 MiB angezeigt.",
-            "Text previews are limited to 1 MiB. Images are displayed as PNG or JPEG up to 8 MiB.",
+            "Textvorschauen sind auf 1 MiB begrenzt. Für diese Datei wurde kein unterstütztes Bild-, Audio- oder Videoformat erkannt.",
+            "Text previews are limited to 1 MiB. No supported image, audio, or video format was detected for this file.",
         ));
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
-        Ok(text) if !text.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t')) => {
+        Ok(text)
+            if !text.chars().any(|character| {
+                character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+            }) =>
+        {
             PreviewContent::Text { text: text.into() }
         }
         _ => unsupported(tr(
-            "Keine passive Vorschau verfügbar: unterstützt werden UTF-8-Text sowie PNG- und JPEG-Bilder. Binärdateien, andere Zeichencodierungen und weitere Formate werden nicht dargestellt.",
-            "No passive preview available: UTF-8 text as well as PNG and JPEG images are supported. Binary files, other character encodings, and other formats are not displayed.",
+            "Für dieses Dateiformat ist keine integrierte Vorschau verfügbar.",
+            "No built-in preview is available for this file format.",
         )),
     }
+}
+
+fn media_preview(bytes: &[u8]) -> Option<PreviewContent> {
+    let mime = formats::media(bytes)?;
+    Some(PreviewContent::Media {
+        mime,
+        data: base64(bytes),
+    })
 }
 
 // Nur Rasterformate werden dem Browserdecoder übergeben. Dateiendungen bestimmen
@@ -215,7 +289,7 @@ pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(&'static str, u32, u32)>
     None
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

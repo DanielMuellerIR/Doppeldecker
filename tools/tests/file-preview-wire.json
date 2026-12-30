@@ -6,5 +6,9 @@
   "response": { "bytes": "number", "content": "object", "limitations": "array" },
   "text": { "kind": "string", "text": "string" },
   "image": { "kind": "string", "data_url": "string", "width": "number", "height": "number" },
+  "media": { "kind": "string", "mime": "string", "data": "string" },
+  "stream": { "kind": "string", "id": "string", "mime": "string", "url": "string" },
+  "download": { "kind": "string", "reason": "string" },
+  "pdf": { "kind": "string", "pages": "array", "total_pages": "number" },
   "unsupported": { "kind": "string", "reason": "string" }
 }

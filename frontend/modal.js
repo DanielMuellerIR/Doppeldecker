@@ -311,7 +311,7 @@ function oneShotFinish(token, resolve) {
 }
 
 /** Modal mit frei definierbaren Knöpfen. `buttons`: [{label, value, cls}]. */
-export function choiceModal(title, bodyHtml, buttons, { parentToken = null } = {}) {
+export function choiceModal(title, bodyHtml, buttons, { parentToken = null, onRender = null } = {}) {
   return new Promise((resolve) => {
     const token = enqueueRenderedModal("choice", token => {
       const bar = resetModalShell(title, bodyHtml);
@@ -323,6 +323,7 @@ export function choiceModal(title, bodyHtml, buttons, { parentToken = null } = {
         element.addEventListener("click", () => finish(button.value));
         bar.appendChild(element);
       }
+      onRender?.($("#modal-body"), bar);
       return {
         focusTarget: bar.querySelector("button"),
         onEscape: () => finish(buttons[0]?.value ?? null),

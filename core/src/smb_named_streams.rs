@@ -11,6 +11,9 @@ mod directory_streams;
 #[path = "smb_sparse.rs"]
 pub(super) mod sparse;
 
+#[path = "smb_preview_ranges.rs"]
+pub(in crate::smb) mod preview_ranges;
+
 const FILE_STREAM_INFORMATION: u8 = 22;
 const FILE_ACCESS_INFORMATION: u8 = 8;
 const FILE_FS_ATTRIBUTE_INFORMATION: u8 = 5;

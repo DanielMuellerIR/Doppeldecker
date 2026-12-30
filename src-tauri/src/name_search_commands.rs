@@ -1,11 +1,12 @@
 //! Dünne Fensterbindung der GUI-freien Namenssuche. Kein Queue-/Mutationssignal.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use doppeldecker_core::i18n::{is_en, tr};
 use doppeldecker_core::name_search::{
-    search_names, NameSearchLimits, NameSearchOptions, NameSearchStatus, NameSearchUpdate,
+    search_names, verify_search_hits, ContentSearchReader, NameSearchLimits, NameSearchOptions,
+    NameSearchReader, NameSearchSelection, NameSearchStatus, NameSearchUpdate,
     SftpNameSearchReader, VfsNameSearchReader,
 };
 use doppeldecker_core::name_search::{NameSearchHit, NameSearchIssue};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
 use crate::bidirectional_commands::BidirectionalEndpointRequest;
-use crate::read_endpoint::{endpoint_is_current, resolve_read_endpoint};
+use crate::read_endpoint::{endpoint_is_current, resolve_read_endpoint, EndpointContext};
 use crate::{AppError, AppState, MutexExt};
 
 struct SearchRun {
@@ -25,6 +26,9 @@ struct SearchRun {
 #[derive(Default)]
 pub(crate) struct NameSearchRuntime {
     runs: Mutex<HashMap<String, SearchRun>>,
+    verifications: Mutex<HashMap<String, SearchRun>>,
+    // Ein Abbruch aus dem Dialog darf dem asynchronen IPC-Start zuvorkommen.
+    cancelled_before_start: Mutex<VecDeque<(Instant, String, u64)>>,
     sequence: AtomicU64,
 }
 impl NameSearchRuntime {
@@ -51,6 +55,54 @@ impl NameSearchRuntime {
         );
         Ok((run_id, cancel))
     }
+    fn start_verification(
+        &self,
+        window: &str,
+        client_token: u64,
+    ) -> Result<(u64, Cancel), AppError> {
+        let mut active = self.verifications.lock_recover();
+        if active.contains_key(window) {
+            return Err(AppError::new(
+                "busy",
+                tr(
+                    "Treffer werden bereits geprüft",
+                    "Search results are already being checked",
+                ),
+            ));
+        }
+        let mut cancelled = self.cancelled_before_start.lock_recover();
+        cancelled.retain(|(at, _, _)| at.elapsed() < Duration::from_secs(30));
+        if let Some(position) = cancelled
+            .iter()
+            .position(|(_, label, token)| label == window && *token == client_token)
+        {
+            cancelled.remove(position);
+            return Err(AppError::new(
+                "interrupted",
+                tr(
+                    "Trefferprüfung abgebrochen",
+                    "Search result check cancelled",
+                ),
+            ));
+        }
+        let run_id = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let cancel = Cancel::new();
+        active.insert(
+            window.into(),
+            SearchRun {
+                run_id,
+                client_token,
+                cancel: cancel.clone(),
+            },
+        );
+        Ok((run_id, cancel))
+    }
+    fn finish_verification(&self, window: &str, run_id: u64) {
+        let mut active = self.verifications.lock_recover();
+        if active.get(window).is_some_and(|run| run.run_id == run_id) {
+            active.remove(window);
+        }
+    }
     fn finish(&self, window: &str, run_id: u64) {
         let mut runs = self.runs.lock_recover();
         if runs.get(window).is_some_and(|run| run.run_id == run_id) {
@@ -58,15 +110,27 @@ impl NameSearchRuntime {
         }
     }
     fn cancel(&self, window: &str, client_token: u64) {
-        if let Some(run) = self.runs.lock_recover().get(window) {
-            if run.client_token == client_token {
-                run.cancel.cancel();
+        let matches = |run: &&SearchRun| run.client_token == client_token;
+        if let Some(run) = self.runs.lock_recover().get(window).filter(matches) {
+            run.cancel.cancel();
+            return;
+        }
+        let active = self.verifications.lock_recover();
+        if let Some(run) = active.get(window).filter(matches) {
+            run.cancel.cancel();
+        } else {
+            let mut cancelled = self.cancelled_before_start.lock_recover();
+            if cancelled.len() >= 64 {
+                cancelled.pop_front();
             }
+            cancelled.push_back((Instant::now(), window.to_owned(), client_token));
         }
     }
     pub(crate) fn cancel_window(&self, window: &str) {
-        if let Some(run) = self.runs.lock_recover().get(window) {
-            run.cancel.cancel();
+        for active in [&self.runs, &self.verifications] {
+            if let Some(run) = active.lock_recover().get(window) {
+                run.cancel.cancel();
+            }
         }
     }
 }
@@ -122,6 +186,16 @@ impl SearchUpdateBuffer {
     }
 }
 
+fn with_listing_reader<T>(
+    context: &EndpointContext,
+    action: impl FnOnce(&dyn NameSearchReader) -> T,
+) -> T {
+    match context.sftp.as_ref() {
+        Some(sftp) => action(&SftpNameSearchReader::new(sftp)),
+        None => action(&VfsNameSearchReader(context.vfs.as_ref())),
+    }
+}
+
 fn run_search(
     window: &tauri::WebviewWindow,
     request: &NameSearchRequest,
@@ -165,27 +239,26 @@ fn run_search(
             },
         );
     };
-    let limits = NameSearchLimits::default();
-    if let Some(sftp) = &context.sftp {
+    with_listing_reader(&context, |listing| {
+        let content_reader = ContentSearchReader {
+            listing,
+            source: &context.search_content,
+        };
+        let reader = if request.options.content.is_some() {
+            &content_reader
+        } else {
+            listing
+        };
         search_names(
-            &SftpNameSearchReader::new(sftp),
+            reader,
             &context.parent,
             &request.options,
-            limits,
+            NameSearchLimits::default(),
             cancel,
             &mut send,
         )
-    } else {
-        search_names(
-            &VfsNameSearchReader(context.vfs.as_ref()),
-            &context.parent,
-            &request.options,
-            limits,
-            cancel,
-            &mut send,
-        )
-    }
-    .map_err(AppError::from)?;
+        .map_err(AppError::from)
+    })?;
     if drift {
         Err(AppError::new(
             "plan_drift",
@@ -271,9 +344,83 @@ pub(crate) fn cancel_name_search(
     state.name_searches.cancel(window.label(), client_token);
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VerifyNameSearchHitsRequest {
+    endpoint: BidirectionalEndpointRequest,
+    session_generation: Option<u64>,
+    client_token: u64,
+    hits: Vec<NameSearchSelection>,
+}
+
+#[tauri::command]
+pub(crate) async fn verify_name_search_hits(
+    window: tauri::WebviewWindow,
+    request: VerifyNameSearchHitsRequest,
+) -> Result<(), AppError> {
+    let (run_id, cancel) = window
+        .state::<AppState>()
+        .name_searches
+        .start_verification(window.label(), request.client_token)?;
+    let worker_window = window.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let app = worker_window.app_handle();
+        let state = app.state::<AppState>();
+        if cancel.is_cancelled() {
+            return Err(AppError::new(
+                "interrupted",
+                tr(
+                    "Trefferprüfung abgebrochen",
+                    "Search result check cancelled",
+                ),
+            ));
+        }
+        let context =
+            resolve_read_endpoint(app, &state, &request.endpoint, request.session_generation)?;
+        with_listing_reader(&context, |reader| {
+            verify_search_hits(reader, &context.parent, &request.hits, &cancel)
+        })
+        .map_err(AppError::from)?;
+        if !endpoint_is_current(&state, &context.identity, &context.vfs) {
+            return Err(AppError::new(
+                "plan_drift",
+                tr(
+                    "Die Verbindung der Suchtreffer hat gewechselt",
+                    "The connection for these search results changed",
+                ),
+            ));
+        }
+        Ok(())
+    })
+    .await;
+    window
+        .state::<AppState>()
+        .name_searches
+        .finish_verification(window.label(), run_id);
+    result.map_err(|error| AppError::new("io", error.to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trefferpruefung_ist_fenstergebunden_und_frueh_abbrechbar() {
+        let runtime = NameSearchRuntime::default();
+        runtime.cancel("links", 1);
+        assert!(runtime.start_verification("links", 1).is_err());
+        let (id, cancel) = runtime.start_verification("rechts", 1).unwrap();
+        assert!(runtime.start_verification("rechts", 2).is_err());
+        runtime.cancel("links", 1);
+        assert!(!cancel.is_cancelled());
+        runtime.cancel("rechts", 1);
+        assert!(cancel.is_cancelled());
+        runtime.finish_verification("rechts", id);
+        assert!(runtime.start_verification("rechts", 2).is_ok());
+    }
+
+    fn observation() -> doppeldecker_core::name_search::NameSearchObservation {
+        serde_json::from_value(serde_json::json!({"kind": "file", "size": "1"})).unwrap()
+    }
     #[test]
     fn terminalevent_liefert_gesammelte_treffer_ohne_drosselwartezeit() {
         use doppeldecker_core::name_search::NameSearchStats;
@@ -286,6 +433,7 @@ mod tests {
             relative_path: "x".into(),
             is_dir: false,
             is_symlink: false,
+            observation: observation(),
         };
         let mut update = NameSearchUpdate {
             status: NameSearchStatus::Running,
@@ -326,6 +474,7 @@ mod tests {
             relative_path: "x".into(),
             is_dir: false,
             is_symlink: false,
+            observation: observation(),
         };
         let mut update = NameSearchUpdate {
             status: NameSearchStatus::Running,

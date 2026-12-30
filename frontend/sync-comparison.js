@@ -3,6 +3,8 @@
 // vollständig aus dem Core-Plan, der auch vom Realmodus-Digest geschützt wird.
 
 import { t, upperCaseLabel } from "./i18n.js";
+import { renderSyncEffectFilters, syncActionCategory, syncActionReason } from "./sync-effects.js";
+import { syncSideLabel, syncSideRole } from "./sync-route.js";
 import {
   escapeHtml,
   fmtDate,
@@ -10,7 +12,7 @@ import {
   fmtEntrySize,
 } from "./ui-utils.js";
 
-const ROW_HEIGHT = 68;
+const ROW_HEIGHT = 84;
 const VIRTUALIZE_AFTER = 80;
 const OVERSCAN = 6;
 
@@ -30,30 +32,18 @@ function kindLabel(entry) {
   }[entry?.kind] || t("syncui.comparison.entryFallback");
 }
 
-function metadataText(entry) {
-  if (!entry) return t("syncui.comparison.missing");
-  const values = [kindLabel(entry)];
-  if (entry.kind === "File") values.push(fmtEntrySize(entry.size));
-  if (entry.mtime != null) values.push(fmtDate(entry.mtime));
-  if (entry.owner) values.push(entry.owner);
-  if (entry.group) values.push(entry.group);
-  const permissions = fmtEntryPermissions(entry.mode);
-  if (permissions) values.push(permissions);
-  return values.filter(Boolean).join(" · ");
-}
-
-function actionLabel(action, permanentRemovals = false) {
-  if (action === "Add") return "＋";
-  if (action === "Update") return "⟳";
-  if (action === "Quarantine") {
-    return permanentRemovals === null
-      ? t("syncui.plan.tag.remove")
-      : permanentRemovals
-        ? t("syncui.plan.tag.removePermanent")
-        : t("syncui.plan.tag.quarantine");
-  }
-  if (action === "Skip") return t("syncui.plan.tag.skipped");
-  return action;
+function metadataHtml(entry, counterpart) {
+  if (!entry) return escapeHtml(t("syncui.comparison.missing"));
+  const value = (text, field) => text && (counterpart && entry[field] !== counterpart[field]
+    ? `<strong>${escapeHtml(text)}</strong>` : escapeHtml(text));
+  return [
+    value(kindLabel(entry), "kind"),
+    entry.kind === "File" && value(fmtEntrySize(entry.size), "size"),
+    entry.mtime != null && value(fmtDate(entry.mtime), "mtime"),
+    value(entry.owner, "owner"),
+    value(entry.group, "group"),
+    value(fmtEntryPermissions(entry.mode), "mode"),
+  ].filter(Boolean).join(" · ");
 }
 
 function actionAriaLabel(action, permanentRemovals = false) {
@@ -84,7 +74,7 @@ function badgeHtml(row, side, permanentRemovals) {
   const neutralSkip = row.action === "Skip" && side === "Target";
   if (!affected && !neutralSkip) return "";
   const css = row.action.toLowerCase();
-  return `<span class="sync-diff-badge ${css}" aria-label="${escapeHtml(actionAriaLabel(row.action, permanentRemovals))}">${escapeHtml(actionLabel(row.action, permanentRemovals))}</span>`;
+  return `<span class="sync-diff-badge ${css}" title="${escapeHtml(actionAriaLabel(row.action, permanentRemovals))}" aria-label="${escapeHtml(actionAriaLabel(row.action, permanentRemovals))}">${escapeHtml(actionAriaLabel(row.action, permanentRemovals))}</span>`;
 }
 
 function indentHtml(depth) {
@@ -94,39 +84,49 @@ function indentHtml(depth) {
     : "";
 }
 
-function sideHtml(row, side, issues, metadataClassLabels, permanentRemovals) {
+function sideHtml(row, side, paneSide, issues, metadataClassLabels, permanentRemovals, reason) {
   const entry = row[side.toLowerCase()] || null;
+  const counterpart = row[side === "Source" ? "target" : "source"];
   const pathParts = String(row.path || "").split("/");
   const name = pathParts.at(-1) || row.path || "—";
   const context = (row.ancestors || []).join(" / ");
   const issueText = side === "Target" && issues.length
     ? issues.map(issue => `${metadataClassLabels[issue.class] || issue.class}: ${issue.reason}`).join(" · ")
     : "";
-  return `<div class="sync-diff-side${entry ? "" : " ghost"}" data-side="${side.toLowerCase()}">
+  return `<div class="sync-diff-side${entry ? "" : " ghost"}" data-side="${side.toLowerCase()}" data-pane-side="${paneSide}">
     ${indentHtml(row.depth)}
-    <span class="sync-diff-entry">
+    <span class="sync-diff-entry" title="${escapeHtml(row.path)}">
       ${context ? `<small class="sync-diff-context">${escapeHtml(context)}</small>` : ""}
       <span class="sync-diff-name">${escapeHtml(name)}</span>
-      <small class="sync-diff-meta">${escapeHtml(metadataText(entry))}</small>
+      <small class="sync-diff-meta">${metadataHtml(entry, counterpart)}</small>
+      ${reason && side === "Target" ? `<small class="sync-diff-reason" title="${escapeHtml(reason)}">${escapeHtml(reason)}</small>` : ""}
       ${issueText ? `<small class="sync-diff-issue" title="${escapeHtml(issueText)}">⚠ ${escapeHtml(issueText)}</small>` : ""}
+      ${badgeHtml(row, side, permanentRemovals)}
     </span>
-    ${badgeHtml(row, side, permanentRemovals)}
   </div>`;
 }
 
-function rowHtml(row, index, total, selected, issues, metadataClassLabels, permanentRemovals) {
-  const label = `${row.path}: ${actionAriaLabel(row.action, permanentRemovals)}, ${affectedAriaLabel(row.affected_side)}`;
+function rowHtml(row, index, total, selected, issues, metadataClassLabels, permanentRemovals, direction) {
+  const { reason } = row;
+  const left = direction === "rl" ? "Target" : "Source";
+  const right = direction === "rl" ? "Source" : "Target";
+  const affected = [row.affected_side === left && syncSideLabel("left"), row.affected_side === right && syncSideLabel("right")].find(Boolean);
+  const label = `${row.path}: ${actionAriaLabel(row.action, permanentRemovals)}, ${affectedAriaLabel(row.affected_side)}` +
+    (affected ? ` · ${affected}` : "") +
+    (reason ? ` · ${reason}` : "") +
+    (issues.length ? ` · ${issues.map(issue => `${metadataClassLabels[issue.class] || issue.class}: ${issue.reason}`).join(" · ")}` : "");
   return `<div id="sync-comparison-option-${index}" class="sync-diff-row${selected ? " selected" : ""}"
     data-i="${index}" role="option" aria-selected="${selected}" aria-posinset="${index + 1}"
     aria-setsize="${total}" aria-label="${escapeHtml(label)}">
-    ${sideHtml(row, "Source", issues, metadataClassLabels, permanentRemovals)}
-    ${sideHtml(row, "Target", issues, metadataClassLabels, permanentRemovals)}
+    ${sideHtml(row, left, "left", issues, metadataClassLabels, permanentRemovals, reason)}
+    ${sideHtml(row, right, "right", issues, metadataClassLabels, permanentRemovals, reason)}
   </div>`;
 }
 
-export function createSyncComparisonView({ root, list, categorySummary, metadataClassLabels }) {
+export function createSyncComparisonView({ root, list, categorySummary, leftHead, rightHead, metadataClassLabels }) {
   let rows = [];
-  let permanentRemovals = false;
+  let permanentRemovals = null;
+  let direction = "lr";
   let selected = 0;
   let issuesByPath = new Map();
 
@@ -169,6 +169,7 @@ export function createSyncComparisonView({ root, list, categorySummary, metadata
         issuesByPath.get(rows[index].path) || [],
         metadataClassLabels,
         permanentRemovals,
+        direction,
       ));
     }
     list.dataset.virtualized = String(virtualized);
@@ -185,31 +186,52 @@ export function createSyncComparisonView({ root, list, categorySummary, metadata
     renderRows();
   }
 
-  function render(comparison, metadataReport = null, presentation = {}) {
-    permanentRemovals = presentation.permanentRemovals === null ? null : Boolean(presentation.permanentRemovals);
-    rows = Array.isArray(comparison?.rows) ? comparison.rows : [];
-    selected = 0;
+  function render(comparison, plan = {}, presentation = {}) {
+    permanentRemovals = presentation.permanentRemovals ?? null;
+    direction = presentation.direction || "lr";
+    const columns = [leftHead, rightHead];
+    columns.forEach((head, index) => {
+      const side = index ? "right" : "left";
+      head.textContent = `${syncSideLabel(side)} · ${syncSideRole(side, direction)}`;
+    });
+
+    const actions = new Map();
+    for (const action of plan.actions || []) {
+      const key = `${syncActionCategory(action)}:${action.path}`;
+      const samePath = actions.get(key) || [];
+      samePath.push(action);
+      actions.set(key, samePath);
+    }
+    const allRows = (comparison?.rows || []).map(row => {
+      const key = `${row.action}:${row.path}`;
+      return { ...row, reason: syncActionReason(actions.get(key)?.shift(), row) };
+    });
     issuesByPath = new Map();
-    for (const issue of metadataReport?.issues || []) {
+    const issues = plan.metadata_report?.issues || [];
+    for (const issue of issues) {
       const existing = issuesByPath.get(issue.path) || [];
       existing.push(issue);
       issuesByPath.set(issue.path, existing);
     }
-    list.scrollTop = 0;
-    const counts = comparison?.categories || {};
-    const removalCategory = permanentRemovals === null
-      ? t("syncui.comparison.categoryRemove", { count: counts.quarantines || 0 })
-      : permanentRemovals
-        ? t("syncui.comparison.categoryRemovePermanent", { count: counts.quarantines || 0 })
-        : t("syncui.comparison.categoryQuarantine", { count: counts.quarantines || 0 });
-    categorySummary.textContent = [
-      t("syncui.comparison.categoryAdd", { count: counts.additions || 0 }),
-      t("syncui.comparison.categoryUpdate", { count: counts.updates || 0 }),
-      removalCategory,
-      t("syncui.comparison.categorySkipped", { count: counts.skipped || 0 }),
-    ].join(" · ");
-    root.hidden = rows.length === 0;
-    renderRows();
+    const counts = { All: allRows.length, Add: 0, Update: 0, Quarantine: 0, Skip: 0, Metadata: 0 };
+    for (const row of allRows) {
+      counts[row.action] += 1;
+
+    }
+    const byPath = new Map(allRows.map(row => [row.path, row]));
+    const metadataRows = Array.from(issuesByPath.keys(), path =>
+      byPath.get(path) || { path, action: "Metadata", affected_side: "Neither" });
+    counts.Metadata = issues.length;
+    function applyFilter(category) {
+      rows = category === "All" ? allRows : category === "Metadata" ? metadataRows
+        : allRows.filter(row => row.action === category);
+      selected = 0;
+      list.scrollTop = 0;
+      renderRows();
+    }
+    renderSyncEffectFilters(categorySummary, counts, applyFilter, permanentRemovals);
+    root.hidden = allRows.length === 0;
+    applyFilter("All");
   }
 
   list.addEventListener("scroll", renderRows, { passive: true });

@@ -1,4 +1,9 @@
 // Verbindet Ansichten, Tauri-Ereignisse und Befehle der App.
+import { showFileHistory } from "./file-history.js";
+import { initWingMark } from "./wing-marks.js";
+import { createWorkspaceTools } from "./workspace-tools.js";
+import { showCommands } from "./command-search.js";
+import { createAnalysisTools } from "./analysis-tools.js";
 import { wireToolbar } from "./toolbar.js";
 import { createArchiveExtractUi } from "./archive-extract-ui.js";
 import { metadataClassLabels } from "./metadata-labels.js";
@@ -44,6 +49,7 @@ import { createRealModeUi } from "./real-mode-ui.js";
 import { initSidebarSections } from "./sidebar-sections.js";
 import { initSplitter } from "./splitter.js";
 import { createSyncView } from "./sync-view.js";
+import { syncHost, syncRemotePath } from "./sync-route.js";
 import { createSyncJobsUi } from "./sync-jobs-ui.js";
 import { createSettingsUi } from "./settings-ui.js";
 import { createUpdateUi, supportsAutomaticUpdates } from "./update-ui.js";
@@ -168,7 +174,8 @@ function discardRealPreparation() {
 
 const syncView = createSyncView({
   discardPreparation: discardRealPreparation,
-  endpoints: () => currentSourceTarget(),
+  endpoints: currentSourceTarget,
+  displayEndpoints: currentSyncRoute,
   onDirectionChanged: () => {
     invalidateQuarantineBadge();
     refreshQuarantineBadge();
@@ -240,8 +247,10 @@ const paneController = createPaneController({
   hideContextMenu: (...args) => hideContextMenu(...args),
   invalidateQuarantineBadge: (...args) => invalidateQuarantineBadge(...args),
   onDirectorySizeChange: (...args) => fileInformationUi?.onDirectorySizeChange(...args),
-  onPanesChanged: () => { syncView.onPanesChanged(); inspector.update(); },
-  onSelectionChanged: side => { if (side === activeSide) inspector.update(); },
+  navigateFolder: (...args) => workspaceTools.navigate(...args),
+  onPanesChanged: () => { workspaceTools.changed(); filePreviewUi?.invalidateSelection(); syncView.onPanesChanged(); inspector.update(); },
+  onSelectionChanged: side => { filePreviewUi?.invalidateSelection(side); if (side === activeSide) { inspector.update(); workspaceTools.updateToolbar(); } },
+  availableSpace: pane => devicesUi.spaceForPane(pane),
   onStateChanged: () => settingsUi?.rememberSoon(),
   onGlobalPreferenceChange: patch => settingsUi?.set(patch),
   running: isBrowsingBlocked,
@@ -290,6 +299,7 @@ const {
 
 const devicesUi = createDevicesUi({
   activeSide: () => activeSide,
+  onSpaceChanged: paneController.refreshPaneStatus,
   disablePane,
   panes,
   setPaneLocation,
@@ -312,7 +322,7 @@ const updateUi = createUpdateUi({
 function setActive(side, { focus = true } = {}) {
   const changed = activeSide !== side;
   activeSide = side;
-  if (changed) inspector.update();
+  if (changed) { inspector.update(); workspaceTools.updateToolbar(); }
   for (const s of ["left", "right"]) panes[s].el.classList.toggle("active", s === side);
   if (focus) panes[side].listing.focus();
   settingsUi?.rememberSoon();
@@ -340,8 +350,18 @@ function applyByteUnits(mode, persist = true) {
 // (recoverable). Vor dem Überschreiben wird immer gefragt.
 // -------------------------------------------------------------------------
 
+let spaceRefreshFrame = null;
+function refreshLocalSpace() {
+  if (spaceRefreshFrame != null) return;
+  spaceRefreshFrame = requestAnimationFrame(() => {
+    spaceRefreshFrame = null;
+    void devicesUi.load({ silent: true });
+  });
+}
+
 const fileActions = createFileActions({
   panes,
+  refreshLocalSpace,
   dockRevision,
   activeSide: () => activeSide,
   running: isRunning,
@@ -376,16 +396,23 @@ fileInformationUi = createFileInformationUi({
   panes,
   selectedEntries,
   requestDirectorySizes: startDirectorySizes,
-  refreshPane: side => loadPane(side, panes[side].path, { push: false, preserveView: true }),
+  refreshPane: side => loadPane(side, panes[side].path, { push: false, preserveView: true, passive: true }),
   showDock,
 });
-const showInformation = side => fileInformationUi.open(side);
+function showInformation(side) {
+  if (side !== activeSide) setActive(side);
+  inspector.openInformation();
+}
 const showViewOptions = side => openViewOptions(side);
 
-const filePreviewUi = createFilePreviewUi({ panes, selectedEntries, endpointFor: paneEndpoint, showDock, showError });
+const filePreviewUi = createFilePreviewUi({
+  panes, selectedEntries, endpointFor: paneEndpoint, showDock, showError,
+  showInspectorInformation: () => inspector.openInformation(),
+});
 const showPreview = side => filePreviewUi.open(side);
 const inspector = createInspector({
-  panes, activeSide: () => activeSide, selectedEntries, showInformation,
+  panes, activeSide: () => activeSide, selectedEntries, fileInformationUi,
+  move: delta => paneController.moveCursor(activeSide, delta, false),
   blocked: () => isBrowsingBlocked() || syncView.isOpen(),
   resize: () => {
     for (const side of ["left", "right"]) renderRows(side);
@@ -394,9 +421,31 @@ const inspector = createInspector({
 });
 const archiveReadUi = createArchiveReadUi({ panes, selectedEntries, showDock, blocked: isBrowsingBlocked, extractSelectionReady: (side, response) => archiveExtractUi.openPrepared(side, response) });
 const showArchiveRead = side => archiveReadUi.open(side);
+const analysisTools = createAnalysisTools({
+  panes, selectedEntries, activeSide: () => activeSide, activate: setActive,
+  blocked: () => isBrowsingBlocked() || syncView.isOpen(), showDock,
+  openFolder: (side, path) => loadPane(side, path),
+  reveal: (side, item) => paneController.revealEntry(side, item.parent, item.name, true),
+  revealSelection: async (side, parent, files, handoff) => {
+    const found = await paneController.revealAnalysisSelection(side, parent, files, handoff);
+    if (found != null && found !== files.length) {
+      showDock(escapeHtml(t("tools.analysis.handOffChanged", { found, requested: files.length })), { closable: true });
+    }
+  },
+});
 const nameSearchUi = createNameSearchUi({
   panes, endpoint: paneEndpoint, activate: setActive,
-  revealHit: (side, parent, name, isHidden) => paneController.revealEntry(side, parent, name, isHidden),
+  captureCopyTarget: fileActions.capturePasteTarget,
+  copyHits: fileActions.copySearchPaths,
+  inspect: showInformation,
+  showError,
+  revealHit: async (side, parent, name, isHidden) => {
+    if (!await paneController.revealEntry(side, parent, name, isHidden)) return false;
+    if (!selectedEntries(side).some(entry => entry.name === name && isEntryNameSafe(entry))) {
+      throw new Error(t("tools.nameSearch.hitMissing", { name }));
+    }
+    return true;
+  },
 });
 for (const side of ["left", "right"]) {
   $(`.pane[data-side="${side}"] .pane-search`).addEventListener("click", () => nameSearchUi.open(side));
@@ -559,6 +608,8 @@ const {
 
 bidirectionalUi = createBidirectionalUi({
   panes,
+  describePane: describeSyncPane,
+  showPreview: syncView.showBidirectionalPreview,
   dockRevision,
   syncScope,
   realRunActive: () => realModeUi?.isActive() ?? false,
@@ -640,13 +691,22 @@ const contextMenu = createContextMenu({
   newFolder,
   information: showInformation,
   viewOptions: showViewOptions,
+  analysisTools,
   canCompare: canCompareFiles,
   compare: compareFiles,
 });
 const hideContextMenu = (restoreFocus = false) => contextMenu.hide(restoreFocus);
 const showContextMenu = (side, x, y, keyboard = false) => contextMenu.show(side, x, y, keyboard);
 
+const workspaceTools = createWorkspaceTools({
+  controller: paneController, activeSide: () => activeSide, showDock, showError,
+  blocked: () => isBrowsingBlocked() || syncView.isOpen() || !$("#modal").hidden,
+  openPair: pair => openSyncJob(pair, { foldersOnly: true }),
+});
 const { onKeyDown, onMenu } = createInputController({
+  workspaceTools,
+  showCommands: help => showCommands(onMenu, help),
+  showHistory: () => showFileHistory({ refresh: refreshBothPanes, showError, showDock }),
   browsingBlocked: isBrowsingBlocked,
   clipboard: fileClipboard,
   addTab: side => paneController.addTab(side),
@@ -657,9 +717,10 @@ const { onKeyDown, onMenu } = createInputController({
   clearSelection,
   checkForUpdates: updateUi.check,
   compareFiles,
-  focusConnections: connectionsUi.focusProfiles,
+  focusConnections: () => { workspaceTools.revealConnections(); connectionsUi.focusProfiles(); },
   focusFilter: paneController.focusFilter,
   toggleInspector: inspector.toggle,
+  inspectorKey: inspector.handleKey,
   focusPath,
   forward,
   goHome,
@@ -692,6 +753,7 @@ const { onKeyDown, onMenu } = createInputController({
   showContextMenu,
   showInformation,
   showNameSearch: side => nameSearchUi.open(side),
+  showAnalysis: (mode, side) => analysisTools.open(mode, side),
   showViewOptions,
   swapPanes,
   syncView,
@@ -752,6 +814,26 @@ function currentSourceTarget() {
   return { source: panes[srcSide].path, target: panes[dstSide].path, sourcePane: panes[srcSide], targetPane: panes[dstSide] };
 }
 
+function describeSyncPane(pane) {
+  const { provider, profileId, profileName, securityStatus, path } = pane;
+  if (provider === "local") return { provider, path };
+  const profile = connectionsUi?.profileLocation(provider, profileId);
+  return {
+    provider,
+    profileName: profileName || profile?.profileName || profileId,
+    securityStatus: securityStatus ?? profile?.securityStatus,
+    host: profile?.connectionOrigin || syncHost(profile?.connectionHost, profile?.connectionPort),
+    path: syncRemotePath(profile?.connectionRoot, path, profile?.connectionShare),
+  };
+}
+
+function currentSyncRoute() {
+  const direction = syncView.direction();
+  const left = describeSyncPane(panes.left);
+  const right = describeSyncPane(panes.right);
+  return { direction, left, right, source: direction === "rl" ? right : left, target: direction === "rl" ? left : right };
+}
+
 function remoteSyncContext() {
   const current = currentSourceTarget();
   const remoteCount = [current.sourcePane, current.targetPane].filter((pane) => pane.provider !== "local").length;
@@ -787,7 +869,7 @@ function loadSyncJobLocation(side, location) {
   return setPaneLocation(side, location, { throwOnError: true });
 }
 
-async function openSyncJob(job) {
+async function openSyncJob(job, { foldersOnly = false } = {}) {
   const sides = ["left", "right"];
   const sideLabel = side => side === "left" ? t("ws.main.leftFolder") : t("ws.main.rightFolder");
   const locations = sides.map(side => {
@@ -828,18 +910,15 @@ async function openSyncJob(job) {
     $(".pane.active .listing")?.focus();
     throw failure;
   }
-  syncView.reopenForJob(job);
+  if (foldersOnly) setActive(activeSide);
+  else syncView.reopenForJob(job);
   return true;
 }
 
 const syncJobsUi = createSyncJobsUi({
   capture: captureSyncJob,
   load: openSyncJob,
-  describeEndpoint: endpoint => {
-    if (endpoint.provider === "local") return endpoint.path;
-    const profile = connectionsUi.profileLocation(endpoint.provider, endpoint.profileId);
-    return `${profile?.profileName || endpoint.provider.toUpperCase()} · ${endpoint.path}`;
-  },
+  describeEndpoint: describeSyncPane,
   running: isRunning,
   showError,
   showDock,
@@ -905,6 +984,7 @@ function updateMetadataNote(report = null) {
 
 
 const { planSummaryHtml, showPlan } = createPlanView({
+  direction: syncView.direction,
   metadataClassLabels,
   metadataReportHtml,
   updateMetadataNote,
@@ -916,6 +996,7 @@ updateMetadataNote();
 
 realModeUi = createRealModeUi({
   currentSourceTarget,
+  currentSyncRoute,
   dockRevision,
   syncScope,
   endProgress: endProgressUi,
@@ -933,7 +1014,7 @@ realModeUi = createRealModeUi({
 const doRemoteSync = remote => realModeUi.runRemote(remote);
 const doRealSync = () => realModeUi.run();
 
-localSyncUi = createLocalSyncUi({ currentSourceTarget, syncOptions,
+localSyncUi = createLocalSyncUi({ currentSourceTarget, currentSyncRoute, syncOptions,
   showPlan, showDock, showError, dockRevision });
 
 const oneWaySyncUi = createOneWaySyncUi({
@@ -981,6 +1062,7 @@ async function init() {
   networkDiscoveryUi.wire();
   syncView.wire({
     bidirectional: doBidirectionalSync,
+    bidirectionalPreview: () => bidirectionalUi.run({ onlyPreview: true }),
     preview,
     real: doRealSync,
     sync: doSync,
@@ -997,6 +1079,11 @@ async function init() {
   wireFavorites();
   wireConnections();
   settingsUi = createSettingsUi({
+    storageActions: {
+      inspectBackups: quarantineUi.inspection,
+      openRecovery: recoveryUi.open,
+      openRemoteEdits: remoteEditUi.open,
+    },
     applyByteUnits,
     applyLocalFolderSizes: enabled => changeLocalFolderSizes(enabled, true, false),
     applyNetworkDiscovery: (enabled, persist) => networkDiscoveryUi.setEnabled(enabled, persist),
@@ -1057,8 +1144,10 @@ async function init() {
     }
     // Optionale Werkzeuge liegen zunächst außerhalb des DOM. Sie müssen schon
     // beim Anlegen die aktive Sprache für Titel, Beschriftung und ARIA kennen.
+    initWingMark();
     wireToolbar(onMenu, () => settingsUi?.open(true));
     applyDomTranslations();
+    workspaceTools.wire();
     updateMetadataNote();
     networkDiscoveryUi.render();
     for (const side of ["left", "right"]) {

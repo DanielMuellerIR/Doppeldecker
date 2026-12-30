@@ -244,7 +244,7 @@ pub struct ForwardBidirectionalJournalStatus {
 pub fn forward_bidirectional_journal_status(
     baseline_path: &Path,
 ) -> io::Result<Option<ForwardBidirectionalJournalStatus>> {
-    let store = BaselineStore::open(baseline_path)?;
+    let store = BaselineStore::open_preview(baseline_path)?;
     let Some(journal) = load(&store)? else {
         return Ok(None);
     };
@@ -284,6 +284,7 @@ pub struct ForwardBidirectionalPreview {
     pub digest: [u8; 32],
     pub recovery: Option<ForwardRecoveryObservation>,
     pub limitations: Vec<String>,
+    pub effect_targets: Vec<EndpointSide>,
     pub effects: Vec<ContentSyncPreview>,
 }
 pub struct PreparedForwardBidirectional {
@@ -854,9 +855,70 @@ pub(crate) fn prepare_forward_bidirectional_owned(
     cancel: &Cancel,
     owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
 ) -> io::Result<PreparedForwardBidirectional> {
+    build_forward_bidirectional(
+        pair_id,
+        left,
+        right,
+        baseline_path,
+        resolutions,
+        recovery,
+        expected_unresolved_digest,
+        cancel,
+        owner,
+        false,
+    )
+}
+
+/// Gleiche gebundene Teilwirkungen wie beim Start, ohne eigenes Laufjournal.
+pub fn preview_forward_bidirectional_for_queue(
+    queue: &crate::OperationQueue,
+    pair_id: PairId,
+    left: ProviderEndpoint,
+    right: ProviderEndpoint,
+    baseline_path: &Path,
+    cancel: &Cancel,
+) -> io::Result<ForwardBidirectionalPreview> {
+    let (staging, _, _) = queue.ftps_owner(None)?;
+    let left = queue.bind_provider_preparation_with_cancel(&left, cancel)?;
+    let right = queue.bind_provider_preparation_with_cancel(&right, cancel)?;
+    build_forward_bidirectional(
+        pair_id,
+        left,
+        right,
+        baseline_path,
+        &[],
+        false,
+        None,
+        cancel,
+        Some(crate::remote_real_mode::InteractiveFileOwner {
+            staging,
+            profiles: Vec::new(),
+        }),
+        true,
+    )
+    .map(|prepared| prepared.preview)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_forward_bidirectional(
+    pair_id: PairId,
+    left: ProviderEndpoint,
+    right: ProviderEndpoint,
+    baseline_path: &Path,
+    resolutions: &[ConflictResolution],
+    recovery: bool,
+    expected_unresolved_digest: Option<[u8; 32]>,
+    cancel: &Cancel,
+    owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
+    preview_only: bool,
+) -> io::Result<PreparedForwardBidirectional> {
     pair_id.validate()?;
     let queue_execution_bound = owner.is_some();
-    let store = BaselineStore::open(baseline_path)?;
+    let store = if preview_only {
+        BaselineStore::open_preview(baseline_path)?
+    } else {
+        BaselineStore::open(baseline_path)?
+    };
     if store.load_strict_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -980,13 +1042,8 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         digest: [0; 32],
     });
     let conflict_details = forward_conflict_views(&plan, &left_snapshot, &right_snapshot)?;
-    let scope_warnings = bidirectional_scope_warnings(
-        &plan,
-        &left_snapshot,
-        left.root(),
-        &right_snapshot,
-        right.root(),
-    )?;
+    let scope_warnings =
+        bidirectional_root_warnings(&left_snapshot, left.root(), &right_snapshot, right.root())?;
     let expires_at_unix_ms = (std::time::SystemTime::now() + crate::REAL_PERMIT_LIFETIME)
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -1008,7 +1065,8 @@ pub(crate) fn prepare_forward_bidirectional_owned(
             plan,
             digest: [0;32],
             recovery: observation,
-            limitations: vec![tr("Best Effort: Kein universeller Rollback. Lokale Quarantäne bleibt verfügbar; entfernte Ersetzungen und Löschungen können dauerhaft sein. Teilfehler sperren das Paar bis zu einer frischen Wirkungsbestätigung.", "Best effort: Rollback is not always possible. Local quarantine remains available. Remote replacements and deletions can be permanent. Partial failure blocks the pair until you confirm the effects of a new plan.").into()],
+            limitations: vec![tr("Best Effort: Die Wiederherstellbarkeit steht bei der jeweiligen Teilwirkung. Teilfehler sperren das Paar bis zu einer frischen Wirkungsbestätigung.", "Best effort: Each effect shows whether it can be undone. Partial failure blocks the pair until you confirm the effects of a new plan.").into()],
+            effect_targets: Vec::new(),
             effects: Vec::new(),
         },
         language: active_language(),
@@ -1017,7 +1075,12 @@ pub(crate) fn prepare_forward_bidirectional_owned(
     for path in skipped_types {
         prepared.preview.limitations.push(if is_en() { format!("{}: This forward mode skips changes between files and folders. The previous shared baseline for this subtree is retained.",path.display_lossy()) } else { format!("{}: Datei-/Ordner-Typwechsel wird in dieser Forwardklasse ausgelassen; die alte gemeinsame Baseline dieses Unterbaums bleibt erhalten.",path.display_lossy()) });
     }
-    if prepared.journal.active.is_none()
+    // Eine echte Vorbereitung hält ihr Laufjournal schon während etwaiger
+    // Capability-/Restoreproben. Bei einem normalen Fehler verwerfen wir
+    // ausschließlich das eigene noch ungestartete Journal. Eine reine
+    // Vorschau hat weder mutierende Proben noch ein eigenes Laufjournal.
+    if !preview_only
+        && prepared.journal.active.is_none()
         && prepared.preview.stage_blocker.is_none()
         && !planned_projections(&prepared.preview.plan)?.is_empty()
     {
@@ -1034,23 +1097,52 @@ pub(crate) fn prepare_forward_bidirectional_owned(
         prepared.previous_digest = Some(prepared.journal.digest);
         prepared.owns_preparation = true;
     }
-    // Vorschau vollständig vorbereiten; beim Ausführen werden die einzelnen
-    // Projektionen nach den gebundenen Vorgängerwirkungen erneut vorbereitet.
-    for projection in if prepared.preview.stage_blocker.is_none() {
-        planned_projections(&prepared.preview.plan)?
-    } else {
-        Vec::new()
-    } {
-        let transfer = prepared.projection(&projection.projection, cancel)?;
-        prepared
-            .preview
-            .limitations
-            .extend(transfer.preview().limitations.clone());
-        prepared.preview.effects.push(transfer.preview().clone());
+    let effects_result = (|| -> io::Result<()> {
+        // Vorschau vollständig vorbereiten; beim Ausführen werden die einzelnen
+        // Projektionen nach den gebundenen Vorgängerwirkungen erneut vorbereitet.
+        for projection in if prepared.preview.stage_blocker.is_none() {
+            planned_projections(&prepared.preview.plan)?
+        } else {
+            Vec::new()
+        } {
+            let effect = if preview_only {
+                let (source, target, view, options) =
+                    prepared.projection_view(&projection.projection)?;
+                crate::content_sync::preview_projected_content_sync(
+                    source,
+                    target,
+                    view,
+                    options,
+                    cancel,
+                    prepared.owner.clone(),
+                )?
+            } else {
+                prepared
+                    .projection(&projection.projection, cancel)?
+                    .preview()
+                    .clone()
+            };
+            prepared
+                .preview
+                .limitations
+                .extend(effect.limitations.clone());
+            prepared
+                .preview
+                .effect_targets
+                .push(projection_target(&projection.projection));
+            prepared.preview.effects.push(effect);
+        }
+        prepared.preview.limitations.sort();
+        prepared.preview.limitations.dedup();
+        prepared.preview.digest = serializable_digest(&prepared.preview)?;
+        Ok(())
+    })();
+    if let Err(error) = effects_result {
+        if let Err(discard) = prepared.discard_preparation() {
+            return Err(crate::error::with_recovery_context(error, &[&discard], &[]));
+        }
+        return Err(error);
     }
-    prepared.preview.limitations.sort();
-    prepared.preview.limitations.dedup();
-    prepared.preview.digest = serializable_digest(&prepared.preview)?;
     Ok(prepared)
 }
 impl PreparedForwardBidirectional {
@@ -1206,11 +1298,15 @@ impl PreparedForwardBidirectional {
             "Forward journal changed before it could be discarded",
         )))
     }
-    fn projection(
+    fn projection_view(
         &self,
         kind: &BidirectionalProjectionKind,
-        cancel: &Cancel,
-    ) -> io::Result<PreparedContentSync> {
+    ) -> io::Result<(
+        ProviderEndpoint,
+        ProviderEndpoint,
+        Arc<dyn Vfs>,
+        crate::SyncOptions,
+    )> {
         let (source_side, target_side, selected, deleted, aliases, mode) = match kind {
             BidirectionalProjectionKind::Copy {
                 direction,
@@ -1306,21 +1402,26 @@ impl PreparedForwardBidirectional {
             mtime_tolerance: 2,
             exclude: Vec::new(),
         };
+        Ok((source.clone(), target.clone(), projection, options))
+    }
+
+    fn projection(
+        &self,
+        kind: &BidirectionalProjectionKind,
+        cancel: &Cancel,
+    ) -> io::Result<PreparedContentSync> {
+        let (source, target, projection, options) = self.projection_view(kind)?;
         match &self.owner {
             Some(owner) => crate::content_sync::prepare_projected_content_sync_owned(
-                source.clone(),
-                target.clone(),
+                source,
+                target,
                 projection,
                 options,
                 cancel,
                 Some(owner.clone()),
             ),
             None => crate::content_sync::prepare_projected_content_sync(
-                source.clone(),
-                target.clone(),
-                projection,
-                options,
-                cancel,
+                source, target, projection, options, cancel,
             ),
         }
     }
@@ -1800,6 +1901,53 @@ mod tests {
                 .unwrap()
         }
     }
+    #[test]
+    fn forward_vorschau_hinterlaesst_keinen_registrierten_lauf() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.left.join("datei"), b"vorschau").unwrap();
+        let queue = crate::OperationQueue::open(
+            fixture
+                .left
+                .parent()
+                .unwrap()
+                .join("config/operations-queue.json"),
+        )
+        .unwrap();
+        let preview = preview_forward_bidirectional_for_queue(
+            &queue,
+            fixture.pair,
+            ProviderEndpoint::local(&fixture.left).unwrap(),
+            ProviderEndpoint::local(&fixture.right).unwrap(),
+            &fixture.baseline,
+            &Cancel::new(),
+        )
+        .unwrap();
+        assert!(preview.stage_blocker.is_some());
+        assert!(preview.effects.is_empty());
+        assert!(forward_bidirectional_journal_status(&fixture.baseline).unwrap().is_none());
+        assert!(!baseline_lock_path(&fixture.baseline).unwrap().exists());
+        drop(queue);
+
+        std::fs::remove_file(fixture.left.join("datei")).unwrap();
+        assert!(fixture.execute().baseline_committed);
+        std::fs::write(fixture.left.join("datei"), b"vorschau").unwrap();
+        let store = BaselineStore::open_preview(&fixture.baseline).unwrap();
+        let previous = load(&store).unwrap();
+        drop(store);
+        let queue = crate::OperationQueue::open(
+            fixture.left.parent().unwrap().join("config/operations-queue.json"),
+        ).unwrap();
+        let preview = preview_forward_bidirectional_for_queue(
+            &queue, fixture.pair, ProviderEndpoint::local(&fixture.left).unwrap(),
+            ProviderEndpoint::local(&fixture.right).unwrap(), &fixture.baseline, &Cancel::new(),
+        ).unwrap();
+        assert_eq!(preview.effects.len(), 1);
+        assert_eq!(preview.effect_targets, [EndpointSide::Right]);
+        let store = BaselineStore::open_preview(&fixture.baseline).unwrap();
+        assert_eq!(load(&store).unwrap(), previous);
+        assert!(!fixture.right.join("datei").exists());
+    }
+
     #[test]
     fn forward_discard_bestaetigt_bereits_geschriebenes_journal_erneut() {
         let fixture = Fixture::new();

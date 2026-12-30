@@ -395,6 +395,7 @@ mod tests {
                     query: "needle".into(),
                     case_sensitive: false,
                     include_hidden,
+                    ..Default::default()
                 },
                 NameSearchLimits::default(),
                 &crate::Cancel::new(),

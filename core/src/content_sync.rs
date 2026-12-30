@@ -502,6 +502,7 @@ pub fn prepare_content_sync_with_backup_choice(
             projection: None,
             registry: Some(registry),
             skip_local_backup,
+            preview_only: false,
         },
     )?;
     prepared.queue_execution_bound = false;
@@ -530,6 +531,7 @@ pub(crate) fn prepare_content_sync_owned(
             projection: None,
             registry,
             skip_local_backup,
+            preview_only: false,
         },
     )
 }
@@ -552,6 +554,31 @@ pub(crate) fn prepare_projected_content_sync_owned(
     cancel: &Cancel,
     owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
 ) -> io::Result<PreparedContentSync> {
+    build_projected_content_sync(source, target, projection, options, cancel, owner, false)
+}
+
+pub(crate) fn preview_projected_content_sync(
+    source: ProviderEndpoint,
+    target: ProviderEndpoint,
+    projection: Arc<dyn Vfs>,
+    options: SyncOptions,
+    cancel: &Cancel,
+    owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
+) -> io::Result<ContentSyncPreview> {
+    build_projected_content_sync(source, target, projection, options, cancel, owner, true)
+        .map(|prepared| prepared.preview)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_projected_content_sync(
+    source: ProviderEndpoint,
+    target: ProviderEndpoint,
+    projection: Arc<dyn Vfs>,
+    options: SyncOptions,
+    cancel: &Cancel,
+    owner: Option<crate::remote_real_mode::InteractiveFileOwner>,
+    preview_only: bool,
+) -> io::Result<PreparedContentSync> {
     let registry = owner
         .as_ref()
         .map(|owner| crate::staging_guard::KnownStagingRegistry::for_owner(&owner.staging))
@@ -566,6 +593,7 @@ pub(crate) fn prepare_projected_content_sync_owned(
             projection: Some(projection),
             registry,
             skip_local_backup: false,
+            preview_only,
         },
     )
 }
@@ -593,6 +621,7 @@ struct ContentSyncPrepareContext {
     projection: Option<Arc<dyn Vfs>>,
     registry: Option<crate::staging_guard::KnownStagingRegistry>,
     skip_local_backup: bool,
+    preview_only: bool,
 }
 
 fn prepare_content_sync_contextual(
@@ -607,6 +636,7 @@ fn prepare_content_sync_contextual(
         projection,
         registry,
         skip_local_backup,
+        preview_only,
     } = context;
     validate_content_sync_options(&options)?;
     validate_backup_choice(
@@ -633,7 +663,7 @@ fn prepare_content_sync_contextual(
             ),
         ));
     }
-    let queue_execution_bound = owner.is_some();
+    let queue_execution_bound = owner.is_some() && !preview_only;
     let created = Instant::now();
     let source_kind = source.kind();
     let target_kind = target.kind();
@@ -718,9 +748,12 @@ fn prepare_content_sync_contextual(
     } else {
         actual_source_vfs
     };
-    let mut target_vfs =
-        target.content_sync_context_with_compare(true, cancel, owner.clone(), options.compare)?;
-    if options.metadata == crate::metadata::MetadataProfile::NativeBestEffort {
+    let mut target_vfs = if preview_only {
+        readonly_target
+    } else {
+        target.content_sync_context_with_compare(true, cancel, owner.clone(), options.compare)?
+    };
+    if !preview_only && options.metadata == crate::metadata::MetadataProfile::NativeBestEffort {
         let source_metadata = source_vfs.metadata_capabilities(&source_root)?;
         if source_metadata.acl_model == crate::metadata::AclModel::WindowsSid {
             target_vfs.prepare_windows_dacl_write()?;
@@ -992,8 +1025,22 @@ fn prepare_content_sync_contextual(
     } else {
         None
     };
+    let local_recovery_pending = preview_only
+        && (plan.update_count > 0 || plan.delete_count > 0)
+        && local_execution
+            .as_ref()
+            .is_some_and(|execution| execution.supports_quarantine());
+    if local_recovery_pending {
+        limitations.push(
+            tr(
+                "Wiederherstellbarkeit für dieses lokale Ziel wird beim Start geprüft.",
+                "Recoverability for this local destination is checked when starting.",
+            )
+            .into(),
+        );
+    }
     let mut quarantine = None;
-    if let Some(execution) = &mut local_execution {
+    if let Some(execution) = local_execution.as_mut().filter(|_| !preview_only) {
         // Ohne Sicherung weder ein Verzeichnis reservieren noch die Restore-Probe
         // ausführen. Die Zielbelege und die Prüfung vor jedem Commit bleiben aktiv.
         if !skip_local_backup
@@ -1087,7 +1134,7 @@ fn prepare_content_sync_contextual(
         }
     }
     let mut removal_plans = Vec::new();
-    if plan.delete_count > 0 && quarantine.is_none() {
+    if !preview_only && plan.delete_count > 0 && quarantine.is_none() {
         let deletion = target.content_sync_delete_context(cancel, owner.clone())?;
         let mut grouped = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
         for action in &plan.actions {
@@ -1128,27 +1175,29 @@ fn prepare_content_sync_contextual(
     } else {
         0
     };
-    let irreversible_replacements = if quarantine.is_none() {
+    let irreversible_replacements = if quarantine.is_none() && !local_recovery_pending {
         plan.update_count
     } else {
         0
     };
-    let irreversible_removals = if quarantine.is_none() {
+    let irreversible_removals = if quarantine.is_none() && !local_recovery_pending {
         plan.delete_count
     } else {
         0
     };
-    let irreversible_removal_bytes = if quarantine.is_none() {
+    let irreversible_removal_bytes = if quarantine.is_none() && !local_recovery_pending {
         plan.delete_bytes
     } else {
         0
     };
-    limitations.extend(crate::real_mode::impact_warnings_for_backup(
-        &display_source_root,
-        &target_root,
-        &plan,
-        quarantine.is_some(),
-    ));
+    if !local_recovery_pending {
+        limitations.extend(crate::real_mode::impact_warnings_for_backup(
+            &display_source_root,
+            &target_root,
+            &plan,
+            quarantine.is_some(),
+        ));
+    }
     if !skip_local_backup && (irreversible_replacements > 0 || irreversible_removals > 0) {
         limitations.push(if is_en() {
             format!("{irreversible_replacements} existing file versions will be permanently replaced, {irreversible_removals} target entries will be permanently deleted. Doppeldecker cannot restore the previous versions.")

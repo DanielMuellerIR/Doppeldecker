@@ -56,6 +56,8 @@ pub(crate) struct ForwardPrepareRequest {
     request: PrepareBidirectionalRequest,
     #[serde(default)]
     recovery: bool,
+    #[serde(default)]
+    preview_only: bool,
 }
 fn backend_error(error: AppError) -> std::io::Error {
     let code = serde_json::from_value(serde_json::Value::String(error.code))
@@ -83,6 +85,7 @@ pub(crate) async fn register_forward_bidirectional_pair(
     window: WebviewWindow,
     left: BidirectionalEndpointRequest,
     right: BidirectionalEndpointRequest,
+    preview_only: Option<bool>,
 ) -> Result<RegisteredBidirectionalPair, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -111,11 +114,12 @@ pub(crate) async fn register_forward_bidirectional_pair(
                 crate::queue_runtime::ensure_profile_bindings_current(&app, &bindings)?;
                 let left = bound_endpoint(left, &lp, cancel)?;
                 let right = bound_endpoint(right, &rp, cancel)?;
-                registry::register_bidirectional_pair_at(
+                registry::resolve_bidirectional_pair_at(
                     &mut state.bidirectional_pairs.lock_recover(),
                     &registry::pair_registry_path(&app)?,
                     left,
                     right,
+                    !preview_only.unwrap_or_default(),
                 )
             },
             |_| {},
@@ -147,6 +151,7 @@ fn resolve_registered(
     state: &AppState,
     request: &PrepareBidirectionalRequest,
     cancel: &Cancel,
+    preview_only: bool,
 ) -> Result<Resolved, AppError> {
     let (_, left) = registry::normalize_registry_endpoint(request.left.clone())?;
     let (_, right) = registry::normalize_registry_endpoint(request.right.clone())?;
@@ -171,19 +176,40 @@ fn resolve_registered(
         |e| registry::validate_registry_profile(app, e),
         |e| registry::resolve_endpoint(app, state, e),
     )?;
-    let left_binding =
-        doppeldecker_core::bidirectional::forward::bind_forward_bidirectional_endpoint(&lp, cancel)
+    if preview_only {
+        let pair = registry::resolve_bidirectional_pair_at(
+            &mut state.bidirectional_pairs.lock_recover(),
+            &registry::pair_registry_path(app)?,
+            bound_endpoint(left, &lp, cancel)?,
+            bound_endpoint(right, &rp, cancel)?,
+            false,
+        )?;
+        if !pair.matches_request(request) {
+            return Err(AppError::new(
+                "plan_drift",
+                doppeldecker_core::i18n::tr(
+                    "Paarbindung änderte sich vor der Vorschau",
+                    "Pair binding changed before the preview",
+                ),
+            ));
+        }
+    } else {
+        let left_binding =
+            doppeldecker_core::bidirectional::forward::bind_forward_bidirectional_endpoint(
+                &lp, cancel,
+            )
             .map_err(AppError::from)?;
     let right_binding =
         doppeldecker_core::bidirectional::forward::bind_forward_bidirectional_endpoint(&rp, cancel)
             .map_err(AppError::from)?;
-    registry::validate_registered_pair_at(
-        &mut state.bidirectional_pairs.lock_recover(),
-        &registry::pair_registry_path(app)?,
-        request,
-        &left_binding,
-        &right_binding,
-    )?;
+        registry::validate_registered_pair_at(
+            &mut state.bidirectional_pairs.lock_recover(),
+            &registry::pair_registry_path(app)?,
+            request,
+            &left_binding,
+            &right_binding,
+        )?;
+    }
     let test_bindings = prepare_test_bindings(sandbox.as_deref(), &lp, &rp, cancel)?;
     Ok(Resolved {
         left: lp,
@@ -244,9 +270,14 @@ pub(crate) async fn prepare_forward_bidirectional_sync(
             let generation=ws.forward_bidirectional_generation.fetch_add(1,std::sync::atomic::Ordering::SeqCst)+1;
             let _=crate::emit_to_window(&window,"sync-preparation-started",tr("Bidirektionalen Bestand und Wirkungen beider Seiten prüfen","Checking bidirectional state and effects on both sides"));
             let result=(||{
-                let r=resolve_registered(&app,&state,&request.request,cancel)?;
+                let r=resolve_registered(&app,&state,&request.request,cancel,request.preview_only)?;
                 let queue=operation_queue(&app,&ws,label)?;
                 let left=queue.bind_provider_preparation(&r.left).map_err(AppError::from)?;let right=queue.bind_provider_preparation(&r.right).map_err(AppError::from)?;
+                if request.preview_only {
+                    return doppeldecker_core::bidirectional::forward::preview_forward_bidirectional_for_queue(
+                        &queue, request.request.pair_id, left, right, &r.baseline, cancel,
+                    ).map_err(AppError::from);
+                }
                 let prepared=doppeldecker_core::bidirectional::forward::prepare_forward_bidirectional_for_queue(&queue,request.request.pair_id,left,right,&r.baseline,&request.request.resolutions,request.recovery,request.request.expected_unresolved_digest,cancel).map_err(AppError::from)?;
                 let preview=prepared.preview().clone();
                 if cancel.is_cancelled()||ws.forward_bidirectional_generation.load(std::sync::atomic::Ordering::SeqCst)!=generation{prepared.discard().map_err(AppError::from)?;return Err(AppError::new("interrupted",tr("Bidirektionale Vorbereitung wurde verworfen","Bidirectional preparation was discarded")));}

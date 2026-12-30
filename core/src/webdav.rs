@@ -42,6 +42,9 @@ mod interactive_rename;
 #[path = "webdav_resume.rs"]
 pub(crate) mod resume;
 
+#[path = "webdav_preview_ranges.rs"]
+mod preview_ranges;
+
 pub(crate) fn validate_ordinary_rename_path(source: &Path, new_name: &str) -> io::Result<()> {
     interactive_rename::validate_request(source, new_name)
 }
@@ -96,6 +99,7 @@ struct WebDavSession {
 struct WebDavHttp {
     client: Client,
     mutation_client: Client,
+    tls: Arc<rustls::ClientConfig>,
     username: String,
     password: SecretString,
 }
@@ -446,6 +450,23 @@ impl WebDavVfs {
         Ok(entries.remove(0))
     }
 
+    fn open_file_version(&self, path: &Path, etag: &str) -> io::Result<Box<dyn Read + Send>> {
+        validate_strong_etag(etag)?;
+        let (binding, remote) = self.bind_listing(path)?;
+        let http = &binding.session.http;
+        let url = resource_url(&binding.session.identity.origin, &remote)?;
+        let response = authenticated(http.client.get(url), http)
+            .header(IF_MATCH, etag)
+            .send()
+            .map_err(http_error)?;
+        if response.status() == StatusCode::PRECONDITION_FAILED {
+            return Err(preview_ranges::preview_drift());
+        }
+        require_status(response.status(), &[StatusCode::OK], "WebDAV-GET")?;
+        require_matching_etag(response.headers(), etag, "WebDAV-GET")?;
+        Ok(Box::new(response))
+    }
+
     /// Passive Absage des strikten AddOnly-Vertrags; primitive Gegenproben
     /// können die erforderliche gemeinsame Root-/Elternbindung nicht beweisen.
     pub fn probe_add_only_capabilities(&self) -> io::Result<RemoteCapabilities> {
@@ -462,6 +483,45 @@ impl WebDavVfs {
 }
 
 impl Vfs for WebDavVfs {
+    fn preview_ranges(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Arc<dyn crate::vfs::PreviewRanges>> {
+        preview_ranges::bind(self, path, expected, None, cancel)
+    }
+
+    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
+        let proof = self.stat_proof(path)?;
+        Ok((proof.entry, proof.provider_token))
+    }
+
+    fn preview_ranges_bound(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        version: Option<&[u8]>,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Arc<dyn crate::vfs::PreviewRanges>> {
+        if version.is_none() {
+            return Err(preview_ranges::unsupported());
+        }
+        preview_ranges::bind(self, path, expected, version, cancel)
+    }
+
+    fn open_preview_read(
+        &self,
+        path: &Path,
+        version: Option<&[u8]>,
+    ) -> io::Result<Box<dyn Read + Send>> {
+        let etag = version
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .ok_or_else(preview_ranges::unsupported)?;
+        self.open_file_version(path, etag)
+    }
+
     fn safety_capabilities_digest(&self) -> io::Result<Option<[u8; 32]>> {
         crate::remote::capabilities_digest(self.capabilities()).map(Some)
     }
@@ -518,7 +578,6 @@ impl Vfs for WebDavVfs {
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn Read + Send>> {
-        let remote = self.remote_path(path)?;
         let proof = self.stat_proof(path)?;
         let etag = proof
             .provider_token
@@ -535,16 +594,7 @@ impl Vfs for WebDavVfs {
                 "WebDAV GET requires a regular file",
             )));
         }
-        let state = lock(&self.state);
-        let url = resource_url(&state.session.identity.origin, &remote)?;
-        let response = authenticated(state.session.http.client.get(url), &state.session.http)
-            .header(IF_MATCH, etag.as_str())
-            .send()
-            .map_err(http_error)?;
-        require_status(response.status(), &[StatusCode::OK], "WebDAV-GET")?;
-        require_matching_etag(response.headers(), &etag, "WebDAV-GET")?;
-        // Die Antwort implementiert `Read` und streamt große Dateien ohne RAM-Puffer.
-        Ok(Box::new(response))
+        self.open_file_version(path, &etag)
     }
 
     fn open_write(&self, _path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
@@ -1255,6 +1305,7 @@ fn connect_once(
     let http = Arc::new(WebDavHttp {
         client,
         mutation_client,
+        tls,
         username: config.username.clone(),
         password,
     });

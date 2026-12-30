@@ -144,6 +144,7 @@ export interface ForwardBidirectionalPreviewWire {
     running_projections: number[];
     warning: string;
   } | null;
+  effect_targets: ("left" | "right")[];
   effects: ForwardBidirectionalEffectWire[];
 }
 

@@ -2099,8 +2099,17 @@ pub(crate) async fn rename_path(
         let label = window.label();
         let window_state = state.window(label);
         with_reserved_operation(&app, label, &window_state, || {
+            let change = old.parent().and_then(|parent| {
+                let name = doppeldecker_core::validate_file_name(&new_name).ok()?;
+                doppeldecker_core::file_history::NameChange::capture(
+                    &old,
+                    &parent.join(name),
+                    &sandbox,
+                )
+            });
             doppeldecker_core::fileops::rename(&vfs, &old, &new_name, &sandbox)
                 .map_err(AppError::from)?;
+            crate::file_history::remember(&window_state, change);
             let parent = old.parent().ok_or_else(|| {
                 AppError::new(
                     "app",

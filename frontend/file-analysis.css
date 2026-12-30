@@ -1,0 +1,27 @@
+.modal.file-analysis-modal { width: min(940px, 94vw); }
+.file-analysis-modal .analysis-root { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--muted); }
+.file-analysis-modal .analysis-status:empty,
+.analysis-notes:empty,
+.analysis-handoffs:empty { display: none; }
+.analysis-warning { color: var(--warning); font-weight: 600; }
+.analysis-verdict { font-weight: 700; color: var(--text); }
+.analysis-digests { display: grid; gap: 5px; }
+.analysis-digests dt { overflow-wrap: anywhere; }
+.analysis-digests dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 0 0 10px; }
+.analysis-digest { overflow-wrap: anywhere; user-select: all; }
+.analysis-notes { overflow-wrap: anywhere; }
+.analysis-results, .analysis-size-results { max-height: 34vh; overflow-y: auto; }
+.analysis-duplicate-group { min-width: 0; margin: 0 3px 8px; padding: 6px 8px; border: 1px solid var(--border); }
+.analysis-duplicate-group legend { padding: 0 4px; font-weight: 600; }
+.analysis-duplicate-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 4px; overflow-wrap: anywhere; }
+.analysis-duplicate-row small { color: var(--muted); }
+.analysis-handoffs, .analysis-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.analysis-handoffs { max-height: 15vh; overflow: auto; }
+.analysis-handoffs button { white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.analysis-space-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 16px; }
+.analysis-size-results { list-style: none; padding: 0; }
+.analysis-size-results li { display: grid; gap: 3px; padding: 5px 3px; border-bottom: 1px solid var(--border); }
+.analysis-space-target { text-align: start; width: fit-content; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.analysis-size-results small { color: var(--muted); }
+.analysis-size-results meter { width: 100%; accent-color: var(--accent); }
+.analysis-size-results meter::-webkit-meter-optimum-value { background: var(--accent); }

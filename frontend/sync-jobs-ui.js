@@ -1,6 +1,7 @@
 import { currentLanguage, t } from "./i18n.js";
 import { hideModal, showOwnedModal } from "./modal.js";
 import { invoke } from "./tauri-api.js";
+import { syncRouteHtml } from "./sync-route.js";
 import { $, escapeHtml } from "./ui-utils.js";
 
 /** @typedef {import("./saved-sync-job-wire.js").SyncJobDraftWire} SyncJobDraftWire */
@@ -18,7 +19,7 @@ function syncJobModeLabel(mode) {
 /** @param {{
  * capture: () => SyncJobDraftWire | null,
  * load: (job: SavedSyncJobWire) => Promise<boolean>,
- * describeEndpoint: (endpoint: SyncJobEndpointWire) => string,
+ * describeEndpoint: (endpoint: SyncJobEndpointWire) => object,
  * running: () => boolean,
  * showError: (title: string, error: unknown) => void,
  * showDock: (message: string, options: {closable: boolean}) => void,
@@ -30,10 +31,8 @@ export function createSyncJobsUi({ capture, load, describeEndpoint, running, sho
 
   /** @param {SyncJobDraftWire} job */
   function endpointsHtml(job) {
-    const [source, target] = job.direction === "rl" ? [job.right, job.left] : [job.left, job.right];
-    return `<dl class="sync-job-endpoints"><dt>${escapeHtml(t("syncui.common.source"))}</dt><dd>${escapeHtml(describeEndpoint(source))}</dd>` +
-      `<dt>${escapeHtml(t("syncui.common.target"))}</dt><dd>${escapeHtml(describeEndpoint(target))}</dd>` +
-      `<dt>${escapeHtml(t("syncui.syncJobs.effectLabel"))}</dt><dd>${escapeHtml(syncJobModeLabel(job.options.mode))}</dd></dl>`;
+    return syncRouteHtml({ direction: job.direction, left: describeEndpoint(job.left), right: describeEndpoint(job.right) }) +
+      `<dl class="sync-job-endpoints"><dt>${escapeHtml(t("syncui.syncJobs.effectLabel"))}</dt><dd>${escapeHtml(syncJobModeLabel(job.options.mode))}</dd></dl>`;
   }
 
   /** @param {SavedSyncJobWire} job */

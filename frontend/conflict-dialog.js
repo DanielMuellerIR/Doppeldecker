@@ -35,13 +35,13 @@ function limitationsHtml(title, label, values, expanded = false) {
  * Backend; Rollenwechsel betrifft ausschließlich die sichtbaren Spalten.
  * @param {{
  * title: string, conflicts: ConflictView[], choices: ConflictChoice[],
- * leftRole?: string, rightRole?: string, note?: string, replacementBlockers?: string[],
+ * leftRole?: string, rightRole?: string, note?: string, contextHtml?: string, replacementBlockers?: string[],
  * sourceReadLimitations?: string[], loadChoices?: (() => Promise<LoadedChoices | null>) | null,
  * signal?: AbortSignal | null
  * }} options
  * @returns {Promise<string | number | null | undefined>}
  */
-export function conflictChoiceModal({ title, conflicts, leftRole = t("ws.conflict.role.source"), rightRole = t("ws.conflict.role.target"), choices, note = "", replacementBlockers = [], sourceReadLimitations = [], loadChoices = null, signal = null }) {
+export function conflictChoiceModal({ title, conflicts, leftRole = t("ws.conflict.role.source"), rightRole = t("ws.conflict.role.target"), choices, note = "", contextHtml = "", replacementBlockers = [], sourceReadLimitations = [], loadChoices = null, signal = null }) {
   return new Promise(resolve => {
     let modalToken = null;
     let finished = false;
@@ -59,7 +59,7 @@ export function conflictChoiceModal({ title, conflicts, leftRole = t("ws.conflic
       $("#modal .modal").classList.add("conflict-modal");
       $("#modal-title").textContent = title;
       const body = $("#modal-body");
-      body.innerHTML = `<p class="modal-description">${escapeHtml(note)}</p>` +
+      body.innerHTML = contextHtml + `<p class="modal-description">${escapeHtml(note)}</p>` +
         limitationsHtml(t("ws.conflict.sourceLimitations"), t("ws.conflict.sourceLimitations"), sourceReadLimitations, true) +
         limitationsHtml(t("ws.conflict.replaceUnavailableTitle"), t("ws.conflict.replaceUnavailableAria"), replacementBlockers, true) +
         `<div class="conflict-list">${conflicts.map((conflict, index) => {

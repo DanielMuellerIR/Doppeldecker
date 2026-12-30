@@ -91,6 +91,10 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             "compare_files",
             tr(lang, "Dateien vergleichen", "Compare Files"),
         )
+        .text(
+            "checksum_compare",
+            tr(lang, "Prüfsummen vergleichen …", "Compare Checksums…"),
+        )
         .separator()
         .text(
             "new_folder",
@@ -139,6 +143,15 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
     let file = file.build()?;
 
     let edit = SubmenuBuilder::new(app, tr(lang, "Bearbeiten", "Edit"))
+        .text(
+            "file_history",
+            tr(
+                lang,
+                "Dateiaktionen rückgängig machen …",
+                "Undo File Actions…",
+            ),
+        )
+        .separator()
         .undo()
         .redo()
         .separator()
@@ -158,6 +171,41 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
     let edit = edit.build()?;
 
     let view = SubmenuBuilder::new(app, tr(lang, "Darstellung", "View"))
+        .text(
+            "commands",
+            shortcut_label(
+                tr(lang, "Befehl suchen …", "Find Command…"),
+                "⌘⇧K",
+                "Strg+Umschalt+K",
+                "Ctrl+Shift+K",
+                lang,
+            ),
+        )
+        .text(
+            "help_topics",
+            tr(
+                lang,
+                "Hilfe und Tastenkürzel  (F1)",
+                "Help and Shortcuts  (F1)",
+            ),
+        )
+        .separator()
+        .text(
+            "sidebar",
+            tr(lang, "Seitenleiste ein/aus", "Toggle Sidebar"),
+        )
+        .text(
+            "compare_folders",
+            tr(lang, "Ordner vergleichen", "Compare Folders"),
+        )
+        .text(
+            "link_folders",
+            tr(lang, "Navigation koppeln/lösen", "Toggle Linked Navigation"),
+        )
+        .text(
+            "save_pair",
+            tr(lang, "Ordnerpaar speichern …", "Save Folder Pair…"),
+        )
         .text(
             "view_options",
             shortcut_label(
@@ -271,6 +319,15 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
                 lang,
             ),
         )
+        .text(
+            "find_duplicates",
+            tr(lang, "Duplikate suchen …", "Find Duplicates…"),
+        )
+        .text(
+            "disk_usage",
+            tr(lang, "Speicherplatz analysieren …", "Analyze Disk Usage…"),
+        )
+        .separator()
         .text(
             "archive_pack",
             tr(lang, "ZIP-Archiv erstellen …", "Create ZIP Archive…"),

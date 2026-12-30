@@ -71,6 +71,20 @@ async function changeRemoteProfile(page, protocol) {
 }
 
 export async function runBatchRenameCases(runCase) {
+  await runCase("Stapelumbenennen · Metadatenwechsel verwirft den vorbereiteten Plan", "?keyboard=1", async page => {
+    await mockBatch(page);
+    const { dialog } = await openBatch(page);
+    const field = dialog.getByLabel("Vor den Namen setzen (tagx)");
+    await field.selectOption("artist");
+    await dialog.getByRole("button", { name: "Vorschau erstellen", exact: true }).click();
+    await dialog.locator("tbody tr").first().waitFor();
+    assert.equal(await page.evaluate(() => window.__BATCH_CALLS__.find(
+      item => item.command === "prepare_batch_rename").args.request.metadata), "artist");
+    await field.selectOption("taken");
+    assert.equal(await dialog.locator("tbody tr").count(), 0);
+    await page.waitForFunction(() => window.__BATCH_CALLS__.some(item => item.command === "discard_batch_rename"));
+  });
+
   await runCase("Stapelumbenennen · unklarer Zyklus nennt zusätzliche Recoverynamen", "?keyboard=1", async page => {
     await page.setViewportSize({ width: 390, height: 760 });
     const cycleRows = [

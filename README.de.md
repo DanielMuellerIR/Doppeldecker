@@ -10,6 +10,10 @@ Doppeldecker ist ein Dateimanager mit zwei Dateilisten für macOS, Linux und Win
 
 Oberfläche und CLI unterstützen Deutsch und Englisch. Die App wählt auf deutschsprachigen Systemen Deutsch, sonst Englisch. Eine andere Sprache lässt sich in den Einstellungen wählen und wird nach dem Neustart wirksam.
 
+[Schnellstart, Tastenkürzel und NAS-Beispiel](docs/schnellstart.md) · [Neu in 1.2.0](docs/release-notes-1.2.0.md)
+
+Speichere zwei Ordner als Paar, um sie später gemeinsam zu öffnen. Mit gekoppelter Navigation wechselst du auf beiden Seiten in den gleichen Unterordner. Vor dem Kopieren kannst du die Listen vergleichen. Der Inspektor zeigt lokale Dateien beim Blättern automatisch an. Serverdateien lädt er auf Wunsch.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-dark.png">
   <img src="screenshots/overview-light.png" alt="Zwei Dateilisten mit Favoriten, Verbindungen und einer Textvorschau im Inspektor">
@@ -17,61 +21,44 @@ Oberfläche und CLI unterstützen Deutsch und Englisch. Die App wählt auf deuts
 
 ## Download
 
-**Aktuelle Version: 1.1.1.**
+**[Doppeldecker 1.2.0](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.2.0)**
 
 | System | Paket |
 | --- | --- |
-| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_aarch64.dmg) |
-| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_amd64.AppImage) |
-| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.1.1/Doppeldecker_1.1.1_x64-setup.exe) |
+| macOS 14+, Apple Silicon | [Signiertes und notarisiertes DMG](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/Doppeldecker_1.2.0_aarch64.dmg) |
+| Linux Mint 22.2 / Ubuntu 24.04, x86_64 | [DEB](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/Doppeldecker_1.2.0_amd64.deb) · [AppImage](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/Doppeldecker_1.2.0_amd64.AppImage) |
+| Windows 11 | [NSIS ARM64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/Doppeldecker_1.2.0_arm64-setup.exe) · [NSIS x64](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/Doppeldecker_1.2.0_x64-setup.exe) |
 
 Unter macOS die App aus dem DMG nach Programme ziehen. Andere Linux-Distributionen
 und Intel-Macs sind noch nicht geprüft. **Doppeldecker → Nach Updates suchen …**
 prüft auf Wunsch. Linux und Windows können zusätzlich täglich automatisch prüfen. Download und Installation erfordern eine Bestätigung.
 
-[Pakete und Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
-Die Windows-Installer für 1.1.1 haben keine Authenticode-Signatur. Vergleiche bei der Erstinstallation die SHA-256-Prüfsumme mit der veröffentlichten Liste. [Signaturen](docs/code-signing.md).
-[Änderungen in 1.1.1](docs/release-notes-1.1.1.md).
+[SHA-256-Prüfsummen](https://github.com/DanielMuellerIR/Doppeldecker/releases/download/v1.2.0/SHA256SUMS) · [Signaturen](docs/code-signing.md)
 
-## Funktionen
+Die Windows-Installer für 1.2.0 haben keine Authenticode-Signatur. Vergleiche bei der Erstinstallation die SHA-256-Prüfsumme mit der veröffentlichten Liste.
 
-- **Dateiarbeit:** F5 kopiert, F6 verschiebt. Du kannst Ordner anlegen, Dateien
-  umbenennen, lokale Objekte duplizieren und Dateien ziehen oder über die
-  Zwischenablage übertragen. Bei Kollisionen fragt die App nach.
-- **Remote-Panes:** SFTP, FTP/FTPS, WebDAV und SMB, auch zum Öffnen und externen
-  Bearbeiten mit ausdrücklichem Zurückspeichern. Passwörter bleiben im
-  Systemschlüsselbund (macOS-Schlüsselbund, Linux Secret Service,
-  Windows-Anmeldeinformationsverwaltung).
-- **Gespeicherte Verbindungen** lassen sich ziehen oder mit Alt und den Pfeiltasten verschieben. Im Kontextmenü kannst du häufige Ziele oben anheften.
-- **Navigation:** mehrere Fenster mit eigener Queue, unabhängige Pane-Tabs,
-  Favoriten, Schnellfilter, rekursive Namenssuche und manuelle Ordnergrößen.
-  Ein Klick auf einen Ordner im Pfad führt direkt dorthin. ⌘F oder Strg+F
-  filtert die aktuelle Liste. Die Navigation bleibt bei Übertragungen bedienbar.
-- **Darstellung:** Neue Profile starten mit Petrol. Bestehende Profile behalten
-  ihre Farbwelt. Petrol, Graphit, Atlantik und Kupfer stehen in Hell und Dunkel
-  zur Wahl. Auf Wunsch folgt die Helligkeit dem System. Ein Rechtsklick auf
-  die Werkzeugleiste öffnet „Werkzeugleiste anpassen“. Dateitypsymbole
-  kommen unter macOS und Windows vom System und unter Linux aus dem
-  GTK-Symbolthema. Die Liste zeigt lokale Programmsymbole und unter macOS die
-  Ordnernamen des Finders. Mit ⌘J oder Strg+J schaltest du Bildminiaturen pro
-  Ordner um.
-- **Vorschau:** F3 zeigt lokale und entfernte UTF-8-Texte sowie PNG-/JPEG-Bilder.
-  Der Inspektor (⌘⇧P oder Strg+Umschalt+P) zeigt die Eigenschaften der Auswahl
-  neben oder unter den Listen. Inhalte lädt er erst auf Klick.
-- **Stapel und Archive:** Namen per Vorschau ändern, einschließlich Namenzyklen;
-  lokale Auswahlen als ZIP packen und zur entfernten Pane hochladen.
-  ZIP, TAR, TAR.GZ und TGZ durchsuchen und ganze Archive oder ausgewählte Inhalte
-  in lokale oder entfernte Ziele entpacken.
-- **Dateieigenschaften:** normale Unix-Rechte lokal unter macOS und Linux sowie
-  über SFTP/FTP ändern (auch rekursiv); lokale Eigentümer/Gruppe unter macOS und
-  Linux bearbeiten, optional mit Administratorfreigabe. Auf macOS zusätzlich
-  Finder-Tags, Kommentare, Sichtbarkeit und Dateisperren.
-- **Synchronisation:** Nur hinzufügen, Aktualisieren und Spiegeln mit konkreter
-  Vorschau. Einweg-Aufträge mit Ausschlussmustern speichern oder in beide Richtungen
-  gegen einen gespeicherten Vergleichsstand abgleichen.
-- **Queue und Wiederherstellung:** Pausierte lokale Kopien und kompatible WebDAV-,
-  FTPS- und SFTP-Downloads nach einem Neustart fortsetzen. Die Übersicht führt zu
-  wartenden Aufträgen, Quarantänebefunden und Papierkorb-Journalen.
+## Mit zwei Ordnern arbeiten
+
+Öffne links einen Ordner mit Dateien und rechts einen leeren Ordner.
+Wähle links eine Datei aus und drücke **F5**. Die Kopie erscheint rechts,
+das Original bleibt links. Mit **F6** verschiebst du die Auswahl.
+
+**F3** zeigt eine einzelne Datei an. Mit **Strg+Umschalt+P** (macOS **⌘⇧P**)
+bleibt der Inspektor offen. **F4** wechselt zwischen Vorschau und Datei-Informationen.
+Mit **Strg+Umschalt+F** (macOS **⌘⇧F**) durchsuchst du Unterordner und kombinierst
+Namensmuster, Zeitraum, Größe und Textinhalt. **F5** kopiert die markierten Treffer.
+
+Prüfe vor dem Synchronisieren den Pfeil und beide Pfade. Mit **Fehlendes hinzufügen**
+bleiben vorhandene Dateien erhalten. Beim Spiegeln können Dateien am Ziel gelöscht werden.
+
+Doppeldecker unterstützt lokale Ordner, SFTP, FTP/FTPS, WebDAV und SMB. Jedes Fenster hat eigene Tabs
+und eine eigene Übertragungswarteschlange. Zugangsdaten verwaltet der
+Systemschlüsselbund. Bearbeitete Serverdateien werden ausdrücklich zurückgespeichert.
+
+- [Suchen](docs/name-search.md), [Dateien ansehen](docs/file-preview.md) und [mehrere Namen ändern](docs/batch-rename.md)
+- [ZIP und TAR durchsuchen](docs/archive-read.md), [entpacken](docs/archive-extract.md) und [ZIP hochladen](docs/remote-pack.md)
+- [Eigenschaften und Finder-Tags](docs/file-properties.md), [Einstellungen und Sitzungen](docs/settings-session-diff.md)
+- [Ordner synchronisieren](docs/content-sync.md) und [frühere Versionen lokal sichern](docs/local-sync.md)
 
 ## Grenzen und Datenintegrität
 
@@ -79,41 +66,27 @@ Die [Funktionsmatrix](docs/function-audit.md) nennt den tatsächlichen Umfang je
 Provider. Fehlende Protokollgarantien werden als Best Effort angezeigt. SFTP kann
 einen gleichzeitigen serverseitigen Elternpfadtausch nicht atomar ausschließen.
 Klartext-FTP und FTPS ohne öffentlich geprüfte Zertifikatsidentität sind möglich
-und sichtbar gekennzeichnet; `ftps://` fällt nie still auf Klartext zurück.
+und sichtbar gekennzeichnet. `ftps://` fällt nie still auf Klartext zurück.
 
-Starke lokale Syncziele sichern Ersetzungen und Spiegel-Entfernungen in Quarantäne.
+Auf geeigneten lokalen Zielen sichert die Synchronisierung frühere Fassungen
+standardmäßig. Die Sicherung lässt sich für einen einzelnen Lauf abschalten.
 Gewöhnlicher Remote-Sync kann nach konkreter Bestätigung endgültig ersetzen und
 entfernen. Ein Sync besitzt keine Versionsgeschichte und ersetzt kein Backup.
-Native Metadatenprofile gelten für Sync; darstellbare Klassen und Auslassungen
+Native Metadatenprofile gelten für Sync. Darstellbare Klassen und Auslassungen
 hängen vom Ziel ab. Normale Kopien haben ihren eigenen Metadatenumfang.
 [Sync-Vertrag](docs/content-sync.md) · [Metadaten](docs/forklift-parity.md).
 
 ## CLI und Entwicklung
 
 `doppeldecker-cli` verwendet denselben Kern, gespeicherte Profile und gebundene
-Ausführungspläne. `--json` liefert JSON Lines; Secrets werden nicht als Argumente
-angenommen. Die macOS-App bietet eine optionale CLI-Einrichtung an, ohne vorhandene
-Befehle zu ersetzen; Linux-Pakete und Windows-NSIS-Installer enthalten beide
+Ausführungspläne. `--json` liefert JSON Lines. Die CLI akzeptiert keine Geheimnisse als
+Argumente. Die macOS-App bietet eine optionale CLI-Einrichtung an, ohne vorhandene
+Befehle zu ersetzen. Linux-Pakete und Windows-NSIS-Installer enthalten beide
 Programme. [CLI-Bedienung](docs/headless-cli.md).
 
 [Linux-Funktionen, benutzereigene Installation und GitHub-Updates](docs/linux.md).
 [Windows-11-Portierung (ARM64/x64), Sicherheitsvertrag und lokaler Bau](docs/windows.md).
 
-Voraussetzung ist [Rust](https://rustup.rs); Linux-GUI-Builds benötigen außerdem
-`libwebkit2gtk-4.1-dev` und `build-essential`, Windows-Builds die Visual Studio
-C++ Build Tools (MSVC + Windows 11 SDK). Die App verwendet Tauri mit dem
-System-WebView (WKWebView, WebKitGTK 4.1 oder WebView2) und benötigt zur Laufzeit
-kein Node. Das Packen eines AppImage benötigt zusätzlich `patchelf`,
-`gstreamer1.0-tools` und `gstreamer1.0-plugins-base`.
-
-```bash
-cargo run -p doppeldecker
-cargo build -p doppeldecker --release
-cargo build -p doppeldecker-cli --release
-```
-
-Für Browserprüfungen: Node 20+, `pnpm install --frozen-lockfile`,
-`pnpm exec playwright install chromium`, dann `pnpm test:ui`.
 [Entwicklungsleitfaden](docs/development.md) · [Dokumentationsindex](docs/INDEX.md).
 
 [Roadmap](docs/roadmap.md) · [Offene Aufgaben](backlog.md) · [Änderungen](CHANGELOG.md).
@@ -123,8 +96,7 @@ Für Browserprüfungen: Node 20+, `pnpm install --frozen-lockfile`,
 [MIT](LICENSE), © 2026 Daniel Müller.
 
 Die App-Pakete enthalten [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md),
-unter anderem zu Tauri und der angepassten Kopie von `smb2`. Pakete aus dem
-aktuellen Quellstand bringen unter Linux und Windows Geist und Geist Mono mit.
+unter anderem zu Tauri und der angepassten Kopie von `smb2`. Die Pakete für Linux und Windows enthalten Geist und Geist Mono.
 
 [Fehler melden](https://github.com/DanielMuellerIR/Doppeldecker/issues) ·
 [Impressum](https://dm0.de/impressum.html) ·

@@ -30,7 +30,7 @@ function navigationSnapshot(tab) {
 function runtimeTab(saved) {
   return {
     ...navigationSnapshot(saved),
-    runtime: { generation: 0, reads: new Map(), entries: [], status: "unloaded" },
+    runtime: { generation: 0, reads: new Map(), status: "unloaded" },
   };
 }
 
@@ -119,7 +119,6 @@ export function createPaneTabs(location, viewOptions, {
       for (const tab of tabs) {
         if (tab.location.provider === provider && tab.location.profileId === profileId) {
           invalidateReads(tab);
-          tab.runtime.entries = [];
           tab.runtime.status = "unloaded";
         }
       }

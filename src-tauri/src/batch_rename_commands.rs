@@ -449,11 +449,58 @@ impl Drop for RunningGuard<'_> {
     }
 }
 
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum MetadataPrefix {
+    Taken,
+    Artist,
+    Album,
+    Title,
+    Date,
+}
+
+impl MetadataPrefix {
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Taken => &["DateTimeOriginal", "CreateDate"],
+            Self::Artist => &["ARTIST"],
+            Self::Album => &["ALBUM"],
+            Self::Title => &["TITLE"],
+            Self::Date => &["DATE", "YEAR"],
+        }
+    }
+
+    fn value(self, info: &crate::preview_commands::TagInspection) -> Option<String> {
+        self.keys()
+            .iter()
+            .find_map(|key| info.field(key).and_then(|field| self.format(field)))
+    }
+
+    fn format(self, raw: &str) -> Option<String> {
+        let raw = raw.trim();
+        if matches!(self, Self::Taken) {
+            let date = raw.get(..10)?;
+            let valid = date.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => matches!(b, b':' | b'-'),
+                _ => b.is_ascii_digit(),
+            });
+            return valid.then(|| format!("{}_", date.replace(':', "-")));
+        }
+        // Unvertrauenswürdige Metadaten dürfen nie einen Pfad erzeugen. Die
+        // Namens- und Kollisionsprüfung des Core folgt auf das fertige Präfix.
+        let safe = raw.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "-");
+        let text = safe.trim_matches([' ', '.', '-']);
+        (!text.is_empty()).then(|| format!("{text} - "))
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrepareBatchRenameRequest {
     #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
+    metadata: Option<MetadataPrefix>,
     endpoint: BidirectionalEndpointRequest,
     names: Vec<String>,
     options: BatchRenameOptions,
@@ -471,6 +518,17 @@ pub(crate) struct BatchRenamePreview {
 }
 
 fn validate_request(request: &PrepareBatchRenameRequest) -> Result<std::path::PathBuf, AppError> {
+    if request.metadata.is_some()
+        && request.endpoint.provider_kind() != doppeldecker_core::ProviderKind::Local
+    {
+        return Err(AppError::new(
+            "invalid_input",
+            doppeldecker_core::i18n::tr(
+                "Metadatenpräfixe benötigen lokale Dateien.",
+                "Metadata prefixes require local files.",
+            ),
+        ));
+    }
     match request.endpoint.provider_kind() {
         doppeldecker_core::ProviderKind::Local | doppeldecker_core::ProviderKind::Sftp => {
             validate_sftp_batch_rename_request(&request.names, &request.options)
@@ -519,12 +577,53 @@ pub(crate) async fn prepare_batch_rename(
                 let plan = if request.endpoint.provider_kind()
                     == doppeldecker_core::ProviderKind::Local
                 {
-                    BatchPlan::Local(PreparedBatchRename::prepare(
-                        &root,
-                        &request.names,
-                        &request.options,
-                        crate::sandbox_root()?,
-                    )?)
+                    let sandbox = crate::sandbox_root()?;
+                    let local = if let Some(field) = request.metadata {
+                        let endpoint = doppeldecker_core::ProviderEndpoint::local(&root)?;
+                        let mut read = |source: &std::path::Path| {
+                            if cancel.is_cancelled() {
+                                return Err(std::io::ErrorKind::Interrupted.into());
+                            }
+                            // Eine nicht lesbare Datei sperrt nur ihre eigene Zeile.
+                            let info = crate::preview_commands::inspect_local_for_rename(
+                                &app,
+                                &endpoint,
+                                source,
+                                field.keys(),
+                                cancel,
+                            );
+                            if cancel.is_cancelled() {
+                                return Err(std::io::ErrorKind::Interrupted.into());
+                            }
+                            info.map(|value| value.and_then(|value| field.value(&value)))
+                                .map_err(|error| {
+                                    let code = serde_json::from_value(serde_json::Value::String(
+                                        error.code,
+                                    ))
+                                    .unwrap_or(doppeldecker_core::ErrorCode::Io);
+                                    doppeldecker_core::coded_error(
+                                        std::io::ErrorKind::Other,
+                                        code,
+                                        error.message,
+                                    )
+                                })
+                        };
+                        PreparedBatchRename::prepare_with_metadata(
+                            &root,
+                            &request.names,
+                            &request.options,
+                            sandbox,
+                            Some(&mut read),
+                        )?
+                    } else {
+                        PreparedBatchRename::prepare(
+                            &root,
+                            &request.names,
+                            &request.options,
+                            sandbox,
+                        )?
+                    };
+                    BatchPlan::Local(local)
                 } else {
                     let (endpoint, _, profiles) = crate::bidirectional_commands::resolve_endpoint(
                         &app,
@@ -1044,6 +1143,22 @@ mod tests {
             b.rows()[0].status,
             doppeldecker_core::batch_rename::BatchRenameStatus::Ready
         );
+    }
+
+    #[test]
+    fn tag_prefix_is_one_component_and_requires_an_actual_date() {
+        assert_eq!(
+            MetadataPrefix::Taken
+                .format("2026:03:02 11:15:40")
+                .as_deref(),
+            Some("2026-03-02_")
+        );
+        assert_eq!(MetadataPrefix::Taken.format("undatiert"), None);
+        assert_eq!(
+            MetadataPrefix::Artist.format("AC/DC").as_deref(),
+            Some("AC-DC - ")
+        );
+        assert_eq!(MetadataPrefix::Title.format("../"), None);
     }
 
     #[test]

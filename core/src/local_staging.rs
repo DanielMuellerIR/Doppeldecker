@@ -1856,6 +1856,13 @@ impl LocalStaging {
         &self.anchor
     }
 
+    /// Die im privaten Ordner frisch angelegte Lease liefert den vom Kernel
+    /// vergebenen Attributzustand einer gewöhnlichen Neuanlage am selben Ort.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn creation_reference(&self) -> &File {
+        &self.lease
+    }
+
     pub(crate) fn candidate(&self, target: &Path, role: &str) -> io::Result<PathBuf> {
         let path = crate::atomic_file::sibling_candidate(
             &self
@@ -2817,9 +2824,10 @@ fn validate_neighbor(record: &NeighborRecord, config_path: &Path) -> io::Result<
             })
     } else {
         record.target.is_absolute()
-            && record.candidate.as_ref().is_none_or(|path| {
-                path.is_absolute() && path.parent() == record.target.parent()
-            })
+            && record
+                .candidate
+                .as_ref()
+                .is_none_or(|path| path.is_absolute() && path.parent() == record.target.parent())
     };
     if !matches!(record.version, 1..=5)
         || record.owner.queue.parent() != Some(config_path)

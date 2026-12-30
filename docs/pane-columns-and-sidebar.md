@@ -24,8 +24,9 @@ bleiben auf diesem Gerät gespeichert. Profil und Anmeldedaten bleiben unveränd
   echte 0 Byte bleiben davon unterscheidbar. Informationen summieren nur bekannte
   Dateigrößen und zählen fehlende Größen gesondert. Eine Auswahl ausschließlich
   unbekannter Dateien oder Links behauptet keine leere Gesamtgröße.
-- Alle neuen Listen-/Spaltenmechaniken erhalten die bestehende Virtualisierung
-  und `listbox`-A11y.
+- Listen mit mehr als 300 sichtbaren Einträgen virtualisieren. Beim Scrollen
+  bleiben überlappende Zeilen im DOM. Die aktive Option bleibt auch außerhalb des
+  sichtbaren Ausschnitts für Bedienungshilfen als `aria-activedescendant` erhalten.
 
 ## G1 — Spaltenlayout-Renovierung (rein Frontend)
 
@@ -46,6 +47,9 @@ binär mit KiB/MiB/GiB beschriftet. Die Wahl ist inzwischen zusätzlich im Darst
 2. Datumsspalte mit dynamischem Format nach verfügbarer Breite, vier Stufen:
    `17.07.26` → `17.07.26, 12:23` → `17.07.2026, 12:23` → `17. Juli 2026 um
    12:23`. Umschaltung live beim Spaltenziehen/Fensterresize.
+   Für Heute, Gestern und Morgen verwendet die Vorgabe relative lokale
+   Kalenderdaten. Bei geringer Breite erscheint nur das Tageswort. Alle
+   belegten Daten haben einen Tooltip mit absolutem Datum und Uhrzeit.
 3. Spalten-Splitter im Listenkopf: per Maus ziehbar, Breite je Spalte und Pane
    persistiert, Tastatur-A11y analog zum Seitenleisten-Splitter. Doppelklick auf
    einen Trenner passt die Spalte an den Inhalt an („an Namen anpassen" als
@@ -87,7 +91,8 @@ aufsteigend zurück. Damit ist G2 vollständig umgesetzt und headless verifizier
    - Ordner oben anzeigen (innerhalb dieses Blocks optional immer alphabetisch),
      fettgedruckte Ordner, abwechselnde Zeilenfarben, relatives Datum, versteckte
      Dateien.
-   - Dichte (Kompakt/Normal) und Textgröße (S/M/L) statt freier Schrift-/
+   - Zeilenhöhe (Kompakt mit 27 px als Vorgabe, Normal mit 31 px oder Luftig mit 35 px) und
+     Textgröße (S/M/L) statt freier Schrift-/
      Icon-/Punktgrößenwahl.
 3. Sortieren nach jeder sichtbaren Spalte.
 
@@ -120,8 +125,9 @@ Frontend-Token und bricht den Backend-Lauf ab; Ereignisse gehen nur an das
 auslösende Fenster.
 
 Teil 3 ist seit 2026-08-05 umgesetzt: Bei aktiver Größensortierung werden
-vollständige Ordnerbilanzen anhand ihrer Byte-Rohwerte sofort mit jedem
-Streaming-Ergebnis neu eingeordnet. Partielle, fehlgeschlagene, abgebrochene oder
+vollständige und beobachtete Ordnerbilanzen anhand ihrer Byte-Rohwerte
+eingeordnet. Die GUI bündelt mehrere Resultate bis zum nächsten Bildaufbau.
+Partielle, fehlgeschlagene, abgebrochene oder
 noch laufende Bilanzen gelten nicht als verlässliche Größe und bleiben auf- wie
 absteigend am Ende. Innerhalb des aktivierten Ordnerblocks behält die bewusste
 Option „Ordner immer alphabetisch“ Vorrang; ohne Ordnerblock gilt für alle Einträge
@@ -136,6 +142,19 @@ headless verifiziert.
    berechnen"), auf Remote-Panes ausschließlich pro Ordner auf Klick — nie
    automatisch übers Netz. Laufende Berechnung erkennbar, Navigation bricht ab.
 3. Sortierung nach Größe bezieht berechnete Ordnergrößen ein.
+
+## Statuszeilen
+
+Jede Pane bilanziert die angezeigten Ordner und Dateien sowie den Umfang der
+Auswahl. Die Summe enthält bekannte Dateigrößen und vollständige
+Ordnerbilanzen. Beobachtete Ordnerbilanzen kennzeichnen die Summe mit „≈“.
+Fehlende, laufende, unvollständige und verknüpfte Größen werden gesondert
+gezählt. Bekannte leere Dateien zählen mit 0 Byte.
+
+Die Statuszeile zeigt den freien Platz für die gegenüberliegende Pane, sofern
+für deren lokalen Ort eine passende Gerätebilanz vorliegt. Maßgeblich ist der
+spezifischste Einhängepunkt. Ein Abruffehler dieses Volumes lässt die Angabe
+leer. Der Tooltip nennt Gerät und Einhängepunkt.
 
 ## G4 — Seitenleiste: Geräte, Freigaben, Favoriten
 
@@ -265,8 +284,8 @@ Lokale macOS-Tags sind Teil der offenen [ForkLift-Parität](forklift-parity.md).
   macOS-only-Anzeige.
 - Scope „Dieser Ordner und Unterordner": Vererbungssemantik erst, wenn sich
   per-Ordner-Einstellungen bewährt haben.
-- Symbolvorschau (Thumbnails) und Gruppieren: wertvoll, aber je eigene große
-  Phase (Thumbnail-Pipeline durch den Core; Gruppierung × Virtualisierung).
+- Gruppieren erfordert eine angepasste virtuelle Liste. Die lokale
+  [Symbolvorschau](file-preview.md#symbolvorschau-in-der-liste) ist verfügbar.
 - Freie Schrift-/Icon-/Textgrößenwahl: ersetzt durch Dichte- und Textstufen.
 
 ## Prüfung fehlender SFTP-Dateigrößen

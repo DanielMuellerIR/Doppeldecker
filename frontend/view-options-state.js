@@ -15,7 +15,7 @@ export const BUILTIN_DEFAULTS = Object.freeze({
   boldFolders: true,
   zebraRows: false,
   iconPreviews: true,
-  relativeDates: false,
+  relativeDates: true,
   showHidden: false,
   density: "compact",
   textSize: "m",
@@ -49,7 +49,7 @@ export function sanitizeViewOptions(value, fallback = BUILTIN_DEFAULTS) {
     iconPreviews: bool(source.iconPreviews, fallback.iconPreviews),
     relativeDates: bool(source.relativeDates, fallback.relativeDates),
     showHidden: bool(source.showHidden, fallback.showHidden),
-    density: ["compact", "normal"].includes(source.density)
+    density: ["compact", "normal", "relaxed"].includes(source.density)
       ? source.density
       : fallback.density,
     textSize: ["s", "m", "l"].includes(source.textSize)

@@ -6,7 +6,7 @@
 //! Trennen. Queue- und Realmodus-Läufe bauen eigene, frische Sitzungen auf und
 //! bleiben von einem Trennen des Anzeige-Caches unberührt.
 
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::queue_runtime::AppState;
 use crate::{AppError, MutexExt};
@@ -158,6 +158,9 @@ pub(crate) fn disconnect_remote_profile(
         }
     };
     if let Some(removed) = removed {
+        if let Some(hub) = app.try_state::<crate::preview_stream::Hub>() {
+            hub.invalidate(removed.protocol, &removed.profile_id);
+        }
         emit_connection_update(&app, &removed, ConnectionChangeKind::Disconnected);
     }
     Ok(collect_active(&state))

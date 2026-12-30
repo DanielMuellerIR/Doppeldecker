@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::atomic_file::{
     copy_stream, create_neighbor_temp, hash_vfs_file, rename_noreplace_with_phase, sync_parent,
-    sync_rename_parents, StreamCopyProgress, SyncedRenameFailure, COPY_BUFFER_BYTES,
+    sync_rename_parents, StreamCopy, StreamCopyProgress, SyncedRenameFailure, COPY_BUFFER_BYTES,
 };
 use crate::i18n::{is_en, tr};
 use crate::path::checked_join;
@@ -395,7 +395,31 @@ pub(super) fn copy_one(
         let sparse_extents = expected_metadata
             .filter(|metadata| metadata.sparse_extents)
             .and_then(|metadata| metadata.source.sparse_extents.as_deref());
-        let (temp_path, completed, source_hash, bytes_written) = transfer_file_data(
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let delta_basis = expected_target_proof.filter(|_| {
+            src.is_local()
+                && dst.has_private_staging()
+                && target_before.is_some_and(|(size, _, _)| size == expected_size)
+                && expected_size >= MIN_DELTA_BYTES
+                && expected_metadata.is_none()
+                && expected_source_mode.is_some()
+                && expected_source_mtime.is_some()
+                && safety.quarantine.is_some()
+                && safety
+                    .real_permit()
+                    .and_then(crate::real_mode::RealRunPermit::local_execution)
+                    .is_some_and(|profile| !profile.is_best_effort())
+        });
+        let TransferredFile {
+            temp_path,
+            stream:
+                StreamCopy {
+                    complete,
+                    hash: source_hash,
+                    bytes: bytes_transferred,
+                },
+            delta,
+        } = transfer_file_data(
             TransferFileRequest {
                 src,
                 src_path,
@@ -404,12 +428,14 @@ pub(super) fn copy_one(
                 expected_size,
                 sparse_extents,
                 sandbox: safety.sandbox(),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                delta_basis,
             },
             cancel,
             prog,
             on_progress,
         )?;
-        if !completed {
+        if !complete || (delta && cancel.is_cancelled()) {
             let recovery_paths = cleanup_or_retain(dst, &temp_path)?;
             return Ok(CopyResult::Cancelled { recovery_paths });
         }
@@ -420,8 +446,11 @@ pub(super) fn copy_one(
         let mut omitted_mtime = None;
         let mut omitted_normal_mode = None;
         let mut omitted_windows_dacl = None;
+        // Auch beim Schnellvergleich muss ein zusammengesetzter Klon vollständig
+        // dem tatsächlich gelesenen Quellstrom entsprechen.
+        let verify_content = verify_content || delta;
         let verify_and_commit = (|| -> io::Result<Option<bool>> {
-            if bytes_written != expected_size {
+            if bytes_transferred != expected_size {
                 return Err(plan_changed(
                     &relative_path.to_string_lossy(),
                     tr(
@@ -488,7 +517,21 @@ pub(super) fn copy_one(
                     ),
                 ));
             }
-            if verify_content && hash_vfs_file(dst, &temp_path)? != transferred_hash {
+            let readback = if delta {
+                let mut reader = dst.open_read(&temp_path)?;
+                #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+                delta_tests::during_readback();
+                let checked = copy_stream(reader.as_mut(), &mut io::sink(), cancel, &mut |_| {})?;
+                if !checked.complete || cancel.is_cancelled() {
+                    return Ok(None);
+                }
+                Some(checked.hash)
+            } else if verify_content {
+                Some(hash_vfs_file(dst, &temp_path)?)
+            } else {
+                None
+            };
+            if readback.is_some_and(|hash| hash != transferred_hash) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     if is_en() {
@@ -560,6 +603,10 @@ pub(super) fn copy_one(
                 }
             }
             dst.sync_file(&temp_path)?;
+            #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+            if delta {
+                delta_tests::during_flush();
+            }
             // Sonderbits erst auf der vollständig geschriebenen und synchronisierten
             // Temp-Datei aktivieren. Ein abschließender Readback folgt vor dem Commit.
             if let Some(metadata) = expected_metadata.filter(|metadata| metadata.special_mode_bits)
@@ -588,21 +635,43 @@ pub(super) fn copy_one(
             // Nur damit lässt sich ein späteres Aufräumen auf genau dieses Objekt
             // beschränken, falls der Commit den Namen schon freigegeben hat.
             temp_proof = stat_bound_temp_proof(dst, &temp_path);
-            commit_temp(CommitTempRequest {
-                dst,
-                temp_path: &temp_path,
-                dst_path,
-                relative_path,
-                replacing: target_before.is_some(),
-                expected_target_proof,
-                expected_target_hash,
-                quarantine_run_proof,
-                safety,
-                temp_released: &mut temp_released,
-                transferred_size: expected_size,
-                transferred_hash: verify_content.then(|| *transferred_hash.as_bytes()),
-            })
-            .and_then(|quarantined| {
+            let mut cancelled_before_commit = false;
+            let committed = commit_temp_with_preflight(
+                CommitTempRequest {
+                    dst,
+                    temp_path: &temp_path,
+                    dst_path,
+                    relative_path,
+                    replacing: target_before.is_some(),
+                    expected_target_proof,
+                    expected_target_hash,
+                    quarantine_run_proof,
+                    safety,
+                    temp_released: &mut temp_released,
+                    transferred_size: expected_size,
+                    transferred_hash: verify_content.then(|| *transferred_hash.as_bytes()),
+                },
+                || {
+                    if delta && regular_copy_snapshot(src, src_path)? != source_before {
+                        return Err(plan_changed(
+                            &relative_path.to_string_lossy(),
+                            tr(
+                                "Quelle änderte sich vor dem Delta-Commit",
+                                "Source changed before the delta commit",
+                            ),
+                        ));
+                    }
+                    if delta && cancel.is_cancelled() {
+                        cancelled_before_commit = true;
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                },
+            );
+            if cancelled_before_commit {
+                return Ok(None);
+            }
+            committed.and_then(|quarantined| {
                 if let Some(metadata) = verified_metadata.as_ref() {
                     super::verify_selected_metadata(dst, dst_path, metadata).map_err(|error| {
                         postcommit_metadata_error(
@@ -1065,6 +1134,14 @@ struct TransferFileRequest<'a> {
     expected_size: u64,
     sparse_extents: Option<&'a [crate::metadata::DataExtent]>,
     sandbox: Option<&'a Path>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    delta_basis: Option<&'a super::SyncTargetProof>,
+}
+
+struct TransferredFile {
+    temp_path: PathBuf,
+    stream: StreamCopy,
+    delta: bool,
 }
 
 fn transfer_file_data(
@@ -1072,7 +1149,19 @@ fn transfer_file_data(
     cancel: &Cancel,
     prog: &mut Progress,
     on_progress: &mut dyn FnMut(&Progress),
-) -> io::Result<(PathBuf, bool, blake3::Hash, u64)> {
+) -> io::Result<TransferredFile> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some(expected_target) = request.delta_basis {
+        if let Some((temp_path, stream)) =
+            try_transfer_delta(&request, expected_target, cancel, prog, on_progress)?
+        {
+            return Ok(TransferredFile {
+                temp_path,
+                stream,
+                delta: true,
+            });
+        }
+    }
     let TransferFileRequest {
         src,
         src_path,
@@ -1081,6 +1170,7 @@ fn transfer_file_data(
         expected_size,
         sparse_extents,
         sandbox,
+        ..
     } = request;
     if let Some(extents) = sparse_extents {
         let parent = dst_path.parent().ok_or_else(|| {
@@ -1206,7 +1296,15 @@ fn transfer_file_data(
         })();
         drop(writer);
         return match result {
-            Ok((complete, hash, bytes)) => Ok((temp_path, complete, hash.finalize(), bytes)),
+            Ok((complete, hash, bytes)) => Ok(TransferredFile {
+                temp_path,
+                stream: StreamCopy {
+                    complete,
+                    hash: hash.finalize(),
+                    bytes,
+                },
+                delta: false,
+            }),
             Err(error) => match cleanup_unreleased_temp(dst, &temp_path) {
                 Ok(()) => Err(error),
                 Err(cleanup) => Err(crate::error::with_recovery_path(
@@ -1232,19 +1330,17 @@ fn transfer_file_data(
     )
     .and_then(|result| {
         if result.complete && (result.bytes != expected_size || reader.read(&mut [0u8; 1])? != 0) {
-            return Err(plan_changed(
-                &src_path.to_string_lossy(),
-                tr(
-                    "Quellstream hat eine andere Länge",
-                    "Source stream has a different length",
-                ),
-            ));
+            return Err(source_stream_length_changed(src_path));
         }
         Ok(result)
     });
     drop(writer);
     match result {
-        Ok(result) => Ok((temp_path, result.complete, result.hash, result.bytes)),
+        Ok(stream) => Ok(TransferredFile {
+            temp_path,
+            stream,
+            delta: false,
+        }),
         Err(error) => match cleanup_unreleased_temp(dst, &temp_path) {
             Ok(()) => Err(error),
             Err(cleanup) => Err(crate::error::with_recovery_path(
@@ -1252,6 +1348,112 @@ fn transfer_file_data(
             )),
         },
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const MIN_DELTA_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn try_transfer_delta(
+    request: &TransferFileRequest<'_>,
+    expected_target: &super::SyncTargetProof,
+    cancel: &Cancel,
+    prog: &mut Progress,
+    on_progress: &mut dyn FnMut(&Progress),
+) -> io::Result<Option<(PathBuf, StreamCopy)>> {
+    use std::os::unix::fs::FileExt;
+
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    // Eine Kollision verändert die fremde Datei nicht. Der Vollkopiepfad wählt
+    // seinen eigenen Namen mit der üblichen exklusiven Temp-Anlage.
+    let temp_path = request.dst.staging_candidate(request.dst_path, "tmp")?;
+    guard_path(
+        request.sandbox,
+        &temp_path,
+        tr("Temporärdatei", "Temporary file"),
+    )?;
+    let mut clone =
+        match request
+            .dst
+            .open_sync_delta_temp(request.dst_path, &temp_path, expected_target)
+        {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && crate::error::recovery_paths(&error).is_empty() =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+    let transfer = (|| {
+        let mut reader = request.src.open_read(request.src_path)?;
+        let mut source = vec![0u8; COPY_BUFFER_BYTES];
+        let mut basis = vec![0u8; COPY_BUFFER_BYTES];
+        let mut hash = blake3::Hasher::new();
+        let mut offset = 0u64;
+        while offset < request.expected_size && !cancel.is_cancelled() {
+            let size = (request.expected_size - offset).min(COPY_BUFFER_BYTES as u64) as usize;
+            reader.read_exact(&mut source[..size]).map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    source_stream_length_changed(request.src_path)
+                } else {
+                    error
+                }
+            })?;
+            clone.read_exact(&mut basis[..size])?;
+            if source[..size] != basis[..size] {
+                clone.write_all_at(&source[..size], offset)?;
+                #[cfg(test)]
+                DELTA_WRITTEN_BYTES.with(|written| written.set(written.get() + size as u64));
+            }
+            hash.update(&source[..size]);
+            offset += size as u64;
+            prog.bytes_done = prog.bytes_done.saturating_add(size as u64);
+            on_progress(prog);
+        }
+        let complete = offset == request.expected_size && !cancel.is_cancelled();
+        if complete && reader.read(&mut [0u8; 1])? != 0 {
+            return Err(source_stream_length_changed(request.src_path));
+        }
+        Ok(StreamCopy {
+            complete,
+            hash: hash.finalize(),
+            bytes: offset,
+        })
+    })();
+    drop(clone);
+    match transfer {
+        Ok(stream) => Ok(Some((temp_path, stream))),
+        Err(error) => match cleanup_unreleased_temp(request.dst, &temp_path) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(crate::error::with_recovery_path(
+                error, &temp_path, &cleanup,
+            )),
+        },
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+thread_local! {
+    pub(crate) static DELTA_WRITTEN_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[path = "delta_tests.rs"]
+mod delta_tests;
+
+fn source_stream_length_changed(path: &Path) -> io::Error {
+    plan_changed(
+        &path.to_string_lossy(),
+        tr(
+            "Quellstream hat eine andere Länge",
+            "Source stream has a different length",
+        ),
+    )
 }
 
 fn hash_sparse_hole(
@@ -1508,6 +1710,13 @@ struct CommitTempRequest<'a> {
 }
 
 fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
+    commit_temp_with_preflight(request, || Ok(()))
+}
+
+fn commit_temp_with_preflight(
+    request: CommitTempRequest<'_>,
+    mut preflight: impl FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
     let CommitTempRequest {
         dst,
         temp_path,
@@ -1574,6 +1783,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
             } else {
                 None
             };
+            preflight()?;
             crate::fileops::commit_sync_file(
                 dst,
                 temp_path,
@@ -1598,6 +1808,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                 ),
             ));
         }
+        preflight()?;
         rename_temp_into_place(dst, temp_path, dst_path, false, temp_released)?;
         return Ok(false);
     }
@@ -1642,6 +1853,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
                 ),
             )
         })?;
+        preflight()?;
         record_quarantine_intent(dst, root, relative_path, false, QuarantineReason::Replaced)?;
         // Hier wandert das alte Ziel in die Quarantäne; der Temp-Name bleibt davon
         // unberührt und gehört weiterhin uns.
@@ -1653,6 +1865,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
             quarantine_run_proof,
             &parked_parent_proof,
             expected_target_proof,
+            &mut preflight,
         )?;
         verify_parked_target(
             dst,
@@ -1845,6 +2058,7 @@ fn commit_temp(request: CommitTempRequest<'_>) -> io::Result<bool> {
 
     // Headless-Kerntests dürfen ohne Quarantäne arbeiten; der Tauri-Ausführungspfad
     // stellt für reale Läufe immer eine bereit. Rename ersetzt auf macOS/Linux atomar.
+    preflight()?;
     rename_temp_into_place(dst, temp_path, dst_path, true, temp_released)?;
     Ok(false)
 }
@@ -1931,6 +2145,7 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
             quarantine_run_proof,
             &parked_parent_proof,
             Some(expected_target_proof),
+            || Ok(()),
         )?;
         verify_parked_target(
             dst,
@@ -1957,6 +2172,7 @@ pub(super) fn remove_or_quarantine(request: RemoveOrQuarantineRequest<'_>) -> io
 /// angelegten Quarantäne-Elternordner atomar an die Wirkung. Lokale POSIX-Dateisysteme
 /// besitzen dafür keine portable Primitive; sie fallen auf den exklusiven Rename mit
 /// anschließendem Identitäts- und Hash-Readback zurück.
+#[allow(clippy::too_many_arguments)]
 fn claim_target_into_quarantine(
     vfs: &dyn Vfs,
     target: &Path,
@@ -1965,6 +2181,7 @@ fn claim_target_into_quarantine(
     quarantine_root_proof: &super::SyncTargetProof,
     parked_parent_proof: &super::SyncTargetProof,
     expected: Option<&super::SyncTargetProof>,
+    mut preflight: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     let parked_parent = parked.parent().ok_or_else(|| {
         io::Error::new(
@@ -1977,6 +2194,7 @@ fn claim_target_into_quarantine(
     })?;
     verify_directory_proof(vfs, quarantine_root, quarantine_root_proof)?;
     if !vfs.supports_rename_noreplace_if_matches_in_bound_parent() {
+        preflight()?;
         rename_noreplace_recovery_aware(vfs, target, parked)?;
         return verify_park_parent_bindings_after_claim(
             vfs,
@@ -1999,6 +2217,7 @@ fn claim_target_into_quarantine(
     })?;
     let target_proof = expected.as_listed_for_path(target)?;
     let parent_proof = parked_parent_proof.as_listed_for_path(parked_parent)?;
+    preflight()?;
     vfs.rename_noreplace_if_matches_in_bound_parent(
         target,
         parked,
@@ -2847,12 +3066,15 @@ mod tests {
                     expected_size: 1,
                     sparse_extents: None,
                     sandbox: None,
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    delta_basis: None,
                 },
                 &Cancel::new(),
                 &mut progress,
                 &mut |_| {},
             )
-            .unwrap_err();
+            .err()
+            .expect("abweichende Streamlänge muss fehlschlagen");
             assert_eq!(crate::error_code(&error), crate::ErrorCode::PlanDrift);
             assert!(
                 progress.bytes_done <= 1,

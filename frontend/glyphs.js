@@ -3,6 +3,12 @@ import { fileIcon } from "./file-icons.js";
 // Kleine Kontursymbole mit identischer Strichstärke auf beiden Plattformen.
 // Nur feste Pfaddaten, Dateinamen gelangen nie in SVG-Markup.
 const paths = {
+  sidebar: "M3 4h18v16H3zM9 4v16",
+  commands: "M5 8l4 4-4 4m7 0h6M2 4h20v16H2z",
+  copyOver: "M9 7h12l-4-4m4 4-4 4M3 13h8v8H3zM6 13v-3h5",
+  moveOver: "M3 8h7v8H3zM12 12h10l-4-4m4 4-4 4",
+  linked: "M9 15l6-6m-2-2 2-2a4 4 0 0 1 6 6l-3 3a4 4 0 0 1-6 0m-1 3-2 2a4 4 0 0 1-6-6l3-3a4 4 0 0 1 6 0",
+  compare: "M10 4H3v16h7V4Zm4 0h7v16h-7zM5 9h3m8 6h3",
   back: "m15 5-7 7 7 7",
   forward: "m9 5 7 7-7 7",
   up: "M12 20V4m-7 7 7-7 7 7",
@@ -29,6 +35,11 @@ const paths = {
   code: "M8 7l-5 5 5 5m8-10 5 5-5 5M14 4l-4 16",
   archive: "M4 5h16v15H4zM3 2h18v4H3zM11 9h2m-2 3h2m-2 3h2",
   table: "M3 4h18v16H3zM3 9h18M3 14h18M10 9v11",
+  sound: "M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14",
+  muted: "M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6",
+  fullscreen: "M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5",
+  play: "M6 4l13 8-13 8z",
+  pause: "M8 5v14M16 5v14",
   media: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM10 8l6 4-6 4z",
 };
 

@@ -560,6 +560,7 @@ export function createQuarantineUi({
     });
     return {
       target,
+      bytes: runs.reduce((sum, run) => sum + (run.bytes_available || 0), 0),
       runs: reviews,
       open: () => sameScope(scope, currentScope()) && open(null, scope),
       current: () => sameScope(scope, currentScope()),

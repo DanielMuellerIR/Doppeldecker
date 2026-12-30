@@ -1,7 +1,7 @@
 # Release- und Plattformplan
 
-Stand: 2026-12-26. Die aktuelle Version ist
-[1.1.1](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.1.1).
+Stand: 2026-12-30. Die aktuelle Version ist
+[1.2.0](https://github.com/DanielMuellerIR/Doppeldecker/releases/tag/v1.2.0).
 Künftige Änderungen bleiben unter `Unreleased`.
 
 ## Unterstützte Ziele
@@ -100,6 +100,9 @@ Beleg bei 8 MiB und stellte die 192 MiB große Testdatei bytegleich fertig.
 Eine pausierte Kopie aus Journalversion 45 bleibt fortsetzbar.
 
 ## Prüfstand des unveröffentlichten 1.0.0-Entwurfs
+
+Der Entwurf wurde nach der Korrektur für fortsetzbare Kopien durch 1.0.1 abgelöst.
+Der Quellstand bleibt als Tag `v1.0.0` erhalten.
 
 Die 1.0-Pakete verwenden dieselben Programmquellen wie der Release-Tag.
 DMG, DEB und AppImage übernehmen beim nativen Wechsel von 0.1.127 die
@@ -307,9 +310,10 @@ Der [Ablauf für signierte Updatekanäle](update-design.md#schlüssel-und-releas
 beschreibt die getrennte Veröffentlichung des Linux-Feeds und die
 Kompatibilität mit bereits installierten Versionen.
 
-Der [manuelle Updatekanal](update-design.md) fragt nur auf Menüklick und installiert
-nach getrennter Bestätigung. App-, AppImage- und DEB-Nutzlasten bleiben getrennt;
-jede Signatur gilt genau ihrem ausgelieferten Artefakt. Keine stillen Hintergrundupdates.
+Die [Updateprüfung](update-design.md) lässt sich im Menü aufrufen. Linux und Windows
+können auch täglich nach Updates suchen. Die Installation erfordert eine Bestätigung.
+Updates für macOS, AppImage, DEB und beide Windows-Architekturen bleiben getrennt.
+Jede Signatur gilt für genau eine Paketdatei.
 
 Konfiguration und Journale verwenden `com.doppeldecker.desktop`. Parser migrieren
 nur bekannte Formate; unbekannte/beschädigte Daten bleiben erhalten und erzeugen

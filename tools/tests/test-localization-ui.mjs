@@ -74,8 +74,13 @@ try {
     assert.equal(await page.locator('.pane[data-side="left"] .col-size').textContent(), "Size");
     assert.equal(await page.locator('.pane[data-side="left"] .col-date').textContent(), "Modified");
     assert.equal(await page.locator("#btn-sync").textContent(), "Prepare Sync Execution");
-    assert.equal(await page.locator("#sync-source-role").textContent(), "Source");
     await page.locator("#btn-sync-mode").click();
+    await page.getByRole("radio", { name: "Right to left", exact: true }).check();
+    const route = page.getByRole("group", { name: "Right to left", exact: true }).filter({ has: page.locator(".sync-route-arrow") });
+    assert.equal(await route.locator('[data-pane-side="left"] .sync-route-role').textContent(), "Target");
+    assert.equal(await route.locator('[data-pane-side="right"] .sync-route-role').textContent(), "Source");
+    assert.equal(await route.locator(".sync-route-arrow").textContent(), "←");
+    await page.locator("#sync-special > summary").click();
     await page.locator(".sync-exclude-help summary").click();
     const help = page.locator(".sync-exclude-help");
     assert.match(await help.innerText(), /Matching is case-sensitive/);
@@ -148,7 +153,7 @@ try {
       await checkDialog("Restore Previous Versions", /no backups/);
       assert.equal(await page.evaluate(() => window.__TAURI__.core.invoke("quarantine_purge_phrase", { runId: "run-1" })), "PURGE run-1");
       await page.locator('[data-side="left"] .pane-search').click();
-      await checkDialog("Search Names in Subfolders", /Name contains/);
+      await checkDialog("Search Files and Folders", /Name contains/);
       await page.locator("#conn-add").click();
       await checkDialog("Add Connection", /SFTP/);
       await page.getByRole("listbox", { name: /Left file list/ }).getByRole("option", { name: /Alpha.txt/ }).click();

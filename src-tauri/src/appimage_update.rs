@@ -7,6 +7,7 @@ use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
     os::fd::AsRawFd,
+    os::unix::ffi::OsStrExt,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
@@ -110,26 +111,34 @@ fn claim_and_remove_backup(
     // Die Umbenennungen beziehen sich auf das gesperrte Eltern-Handle.
     // Auf dem öffentlichen Namen findet nach der Prüfung kein unlink statt.
     let pinned = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let visible = pinned.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+    if !image_digest(&visible, &receipt.backup).is_ok_and(|hash| hash == receipt.backup_sha256) {
+        return Ok(());
+    }
     let private = tempfile::Builder::new()
         .prefix(".doppeldecker-retired-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&pinned)?
         .keep();
     let result = (|| {
-        let held = File::open(&private)?;
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&private)?;
         // SAFETY: gültige Verzeichnis-Handles und NUL-terminierte einzelne Namen.
         if unsafe {
-            libc::renameat(
+            libc::renameat2(
                 directory.as_raw_fd(),
                 name.as_ptr(),
                 held.as_raw_fd(),
                 c"backup".as_ptr(),
+                libc::RENAME_NOREPLACE,
             )
         } != 0
         {
             return Err(io::Error::last_os_error());
         }
-        let candidate = private.join("backup");
+        let candidate = PathBuf::from(format!("/proc/self/fd/{}/backup", held.as_raw_fd()));
         if image_digest(&candidate, &receipt.backup).is_ok_and(|hash| hash == receipt.backup_sha256)
         {
             return fs::remove_file(candidate);
@@ -372,6 +381,19 @@ mod tests {
         assert_eq!(fs::read(&previous).unwrap(), SECOND);
         assert_eq!(fs::read(&current).unwrap(), THIRD);
         assert_eq!(fs::read(legacy).unwrap(), b"manuell behalten");
+    }
+
+    #[test]
+    fn foreign_backup_never_leaves_its_name() {
+        let work = private_directory();
+        let current = work.path().join("Doppeldecker.AppImage");
+        let older = work.path().join("Doppeldecker-1.0.0.previous.AppImage");
+        fs::write(&current, FIRST).unwrap();
+        replace_appimage(&current, "1.0.0", "1.0.1", SECOND).unwrap();
+        fs::remove_file(&older).unwrap();
+        fs::write(&older, b"fremd").unwrap();
+        replace_appimage(&current, "1.0.1", "1.0.2", THIRD).unwrap();
+        assert_eq!(fs::read(older).unwrap(), b"fremd");
     }
 
     #[test]

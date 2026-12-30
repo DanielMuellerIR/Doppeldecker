@@ -4,6 +4,7 @@
 import { t } from "./i18n.js";
 import { $, escapeHtml, fmtBytes, fmtTransferBytes } from "./ui-utils.js";
 import { createSyncComparisonView } from "./sync-comparison.js";
+import { renderSyncEffectFilters, syncActionCategory, syncActionReason, syncEffectBreakdownHtml } from "./sync-effects.js";
 
 export function syncExclusionReportHtml(plan) {
   const report = plan.exclusions;
@@ -42,11 +43,13 @@ function planActionTagLabel(type, permanentRemovals) {
   }
 }
 
-export function createPlanView({ metadataClassLabels, metadataReportHtml, updateMetadataNote, showDock }) {
+export function createPlanView({ direction, metadataClassLabels, metadataReportHtml, updateMetadataNote, showDock }) {
   const comparisonView = createSyncComparisonView({
     root: $("#sync-comparison"),
     list: $("#sync-comparison-list"),
     categorySummary: $("#sync-comparison-categories"),
+    leftHead: $("#sync-comparison-left"),
+    rightHead: $("#sync-comparison-right"),
     metadataClassLabels,
   });
 
@@ -87,19 +90,37 @@ export function createPlanView({ metadataClassLabels, metadataReportHtml, update
         transfer.named_streams && "NamedStreams",
         transfer.sparse_extents && "SparseExtents", transfer.hardlinks && "Hardlinks",
       ].filter(Boolean).map((name) => metadataClassLabels[name]).join(", ") : "";
-      const suffix = classes
-        ? `<small class="metadata-detail">${escapeHtml(classes)}</small>`
-        : "";
+      const detail = [syncActionReason(action), classes].filter(Boolean).join(" · ");
+      const suffix = detail ? `<small class="metadata-detail">${escapeHtml(detail)}</small>` : "";
       return `<li><span class="tag ${cssClass[action.type] || "skip"}">${escapeHtml(planActionTagLabel(action.type, permanentRemovals))}</span>` +
-        `<span class="a-path">${escapeHtml(action.path)}${suffix}</span></li>`;
+        `<span class="a-path"><span>${escapeHtml(action.path)}</span>${suffix}</span></li>`;
     }).join("") + (actions.length > 500
       ? `<li><span class="a-path">${escapeHtml(t("syncui.plan.andMore", { count: actions.length - 500 }))}</span></li>`
       : "");
-    const issueHtml = (report?.issues || []).map((issue) =>
+    const issueHtml = (report?.issues || []).slice(0, 500).map((issue) =>
       `<li><span class="tag skip">${escapeHtml(t("syncui.plan.tag.skipped"))}</span><span class="a-path">${escapeHtml(issue.path)}` +
       `<small class="metadata-detail">${escapeHtml(metadataClassLabels[issue.class] || issue.class)} · ${escapeHtml(issue.reason)}</small></span></li>`
     ).join("");
-    list.innerHTML = actionHtml + issueHtml;
+    list.innerHTML = actionHtml + issueHtml + ((report?.issues?.length || 0) > 500
+      ? `<li><span class="a-path">${escapeHtml(t("syncui.plan.andMore", { count: report.issues.length - 500 }))}</span></li>`
+      : "");
+  }
+
+  function renderFallback(plan, presentation) {
+    const filters = $("#sync-action-filters");
+    const list = $("#sync-actions");
+    const issues = plan.metadata_report?.issues || [];
+    const counts = { All: plan.actions.length + issues.length, Add: 0, Update: 0, Quarantine: 0, Skip: 0, Metadata: issues.length };
+    for (const action of plan.actions) counts[syncActionCategory(action)] += 1;
+    const applyFilter = category => {
+      const selected = category === "All" ? plan.actions : plan.actions.filter(action => syncActionCategory(action) === category);
+      const report = category === "All" || category === "Metadata" ? plan.metadata_report : null;
+      list.scrollTop = 0;
+      renderActionList(selected, report, list, presentation);
+    };
+    filters.hidden = !counts.All;
+    renderSyncEffectFilters(filters, counts, applyFilter, presentation.permanentRemovals);
+    applyFilter("All");
   }
 
   function showPlan(plan, presentation = {}) {
@@ -109,17 +130,19 @@ export function createPlanView({ metadataClassLabels, metadataReportHtml, update
     const syncView = $("#sync-view");
     if (syncView && !syncView.hidden) {
       $("#sync-hint").hidden = true;
-      $("#sync-summary").innerHTML = planSummaryHtml(plan);
+      if (presentation.routeHtml) $("#sync-route").innerHTML = presentation.routeHtml;
+      $("#sync-summary").innerHTML = planSummaryHtml(plan) + syncEffectBreakdownHtml(presentation.effects);
       const exclusions = $("#sync-plan-exclusions");
       exclusions.innerHTML = syncExclusionReportHtml(plan);
       exclusions.hidden = !exclusions.firstElementChild;
       const hasComparison = Array.isArray(plan.comparison?.rows) && plan.comparison.rows.length > 0;
       $("#sync-actions").hidden = hasComparison;
       if (hasComparison) {
-        comparisonView.render(plan.comparison, plan.metadata_report, presentation);
+        $("#sync-action-filters").hidden = true;
+        comparisonView.render(plan.comparison, plan, { ...presentation, direction: direction() });
       } else {
         comparisonView.render(null);
-        renderActionList(plan.actions, plan.metadata_report, $("#sync-actions"), presentation);
+        renderFallback(plan, { permanentRemovals: null, ...presentation });
       }
       return;
     }

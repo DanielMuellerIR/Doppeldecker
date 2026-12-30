@@ -1,6 +1,6 @@
 # Pane-Tabs: Zustand und Persistenz
 
-Stand: 2026-12-25.
+Stand: 2026-12-29.
 Browserprüfung und native macOS-GUI-Abnahme einschließlich echtem App-Neustart
 mit wiederhergestellten Tabs, Pfaden, aktiver Pane und Auswahl bestehen.
 
@@ -22,13 +22,14 @@ ihren bereits bestätigten Endpunkt; ein Tab-Wechsel darf ihn nicht umdeuten.
 
 ## Lesen und Wechseln
 
-`frontend/pane-tabs.js` hält Einträge und Leseanfragen ausschließlich im RAM.
-Jede Anfrage bekommt einen Token, der an genau das Modell und den konkreten
+Das aktuelle Listing liegt im Pane-Controller. Inaktive Tabs bewahren ihre
+Navigation, Auswahl und Darstellung ohne Eintragsobjekte. Jede Leseanfrage
+bekommt einen Token, der an genau das Modell und den konkreten
 Anfragebeginn gebunden ist. Neuere Anfragen derselben Art verdrängen ältere.
 Beim Verlassen oder Schließen eines Tabs werden dessen Tokens ungültig. Auch nach
 Rückkehr darf eine Antwort des alten Aufenthalts keinen Zustand ändern. Nur der
-aktive Tab beginnt neue Anfragen. Eine Profiländerung entwertet alle betroffenen
-Tabs einschließlich ihrer zwischengespeicherten Einträge; Navigation bleibt erhalten.
+aktive Tab beginnt neue Anfragen. Eine Profiländerung entwertet die Leseanfragen aller betroffenen Tabs.
+Ihre Navigation bleibt erhalten.
 
 Der Pane-Controller listet beim Aktivieren frisch, stellt Auswahl und Cursor nur
 gegen tatsächlich gelistete Namen wieder her und lässt die Scrollposition auf den

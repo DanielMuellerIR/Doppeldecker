@@ -1,4 +1,5 @@
 // English locale catalog for Doppeldecker — static ES module sub-catalogs, strictly plain text (no HTML).
+import work from "./en/work.js";
 import core from "./en/core.js";
 import workspace from "./en/workspace.js";
 import tools from "./en/tools.js";
@@ -19,4 +20,4 @@ function mergeCatalogs(parts) {
   return Object.freeze(merged);
 }
 
-export default mergeCatalogs([core, workspace, tools, sync]);
+export default mergeCatalogs([core, workspace, tools, sync, work]);

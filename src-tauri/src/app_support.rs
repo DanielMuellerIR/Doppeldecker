@@ -236,6 +236,10 @@ fn safe_context(raw: &str) -> String {
     match raw {
         "Lokales-Listing"
         | "SFTP-Listing"
+        | "Ordnerpaar konnte nicht geöffnet werden"
+        | "Could not open folder pair"
+        | "Dateiaktionen rückgängig machen"
+        | "Undo File Actions"
         | "FTP-Listing"
         | "FTPS-Listing"
         | "WEBDAV-Listing"

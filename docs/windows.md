@@ -42,8 +42,7 @@ Administratorrechte (`installMode: currentUser`, deutsch/englisch):
 
 Das Paket installiert `Doppeldecker.exe` samt dem gebündelten CLI-Sidecar
 `doppeldecker-cli.exe` sowie `LICENSE` und `THIRD-PARTY-NOTICES.md` in das
-Benutzerverzeichnis (`%LOCALAPPDATA%\Doppeldecker`). Pakete aus dem Quellstand
-nach 1.1.1 enthalten zusätzlich `Geist-OFL.txt`.
+Benutzerverzeichnis (`%LOCALAPPDATA%\Doppeldecker`). Seit 1.2.0 enthalten die Pakete zusätzlich `Geist-OFL.txt`.
 Benutzerkonfiguration, Favoriten, Verbindungen und Journale liegen unter
 `%APPDATA%\Doppeldecker` (bzw. `com.doppeldecker.desktop`) und bleiben bei
 Upgrades und Deinstallationen erhalten. Die Oberfläche nutzt das System-WebView2
@@ -56,6 +55,19 @@ Die App verwendet auf Windows den eingebauten signierten Tauri-Updater
 (`windows-aarch64-nsis` bzw. `windows-x86_64-nsis` im Release-Manifest
 `latest.json`, geprüft gegen den fest eingebauten öffentlichen Minisign-Schlüssel).
 Wie auf macOS und Linux werden Updates nur nach Bestätigung installiert.
+
+## Native Bedienung und Anmeldedaten prüfen
+
+In Haupt- und Nebenfenstern deaktiviert die App die Browserkürzel von
+WebView2 mit `SetAreBrowserAcceleratorKeysEnabled(false)`. Bei
+`Strg+Umschalt+P` muss der Inspektor erscheinen. Auch die Wirkung von
+`Strg+F` und `Strg+J` direkt im jeweiligen Fenster kontrollieren.
+Bei synthetischen Tasten den Scancode mit `MapVirtualKey` setzen, sonst
+kann Chromium ein leeres `event.code` liefern.
+
+Den CLI-Test der Windows-Anmeldeinformationsverwaltung im interaktiv
+angemeldeten Benutzerkonto ausführen. Fehler 1312 in einer reinen
+SSH-Sitzung kann auf die fehlende Anmeldesitzung zurückgehen.
 
 ## Aus dem Quellstand bauen und testen
 

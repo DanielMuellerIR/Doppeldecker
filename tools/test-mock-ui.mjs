@@ -112,6 +112,11 @@ async function runCase(name, query, test, contextOptions = {}, platform) {
   }
 }
 
+async function openSyncOptions(page) {
+  const summary = page.locator("#sync-special:not([open]) > summary");
+  if (await summary.isVisible()) await summary.click();
+}
+
 async function observeQuarantineWire(page) {
   await page.evaluate(() => {
     const invoke = window.__TAURI__.core.invoke;
@@ -185,7 +190,7 @@ async function startBrowser() {
   const cspResponse = await fetch(baseUrl);
   assert.equal(
     cspResponse.headers.get("content-security-policy"),
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
   );
   console.log("ok  Mock-Server verwendet die produktionsgleiche Content-Security-Policy");
   // Normalerweise verwendet Playwright sein reproduzierbar installiertes Chromium.
@@ -944,7 +949,7 @@ try {
       };
     });
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Konflikt 1 von 2" }).getByRole("button", { name: "Links behalten", exact: true }).click();
     const later = page.getByRole("dialog", { name: "Konflikt 2 von 2" });
@@ -1088,9 +1093,18 @@ try {
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: "Lokalen Sync ausführen" });
     await dialog.waitFor();
-    assert.deepEqual(await dialog.locator(".real-grid code").allTextContents(), [root + "quelle", root + "ziel"]);
-    const before = await dialog.locator("#modal-body").evaluate(body => body.scrollTop);
+    assert.deepEqual(await dialog.locator(".sync-route-path").allTextContents(), [root + "quelle", root + "ziel"]);
+    // Lange Pfade sind jeweils eigene Tastatur-Scrollbereiche. Vom
+    // Abbrechen-Knopf zuerst Ziel und Quelle, dann die übrige Wirkung prüfen.
+    for (const index of [1, 0]) {
+      await page.keyboard.press("Shift+Tab");
+      const path = dialog.locator(".sync-route-path").nth(index);
+      assert.ok(await path.evaluate(element => element === document.activeElement));
+      await page.keyboard.press("PageDown");
+      await page.waitForFunction(i => document.querySelectorAll("#modal .sync-route-path")[i].scrollTop > 0, index);
+    }
     await page.keyboard.press("Shift+Tab");
+    const before = await dialog.locator("#modal-body").evaluate(body => body.scrollTop);
     await page.keyboard.press("PageDown");
     await page.waitForTimeout(150);
     const geometry = await dialog.locator("#modal-body").evaluate(body => ({
@@ -1497,8 +1511,8 @@ try {
         operation: { type: "File", kind: "Copy", items: ["/mock/quelle/Alpha.txt"], destination: "/mock/ziel" } }],
     }));
     await page.keyboard.press("Control+I");
-    await page.getByRole("dialog", { name: /Information/ }).waitFor();
-    await page.keyboard.press("Escape");
+    await page.getByRole("region", { name: /Information/ }).waitFor();
+    await page.locator("#inspector-close").click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "goto"));
     assert.equal(await left.locator(".path").evaluate(el => el === document.activeElement), true);
   });
@@ -2080,6 +2094,67 @@ try {
     }, null, { timeout: 1500 });
   });
 
+  await runCase("Speicherverwaltung zeigt Teilbestände und bereinigt gezielt nach Bestätigung", "?quarantineData=1", async page => {
+    await page.evaluate(() => {
+      const invoke = window.__TAURI__.core.invoke;
+      window.__STORAGE_CALLS__ = [];
+      let removed = false;
+      window.__TAURI__.core.invoke = async (command, args) => {
+        if (command === "inspect_storage") {
+          window.__STORAGE_CALLS__.push({ command, args });
+          const previews = { snapshots: removed ? 1 : 3, bytes: removed ? 300 : 1800,
+            expired: removed ? 0 : 2, unclassified: 1, truncated: true };
+          const archive = { snapshots: 1, bytes: 500, expired: 1, unclassified: 0, truncated: false };
+          return {
+            caches: [
+              { kind: "preview", usage: { Ok: previews } },
+              { kind: "archive", usage: { Ok: archive } },
+              { kind: "diff", usage: { Err: { code: "io", message: "Datenträger offline" } } },
+            ],
+            remoteEdits: 2,
+            queue: { reviewOperations: 3, tempPaths: 4, backupPaths: 1 },
+          };
+        }
+        if (command === "cleanup_storage_cache") {
+          window.__STORAGE_CALLS__.push({ command, args });
+          removed = true;
+          return 2;
+        }
+        return invoke(command, args);
+      };
+    });
+    await page.locator("#btn-settings").click();
+    const settings = page.getByRole("dialog", { name: "Einstellungen" });
+    await settings.waitFor();
+    assert.equal(await page.evaluate(() => window.__STORAGE_CALLS__.length), 0);
+    await settings.getByText("Speicherverwaltung", { exact: true }).click();
+    const storage = settings.locator(".settings-storage");
+    await storage.getByText(/2 offene Bearbeitungen/).waitFor();
+    assert.match(await storage.innerText(), /3 Vorgänge mit Prüfbedarf · 4 erfasste Zwischenpfade · 1 erfasster Sicherungspfad/);
+    assert.match(await storage.innerText(), /1 Bestandsposten ungeklärt · Teilbilanz, Prüfgrenze erreicht/);
+    assert.match(await storage.innerText(), /Datenträger offline/);
+    assert.match(await storage.innerText(), /Archivkopien werden mit ihren Aufträgen verwaltet/);
+    assert.equal(await storage.getByRole("button", { name: /Abgelaufene Kopien bereinigen/ }).count(), 1);
+    const cleanup = storage.getByRole("button", { name: "Abgelaufene Kopien bereinigen · Cache für Vorschauen" });
+    await cleanup.click();
+    let confirm = page.getByRole("dialog", { name: "Abgelaufene Kopien bereinigen · Cache für Vorschauen" });
+    await confirm.getByRole("button", { name: "Abbrechen" }).click();
+    assert.equal(await page.evaluate(() => window.__STORAGE_CALLS__.filter(item => item.command === "cleanup_storage_cache").length), 0);
+    await cleanup.click();
+    confirm = page.getByRole("dialog", { name: "Abgelaufene Kopien bereinigen · Cache für Vorschauen" });
+    await confirm.getByRole("button", { name: "Abgelaufene Kopien bereinigen", exact: true }).click();
+    await storage.getByRole("status").filter({ hasText: "2 Kopien entfernt." }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__STORAGE_CALLS__
+      .filter(item => item.command === "cleanup_storage_cache").map(item => item.args)), [{ kind: "preview" }]);
+    assert.match(await storage.innerText(), /1 Bestandsposten ungeklärt/);
+    assert.equal(await cleanup.count(), 0);
+
+    const backups = storage.getByRole("button", { name: "Sicherungen prüfen" });
+    await backups.click();
+    await page.getByRole("dialog", { name: /Frühere Versionen/ }).waitFor();
+    assert.equal(await settings.count(), 0);
+  });
+
   await runCase("Einstellungen bündeln globale Optionen und sechs App-Icons", "", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "preferences"));
     const dialog = page.getByRole("dialog", { name: "Einstellungen" });
@@ -2558,6 +2633,7 @@ try {
   await runCase("Verspätete Updateantwort wartet hinter dem Realmodusdialog", "?update=available", async page => {
     await holdUpdateResponse(page);
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await openSyncOptions(page);
     await page.getByRole("button", { name: "Realmodus" }).click();
     const realMode = page.getByRole("dialog", { name: "Sync ausführen" });
     await realMode.waitFor();
@@ -3062,10 +3138,10 @@ try {
     const pathInput = page.locator('.pane[data-side="left"] input.path');
     await pathInput.focus();
     await page.keyboard.press("Control+I");
-    const information = page.getByRole("dialog", { name: /Informationen · Beta\.txt/ });
+    const information = page.getByRole("region", { name: /Informationen · Beta\.txt/ });
     await information.waitFor();
-    await information.getByRole("button", { name: "Schließen" }).click();
-    assert.equal(await pathInput.evaluate(element => element === document.activeElement), true);
+    await page.locator("#inspector-close").click();
+    assert.equal(await page.locator(".pane.active .listing").evaluate(element => element === document.activeElement), true);
 
     const viewToggle = page.getByRole("button", { name: "Darstellungsoptionen für die linke Pane" });
     await viewToggle.focus();
@@ -3091,6 +3167,7 @@ try {
     assert.equal(await list.locator('[aria-selected="true"]').count(), 0);
     const isMac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
+      "Duplikate suchen", "Speicherplatz analysieren",
       `Neuer Ordner  (${isMac ? "⌘⇧N" : "Strg+Umschalt+N"})`, "Dateien einfügen", ...(isMac ? ["Dateien hierher bewegen  (⌥⌘V)"] : []), `Darstellungsoptionen …  (${isMac ? "⌘J" : "Strg+J"})`,
     ]);
     await page.keyboard.press("Escape");
@@ -3140,16 +3217,17 @@ try {
     const isMac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), [
       `Informationen  (${isMac ? "⌘I" : "Strg+I"})`,
+      "Duplikate suchen", "Speicherplatz analysieren",
       `Neuer Ordner  (${isMac ? "⌘⇧N" : "Strg+Umschalt+N"})`,
       "Dateien einfügen", ...(isMac ? ["Dateien hierher bewegen  (⌥⌘V)"] : []),
       `Darstellungsoptionen …  (${isMac ? "⌘J" : "Strg+J"})`,
     ]);
     await menu.getByRole("menuitem", { name: /Informationen/ }).click();
-    const information = page.getByRole("dialog", { name: /Informationen · �\.txt/ });
+    const information = page.getByRole("region", { name: /Informationen · �\.txt/ });
     await information.waitFor();
     assert.match(await information.innerText(), /Nicht eindeutig identifizierbarer Eintrag in \/mock\/quelle/);
     assert.doesNotMatch(await information.innerText(), /\/mock\/quelle\/�\.txt/);
-    await information.getByRole("button", { name: "Schließen" }).click();
+    await page.locator("#inspector-close").click();
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("role")), "listbox");
 
     const safeRow = rows.filter({ hasNot: page.locator(".unsafe-name-badge") });
@@ -3180,6 +3258,82 @@ try {
     assert.equal(await page.locator("#modal-input").count(), 0);
   });
 
+  await runCase("Dateiverlauf bestätigt den Rückweg und übergibt nur die ID des Eintrags", "?demo=1", async page => {
+    const current = "/Users/demo/Projekte/Reise <neu>.txt";
+    const original = "/Users/demo/Entwürfe/Reise & Plan.txt";
+    await page.evaluate(({ current, original }) => {
+      const invoke = window.__TAURI__.core.invoke;
+      window.__UNDO_RECORDS__ = [];
+      window.__TAURI__.core.invoke = async (command, args) => {
+        if (command === "list_name_changes") return [{ id: "83", current, original }];
+        if (command === "undo_name_change") {
+          window.__UNDO_RECORDS__.push(args);
+          return;
+        }
+        return invoke(command, args);
+      };
+    }, { current, original });
+    const choose = async () => {
+      await page.keyboard.press("Control+Shift+k");
+      const input = page.getByRole("combobox", { name: /Befehl oder Tastenkürzel/ });
+      await input.fill("Dateiaktionen rückgängig");
+      await input.press("Enter");
+      await page.locator(".history-row").click();
+      await page.getByText("Eintrag zurückverschieben?", { exact: true }).waitFor();
+      assert.deepEqual(await page.locator("#modal-body code").allTextContents(), [current, original]);
+    };
+    await choose();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await page.evaluate(() => window.__UNDO_RECORDS__), []);
+    await choose();
+    await page.getByRole("button", { name: "Rückgängig machen", exact: true }).click();
+    await page.getByText("Ursprünglicher Name und Ort wiederhergestellt.", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__UNDO_RECORDS__), [{ id: "83" }]);
+  });
+
+  await runCase("Ordnerpaare und Befehle vergleichen beide Seiten und koppeln die Navigation", "?demo=1", async page => {
+    const command = async query => {
+      await page.keyboard.press("Control+Shift+k");
+      const input = page.getByRole("combobox", { name: /Befehl oder Tastenkürzel/ });
+      await input.fill(query);
+      await input.press("Enter");
+      await page.locator("#modal").waitFor({ state: "hidden" });
+    };
+    const left = page.locator('.pane[data-side="left"]');
+    const right = page.locator('.pane[data-side="right"]');
+    const sidebar = page.locator('[data-tool="sidebar"]');
+    await sidebar.click();
+    assert.ok(await page.locator(".sidebar").isHidden());
+    await sidebar.click();
+    await page.locator("#pair-add").click();
+    await page.locator("#modal-input").fill("Reise");
+    await page.locator("#modal-input").press("Enter");
+    const saved = page.getByRole("button", { name: "Reise", exact: true });
+    await saved.waitFor();
+    await right.locator(".listing").click({ position: { x: 90, y: 12 } });
+    assert.match(await page.locator('[data-tool="copy_over"]').getAttribute("aria-label"), /links/);
+    await command("Ordner vergleichen");
+    assert.equal(await left.locator('.row[data-comparison="newer"]').count(), 1);
+    assert.equal(await right.locator('.row[data-comparison="older"]').count(), 1);
+    await page.locator("#hide-matches").check();
+    assert.equal(await left.locator('.row[data-comparison="match"]').count(), 0);
+    assert.ok(await left.getByText("Budget 2026.xlsx", { exact: false }).isVisible());
+    await page.locator("#compare-close").click();
+    await command("navigation koppeln");
+    await left.locator(".row.dir").filter({hasText: "Karten"}).dblclick();
+    await page.waitForFunction(() => [...document.querySelectorAll(".pane .path")].every(input => input.value.endsWith("/Karten")));
+    await saved.click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".pane .path")].every(input => input.value.endsWith("/Projekte")));
+    await page.keyboard.press("F1");
+    await page.getByText("Erste Schritte", {exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await saved.waitFor();
+    await page.locator("#pair-list li button:last-child").click();
+    await page.getByRole("button", {name: "Aus Liste entfernen"}).click();
+    await saved.waitFor({state: "detached"});
+  });
+
   await runCase("Werkzeugleiste passt in beide Mindestbreiten und merkt Auswahl und Reihenfolge", "?demo=1", async page => {
     const head = page.locator(".window-head");
     assert.equal(await head.locator(".window-version").innerText(), JSON.parse(await readFile(new URL("../package.json", import.meta.url))).version);
@@ -3189,13 +3343,14 @@ try {
     await editor.getByRole("button", { name: "Aktualisieren hinzufügen" }).click();
     await editor.getByRole("button", { name: "Aktualisieren nach oben" }).press("Alt+ArrowUp");
     const rows = editor.locator(".toolbar-order > div");
-    await rows.nth(2).dispatchEvent("pointerdown", { isPrimary: true, pointerId: 121, button: 0 });
-    const start = await rows.nth(2).boundingBox();
+    const refreshRow = rows.filter({ has: page.getByRole("button", { name: "Aktualisieren nach oben" }) });
+    await refreshRow.dispatchEvent("pointerdown", { isPrimary: true, pointerId: 121, button: 0 });
+    const start = await refreshRow.boundingBox();
     const end = await rows.first().boundingBox();
     await page.mouse.move(start.x + 12, start.y + start.height / 2);
     await page.mouse.down();
     await page.mouse.move(end.x + 12, end.y + end.height / 2, { steps: 4 });
-    await rows.nth(2).dispatchEvent("pointerup", { pointerId: 121 });
+    await refreshRow.dispatchEvent("pointerup", { pointerId: 121 });
     assert.notEqual(await head.locator("[data-tool]").first().getAttribute("data-tool"), "refresh");
     await page.mouse.up();
     assert.equal(await head.locator("[data-tool]").first().getAttribute("data-tool"), "refresh");
@@ -3227,7 +3382,8 @@ try {
     await page.locator(".toolbar-settings summary").click();
     await editor.getByRole("button", { name: "Standard wiederherstellen" }).click();
     await page.keyboard.press("Escape");
-    assert.equal(await head.locator("[data-tool]").count(), 3);
+    assert.deepEqual(await head.locator("[data-tool]").evaluateAll(nodes => nodes.map(n => n.dataset.tool)),
+      ["sidebar", "copy_over", "move_over", "sync", "queue", "inspector", "commands"]);
   });
 
   await runCase("Ordneranzeigenamen ändern nur Ansicht und Suche", "?keyboard=1&localized=1", async page => {
@@ -3306,6 +3462,7 @@ try {
     for (const platform of ["macos", "linux"]) {
       await page.evaluate(value => { document.documentElement.dataset.platform = value; }, platform);
       await page.setViewportSize({ width: 760, height: 480 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       const result = await page.locator(".window-head").evaluate(head => {
         const drag = head.querySelector(".window-drag-region").getBoundingClientRect();
         const atCenter = rect => document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -3419,9 +3576,9 @@ try {
     // Das absichtlich globale exakte Kürzel bleibt auch mit fokussierter
     // Pfadleiste erreichbar.
     await path.press("Control+I");
-    const information = page.getByRole("dialog", { name: /Informationen/ });
+    const information = page.getByRole("region", { name: /Informationen/ });
     await information.waitFor();
-    await information.getByRole("button", { name: "Schließen" }).click();
+    await page.locator("#inspector-close").click();
   });
 
   await runCase("Mount-Abfragefehler erhält Freigabe, Fehlergrund und gesunde Volumes", "?mountSpaceError=1", async page => {
@@ -3751,7 +3908,10 @@ try {
     ));
 
     const compactHeight = Math.round((await alpha.boundingBox()).height);
-    await panel.getByLabel("Normal", { exact: true }).check();
+    assert.equal(compactHeight, 27);
+    await panel.getByLabel("Luftig (35 px)", { exact: true }).check();
+    assert.equal(Math.round((await alpha.boundingBox()).height), 35);
+    await panel.getByLabel("Normal (31 px)", { exact: true }).check();
     await panel.getByLabel("L", { exact: true }).check();
     await panel.getByLabel("Abwechselnde Zeilenfarben", { exact: true }).check();
     await panel.getByLabel("Ordner fett darstellen", { exact: true }).uncheck();
@@ -3794,7 +3954,7 @@ try {
     await page.waitForFunction(() => document.querySelector('.pane[data-side="left"] .col-kind')?.hidden);
     assert.equal(await leftPane.locator(".row", { hasText: ".verborgen" }).count(), 0);
     await panel.getByLabel("Art", { exact: true }).check();
-    await panel.getByLabel("Normal", { exact: true }).check();
+    await panel.getByLabel("Normal (31 px)", { exact: true }).check();
     await panel.getByRole("button", { name: "Als Standard verwenden" }).click();
     await panel.getByText("Als Standard gespeichert.", { exact: true }).waitFor();
 
@@ -3851,6 +4011,7 @@ try {
           loadError: null,
           activeLanguage: "de",
           regionalLocale: "de-DE",
+          numericLocale: "de-DE",
           languageRestartRequired: true,
         };
         assert.deepEqual(after, snapshot);
@@ -4041,7 +4202,7 @@ try {
     await panel.getByLabel("Versteckte Dateien", { exact: true }).check();
     await page.waitForFunction(() => typeof window.__RELEASE_HIDDEN_LISTING__ === "function");
     await panel.getByLabel("Art", { exact: true }).check();
-    await panel.getByLabel("Normal", { exact: true }).check();
+    await panel.getByLabel("Normal (31 px)", { exact: true }).check();
     await panel.getByLabel("L", { exact: true }).check();
     await page.evaluate(() => window.__RELEASE_HIDDEN_LISTING__());
     await pane.locator(".row", { hasText: ".verborgen" }).waitFor();
@@ -4116,7 +4277,7 @@ try {
     assert.match(await size.getAttribute("title"), /Best Effort.*1000 Einträge/);
     await folder.click({ button: "right" });
     await page.locator("#context-menu").getByRole("menuitem", { name: /Informationen/ }).click();
-    const dialog = page.getByRole("dialog", { name: /Informationen · remote/ });
+    const dialog = page.getByRole("region", { name: /Informationen · remote/ });
     const sizeRow = dialog.getByText("Größe", { exact: true }).locator("..");
     assert.match(await sizeRow.innerText(), /≈ .*Best Effort/);
     assert.match(await dialog.innerText(), /Beobachtet: 4 Dateien/);
@@ -4210,7 +4371,7 @@ try {
     assert.equal(await folder.locator(".folder-size-value").count(), 0);
   });
 
-  await runCase("Informationsdialog erhält Fokus während laufender Größenmessung", "?keyboard=1&sizeDelay=1000", async page => {
+  await runCase("Datei-Informationen halten den Listenfokus während laufender Größenmessung", "?keyboard=1&sizeDelay=1000", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     await pane.getByRole("button", { name: "Darstellungsoptionen für die linke Pane" }).click();
     await pane.getByLabel("Lokale Ordner automatisch berechnen (global)", { exact: true }).check();
@@ -4218,10 +4379,11 @@ try {
     await pane.getByRole("button", { name: "Darstellungsoptionen für die linke Pane" }).click();
     await pane.locator('.row.dir', { hasText: "Bilder" }).click();
     await page.keyboard.press("ControlOrMeta+I");
-    const dialog = page.getByRole("dialog", { name: /Informationen · Bilder/ });
+    const dialog = page.getByRole("region", { name: /Informationen · Bilder/ });
     await dialog.waitFor();
     assert.equal(await dialog.getByRole("button", { name: /Berechn/ }).isDisabled(), true);
-    assert.equal(await dialog.evaluate(element => element.contains(document.activeElement)), true);
+    assert.equal(await page.locator(".pane.active .listing").evaluate(element => element === document.activeElement), true);
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
   });
@@ -4265,7 +4427,7 @@ try {
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Alpha.txt/ }).click();
       await page.keyboard.press("ControlOrMeta+I");
-      const dialog = page.getByRole("dialog", { name: /Informationen · Alpha.txt/ });
+      const dialog = page.getByRole("region", { name: /Informationen · Alpha.txt/ });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("888");
       await dialog.getByRole("button", { name: "Rechte anwenden" }).click();
@@ -4280,8 +4442,8 @@ try {
       assert.deepEqual(calls, [{ request: {
         requestId: calls[0].request.requestId, provider: "local", root: "/mock/quelle", names: ["Alpha.txt"], mode: "640", recursive: false, profileId: null, profileRevision: null,
       } }]);
-      await dialog.getByRole("button", { name: "Schließen" }).waitFor();
-      await page.waitForFunction(() => document.querySelector("#modal .modal").contains(document.activeElement));
+      await page.locator("#inspector-close").waitFor();
+      await page.waitForFunction(() => document.querySelector("#inspector").contains(document.activeElement));
       assert.equal(await dialog.locator(".file-info-permissions").evaluate(element => element.open), true);
       assert.equal(await pane.getByRole("option", { name: /Alpha.txt/ }).getAttribute("aria-selected"), "true");
       await page.evaluate(() => { window.__PERMISSION_UNCLEAR__ = true; });
@@ -4291,7 +4453,7 @@ try {
       assert.match(await dialog.getByText("Berechtigungen", { exact: true }).locator("..").innerText(), /—/);
       assert.equal(await dialog.locator(".file-info-permission-report img").count(), 0);
       assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), true);
-      await dialog.getByRole("button", { name: "Schließen" }).click();
+      await page.locator("#inspector-close").click();
       await dialog.waitFor({ state: "hidden" });
     });
   }
@@ -4323,7 +4485,7 @@ try {
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Bilder/ }).click();
       await page.keyboard.press("ControlOrMeta+I");
-      const dialog = page.getByRole("dialog", { name: "Informationen · Bilder" });
+      const dialog = page.getByRole("region", { name: "Informationen · Bilder" });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("750");
       const recursive = dialog.getByLabel("Auch auf alle enthaltenen Dateien und Ordner anwenden");
@@ -4351,6 +4513,42 @@ try {
     });
   }
 
+  await runCase("Dateieigenschaften bleiben nach Schließen des Inspektors abbrechbar", "?keyboard=1", async page => {
+    await page.evaluate(() => {
+      const original = window.__TAURI__.core.invoke;
+      window.__PROPERTY_CANCEL_CALLS__ = [];
+      window.__TAURI__.core.invoke = (command, args) => {
+        if (command === "change_file_permissions") {
+          window.__PROPERTY_REQUEST__ = args.request;
+          return new Promise(resolve => { window.__PROPERTY_RESOLVE__ = resolve; });
+        }
+        if (command === "cancel_file_property_edit") {
+          window.__PROPERTY_CANCEL_CALLS__.push(args.requestId);
+          window.__PROPERTY_RESOLVE__([]);
+          return Promise.resolve();
+        }
+        return original(command, args);
+      };
+    });
+    const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+    await pane.getByRole("option", { name: /Bilder/ }).click();
+    await page.keyboard.press("ControlOrMeta+I");
+    const info = page.getByRole("region", { name: "Informationen · Bilder" });
+    await info.locator(".file-info-permissions summary").click();
+    await info.getByLabel("Unix-Rechte (oktal)").fill("750");
+    await info.getByLabel("Auch auf alle enthaltenen Dateien und Ordner anwenden").check();
+    await info.getByRole("button", { name: "Rechte anwenden" }).click();
+    await page.locator("#inspector-close").click();
+    const path = page.locator('.pane[data-side="left"] .path');
+    await path.fill("/mock/leer");
+    await path.press("Enter");
+    await pane.getByText("Leerer Ordner", { exact: true }).waitFor();
+    await page.locator("#btn-cancel-property-edit").click();
+    await page.locator("#property-edit-progress").waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => window.__PROPERTY_CANCEL_CALLS__),
+      [await page.evaluate(() => window.__PROPERTY_REQUEST__.requestId)]);
+  });
+
   for (const theme of ["light", "dark"]) {
     await runCase(`Informationen ändern lokale Eigentümer und erhalten beide Entwürfe · ${theme}`, "?keyboard=1", async page => {
       await page.setViewportSize({ width: 390, height: 760 });
@@ -4370,7 +4568,7 @@ try {
       const pane = page.getByRole("listbox", { name: /Linke Dateiliste/ });
       await pane.getByRole("option", { name: /Beta.txt/ }).click();
       await page.keyboard.press("ControlOrMeta+I");
-      const dialog = page.getByRole("dialog", { name: "Informationen · Beta.txt" });
+      const dialog = page.getByRole("region", { name: "Informationen · Beta.txt" });
       await dialog.locator(".file-info-permissions summary").click();
       await dialog.getByLabel("Unix-Rechte (oktal)").fill("632");
       await dialog.locator(".file-info-owner summary").click();
@@ -4427,7 +4625,7 @@ try {
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
     await page.keyboard.press("ControlOrMeta+I");
-    const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
+    const dialog = page.getByRole("region", { name: "Informationen · Alpha.txt" });
     await dialog.locator(".file-info-owner summary").click();
     await dialog.getByLabel("Gruppe (Name oder GID)").fill("20");
     await dialog.getByRole("button", { name: "Eigentümer/Gruppe anwenden" }).click();
@@ -4449,12 +4647,13 @@ try {
         ? Promise.resolve([{ name: "Baum", changed: false, code: "outcome_unclear", message: "Prüfen" }])
         : original(command, args);
       window.__INFO_SIZE_UI__ = createFileInformationUi({ panes: { left: pane }, selectedEntries: () => [entry] });
-      window.__INFO_SIZE_UI__.open("left");
+      document.querySelector("#inspector").hidden = false;
+      window.__INFO_SIZE_UI__.open("left", document.querySelector("#inspector-body"));
       window.__INFO_SIZE_EVENT__ = () => window.__INFO_SIZE_UI__.onDirectorySizeChange("left", {
         ...entry, mode: 0o777, directorySize: { status: "complete", bytes: 42, files: 1, directories: 0, limitations: [] },
       });
     });
-    const dialog = page.getByRole("dialog", { name: "Informationen · Baum" });
+    const dialog = page.getByRole("region", { name: "Informationen · Baum" });
     await dialog.locator(".file-info-permissions summary").click();
     const input = dialog.getByLabel("Unix-Rechte (oktal)");
     await input.fill("600");
@@ -4478,7 +4677,7 @@ try {
     const menu = page.locator("#context-menu");
     await menu.getByRole("menuitem", { name: /Informationen/ }).click();
 
-    const dialog = page.getByRole("dialog", { name: /Informationen · Bilder/ });
+    const dialog = page.getByRole("region", { name: /Informationen · Bilder/ });
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /\/mock\/quelle\/Bilder/);
     assert.match(await dialog.innerText(), /rwxr-xr-x \(755\)/);
@@ -4488,7 +4687,7 @@ try {
     assert.equal(
       await dialog.evaluate(element => element.contains(document.activeElement)),
       true,
-      "Das Neurendern des Größenstatus darf den Fokus nicht aus dem Modal verlieren.",
+      "Das Neurendern des Größenstatus darf den Fokus nicht aus dem Inspektor verlieren.",
     );
     await sizeRow.getByRole("button", { name: "Neu berechnen", exact: true }).waitFor();
     assert.match(await sizeRow.innerText(), /4,10 KB \(4\.096 Byte\)/);
@@ -4496,7 +4695,7 @@ try {
       /2 Dateien · 1 Unterordner/);
     let state = await page.evaluate(() => window.__MOCK_DIRECTORY_SIZES__());
     assert.deepEqual(state.calls.at(-1).endpoint, { provider: "local", root: "/mock/quelle" });
-    await dialog.getByRole("button", { name: "Schließen" }).click();
+    await page.locator("#inspector-close").click();
 
     // Mehrfachauswahl bleibt eine gemeinsame, rein lesende Zusammenfassung. ⌘I
     // beziehungsweise Ctrl+I öffnet denselben Weg wie der Rechtsklick.
@@ -4504,7 +4703,7 @@ try {
     await file.click();
     await folder.click({ modifiers: ["ControlOrMeta"] });
     await page.keyboard.press("ControlOrMeta+I");
-    const multi = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
+    const multi = page.getByRole("region", { name: /Informationen · 2 Objekte/ });
     await multi.waitFor();
     assert.match(await multi.innerText(), /1 Datei · 1 Ordner/);
     assert.deepEqual(await multi.locator(".file-info-folders li > span:first-child").allTextContents(),
@@ -4513,7 +4712,7 @@ try {
       /Verschieden/);
     assert.match(await multi.getByText("Größe", { exact: true }).locator("..").innerText(),
       /4,10 KB \(4\.101 Byte\)/);
-    await multi.getByRole("button", { name: "Schließen" }).click();
+    await page.locator("#inspector-close").click();
 
     // Der native Darstellungseintrag öffnet dasselbe panegebundene Popover wie der
     // bisher schwer erkennbare Drei-Linien-Knopf.
@@ -4556,10 +4755,10 @@ try {
     assert.equal(await page.locator('.pane[data-side="right"] .listing-omissions-toggle').isVisible(), false);
     await row.click();
     await page.keyboard.press("ControlOrMeta+I");
-    const dialog = page.getByRole("dialog", { name: /Informationen · nutzbar.txt/ });
+    const dialog = page.getByRole("region", { name: /Informationen · nutzbar.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /7 Byte/);
-    await page.keyboard.press("Escape");
+    await page.locator("#inspector-close").click();
     const path = pane.locator(".path");
     await path.fill("/anderer-ordner");
     await path.press("Enter");
@@ -4613,29 +4812,32 @@ try {
       assert.equal((await pane.locator(".row .r-name").allTextContents()).at(-1), "Unbekannt.txt");
     }
     await unknown.click();
+    assert.match(await pane.locator(".count").innerText(), /1 ausgewählt · 1 Größe unbekannt$/);
     await page.keyboard.press("ControlOrMeta+I");
-    let dialog = page.getByRole("dialog", { name: /Informationen · Unbekannt.txt/ });
+    let dialog = page.getByRole("region", { name: /Informationen · Unbekannt.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /Größe nicht verfügbar/);
     assert.doesNotMatch(await dialog.innerText(), /0 Byte/);
-    await page.keyboard.press("Escape");
+    await page.locator("#inspector-close").click();
     await empty.click();
+    assert.match(await pane.locator(".count").innerText(), /1 ausgewählt · 0 Byte$/);
     await page.keyboard.press("ControlOrMeta+I");
-    dialog = page.getByRole("dialog", { name: /Informationen · Leer.txt/ });
+    dialog = page.getByRole("region", { name: /Informationen · Leer.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /0 Byte/);
-    await page.keyboard.press("Escape");
+    await page.locator("#inspector-close").click();
     await known.click();
     await unknown.click({ modifiers: ["ControlOrMeta"] });
+    assert.match(await pane.locator(".count").innerText(), /2 ausgewählt · 5 Byte · 1 Größe unbekannt$/);
     await page.keyboard.press("ControlOrMeta+I");
-    dialog = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
+    dialog = page.getByRole("region", { name: /Informationen · 2 Objekte/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /5 Byte bekannt · 1 Datei ohne Größenangabe/);
     assert.match(await dialog.locator(".file-info-folders").innerText(), /Unbekannt.txt\s+—/);
-    await page.keyboard.press("Escape");
+    await page.locator("#inspector-close").click();
     await pane.getByRole("option", { name: /Link.txt/ }).click();
     await page.keyboard.press("ControlOrMeta+I");
-    dialog = page.getByRole("dialog", { name: /Informationen · Link.txt/ });
+    dialog = page.getByRole("region", { name: /Informationen · Link.txt/ });
     await dialog.waitFor();
     assert.match(await dialog.getByText("Größe", { exact: true }).locator("..").innerText(), /Größe nicht verfügbar/);
   });
@@ -4648,8 +4850,9 @@ try {
     await folder.locator(".r-size").getByText(/≈/).waitFor();
     await folder.click();
     await pane.getByRole("option", { name: /Unbekannt.txt/ }).click({ modifiers: ["ControlOrMeta"] });
+    assert.match(await pane.locator(".count").innerText(), /2 ausgewählt · ≈ [^·]+ · 1 Größe unbekannt$/);
     await page.keyboard.press("ControlOrMeta+I");
-    const dialog = page.getByRole("dialog", { name: /Informationen · 2 Objekte/ });
+    const dialog = page.getByRole("region", { name: /Informationen · 2 Objekte/ });
     await dialog.waitFor();
     const summary = await dialog.getByText("Größe", { exact: true }).locator("..").innerText();
     assert.match(summary, /≈.*bekannt · Best Effort · 1 Datei ohne Größenangabe/);
@@ -4664,7 +4867,7 @@ try {
       const folder = page.locator('.pane[data-side="left"] .row.dir', { hasText: "remote" });
       await folder.click({ button: "right" });
       await page.locator("#context-menu").getByRole("menuitem", { name: /Informationen/ }).click();
-      const dialog = page.getByRole("dialog", { name: /Informationen · remote/ });
+      const dialog = page.getByRole("region", { name: /Informationen · remote/ });
       await dialog.locator(".file-info-permissions summary").click();
       assert.match(await dialog.locator(".file-info-permissions").innerText(), /Best Effort/);
       assert.equal(await dialog.locator(".file-info-owner").count(), 0);
@@ -4699,7 +4902,7 @@ try {
     });
     await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
     await page.keyboard.press("ControlOrMeta+I");
-    const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
+    const dialog = page.getByRole("region", { name: "Informationen · Alpha.txt" });
     await dialog.getByText("Gezielt nicht verfügbar").waitFor();
     assert.equal(await dialog.locator(".file-info-editor").count(), 0);
   });
@@ -4712,7 +4915,7 @@ try {
     await folder.click({ button: "right" });
     await page.locator("#context-menu").getByRole("menuitem", { name: /Informationen/ }).click();
 
-    const dialog = page.getByRole("dialog", { name: /Informationen · remote/ });
+    const dialog = page.getByRole("region", { name: /Informationen · remote/ });
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /FTPS · Mock-FTPS/);
     assert.match(await dialog.innerText(), /\/remote/);
@@ -4734,13 +4937,13 @@ try {
     assert.equal(state.calls.at(-1).sessionGeneration, 1);
   });
 
-  await runCase("Informationsdialog startet nach einem Pane-Wechsel keinen alten Größenlauf", "", async page => {
+  await runCase("Datei-Informationen starten nach einem Pane-Wechsel keinen alten Größenlauf", "", async page => {
     const pane = page.locator('.pane[data-side="left"]');
     await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
     const folder = pane.locator('.row.dir', { hasText: "remote" });
     await folder.click({ button: "right" });
     await page.locator("#context-menu").getByRole("menuitem", { name: /Informationen/ }).click();
-    const dialog = page.getByRole("dialog", { name: /Informationen · remote/ });
+    const dialog = page.getByRole("region", { name: /Informationen · remote/ });
     await dialog.waitFor();
 
     await page.evaluate(() => {
@@ -4750,7 +4953,7 @@ try {
       });
     });
     await pane.getByRole("option", { name: /Beispiel\.txt/ }).waitFor();
-    await dialog.getByRole("button", { name: "Berechnen", exact: true }).click();
+    await page.getByRole("region", { name: /Informationen · Beispiel/ }).waitFor();
     await dialog.waitFor({ state: "hidden" });
     const state = await page.evaluate(() => window.__MOCK_DIRECTORY_SIZES__());
     assert.equal(state.calls.length, 0);
@@ -4761,7 +4964,7 @@ try {
     const folder = pane.locator('.row.dir', { hasText: "Unvollständig" });
     await folder.click({ button: "right" });
     await page.locator("#context-menu").getByRole("menuitem", { name: /Informationen/ }).click();
-    const dialog = page.getByRole("dialog", { name: /Informationen · Unvollständig/ });
+    const dialog = page.getByRole("region", { name: /Informationen · Unvollständig/ });
     const sizeRow = dialog.getByText("Größe", { exact: true }).locator("..");
     await sizeRow.getByRole("button", { name: "Berechnen", exact: true }).click();
     await sizeRow.getByRole("button", { name: "Neu berechnen", exact: true }).waitFor();
@@ -5136,6 +5339,7 @@ try {
     });
     await page.locator("#btn-sync-simulate").click();
     await page.waitForFunction(() => window.__AP01_PLANS__.length === 1);
+    await openSyncOptions(page);
     await page.locator('#sync-compare-group [value="ContentHash"]').check();
     await page.waitForTimeout(200);
     await page.evaluate(() => window.__AP01_RELEASE_PLAN__());
@@ -5162,10 +5366,11 @@ try {
       });
       await page.locator("#btn-sync-simulate").click();
       await page.waitForFunction(() => window.__AP01_PLAN_COUNT__ === 1);
+      await openSyncOptions(page);
       await page.locator('#sync-compare-group [value="ContentHash"]').check();
       await page.waitForTimeout(200);
       if (destination === "Dateiansicht") await page.keyboard.press("Escape");
-      else await page.getByLabel("In beide Richtungen", { exact: true }).check();
+      else await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
       await page.evaluate(() => window.__AP01_RELEASE_PLAN__());
       await page.waitForTimeout(250);
       assert.equal(await page.evaluate(() => window.__AP01_PLAN_COUNT__), 1);
@@ -5176,15 +5381,23 @@ try {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
     const view = page.locator("#sync-view");
     await view.waitFor({ state: "visible" });
-    // Panes sind im Sync-Modus verdeckt; die Chips zeigen Quelle und Ziel.
+    // Die Endpunkte stehen an derselben Stelle wie in der Dateiansicht.
     assert.equal(await page.locator(".panes").isVisible(), false);
-    assert.match(await page.locator("#sync-source-path").innerText(), /quelle/);
-    assert.match(await page.locator("#sync-target-path").innerText(), /ziel/);
+    const route = view.getByRole("group", { name: "Von links nach rechts", exact: true }).filter({ has: page.locator(".sync-route-arrow") });
+    const left = route.locator('[data-pane-side="left"]');
+    const right = route.locator('[data-pane-side="right"]');
+    assert.match(await left.innerText(), /Links[\s\S]*Quelle[\s\S]*\/mock\/quelle/);
+    assert.match(await right.innerText(), /Rechts[\s\S]*Ziel[\s\S]*\/mock\/ziel/);
+    assert.equal(await route.locator(".sync-route-arrow").innerText(), "→");
+    assert.equal(await page.locator("#sync-compare-group").isVisible(), false);
     // Lokale Endpunkte planen automatisch; die Bilanz erscheint ohne Klick.
     await page.locator("#sync-summary .pill").first().waitFor();
     // Richtungswechsel tauscht die Rollen und plant erneut.
-    await page.getByLabel("Von rechts nach links").check();
-    assert.match(await page.locator("#sync-source-path").innerText(), /ziel/);
+    await page.getByRole("radio", { name: "Von rechts nach links", exact: true }).check();
+    const reverse = view.getByRole("group", { name: "Von rechts nach links", exact: true }).filter({ has: page.locator(".sync-route-arrow") });
+    assert.match(await reverse.locator('[data-pane-side="left"]').innerText(), /Links[\s\S]*Ziel[\s\S]*\/mock\/quelle/);
+    assert.match(await reverse.locator('[data-pane-side="right"]').innerText(), /Rechts[\s\S]*Quelle[\s\S]*\/mock\/ziel/);
+    assert.equal(await reverse.locator(".sync-route-arrow").innerText(), "←");
     // „Zusätzliche Zieldateien entfernen" schließt Aktualisieren sichtbar ein.
     await page.getByLabel("Zusätzliche Zieldateien entfernen").check();
     assert.equal(await page.getByLabel("Vorhandenes aktualisieren").isChecked(), true);
@@ -5218,6 +5431,7 @@ try {
       const preview = page.getByRole("button", { name: "Vorschau laden" });
       const report = page.locator("#sync-plan-exclusions");
       await page.locator("#sync-mirror").check();
+      await openSyncOptions(page);
       await field.fill("*.keep\n\ncache/**\n Name ");
       if (remote) await preview.click();
       await report.locator("summary").click();
@@ -5226,11 +5440,12 @@ try {
       assert.equal(await report.isVisible(), false);
       if (remote) await preview.click();
       await page.waitForFunction(() => window.__EXCLUDE_REQUESTS__.at(-1)?.patterns[0] === "*.tmp");
-      await page.getByLabel("In beide Richtungen", { exact: true }).check();
+      await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
       assert.equal(await field.isVisible(), false);
-      await page.getByLabel("Von links nach rechts", { exact: true }).check();
+      await page.getByRole("radio", { name: "Von links nach rechts", exact: true }).check();
       assert.equal(await field.inputValue(), "*.tmp");
       await field.fill("*.keep");
+      await openSyncOptions(page);
       await page.locator(remote ? "#btn-sync" : "#btn-real").click();
       const dialog = page.getByRole("dialog", { name: remote ? "Dateisync ausführen" : "Sync ausführen" });
       await dialog.locator(".sync-exclusion-report summary").click();
@@ -5263,10 +5478,14 @@ try {
     }, syncJob);
     await page.getByRole("button", { name: "Auftrag öffnen …", exact: true }).click();
     const open = page.getByRole("dialog", { name: "Gespeicherte Sync-Aufträge" });
-    assert.match(await open.innerText(), /Wöchentlich.*Quelle.*\/mock\/ziel.*Ziel.*\/mock\/ablage/s);
+    const route = open.getByRole("group", { name: "Von rechts nach links", exact: true });
+    assert.equal(await route.locator(".sync-route-arrow").innerText(), "←");
+    assert.match(await route.locator('[data-pane-side="left"]').innerText(), /Ziel[\s\S]*\/mock\/ablage/);
+    assert.match(await route.locator('[data-pane-side="right"]').innerText(), /Quelle[\s\S]*\/mock\/ziel/);
     await open.getByRole("button", { name: "Auftrag öffnen", exact: true }).click();
     await page.locator("#sync-job-current").filter({ hasText: "Wöchentlich" }).waitFor();
-    assert.equal(await page.getByLabel("Von rechts nach links", { exact: true }).isChecked(), true);
+    assert.equal(await page.getByRole("radio", { name: "Von rechts nach links", exact: true }).isChecked(), true);
+    await openSyncOptions(page);
     const filter = page.getByRole("textbox", { name: "Dateien und Ordner auslassen" });
     assert.equal(await filter.inputValue(), "*.keep");
     await page.waitForFunction(() => window.__SAVED_JOB_REQUESTS__.some(request => request.command === "plan_sync"
@@ -5366,11 +5585,11 @@ try {
       await page.waitForFunction(path => window.__MOCK_SCAN_CALLS__().some(call => call.path === path), `${root}/${side}`);
     }
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: /Bidirektional ·/ });
     await dialog.waitFor();
-    assert.deepEqual(await dialog.locator(".sync-bound-roots code").allTextContents(),
+    assert.deepEqual(await dialog.locator(".sync-route-path").allTextContents(),
       [`${root}/left`, `${root}/right`]);
     const geometry = await dialog.locator("#modal-body").evaluate(element => ({
       width: element.clientWidth, content: element.scrollWidth,
@@ -5396,7 +5615,7 @@ try {
       };
     });
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.waitForFunction(() => typeof window.__RELEASE_BIDI__ === "function");
     assert.equal(await page.evaluate(() => window.__MOCK_PREPARATION_ACTIONS__().pendingBidirectional), true);
@@ -5412,7 +5631,7 @@ try {
       .getByRole("button", { name: "Links behalten" }).click();
     const dialog = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /Links:.*\/mock\/ziel/s);
+    assert.equal(await dialog.locator('.sync-route-card[data-pane-side="left"] .sync-route-path').textContent(), "/mock/ziel");
     const calls = (await page.evaluate(() => window.__MOCK_PREPARATION_ACTIONS__())).calls;
     const last = calls.filter(call => call.command === "prepare_bidirectional_sync").at(-1);
     assert.equal(last.args.request.resolutions[0].decision.decision, "keep_right");
@@ -5512,29 +5731,120 @@ try {
     const list = page.getByRole("listbox", { name: "Geänderte Einträge im Planvergleich" });
     await list.getByRole("option").first().waitFor();
     assert.equal(await list.getByRole("option").count(), 5);
-    assert.match(await page.locator("#sync-comparison-categories").innerText(),
-      /2 hinzufügen · 1 aktualisieren · 1 sichern · 1 ausgelassen/);
+    const filters = page.locator("#sync-comparison-categories");
+    assert.deepEqual(await filters.getByRole("button").allTextContents(),
+      ["Alle (5)", "2 hinzufügen", "1 aktualisieren", "1 entfernen", "1 ausgelassen", "1 Metadatenhinweise"]);
+    await filters.getByRole("button", { name: "1 Metadatenhinweise" }).click();
+    const metadata = list.getByRole("option", { name: /Programm.*Quelle ist lesbar/ });
+    await metadata.waitFor();
+    assert.equal(await list.getByRole("option").count(), 1);
+    await filters.getByRole("button", { name: "1 aktualisieren" }).focus();
+    await page.keyboard.press("Space");
+    assert.equal(await filters.getByRole("button", { name: "1 aktualisieren" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await list.getByRole("option").count(), 1);
+    assert.match(await list.getByRole("option").getAttribute("aria-label"), /aktuell\.txt/);
+    await filters.getByRole("button", { name: "Alle (5)" }).click();
 
     const added = list.getByRole("option", { name: /Fotos\/neu\.jpg/ });
     assert.match(await added.locator('[data-side="source"]').innerText(), /Fotos[\s\S]*neu\.jpg/);
-    assert.match(await added.locator('[data-side="target"]').innerText(), /Nicht vorhanden[\s\S]*＋/);
+    assert.match(await added.locator('[data-side="target"]').innerText(), /Nicht vorhanden[\s\S]*Hinzufügen/);
     assert.equal(await added.locator('[data-side="target"]').getAttribute("class"), "sync-diff-side ghost");
 
     const updated = list.getByRole("option", { name: /aktuell\.txt/ });
     assert.match(await updated.locator('[data-side="source"]').innerText(), /8 B/);
-    assert.match(await updated.locator('[data-side="target"]').innerText(), /4 B[\s\S]*⟳/);
+    assert.match(await updated.locator('[data-side="target"]').innerText(), /4 B[\s\S]*Dateigröße unterscheidet sich[\s\S]*Aktualisieren/);
 
     const removed = list.getByRole("option", { name: /alt\.txt/ });
     assert.match(await removed.locator('[data-side="source"]').innerText(), /Nicht vorhanden/);
-    assert.match(await removed.locator('[data-side="target"]').innerText(), /sichern/);
+    assert.match(await removed.locator('[data-side="target"]').innerText(), /Nur im Ziel vorhanden[\s\S]*Entfernen/);
 
-    await list.focus();
+    await filters.getByRole("button").last().focus();
+    await page.keyboard.press("Tab");
     assert.notEqual(await list.evaluate(element => getComputedStyle(element).boxShadow), "none",
       "Tastaturfokus im Planvergleich muss sichtbar sein.");
     await page.keyboard.press("End");
     const selected = list.locator('[role="option"][aria-selected="true"]');
     assert.match(await selected.getAttribute("aria-label"), /konflikt: Sicher auslassen, keine Seite wird verändert/);
     assert.equal(await selected.getAttribute("aria-setsize"), "5");
+  });
+
+  await runCase("Planvergleich und Bestätigung behalten Links und Rechts bei rechts-nach-links", "?comparisonMixed", async page => {
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.getByRole("radio", { name: "Von rechts nach links", exact: true }).check();
+    const row = page.getByRole("option", { name: /aktuell\.txt/ });
+    await row.waitFor();
+    assert.equal(await row.locator('[data-pane-side="left"]').getAttribute("data-side"), "target");
+    assert.equal(await row.locator('[data-pane-side="right"]').getAttribute("data-side"), "source");
+    assert.equal(await page.locator("#sync-comparison-left").textContent(), "Links · Ziel");
+    assert.equal(await page.locator("#sync-comparison-right").textContent(), "Rechts · Quelle");
+    await page.locator("#btn-sync").click();
+    const dialog = page.getByRole("dialog");
+    const route = dialog.getByRole("group", { name: "Von rechts nach links" });
+    await route.waitFor();
+    assert.equal(await route.locator(".sync-route-arrow").innerText(), "←");
+    assert.match(await route.locator('[data-pane-side="left"]').innerText(), /Ziel[\s\S]*\/mock\/quelle/);
+    assert.match(await route.locator('[data-pane-side="right"]').innerText(), /Quelle[\s\S]*\/mock\/ziel/);
+    assert.match(await dialog.locator(".sync-start-count").innerText(), /Aktion/);
+    await dialog.getByRole("button", { name: "Abbrechen" }).click();
+  });
+
+  await runCase("Sync-Richtung zeigt Profil, Host und langen Remote-Pfad im schmalen Fenster", "", async page => {
+    await page.setViewportSize({ width: 650, height: 600 });
+    const pane = page.locator('.pane[data-side="right"]');
+    await pane.getByRole("listbox").focus();
+    await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
+    const path = "/Archiv/Jahresabschluss/" + "Projektname-mit-vielen-Zeichen-".repeat(4) + "/Dokumente";
+    await pane.locator(".path").fill(path);
+    await pane.locator(".path").press("Enter");
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.getByRole("radio", { name: "Von rechts nach links", exact: true }).check();
+
+    const sync = page.locator("#sync-view");
+    const route = sync.locator("#sync-route");
+    const source = route.locator('[data-pane-side="right"]');
+    const target = route.locator('[data-pane-side="left"]');
+    assert.match(await source.locator(".sync-route-connection").innerText(), /Mock-SFTP.*sftp.mock.test:22/);
+    assert.equal(await source.locator(".sync-route-path").textContent(), `/daten${path}`);
+    assert.equal(await route.locator(".sync-route-arrow").innerText(), "←");
+    assert.ok((await source.boundingBox()).x > (await target.boundingBox()).x);
+    assert.ok(await source.locator(".sync-route-path").evaluate(element => element.scrollWidth === element.clientWidth),
+      "Der lange Pfad bricht ohne horizontalen Überlauf um.");
+
+    await sync.getByRole("button", { name: "Vorschau laden" }).click();
+    await sync.locator("#sync-summary .pill").first().waitFor();
+    assert.equal(await source.locator(".sync-route-path").textContent(), `/daten${path}`);
+    await sync.locator("#btn-sync").click();
+    const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
+    const boundSource = dialog.locator('.sync-route-card[data-pane-side="right"]');
+    assert.match(await boundSource.locator(".sync-route-connection").innerText(), /Mock-SFTP.*sftp.mock.test:22/);
+    assert.equal(await boundSource.locator(".sync-route-path").textContent(), `/daten${path}`);
+    assert.equal(await dialog.locator(".sync-route-arrow").innerText(), "←");
+    await dialog.getByRole("button", { name: "Abbrechen" }).click();
+    assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length), 0);
+  });
+
+  await runCase("Bidirektionaler Sync zeigt Vorschau und startet erst nach eigener Bestätigung", "", async page => {
+    await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
+    await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
+    const view = page.locator("#sync-view");
+    await view.getByRole("button", { name: "Vorschau laden" }).click();
+    const preview = view.locator("#sync-bidi-preview");
+    await preview.waitFor();
+    assert.equal(await view.locator(".sync-route-arrow").innerText(), "↔");
+    assert.match(await preview.innerText(), /3 hinzufügen/);
+    const filter = preview.getByRole("button", { name: "3 hinzufügen", exact: true });
+    await filter.click();
+    assert.equal(await filter.getAttribute("aria-pressed"), "true");
+    assert.equal(await preview.locator('[data-sync-category="Add"]:visible').count(), 3);
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length), 0);
+    await view.locator("#btn-sync").click();
+    const confirmation = page.getByRole("dialog", { name: "Bidirektionalen Sync als Best Effort ausführen" });
+    await confirmation.waitFor();
+    assert.equal(await confirmation.locator(".sync-route-arrow").innerText(), "↔");
+    assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length), 0);
+    await confirmation.getByRole("button", { name: "Abbrechen" }).click();
   });
 
   await runCase("Planvergleich hält pfadgenaue Metadatenauslassungen sichtbar", "", async page => {
@@ -5557,6 +5867,81 @@ try {
     assert.match(await selected.innerText(), /Datei-05000\.txt/);
     assert.equal(await selected.getAttribute("aria-posinset"), "5000");
     assert.equal(await selected.getAttribute("aria-setsize"), "5000");
+  });
+
+  await runCase("Pane virtualisiert mittlere Listen und erhält überlappende Zeilen beim Scrollen", "?entries=1500", async page => {
+    const list = page.getByRole("listbox", { name: /Linke Dateiliste/ });
+    assert.equal(await list.getAttribute("data-virtualized"), "true");
+    assert.ok(await list.locator(".row").count() < 60);
+    const result = await list.evaluate(async element => {
+      const row = element.querySelector('[data-i="12"]');
+      const height = row.getBoundingClientRect().height;
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      let added = 0;
+      const observer = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node instanceof Element && node.matches(".row")) added += 1;
+        }
+      });
+      observer.observe(element, { childList: true });
+      for (let step = 1; step <= 20; step += 1) {
+        element.scrollTop = step * 10;
+        element.dispatchEvent(new Event("scroll"));
+      }
+      await frame();
+      await frame();
+      observer.disconnect();
+      return { added, height, reused: row === element.querySelector('[data-i="12"]') };
+    });
+    assert.equal(result.height, 27);
+    assert.equal(result.reused, true);
+    assert.ok(result.added > 0 && result.added <= 10, `${result.added} neu eingesetzte Zeilen`);
+  });
+
+  await runCase("Pane-Fußzeile zeigt freien Platz gegenüber und relative Daten mit vollständigem Tooltip", "?keyboard&mountSpaceError", async page => {
+    const left = page.locator('.pane[data-side="left"]');
+    const right = page.locator('.pane[data-side="right"]');
+    await page.evaluate(() => {
+      const invoke = window.__TAURI__.core.invoke;
+      const today = new Date();
+      today.setHours(9, 5, 0, 0);
+      const yesterday = new Date(today);
+      yesterday.setDate(yesterday.getDate() - 1);
+      window.__TAURI__.core.invoke = async (command, args) => {
+        const response = await invoke(command, args);
+        if (command === "scan_dir" && args.path === "/mock/quelle") {
+          const alpha = response.entries.find(entry => entry.name === "Alpha.txt");
+          alpha.mtime = today.getTime() / 1000;
+          alpha.created = yesterday.getTime() / 1000;
+        }
+        return response;
+      };
+      window.__MOCK_EMIT__("menu", "units_decimal");
+      window.__MOCK_EMIT__("menu", "refresh");
+    });
+    const date = left.locator('.row', { hasText: "Alpha.txt" }).locator(".r-date");
+    await date.filter({ hasText: /^Heute, 09:05$/ }).waitFor();
+    assert.match(await date.getAttribute("title"), /^\d{1,2}\. \p{L}+ \d{4} um 09:05$/u);
+    await left.getByRole("button", { name: "Darstellungsoptionen für die linke Pane" }).click();
+    const options = left.getByRole("dialog", { name: "Darstellung" });
+    await options.getByLabel("Erstellungsdatum", { exact: true }).check();
+    const created = left.locator('.row', { hasText: "Alpha.txt" }).locator(".r-created");
+    assert.match(await created.innerText(), /^Gestern, 09:05$/);
+    assert.match(await created.getAttribute("title"), /^\d{1,2}\. \p{L}+ \d{4} um 09:05$/u);
+    await options.getByLabel("Relatives Datum", { exact: true }).uncheck();
+    assert.doesNotMatch(await date.innerText(), /Heute/);
+    await left.locator(".view-options-toggle").click();
+
+    const space = left.locator(".pane-target-space");
+    assert.match(await space.innerText(), /Gegenüber 400,00 GB frei/);
+    const path = right.locator(".path");
+    await path.fill("/Volumes/Backup/Unterordner");
+    await path.press("Enter");
+    await space.filter({ hasText: /Gegenüber 500,00 MB frei/ }).waitFor();
+    assert.match(await space.getAttribute("title"), /Backup · \/Volumes\/Backup/);
+    await path.fill("/Volumes/Team");
+    await path.press("Enter");
+    await space.waitFor({ state: "hidden" });
   });
 
   await runCase("Virtualisierte Pane behält die aktive semantische Option beim Wegscrollen", "?entries=5000", async page => {
@@ -5644,6 +6029,7 @@ try {
       }, previews);
       if (content) await page.locator('#connection-list [data-protocol="sftp"][data-id="mock_sftp"]').click();
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+      await openSyncOptions(page);
       await page.locator(content ? "#btn-sync" : "#btn-real").click();
       const dialog = page.getByRole("dialog", { name: content ? "Dateisync ausführen" : "Sync ausführen" });
       const hint = content ? previews.content.limitations[0] : previews.legacy.scope_warnings[0];
@@ -5715,6 +6101,7 @@ try {
     await page.clock.install({ time: new Date("2026-10-19T12:00:00Z") });
     await page.clock.pauseAt(new Date("2026-10-19T12:00:01Z"));
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await page.locator("#sync-special").evaluate(element => { element.open = true; });
     await page.getByRole("button", { name: "Realmodus" }).dispatchEvent("click");
     const dialog = page.getByRole("dialog", { name: "Sync ausführen" });
     await dialog.waitFor();
@@ -5726,6 +6113,7 @@ try {
 
   await runCase("Sync-Wirkungsdialog ohne Phrase hält Fokus und verwirft mit Escape", "", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await openSyncOptions(page);
     const trigger = page.getByRole("button", { name: "Realmodus" });
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Sync ausführen" });
@@ -5754,6 +6142,7 @@ try {
         };
       }, theme);
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+      await openSyncOptions(page);
       await page.getByRole("button", { name: "Realmodus" }).click();
       const dialog = page.getByRole("dialog", { name: "Sync ausführen" });
       const warning = dialog.getByText(/HOME-Ziel:/);
@@ -5883,13 +6272,13 @@ try {
     await skip.check();
     await page.locator("#sync-preview-remote").click();
     await page.waitForFunction(() => window.__MOCK_CONTENT_SYNC_STATE__().pending);
-    await page.getByLabel("Von rechts nach links").check();
+    await page.getByRole("radio", { name: "Von rechts nach links", exact: true }).check();
     assert.equal(await skip.isChecked(), false);
     await page.waitForFunction(() => !window.__MOCK_CONTENT_SYNC_STATE__().pending);
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Lokalen Sync ausführen" }).waitFor();
     await page.keyboard.press("Escape");
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     assert.equal(await skip.isVisible(), false);
   });
 
@@ -5925,6 +6314,7 @@ try {
       };
       window.__MOCK_EMIT__("menu", "sync_mode");
     });
+    await openSyncOptions(page);
     await page.locator('#sync-metadata-group [value="NativeBestEffort"]').check();
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
@@ -5959,8 +6349,8 @@ try {
     ]);
     const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
     await dialog.waitFor();
-    assert.match(await dialog.innerText(), /smb:\/\/smb.invalid\/Team\/team\/eingang/);
-    assert.match(await dialog.innerText(), /smb:\/\/smb.invalid\/Team\/archiv\/2026/);
+    assert.match(await dialog.innerText(), /smb.invalid:445[\s\S]*\/Team\/team\/eingang/);
+    assert.match(await dialog.innerText(), /smb.invalid:445[\s\S]*\/Team\/archiv\/2026/);
     assert.match(await dialog.innerText(), /Darüberliegende Ordner.*Best Effort/);
     await page.keyboard.press("Escape");
     assert.equal(await page.evaluate(() => window.__DOPPELDECKER_MOCK_QUEUE__.entries.length), 0);
@@ -5999,6 +6389,9 @@ try {
     assert.match(await page.locator("#sync-metadata-note-title").innerText(), /Dateizeiten.*ausgelassen/);
     assert.match(await dialog.innerText(), /150 weitere Änderungen.*Planliste/s);
     assert.match(await dialog.innerText(), /150 weitere Metadatenhinweise.*Planliste/s);
+    const paths = dialog.locator(".sync-effect-paths");
+    assert.equal(await paths.evaluate(element => element.open), false);
+    await paths.locator("summary").click();
     assert.match(await dialog.innerText(), /Dateiversion ersetzen.*Dateizeit/s);
     assert.doesNotMatch(await dialog.innerText(), /UpdateFile|NormalMode|Mtime/);
     await page.keyboard.press("Escape");
@@ -6020,6 +6413,7 @@ try {
       await page.locator("#sync-mirror").check();
       assert.match(await page.locator("#sync-effects-group").innerText(), /Zusätzliche Zieldateien entfernen/);
       if (!large) {
+        await openSyncOptions(page);
         await page.locator('#sync-metadata-group [value="NativeBestEffort"]').check();
         assert.equal(await page.locator("#sync-mirror").isChecked(), true);
       }
@@ -6131,7 +6525,7 @@ try {
       assert.match(text, /7 Einträge werden dauerhaft entfernt/);
       assert.match(text, /2 alte Dateiversion\(en\) und 4 zusätzliche Einträge/);
       assert.match(text, /2 Metadatenhinweise/);
-      const roots = await dialog.locator(".real-grid .real-card").allTextContents();
+      const roots = await dialog.locator(".sync-route-card").allTextContents();
       assert.match(roots[0], mode === "vertauscht" ? /paar-rechts/ : /paar-links/);
       assert.match(roots[1], mode === "vertauscht" ? /paar-links/ : /paar-rechts/);
       const effectsSummary = dialog.getByText("Alle 24 Teilwirkungen", { exact: true });
@@ -6147,9 +6541,15 @@ try {
         assert.equal(await actionsSummary.evaluate(element => document.activeElement === element), true);
         await page.keyboard.press("Space");
         await page.keyboard.press("Tab");
-        assert.equal(await dialog.getByRole("button", { name: "Abbrechen" }).evaluate(element => document.activeElement === element), true);
-        await page.keyboard.press("Shift+Tab");
-        assert.equal(await actionsSummary.evaluate(element => document.activeElement === element), true);
+        const all = dialog.getByRole("button", { name: "Alle (55)", exact: true });
+        assert.equal(await all.evaluate(element => document.activeElement === element), true);
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Space");
+        const remove = dialog.getByRole("button", { name: "1 entfernen", exact: true });
+        assert.equal(await remove.getAttribute("aria-pressed"), "true");
+        assert.equal(await dialog.locator(".sync-bidi-plan [data-sync-category]:visible").count(), 1);
+        await all.click();
       } else {
         await effectsSummary.click();
         await actionsSummary.click();
@@ -6159,7 +6559,8 @@ try {
       const paths = await dialog.innerText();
       const sourceSide = mode === "vertauscht" ? "Rechts" : mode === "recovery-queue" ? "Paarseite links" : "Links";
       const targetSide = mode === "vertauscht" ? "Links" : mode === "recovery-queue" ? "Paarseite rechts" : "Rechts";
-      assert.ok(paths.includes(`${sourceSide}: konflikt-53/ä.txt → ${targetSide}: konflikt-53/ä-Kopie.txt`));
+      assert.ok(paths.includes(`${sourceSide} → ${targetSide}`));
+      assert.ok(paths.includes("konflikt-53/ä.txt → konflikt-53/ä-Kopie.txt"));
       assert.match(paths, /dauerhaft-entfernen.txt/);
       assert.doesNotMatch(paths, /Nicht darstellbarer Pfad/);
       if (process.env.DOPPELDECKER_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.DOPPELDECKER_SCREENSHOT_DIR}/forward-complete-${mode}.png` });
@@ -6184,7 +6585,10 @@ try {
           if (mode === "Update") await page.locator("#sync-update").check();
           await page.locator("#btn-sync").click();
           const dialog = page.getByRole("dialog", { name: "Dateisync ausführen" });
-          if (provider === "webdav") await dialog.getByText(direction === "upload" ? "Ziel · WebDAV" : "Quelle · WebDAV", { exact: true }).waitFor();
+          if (provider === "webdav") {
+            const effect = direction === "upload" ? "target" : "source";
+            await dialog.locator(`.sync-route-card[data-sync-role="${effect}"] .sync-route-connection`).filter({ hasText: "WebDAV" }).waitFor();
+          }
           await dialog.waitFor();
           assert.match(await dialog.innerText(), /Quelle.*Ziel.*Best Effort/s);
           assert.equal(await dialog.locator("input").count(), 0);
@@ -6579,8 +6983,8 @@ try {
     assert(width < 500, `Normaler Dialog ist ${width}px breit.`);
     await page.keyboard.press("Escape");
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "information"));
-    await page.getByRole("dialog", { name: /Informationen/ }).waitFor();
-    await page.getByRole("button", { name: "Schließen", exact: true }).click();
+    await page.getByRole("region", { name: /Informationen/ }).waitFor();
+    await page.locator("#inspector-close").click();
     await page.keyboard.press("F2");
     await page.getByRole("dialog", { name: "Umbenennen" }).waitFor();
     assert.equal(await page.locator("#modal .modal").getAttribute("class"), "modal");
@@ -8019,7 +8423,7 @@ try {
   await runCase("Bidirektionale Paarvorbereitung bleibt dauerhaft und abbrechbar", "", async page => {
     // Bidirektional ist im Sync-Modus die dritte Richtungsoption.
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     const dialog = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
     await dialog.waitFor();
@@ -8044,7 +8448,7 @@ try {
       document.querySelector('.pane[data-side="left"] .path')?.value === "/mock/ziel"
       && document.querySelector('.pane[data-side="right"] .path')?.value === "/mock/quelle");
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     assert.equal(await page.locator('.pane[data-side="left"] .path').inputValue(), "/mock/ziel");
     assert.equal(await page.locator('.pane[data-side="right"] .path').inputValue(), "/mock/quelle");
     await page.locator("#btn-sync").click();
@@ -8067,7 +8471,7 @@ try {
     await page.waitForFunction(() =>
       document.querySelector('.pane[data-side="left"] .path')?.value === "/mock/ziel");
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Konflikt 1 von 1" })
       .getByRole("button", { name: "Links behalten" }).click();
@@ -8086,7 +8490,7 @@ try {
 
   await runCase("Direkter bidirektionaler Lauf erlaubt Pane und Pfad bis zum Terminalevent", "?bidirectionalRunDelay=400", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" })
       .getByRole("button", { name: "Sync starten" }).click();
@@ -8148,7 +8552,7 @@ try {
 
   await runCase("Schneller Direct-Abschluss wird nicht nachträglich als laufend überschrieben", "?bidirectionalFastDoneBeforeResponse=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     await page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" })
       .getByRole("button", { name: "Sync starten" }).click();
@@ -8256,12 +8660,17 @@ try {
       await page.setViewportSize({ width: 800, height: 600 });
       await page.evaluate(async theme => (await import("/theme.js")).setTheme(theme, false), theme);
       await page.evaluate(() => { window.__MOCK_EMIT__("menu", "sync_mode"); });
+      await openSyncOptions(page);
       await page.getByLabel("Strikt", { exact: true }).check();
       await page.getByLabel("Vorhandenes aktualisieren", { exact: true }).check();
-      await page.getByLabel("In beide Richtungen", { exact: true }).check();
+      await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
       await page.locator("#btn-sync").click();
       const execution = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
       await execution.waitFor();
+      const direction = execution.getByRole("group", { name: "In beide Richtungen", exact: true });
+      assert.equal(await direction.locator(".sync-route-arrow").innerText(), "↔");
+      assert.match(await direction.locator('[data-pane-side="left"]').innerText(), /Links[\s\S]*\/mock\/quelle/);
+      assert.match(await direction.locator('[data-pane-side="right"]').innerText(), /Rechts[\s\S]*\/mock\/ziel/);
       const state = await page.evaluate(() => window.__MOCK_PREPARATION_ACTIONS__());
       const request = state.calls.find(call => call.command === "prepare_bidirectional_sync").args.request;
       assert.equal(Object.hasOwn(request, "options"), false, "Der bidirektionale Vertrag übernimmt keine einseitigen Optionen");
@@ -8272,7 +8681,7 @@ try {
       await page.locator("#sync-hint-text").filter({ hasText: /BLAKE3.*Portable/s }).waitFor();
       assert.match(await page.locator("#sync-metadata-note").innerText(), /Ein Sync ersetzt kein Backup/);
       if (process.env.SYNC_REVIEW_EVIDENCE_DIR) await page.screenshot({ path: `${process.env.SYNC_REVIEW_EVIDENCE_DIR}/bidi-options-${theme}.png` });
-      await page.getByLabel("Von links nach rechts", { exact: true }).check();
+      await page.getByRole("radio", { name: "Von links nach rechts", exact: true }).check();
       for (const id of ["sync-effects-group", "sync-compare-group", "sync-metadata-group", "sync-metadata-note-title", "btn-real"]) assert.equal(await page.locator(`#${id}`).isVisible(), true);
       assert.equal(await page.getByLabel("Strikt", { exact: true }).isChecked(), true);
       assert.equal(await page.getByLabel("Vorhandenes aktualisieren", { exact: true }).isChecked(), true);
@@ -8283,7 +8692,7 @@ try {
 
   await runCase("Bidirektionaler Start retryt nach Busy dieselbe Vorbereitung", "?bidirectionalRunFailsOnce=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await page.locator("#btn-sync").click();
       const execution = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
@@ -8305,7 +8714,7 @@ try {
 
   await runCase("Direkter bidirektionaler Fehler bleibt als erreichbares Queue-Recovery erhalten", "?bidirectionalDirectJournalFailure=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     const execution = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
     await execution.getByRole("button", { name: "Sync starten" }).click();
@@ -8318,7 +8727,7 @@ try {
 
   await runCase("Bidirektionaler Terminalfehler bietet nur den persistenten Queue-Abschluss an", "?bidirectionalTerminalCommitFailure=1", async page => {
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
-    await page.getByLabel("In beide Richtungen").check();
+    await page.getByRole("radio", { name: "In beide Richtungen", exact: true }).check();
     await page.locator("#btn-sync").click();
     const execution = page.getByRole("dialog", { name: "Bidirektional · quelle ↔ ziel" });
     await execution.getByRole("button", { name: "Sync starten" }).click();
@@ -9846,6 +10255,7 @@ try {
   await runCase("Realmodus-Aktionen bleiben bei 480 Pixel Höhe erreichbar", "", async page => {
     await page.setViewportSize({ width: 760, height: 480 });
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+    await openSyncOptions(page);
     await page.getByRole("button", { name: "Realmodus" }).click();
     const dialog = page.getByRole("dialog", { name: "Sync ausführen" });
     const lastAction = dialog.getByRole("button", { name: "Sync starten" });
@@ -10126,6 +10536,7 @@ try {
     assert.match(await note.innerText(), /Überträgt Inhalt, Änderungszeit und normale Rechte/);
     assert.match(await note.innerText(), /Ein Sync ersetzt kein Backup/);
     // Profilwechsel aktualisiert die erste Zeile.
+    await openSyncOptions(page);
     await page.locator('#sync-metadata-group input[value="NativeBestEffort"]').check();
     assert.match(await note.innerText(), /native Merkmale/);
     await page.keyboard.press("Escape");
@@ -10824,6 +11235,7 @@ try {
     await page.locator("#btn-sync-mode").click();
     await page.locator("#sync-mirror").check();
     await page.locator("#sync-skip-backup").check();
+    await openSyncOptions(page);
     await page.locator('input[value="NativeBestEffort"]').check();
     assert.ok(await page.locator("#sync-mirror").isChecked());
     await page.locator("#btn-sync-close").click();

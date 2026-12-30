@@ -140,6 +140,18 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         prefix: addTextField(t("tools.batchRename.field.prefix")),
         suffix: addTextField(t("tools.batchRename.field.suffix")),
       };
+      const metadata = document.createElement("select");
+      if (endpoint.provider === "local") {
+        const label = document.createElement("label");
+        label.textContent = t("work.metadataPrefix");
+        metadata.className = "modal-input";
+        metadata.name = "metadata";
+        for (const [value, title] of [
+          ["", t("work.noPrefix")], ["taken", t("work.taken")], ["artist", t("work.artist")],
+          ["album", t("work.album")], ["title", t("work.track")], ["date", t("work.trackDate")],
+        ]) metadata.add(new Option(title, value));
+        label.append(metadata); form.append(label);
+      }
       body.append(form);
       const extensionLabel = document.createElement("label"); extensionLabel.className = "batch-rename-extension";
       const extension = document.createElement("input"); extension.type = "checkbox"; extension.checked = true;
@@ -194,7 +206,7 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
       /** @param {string | null} id */
       const discard = id => { if (id) void invoke("discard_batch_rename", { planId: id }).catch(() => {}); };
       const updateControls = () => {
-        for (const field of [...Object.values(fields), extension, trimOuterSpaces, numbering]) field.disabled = running || stale;
+        for (const field of [...Object.values(fields), metadata, extension, trimOuterSpaces, numbering]) field.disabled = running || stale;
         numberingDetails.hidden = !numbering.checked;
         for (const field of numberingFields) field.disabled = running || stale || !numbering.checked;
         previewButton.disabled = preparing || running || stale;
@@ -236,8 +248,8 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
         generation += 1; discard(requestId); discard(planId); requestId = null; planId = null; completed = false; rows = []; renderRows();
         status.textContent = t("tools.batchRename.inputsChanged"); updateControls();
       };
-      for (const field of [...Object.values(fields), extension, trimOuterSpaces, numbering, ...numberingFields]) {
-        field.addEventListener(field === position ? "change" : "input", invalidate);
+      for (const field of [...Object.values(fields), metadata, extension, trimOuterSpaces, numbering, ...numberingFields]) {
+        field.addEventListener(field === position || field === metadata ? "change" : "input", invalidate);
       }
       const cancel = async () => {
         if (!running || !planId || cancelling) return;
@@ -293,7 +305,9 @@ export function createBatchRenameUi({ panes, selectedEntries, endpointFor, showD
           position: position.value === "after" ? "after" : "before",
         };
         try {
-          const request = /** @satisfies {BatchRenameRequest} */ ({ requestId: ownRequestId, endpoint, names, options });
+          const request = /** @satisfies {BatchRenameRequest} */ ({ requestId: ownRequestId, endpoint, names, options,
+            ...(metadata.value ? { metadata: /** @type {NonNullable<BatchRenameRequest["metadata"]>} */ (metadata.value) } : {}),
+          });
           const preview = await invoke("prepare_batch_rename", { request });
           if (closed || requestGeneration !== generation || !checkScope()) { discard(preview.planId); return; }
           if (preview.requestId !== ownRequestId) { discard(preview.planId); throw new Error(t("tools.batchRename.responseMismatch")); }

@@ -832,7 +832,7 @@
     Object.assign(plan, {
       copy_count: 4, update_count: 1, metadata_count: 0, delete_count: 0,
       skip_count: 0, source_count: demoSource.length, target_count: demoTarget.length, delete_bytes: 0,
-      bytes_to_transfer: demoBytes, hashed_files: 5, bytes_hashed: demoBytes,
+      bytes_to_transfer: demoBytes, hashed_files: 0, bytes_hashed: 0,
     });
     plan.metadata_report = {
       profile: "Portable", content_changes: 5, metadata_changes: 0,
@@ -1027,6 +1027,8 @@
     }));
     const identity = endpoint => endpoint.provider === "local" ? localIdentity(endpoint.root, 10) : providerIdentity(endpoint);
     preview.plan.left_root_identity = identity(request.left); preview.plan.right_root_identity = identity(request.right);
+    preview.effect_targets = preview.plan.conflicts ? [] : ["right", "left"];
+    if (preview.plan.conflicts) preview.stage_blocker = "Offene Konflikte";
     preview.effects = preview.plan.conflicts ? [] : [[request.left, request.right], [request.right, request.left]].map(([source, target]) => ({
       source_root: source.root, target_root: target.root, source_provider: source.provider, target_provider: target.provider,
       source_identity: identity(source), target_identity: identity(target),
@@ -1204,6 +1206,14 @@
       newWindowCalls.push(structuredClone(args));
       return `window-mock-${newWindowCalls.length}`;
     }
+    if (command === "inspect_storage") return {
+      caches: ["opened", "diff", "preview", "archive"].map(kind => ({
+        kind, usage: { Ok: { snapshots: 0, bytes: 0, expired: 0, unclassified: 0, truncated: false } },
+      })),
+      remoteEdits: 0,
+      queue: { reviewOperations: 0, tempPaths: 0, backupPaths: 0 },
+    };
+    if (command === "cleanup_storage_cache") return 0;
     if (command === "desktop_preferences") {
       return desktopPreferencesSnapshot(!desktopInitialized, desktopLoadError);
     }
@@ -1283,6 +1293,7 @@
         ? { left: demoLeftRoot, right: demoRightRoot }
         : { left: "/mock/quelle", right: "/mock/ziel" };
     }
+    if (command === "release_file_preview" || command === "file_preview_range_failure") return null;
     if (demoMode && command === "prepare_file_preview" && args.request.path === `${demoLeftRoot}/${demoNoteName}`) {
       return { bytes: demoNoteSize, content: { kind: "text", text: demoNote }, limitations: [] };
     }
@@ -1666,14 +1677,14 @@
       const ordered = [structuredClone(args.left), structuredClone(args.right)]
         .sort((left, right) => endpointKey(left).localeCompare(endpointKey(right)));
       const key = `${endpointKey(ordered[0])}\u0001${endpointKey(ordered[1])}`;
-      if (!bidirectionalPairs.has(key)) {
+      if (!args.previewOnly && !bidirectionalPairs.has(key)) {
         bidirectionalPairs.set(key, Array(16).fill(bidirectionalPairs.size + 6));
       }
       const name = endpoint => endpoint.root.split("/").filter(Boolean).at(-1)
         || (endpoint === ordered[0] ? "Links" : "Rechts");
       preparationActions.push({ command, args: structuredClone(args) });
       const pair = {
-        pairId: structuredClone(bidirectionalPairs.get(key)),
+        pairId: structuredClone(bidirectionalPairs.get(key) || Array(16).fill(91)),
         pairName: `${name(ordered[0])} ↔ ${name(ordered[1])}`,
         left: ordered[0],
         right: ordered[1],
@@ -1701,6 +1712,7 @@
       window.__MOCK_EMIT__("sync-preparation-done", null);
       if (before !== cancelSyncCalls) throw { code: "interrupted", message: "Bidirektionale Vorbereitung abgebrochen" };
       if (pendingForward) throw { code: "busy", message: "Forwardvorbereitung noch belegt" };
+      if (args.request.previewOnly) return structuredClone(forwardPreview(args.request));
       pendingForward = { request: structuredClone(args.request), preview: forwardPreview(args.request) };
       return structuredClone(pendingForward.preview);
     }
@@ -1782,6 +1794,7 @@
       if (pendingBidirectional) {
         throw { code: "busy", message: "Bidirektionale Mock-Vorbereitung ist noch belegt" };
       }
+      if (args.previewOnly) return structuredClone(bidirectionalPreview(args.request));
       pendingBidirectional = { request: structuredClone(args.request),
         preview: bidirectionalPreview(args.request) };
       return structuredClone(pendingBidirectional.preview);

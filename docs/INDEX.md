@@ -1,7 +1,12 @@
 # Dokumentationsindex
 
-Stand: 2026-11-18. Produktüberblick im [README](../README.de.md), offene Arbeit im
+Stand: 2026-12-30. Produktüberblick im [README](../README.de.md), offene Arbeit im
 [Backlog](../backlog.md). Dieser Index führt zu den jeweiligen Verträgen.
+
+## Einstieg
+
+- [Schnellstart mit Tastenkürzeln, NAS-Beispiel und Wiederherstellung](schnellstart.md) · [English](quick-start.md)
+- [Lokaler Delta-Sync und Messwerte](delta-sync.md)
 
 ## Produkt- und Releaseplanung
 
@@ -19,13 +24,19 @@ Stand: 2026-11-18. Produktüberblick im [README](../README.de.md), offene Arbeit
 - [Preview 0.1.127](release-notes-0.1.127.md)
 - [Preview 0.1.126](release-notes-0.1.126.md)
 - [Preview 0.1.125](release-notes-0.1.125.md)
+- [Version 1.2.0](release-notes-1.2.0.md)
 - [Version 1.1.1](release-notes-1.1.1.md)
 - [Version 1.1.0](release-notes-1.1.0.md)
 - [Weitere Entwicklung](release-notes-next.md)
 - [Signierte Updates](update-design.md)
+
+## Bedienung und Dateiarbeit
+
 - [Einstellungen, Sitzung und Dateivergleich](settings-session-diff.md)
+- [Lokale Dateianalyse, Duplikate und Größen](function-audit.md#lokale-dateianalyse)
+- [Speicherverwaltung](settings-session-diff.md#speicherverwaltung)
 - [Integrierte Dateivorschau](file-preview.md)
-- [Rekursive Namenssuche](name-search.md)
+- [Rekursive Suche](name-search.md)
 - [Stapelumbenennung](batch-rename.md)
 - [Lokale ZIP-Erzeugung](archive-pack.md)
 - [ZIP zu einem entfernten Ziel](remote-pack.md)

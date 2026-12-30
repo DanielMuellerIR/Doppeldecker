@@ -390,6 +390,11 @@ export function createConnectionsUi({
       profileId: profile.id,
       profileRevision: profile.revision,
       profileName: profile.name,
+      connectionHost: profile.connection.host,
+      connectionPort: profile.connection.port,
+      connectionOrigin: profile.connection.origin,
+      connectionRoot: profile.connection.requested_root,
+      connectionShare: profile.connection.share,
       securityStatus: ftp?.label === "FTP"
         ? "plaintext"
         : profile.connection.certificate_policy === "unverified_certificate"

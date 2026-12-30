@@ -30,6 +30,72 @@ fn canonical_tempdir() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
+fn ntfs_history_rejects_a_version_change_within_one_second() {
+    use doppeldecker_core::file_history::NameChange;
+    use filetime::{set_file_mtime, FileTime};
+
+    let (_temp, root) = canonical_tempdir();
+    let sandbox = Some(root.clone());
+    let original = root.join("original.txt");
+    let current = root.join("current.txt");
+    std::fs::write(&original, b"Original").unwrap();
+    set_file_mtime(&original, FileTime::from_unix_time(1_600_000_000, 100_000_000)).unwrap();
+
+    let movement = NameChange::capture(&original, &current, &sandbox).unwrap();
+    std::fs::rename(&original, &current).unwrap();
+    let undo = movement.confirmed().unwrap();
+    set_file_mtime(&current, FileTime::from_unix_time(1_600_000_000, 200_000_000)).unwrap();
+
+    assert!(undo.restore(&sandbox).is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"Original");
+    assert!(!original.try_exists().unwrap());
+}
+
+#[test]
+fn ntfs_history_and_checksum_across_directories() {
+    use doppeldecker_core::file_analysis::{analyze_files, AnalysisResult};
+    use doppeldecker_core::file_history::NameChange;
+
+    let (_tmp, root) = canonical_tempdir();
+    let sandbox = Some(root.clone());
+    let other = root.join("Ziel");
+    std::fs::create_dir(&other).unwrap();
+    let from = root.join("Prüfung.txt");
+    let to = other.join("Prüfung.txt");
+    std::fs::write(&from, b"Original").unwrap();
+    let change = NameChange::capture(&from, &to, &sandbox).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    let undo = change.confirmed().unwrap();
+
+    // Ohne erhöhten Zugriff ist das Flushen des Ordners auf NTFS nicht
+    // garantiert. Der verifizierte Rückweg muss trotzdem gelingen.
+    undo.restore(&sandbox).unwrap();
+    assert_eq!(std::fs::read(&from).unwrap(), b"Original");
+    assert!(!to.try_exists().unwrap());
+
+    let change = NameChange::capture(&from, &to, &sandbox).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    let undo = change.confirmed().unwrap();
+    std::fs::write(&from, b"Anders!!").unwrap();
+    assert!(undo.restore(&sandbox).is_err());
+    let request = serde_json::from_value(serde_json::json!({
+        "mode": "checksum",
+        "files": [
+            {"parent": root, "name": "Prüfung.txt"},
+            {"parent": other, "name": "Prüfung.txt"},
+        ],
+    }))
+    .unwrap();
+    let result = analyze_files(request, Some(&root), &Cancel::new(), &mut |_| {}).unwrap();
+    assert!(matches!(
+        result,
+        AnalysisResult::Checksum { equal: false, .. }
+    ));
+    assert_eq!(std::fs::read(&to).unwrap(), b"Original");
+    assert_eq!(std::fs::read(&from).unwrap(), b"Anders!!");
+}
+
+#[test]
 fn ntfs_handle_relative_crud_noreplace_lock_and_typeswap() {
     let (_tmp, root) = canonical_tempdir();
     let vfs = LocalVfs::rooted(&root).expect("rooted LocalVfs");

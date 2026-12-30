@@ -604,6 +604,9 @@ pub(crate) fn invalidate_remote_profile(
     protocol: RemoteProfileProtocol,
     profile_id: &str,
 ) {
+    if let Some(hub) = app.try_state::<crate::preview_stream::Hub>() {
+        hub.invalidate(protocol, profile_id);
+    }
     let windows: Vec<_> = state
         .windows
         .lock_recover()
@@ -1025,6 +1028,7 @@ window_state! {
             /// Danach lebt der aktuelle Pane-Zustand ausschließlich im jeweiligen Fenster.
             pub(crate) initial_panes: Mutex<Option<crate::window_commands::WindowStartState>>,
             pub(crate) active_cancel: Mutex<Option<Cancel>>,
+            pub(crate) name_changes: Mutex<crate::file_history::History>,
             pub(crate) resumable_copy_preparation: Mutex<crate::file_commands::ResumePreparationSlot>,
             /// Auch ein bereits entfernter Queueeintrag kann noch lokale Daten bereinigen.
             /// Dieser Zähler blockiert nur Schließen/Beenden, nicht andere Dateiaktionen.
@@ -1939,7 +1943,13 @@ pub(crate) fn start_queue_worker(app: tauri::AppHandle, label: String) {
                 crate::operation_events::OperationViewContext::for_entry(&config_dir, &entry);
             let _ = emit_to_window_label(&app, &label, "operation-context", &context);
             emit_queue_snapshot(&app, &label, &queue);
+            let change = crate::file_history::before_move(&entry.operation);
             let terminal = execute_queue_entry(&app, &label, &queue, entry, &cancel, &context);
+            if matches!(&terminal.outcome, QueueTerminalOutcome::FileDone(stats)
+                if !stats.cancelled && stats.skipped == 0 && stats.retained_source_paths.is_empty())
+            {
+                crate::file_history::remember(&state, change);
+            }
             finish_queue_entry_in_order(
                 || {
                     state.active_cancel.lock_recover().take();

@@ -209,9 +209,9 @@ export function formatEntryDate(seconds, stage = 3, relative = false, now = new 
     /** @param {Date} value */
     const dayStart = value => new Date(value.getFullYear(), value.getMonth(), value.getDate());
     const days = Math.round((dayStart(now).getTime() - dayStart(date).getTime()) / 86_400_000);
-    if (days === 0) return t("date.relative.today", { time });
-    if (days === 1) return t("date.relative.yesterday", { time });
-    if (days === -1) return t("date.relative.tomorrow", { time });
+    if (days === 0) return stage <= 1 ? t("date.relative.today.short") : t("date.relative.today", { time });
+    if (days === 1) return stage <= 1 ? t("date.relative.yesterday.short") : t("date.relative.yesterday", { time });
+    if (days === -1) return stage <= 1 ? t("date.relative.tomorrow.short") : t("date.relative.tomorrow", { time });
   }
 
   if (isGermanRegional) {

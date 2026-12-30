@@ -21,6 +21,8 @@ pub(crate) struct DirListing {
     parent: Option<String>,
     entries: Vec<BrowserEntry>,
     display_names: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_duplicate_names: Option<Vec<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -149,10 +151,45 @@ fn standardverzeichnisse_serialisieren_beide_pane_pfade() {
 }
 
 #[tauri::command]
-pub(crate) async fn scan_dir(path: String, show_hidden: bool) -> Result<DirListing, AppError> {
-    tauri::async_runtime::spawn_blocking(move || scan_local_directory(&path, show_hidden))
-        .await
-        .map_err(|error| AppError::new("app", error.to_string()))?
+pub(crate) async fn scan_dir(
+    path: String,
+    show_hidden: bool,
+    duplicate_handoff: Option<doppeldecker_core::file_analysis::DuplicateHandoffRequest>,
+) -> Result<DirListing, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut listing = scan_local_directory(&path, show_hidden)?;
+        if let Some(handoff) = duplicate_handoff {
+            let sandbox = sandbox_root()?;
+            let verified: std::collections::HashMap<_, _> =
+                doppeldecker_core::file_analysis::verify_duplicate_handoff(
+                    handoff,
+                    sandbox.as_deref(),
+                    &Cancel::new(),
+                )?
+                .into_iter()
+                .collect();
+            let parent = Path::new(&listing.path);
+            listing.verified_duplicate_names = Some(
+                listing
+                    .entries
+                    .iter()
+                    .filter_map(|item| {
+                        let entry = &item.entry;
+                        (item.safely_decoded
+                            && entry.is_file
+                            && !entry.is_symlink
+                            && verified.get(&parent.join(&entry.name)).copied()
+                                == entry.object_id()
+                            && entry.object_id().is_some())
+                        .then(|| entry.name.clone())
+                    })
+                    .collect(),
+            );
+        }
+        Ok(listing)
+    })
+    .await
+    .map_err(|error| AppError::new("app", error.to_string()))?
 }
 
 fn scan_local_directory(path: &str, show_hidden: bool) -> Result<DirListing, AppError> {
@@ -198,6 +235,7 @@ fn scan_local_directory(path: &str, show_hidden: bool) -> Result<DirListing, App
     let display_names = Vec::new();
     Ok(DirListing {
         display_names,
+        verified_duplicate_names: None,
         path: absolute.to_string_lossy().into_owned(),
         parent,
         entries,

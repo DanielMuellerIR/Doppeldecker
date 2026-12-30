@@ -559,6 +559,10 @@ fn parse_volume_guid(final_path: &str) -> Option<[u8; 16]> {
 }
 
 fn query_final_guid_path(handle: &OwnedHandle) -> Option<String> {
+    query_final_path(handle, VOLUME_NAME_GUID)
+}
+
+fn query_final_path(handle: &OwnedHandle, flags: u32) -> Option<String> {
     let mut buf = vec![0u16; 512];
     loop {
         // SAFETY: buf hat ausreichende Kapazität.
@@ -567,7 +571,7 @@ fn query_final_guid_path(handle: &OwnedHandle) -> Option<String> {
                 handle.as_raw_handle() as HANDLE,
                 buf.as_mut_ptr(),
                 buf.len() as u32,
-                VOLUME_NAME_GUID,
+                flags,
             )
         };
         if len == 0 {
@@ -1456,6 +1460,27 @@ impl RootHandle {
         Ok(File::from(handle))
     }
 
+    pub(crate) fn live_path(&self) -> Option<PathBuf> {
+        query_final_path(&self.directory, 0).map(PathBuf::from)
+    }
+
+    /// Prüfung und Löschung benutzen dasselbe Windows-Handle.
+    pub(crate) fn unlink_child_version(
+        &self,
+        name: &OsStr,
+        expected: &crate::local_read::FileVersion,
+    ) -> io::Result<()> {
+        let handle = open_child_for_delete(&self.directory, name, false)?;
+        let file = File::from(handle.try_clone()?);
+        if &crate::local_read::FileVersion::from_file(&file)? != expected {
+            return Err(io::Error::other(tr(
+                "Datei wurde ausgetauscht",
+                "File was replaced",
+            )));
+        }
+        delete_open_handle(&handle)
+    }
+
     pub(crate) fn unlink_child(&self, name: &OsStr) -> io::Result<()> {
         let handle = open_child_for_delete(&self.directory, name, false)?;
         delete_open_handle(&handle)
@@ -2138,12 +2163,21 @@ fn reopen_dir_for_enum(dir: &OwnedHandle) -> io::Result<OwnedHandle> {
 }
 
 fn enumerate_dir_handle(dir: &OwnedHandle) -> io::Result<Vec<(OsString, bool)>> {
+    enumerate_dir_handle_checked(dir, None, usize::MAX)
+}
+
+fn enumerate_dir_handle_checked(
+    dir: &OwnedHandle,
+    cancel: Option<&crate::Cancel>,
+    limit: usize,
+) -> io::Result<Vec<(OsString, bool)>> {
     let fresh_enum = reopen_dir_for_enum(dir)?;
     let mut names = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut use_extd = true;
     let mut first = true;
     loop {
+        check_listing_cancel(cancel)?;
         let info_class = match (use_extd, first) {
             (true, true) => FileIdExtdDirectoryRestartInfo,
             (true, false) => FileIdExtdDirectoryInfo,
@@ -2261,6 +2295,9 @@ fn enumerate_dir_handle(dir: &OwnedHandle) -> io::Result<Vec<(OsString, bool)>> 
                 let os_name = OsString::from_wide(&wide);
                 let safe_utf8 = String::from_utf16(&wide).is_ok();
                 names.push((os_name, safe_utf8));
+                if names.len() == limit {
+                    return Ok(names);
+                }
             }
             if next_offset == 0 {
                 break;
@@ -2298,11 +2335,35 @@ fn enumerate_dir_handle(dir: &OwnedHandle) -> io::Result<Vec<(OsString, bool)>> 
 }
 
 fn list_entries_from(root: Option<&RootHandle>, path: &Path) -> io::Result<Vec<ProofListEntry>> {
+    list_entries_checked(root, path, None, usize::MAX)
+}
+
+fn check_listing_cancel(cancel: Option<&crate::Cancel>) -> io::Result<()> {
+    if cancel.is_some_and(crate::Cancel::is_cancelled) {
+        return Err(crate::coded_error(
+            io::ErrorKind::Interrupted,
+            crate::ErrorCode::Interrupted,
+            tr(
+                "Verzeichnisauflistung abgebrochen",
+                "Directory listing canceled",
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn list_entries_checked(
+    root: Option<&RootHandle>,
+    path: &Path,
+    cancel: Option<&crate::Cancel>,
+    limit: usize,
+) -> io::Result<Vec<ProofListEntry>> {
     // Frisches Verzeichnishandle öffnen, damit der interne Enumerationscursor bei 0 beginnt.
     let dir = open_dir_nofollow_from(root, path, false)?;
-    let items = enumerate_dir_handle(&dir)?;
+    let items = enumerate_dir_handle_checked(&dir, cancel, limit)?;
     let mut entries = Vec::with_capacity(items.len());
     for (os_name, safe_utf8) in items {
+        check_listing_cancel(cancel)?;
         let raw_name = if let Some(s) = os_name.to_str() {
             s.as_bytes().to_vec()
         } else {
@@ -2407,6 +2468,15 @@ pub(crate) fn list_upload_beneath(
         ));
     }
     list_complete_beneath(root, path)
+}
+
+pub(crate) fn list_analysis_entries(
+    root: &RootHandle,
+    path: &Path,
+    cancel: &crate::Cancel,
+    limit: usize,
+) -> io::Result<Vec<ProofListEntry>> {
+    list_entries_checked(Some(root), path, Some(cancel), limit)
 }
 
 pub(crate) fn observed_entry_is_hidden(
@@ -3090,6 +3160,20 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
 
 pub(crate) fn open_read_beneath(root: &RootHandle, path: &Path) -> io::Result<File> {
     open_read_from(Some(root), path)
+}
+
+pub(crate) fn open_analysis_file(root: &RootHandle, path: &Path) -> io::Result<File> {
+    let file = open_read_beneath(root, path)?;
+    if crate::os_io::file_handle_identity(&file)?.volume != root.bound_identity().device {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            tr(
+                "Datei liegt auf einem anderen Volume",
+                "File is on a different volume",
+            ),
+        ));
+    }
+    Ok(file)
 }
 
 /// Prüft eine Datei handle-relativ unterhalb eines gehaltenen Ordners ohne
@@ -3952,6 +4036,51 @@ pub(crate) fn rename_between(
     let (to_parent, to_name) = open_parent_from(to_root, to)?;
     let source = open_source_for_rename(&from_parent, &from_name)?;
     rename_open_source(&source, &to_parent, &to_name, mode)
+}
+
+pub(crate) fn history_entry_version(
+    root: &RootHandle,
+    path: &Path,
+    expected: &Entry,
+) -> io::Result<crate::os_io::FileVersionStamp> {
+    let handle = open_entry_nofollow_from(Some(root), path, FILE_READ_ATTRIBUTES | SYNCHRONIZE)?;
+    let entry = entry_from_handle(expected.name.clone(), &handle)?;
+    if !crate::file_history::matches(&entry, expected) {
+        return Err(crate::file_history::changed());
+    }
+    crate::os_io::file_version_stamp(&File::from(handle))
+}
+
+pub(crate) fn rename_history_entry(
+    from_root: &RootHandle,
+    from: &Path,
+    to_root: &RootHandle,
+    to: &Path,
+    expected: &Entry,
+    version: crate::os_io::FileVersionStamp,
+) -> io::Result<()> {
+    let (from_parent, from_name) = open_parent_from(Some(from_root), from)?;
+    let (to_parent, to_name) = open_parent_from(Some(to_root), to)?;
+    // Bis zum Rename weder einen offenen Writer/anderen Rename-Besitzer
+    // akzeptieren noch einem neuen Schreibzugriff den geprüften Stand öffnen.
+    let source = nt_open_relative(
+        from_parent.as_raw_handle() as HANDLE,
+        &from_name,
+        DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        0,
+        FILE_SHARE_READ,
+        FILE_OPEN,
+        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+    )?;
+    // Dieselbe Handle-Referenz prüfen und umbenennen. Ein nachträglicher
+    // Austausch des Namens darf die Operation nicht auf ein Ersatzobjekt lenken.
+    let actual = entry_from_handle(from_name.to_string_lossy().into_owned(), &source)?;
+    if !crate::file_history::matches(&actual, expected)
+        || crate::os_io::file_version_stamp(&File::from(source.try_clone()?))? != version
+    {
+        return Err(crate::file_history::changed());
+    }
+    rename_open_source(&source, &to_parent, &to_name, LocalRenameMode::NoReplace)
 }
 
 pub(crate) fn rename_type_entry(

@@ -1,41 +1,128 @@
 //! Lesende rekursive Namenssuche mit sichtbarer Teilbilanz und begrenztem Aufwand.
 //!
 //! Ein Reader darf keine beobachteten Symlinks betreten. Treffer sind beobachtete
-//! Namen, keine dauerhaften Identitätsbelege für spätere Dateiaktionen. Die Suche
-//! öffnet keine Dateiinhalte und besitzt weder Queue noch Mutationsfreigabe.
+//! Namen, keine dauerhaften Identitätsbelege für spätere Dateiaktionen. Die
+//! optionale Inhaltssuche liest reguläre Dateien mit eigenem Lesebudget.
 
+mod content;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::i18n::{is_en, tr};
+use crate::sync::exclude::wildcard_component_matches;
 use crate::vfs::CompleteDirectoryListing;
 use crate::{coded_error, error_code, Cancel, Entry, ErrorCode, SftpVfs, Vfs};
+pub use content::{ContentSearchReader, NameSearchContentSource};
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameSearchKind {
+    #[default]
+    Any,
+    File,
+    Folder,
+    Link,
+    Other,
+}
+
+impl NameSearchKind {
+    fn of(entry: &Entry) -> Self {
+        if entry.is_symlink {
+            Self::Link
+        } else if entry.is_dir {
+            Self::Folder
+        } else if entry.is_file {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NameSearchOptions {
+    #[serde(default)]
     pub query: String,
+    #[serde(default)]
+    pub wildcard: bool,
     #[serde(default)]
     pub case_sensitive: bool,
     #[serde(default)]
     pub include_hidden: bool,
+    #[serde(default)]
+    pub kind: NameSearchKind,
+    pub min_bytes: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub modified_from: Option<i64>,
+    /// Exklusive obere Grenze, damit der letzte gewählte Tag vollständig zählt.
+    pub modified_before: Option<i64>,
+    pub content: Option<String>,
 }
 
 impl NameSearchOptions {
     pub fn validate(&self) -> io::Result<()> {
-        if self.query.trim().is_empty() || self.query.len() > 1024 || self.query.contains('\0') {
+        let content_valid = self.content.as_deref().is_none_or(|value| {
+            !value.trim().is_empty() && value.len() <= 1024 && !value.contains('\0')
+        });
+        let has_size = self.min_bytes.is_some() || self.max_bytes.is_some();
+        let has_date = self.modified_from.is_some() || self.modified_before.is_some();
+        if self.query.len() > 1024 || self.query.contains('\0') || !content_valid {
             return Err(coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
                 tr(
-                    "Die Namenssuche braucht 1 bis 1024 Bytes Suchtext ohne NUL-Zeichen",
-                    "Name search requires 1 to 1024 bytes of search text without NUL characters",
+                    "Suchtext darf höchstens 1024 Bytes und kein NUL-Zeichen enthalten",
+                    "Search text must be at most 1024 bytes and contain no NUL characters",
                 ),
             ));
         }
+        if self.query.trim().is_empty()
+            && self.kind == NameSearchKind::Any
+            && !has_size
+            && !has_date
+            && self.content.is_none()
+        {
+            return Err(invalid_filter(tr(
+                "Mindestens ein Suchkriterium ist erforderlich",
+                "Enter at least one search criterion",
+            )));
+        }
+        if self
+            .min_bytes
+            .zip(self.max_bytes)
+            .is_some_and(|(min, max)| min > max)
+            || self
+                .modified_from
+                .zip(self.modified_before)
+                .is_some_and(|(from, before)| from >= before)
+        {
+            return Err(invalid_filter(tr(
+                "Die Untergrenze der Suche liegt über der Obergrenze",
+                "The lower search bound is above the upper bound",
+            )));
+        }
+        if (has_size || self.content.is_some())
+            && !matches!(self.kind, NameSearchKind::Any | NameSearchKind::File)
+        {
+            return Err(invalid_filter(tr(
+                "Größen- und Inhaltsfilter gelten für reguläre Dateien",
+                "Size and content filters apply to regular files",
+            )));
+        }
         Ok(())
     }
+}
+
+fn invalid_filter(message: &str) -> io::Error {
+    coded_error(
+        io::ErrorKind::InvalidInput,
+        ErrorCode::InvalidInput,
+        message,
+    )
 }
 
 /// Feste technische Grenzen des ersten Schnitts. Jedes Erreichen beendet den Lauf
@@ -92,6 +179,35 @@ pub struct NameSearchHit {
     pub relative_path: PathBuf,
     pub is_dir: bool,
     pub is_symlink: bool,
+    pub observation: NameSearchObservation,
+}
+
+/// Vergleichsmerkmale aus dem Listing, einschließlich lokal beobachteter
+/// Identität. IDs reisen als Text, weil JavaScript große Dateisystem-IDs rundet.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct NameSearchObservation {
+    pub kind: NameSearchKind,
+    pub size: Option<String>,
+    pub mtime: Option<i64>,
+    device: Option<String>,
+    inode: Option<String>,
+    inode_high: Option<String>,
+    provider_version: Option<String>,
+}
+
+impl NameSearchObservation {
+    fn from_entry(entry: &Entry, size_known: bool, provider_token: Option<&[u8]>) -> Self {
+        let kind = NameSearchKind::of(entry);
+        Self {
+            kind,
+            size: (kind == NameSearchKind::File && size_known).then(|| entry.size.to_string()),
+            mtime: entry.mtime,
+            device: entry.device.map(|value| value.to_string()),
+            inode: entry.inode.map(|value| value.to_string()),
+            inode_high: entry.inode_high.map(|value| value.to_string()),
+            provider_version: provider_token.map(|token| blake3::hash(token).to_hex().to_string()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -113,9 +229,17 @@ pub struct NameSearchUpdate {
 
 #[derive(Clone)]
 pub struct NameSearchListing {
-    pub entries: Vec<(Entry, bool)>,
+    pub entries: Vec<NameSearchListedEntry>,
     pub complete: bool,
     pub omissions: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct NameSearchListedEntry {
+    pub entry: Entry,
+    pub safely_decoded: bool,
+    pub size_known: bool,
+    pub provider_token: Option<Vec<u8>>,
 }
 
 impl From<CompleteDirectoryListing> for NameSearchListing {
@@ -124,7 +248,12 @@ impl From<CompleteDirectoryListing> for NameSearchListing {
             entries: listing
                 .entries
                 .into_iter()
-                .map(|item| (item.entry, item.safely_decoded))
+                .map(|item| NameSearchListedEntry {
+                    entry: item.entry,
+                    safely_decoded: item.safely_decoded,
+                    size_known: true,
+                    provider_token: item.provider_token,
+                })
                 .collect(),
             complete: listing.complete,
             omissions: Vec::new(),
@@ -139,6 +268,23 @@ pub trait NameSearchReader {
     /// Ein Listing ist eine einzelne blockierende Provideranfrage. Abbruch wird
     /// mindestens davor/danach geprüft; er beendet keinen fremden Netzwerkaufruf.
     fn read_directory(&self, path: &Path, cancel: &Cancel) -> io::Result<NameSearchListing>;
+
+    fn read_file(
+        &self,
+        _path: &Path,
+        _entry: &Entry,
+        _provider_token: Option<&[u8]>,
+        _cancel: &Cancel,
+    ) -> io::Result<Vec<u8>> {
+        Err(coded_error(
+            io::ErrorKind::Unsupported,
+            ErrorCode::Unsupported,
+            tr(
+                "Der Provider bietet keine gebundene Inhaltslesung",
+                "This provider cannot open a bound content reader",
+            ),
+        ))
+    }
 }
 
 pub struct VfsNameSearchReader<'a>(pub &'a dyn Vfs);
@@ -189,7 +335,12 @@ impl NameSearchReader for SftpNameSearchReader<'_> {
             entries: listing
                 .entries
                 .into_iter()
-                .map(|item| (item.entry, item.safely_decoded))
+                .map(|item| NameSearchListedEntry {
+                    entry: item.entry,
+                    safely_decoded: item.safely_decoded,
+                    size_known: item.size_known,
+                    provider_token: None,
+                })
                 .collect(),
             complete: true,
             omissions: listing
@@ -219,6 +370,173 @@ fn comparable_name(name: &str, case_sensitive: bool) -> String {
         normalized.to_lowercase()
     }
 }
+
+#[derive(serde::Deserialize)]
+pub struct NameSearchSelection {
+    pub parent: PathBuf,
+    pub name: String,
+    pub observation: NameSearchObservation,
+}
+
+/// Prüft ausgewählte Treffer gegen neue vollständige Elternlistings. Die
+/// anschließende Dateioperation muss ihre eigenen Quellen- und Konfliktbelege binden.
+pub fn verify_search_hits(
+    reader: &dyn NameSearchReader,
+    root: &Path,
+    hits: &[NameSearchSelection],
+    cancel: &Cancel,
+) -> io::Result<()> {
+    let limits = NameSearchLimits::default();
+    if hits.is_empty()
+        || hits.len() as u64 > limits.hits
+        || hits
+            .iter()
+            .map(|hit| hit.parent.as_os_str().len().saturating_add(hit.name.len()))
+            .fold(0usize, usize::saturating_add)
+            > limits.path_bytes
+    {
+        return Err(invalid_filter(tr(
+            "Ungültige Anzahl oder Länge der Suchpfade",
+            "Invalid number or length of search result paths",
+        )));
+    }
+    let mut groups = BTreeMap::<&Path, BTreeMap<&str, &NameSearchObservation>>::new();
+    for hit in hits {
+        if !safe_name(&hit.name)
+            || hit.parent.strip_prefix(root).is_err()
+            || hit
+                .parent
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err(invalid_filter(tr(
+                "Trefferpfad liegt außerhalb des Suchorts",
+                "Search result path is outside the search root",
+            )));
+        }
+        let group = groups.entry(&hit.parent).or_default();
+        if group.insert(&hit.name, &hit.observation).is_some() {
+            return Err(invalid_filter(tr(
+                "Suchtreffer mehrfach ausgewählt",
+                "Search result selected more than once",
+            )));
+        }
+    }
+    let check_cancel = || {
+        if cancel.is_cancelled() {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    };
+    for (parent, expected) in groups {
+        check_cancel()?;
+        let listing = reader.read_directory(parent, cancel)?;
+        check_cancel()?;
+        let mut verified = BTreeSet::new();
+        for NameSearchListedEntry {
+            entry,
+            safely_decoded,
+            size_known,
+            provider_token,
+        } in listing.entries
+        {
+            let Some(observation) = expected.get(entry.name.as_str()) else {
+                continue;
+            };
+            if !safely_decoded
+                || !listing.complete
+                || &NameSearchObservation::from_entry(&entry, size_known, provider_token.as_deref())
+                    != *observation
+                || !verified.insert(entry.name.clone())
+            {
+                return Err(stale_hit(&parent.join(&entry.name)));
+            }
+        }
+        if let Some(name) = expected.keys().find(|name| !verified.contains(**name)) {
+            return Err(stale_hit(&parent.join(name)));
+        }
+    }
+    Ok(())
+}
+
+fn stale_hit(path: &Path) -> io::Error {
+    let message = if is_en() {
+        format!(
+            "Search result changed or is no longer available: {}",
+            path.display()
+        )
+    } else {
+        format!(
+            "Suchtreffer hat sich geändert oder ist nicht mehr verfügbar: {}",
+            path.display()
+        )
+    };
+    coded_error(io::ErrorKind::Interrupted, ErrorCode::PlanDrift, message)
+}
+
+fn matches_metadata(
+    entry: &Entry,
+    size_known: bool,
+    options: &NameSearchOptions,
+) -> io::Result<bool> {
+    let kind = NameSearchKind::of(entry);
+    if options.kind != NameSearchKind::Any && options.kind != kind {
+        return Ok(false);
+    }
+    if options.min_bytes.is_some() || options.max_bytes.is_some() || options.content.is_some() {
+        if kind != NameSearchKind::File {
+            return Ok(false);
+        }
+        if !size_known {
+            return Err(coded_error(
+                io::ErrorKind::Unsupported,
+                ErrorCode::Unsupported,
+                tr("Dateigröße fehlt", "File size is unavailable"),
+            ));
+        }
+    }
+    if options.min_bytes.is_some_and(|min| entry.size < min)
+        || options.max_bytes.is_some_and(|max| entry.size > max)
+    {
+        return Ok(false);
+    }
+    if options.modified_from.is_some() || options.modified_before.is_some() {
+        let mtime = entry.mtime.ok_or_else(|| {
+            coded_error(
+                io::ErrorKind::Unsupported,
+                ErrorCode::Unsupported,
+                tr("Änderungszeit fehlt", "Modification time is unavailable"),
+            )
+        })?;
+        if options.modified_from.is_some_and(|from| mtime < from)
+            || options
+                .modified_before
+                .is_some_and(|before| mtime >= before)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn matches_content(bytes: &[u8], needle: &str, case_sensitive: bool) -> io::Result<bool> {
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or_else(|| {
+            coded_error(
+                io::ErrorKind::Unsupported,
+                ErrorCode::Unsupported,
+                tr("Datei ist kein UTF-8-Text", "File is not UTF-8 text"),
+            )
+        })?;
+    Ok(comparable_name(text, case_sensitive).contains(needle))
+}
+
+pub const NAME_SEARCH_MAX_CONTENT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CONTENT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_CONTENT_FILES: u64 = 2_500;
 
 /// Iterativer Tiefenscan; der Stack und die übertragenen Resultate sind begrenzt.
 /// Der Reader liefert weiterhin jeweils ein ganzes Providerlisting. Dessen eigene
@@ -252,7 +570,17 @@ pub fn search_names(
             ),
         ));
     }
-    let needle = comparable_name(&options.query, options.case_sensitive);
+    let needle = if options.query.trim().is_empty() {
+        String::new()
+    } else {
+        comparable_name(&options.query, options.case_sensitive)
+    };
+    let content_needle = options
+        .content
+        .as_deref()
+        .map(|value| comparable_name(value, options.case_sensitive));
+    let mut content_bytes = 0;
+    let mut content_files = 0;
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut pending_bytes = root.as_os_str().len();
     let mut hit_bytes = 0usize;
@@ -316,7 +644,13 @@ pub fn search_names(
                         message,
                     );
                 }
-                for (entry, safely_decoded) in listing.entries {
+                for NameSearchListedEntry {
+                    entry,
+                    safely_decoded,
+                    size_known,
+                    provider_token,
+                } in listing.entries
+                {
                     if cancel.is_cancelled() {
                         break;
                     }
@@ -345,10 +679,19 @@ pub fn search_names(
                         );
                         continue;
                     }
-                    let candidate = comparable_name(&entry.name, options.case_sensitive);
-                    let matches = candidate.contains(&needle);
-                    let is_hidden = if !options.include_hidden || matches {
-                        match reader.entry_is_hidden(&directory.join(&entry.name), &entry) {
+                    let path = directory.join(&entry.name);
+                    let name_matches = if needle.is_empty() {
+                        true
+                    } else {
+                        let candidate = comparable_name(&entry.name, options.case_sensitive);
+                        if options.wildcard {
+                            wildcard_component_matches(&needle, &candidate)
+                        } else {
+                            candidate.contains(&needle)
+                        }
+                    };
+                    let is_hidden = if !options.include_hidden || name_matches {
+                        match reader.entry_is_hidden(&path, &entry) {
                             Ok(value) => value,
                             Err(error) => {
                                 update.stats.skipped += 1;
@@ -356,7 +699,7 @@ pub fn search_names(
                                     &mut update,
                                     &mut reported_issues,
                                     limits.issues,
-                                    &directory.join(&entry.name),
+                                    &path,
                                     error_code(&error),
                                     error.to_string(),
                                 );
@@ -368,6 +711,82 @@ pub fn search_names(
                     };
                     if !options.include_hidden && is_hidden {
                         continue;
+                    }
+                    let mut matches = false;
+                    if name_matches {
+                        let check = matches_metadata(&entry, size_known, options);
+                        let check = match (check, content_needle.as_deref()) {
+                            (Ok(true), Some(needle)) => {
+                                if entry.size > NAME_SEARCH_MAX_CONTENT_FILE_BYTES {
+                                    Err(coded_error(
+                                        io::ErrorKind::Unsupported,
+                                        ErrorCode::Unsupported,
+                                        tr(
+                                            "Inhaltsprüfung auf 2 MiB je Datei begrenzt",
+                                            "Content checks are limited to 2 MiB per file",
+                                        ),
+                                    ))
+                                } else {
+                                    // Der zusätzliche Byteversuch deckt ab, dass eine Datei
+                                    // nach ihrem Listing wachsen oder der Provider mehr Daten melden kann.
+                                    let read_budget = entry.size + 1;
+                                    if content_files >= MAX_CONTENT_FILES
+                                        || content_bytes + read_budget > MAX_CONTENT_BYTES
+                                    {
+                                        limited = Some(
+                                            tr(
+                                                "Lesebudget für die Inhaltssuche erreicht",
+                                                "Content search read budget reached",
+                                            )
+                                            .into(),
+                                        );
+                                        break;
+                                    }
+                                    content_files += 1;
+                                    content_bytes += read_budget;
+                                    // Auch innerhalb eines großen Ordners prüft die Fensterbindung
+                                    // zwischen Dateilesevorgängen, ob die Sitzung noch dieselbe ist.
+                                    on_update(&update);
+                                    update.hits.clear();
+                                    update.issues.clear();
+                                    if cancel.is_cancelled() {
+                                        break;
+                                    }
+                                    let result = reader
+                                        .read_file(&path, &entry, provider_token.as_deref(), cancel)
+                                        .and_then(|bytes| {
+                                            matches_content(&bytes, needle, options.case_sensitive)
+                                        });
+                                    if cancel.is_cancelled() {
+                                        break;
+                                    }
+                                    result
+                                }
+                            }
+                            (check, _) => check,
+                        };
+                        match check {
+                            Ok(value) => matches = value,
+                            Err(error) => {
+                                update.stats.skipped += 1;
+                                let code = error_code(&error);
+                                record_issue(
+                                    &mut update,
+                                    &mut reported_issues,
+                                    limits.issues,
+                                    &path,
+                                    code,
+                                    error.to_string(),
+                                );
+                                if matches!(
+                                    code,
+                                    ErrorCode::ConnectionLost | ErrorCode::Interrupted
+                                ) {
+                                    fatal = true;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     if matches {
                         let bytes = directory
@@ -397,6 +816,11 @@ pub fn search_names(
                             name: entry.name.clone(),
                             is_dir: entry.is_dir,
                             is_symlink: entry.is_symlink,
+                            observation: NameSearchObservation::from_entry(
+                                &entry,
+                                size_known,
+                                provider_token.as_deref(),
+                            ),
                         });
                         if update.stats.hits >= limits.hits {
                             limited = Some(if is_en() {
@@ -408,7 +832,7 @@ pub fn search_names(
                         }
                     }
                     if entry.is_dir && !entry.is_symlink {
-                        let child = directory.join(&entry.name);
+                        let child = path;
                         let bytes = child.as_os_str().len();
                         if depth >= limits.depth
                             || pending.len() >= limits.pending_directories
@@ -493,6 +917,177 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
+    fn muster_groesse_datum_und_inhalt_werden_gemeinsam_gefiltert() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("Unterordner")).unwrap();
+        for (name, data, modified) in [
+            ("Unterordner/AB1.TXT", "Café", 200),
+            ("andere.txt", "Café", 200),
+            ("AB2.txt", "Café, zu lang", 200),
+            ("AB3.txt", "Café", 201),
+            ("AB4.txt", "Mokka", 200),
+        ] {
+            std::fs::write(root.join(name), data).unwrap();
+            filetime::set_file_mtime(
+                root.join(name),
+                filetime::FileTime::from_unix_time(modified, 0),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("AB5.txt"), [0xff; 5]).unwrap();
+        filetime::set_file_mtime(
+            root.join("AB5.txt"),
+            filetime::FileTime::from_unix_time(200, 0),
+        )
+        .unwrap();
+        let vfs = LocalVfs::new();
+        let listing = VfsNameSearchReader(&vfs);
+        let reader = ContentSearchReader {
+            listing: &listing,
+            source: &NameSearchContentSource::Local,
+        };
+        let mut updates = Vec::new();
+        search_names(
+            &reader,
+            &root,
+            &NameSearchOptions {
+                query: "ab?.txt".into(),
+                wildcard: true,
+                kind: NameSearchKind::File,
+                min_bytes: Some(5),
+                max_bytes: Some(5),
+                modified_from: Some(200),
+                modified_before: Some(201),
+                content: Some("CAFE\u{301}".into()),
+                ..Default::default()
+            },
+            NameSearchLimits::default(),
+            &Cancel::new(),
+            &mut |update| updates.push(update.clone()),
+        )
+        .unwrap();
+        let hits: Vec<_> = updates.iter().flat_map(|update| &update.hits).collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].relative_path, Path::new("Unterordner/AB1.TXT"));
+        assert_eq!(hits[0].observation.size.as_deref(), Some("5"));
+        assert_eq!(updates.last().unwrap().status, NameSearchStatus::Partial);
+        assert_eq!(updates.last().unwrap().stats.skipped, 1);
+        assert!(updates
+            .iter()
+            .flat_map(|update| &update.issues)
+            .any(|issue| issue.path.ends_with("AB5.txt") && issue.code == ErrorCode::Unsupported));
+    }
+
+    #[test]
+    fn unbekannte_dateigroesse_zaehlt_nicht_als_null_byte() {
+        let reader = ScriptedReader {
+            entries: vec![NameSearchListedEntry {
+                entry: entry("ohne-groesse.txt", false),
+                safely_decoded: true,
+                size_known: false,
+                provider_token: None,
+            }],
+            complete: true,
+            calls: Mutex::new(Vec::new()),
+        };
+        let mut updates = Vec::new();
+        search_names(
+            &reader,
+            Path::new("/root"),
+            &NameSearchOptions {
+                max_bytes: Some(0),
+                ..Default::default()
+            },
+            NameSearchLimits::default(),
+            &Cancel::new(),
+            &mut |update| updates.push(update.clone()),
+        )
+        .unwrap();
+        let terminal = updates.last().unwrap();
+        assert_eq!(terminal.status, NameSearchStatus::Partial);
+        assert_eq!(terminal.stats.hits, 0);
+        assert_eq!(terminal.stats.skipped, 1);
+    }
+
+    #[test]
+    fn trefferpruefung_verwendet_provider_version_und_haelt_bei_abbruch_an() {
+        let listing = entry("treffer.txt", false);
+        let observation = NameSearchObservation::from_entry(&listing, true, Some(b"erste Version"));
+        let reader = ScriptedReader {
+            entries: vec![NameSearchListedEntry {
+                entry: listing,
+                safely_decoded: true,
+                size_known: true,
+                provider_token: Some(b"andere Version".to_vec()),
+            }],
+            complete: true,
+            calls: Mutex::new(Vec::new()),
+        };
+        let root = Path::new("/root");
+        let hit = NameSearchSelection {
+            parent: root.to_path_buf(),
+            name: "treffer.txt".into(),
+            observation,
+        };
+        let cancel = Cancel::new();
+        assert_eq!(
+            error_code(
+                &verify_search_hits(&reader, root, std::slice::from_ref(&hit), &cancel)
+                    .unwrap_err()
+            ),
+            ErrorCode::PlanDrift
+        );
+        let requests = reader.calls.lock().unwrap().len();
+        cancel.cancel();
+        assert_eq!(
+            error_code(&verify_search_hits(&reader, root, &[hit], &cancel).unwrap_err()),
+            ErrorCode::Interrupted
+        );
+        assert_eq!(reader.calls.lock().unwrap().len(), requests);
+    }
+
+    #[test]
+    fn trefferpruefung_verwirft_geaenderte_und_ausserhalb_liegende_dateien() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path().canonicalize().unwrap();
+        let path = root.join("treffer.txt");
+        std::fs::write(&path, "vorher").unwrap();
+        let vfs = LocalVfs::new();
+        let reader = VfsNameSearchReader(&vfs);
+        let mut selected = NameSearchSelection {
+            parent: root.clone(),
+            name: "treffer.txt".into(),
+            observation: NameSearchObservation::from_entry(&vfs.stat(&path).unwrap(), true, None),
+        };
+        verify_search_hits(
+            &reader,
+            &root,
+            std::slice::from_ref(&selected),
+            &Cancel::new(),
+        )
+        .unwrap();
+        std::fs::write(&path, "nachher").unwrap();
+        let stale = verify_search_hits(
+            &reader,
+            &root,
+            std::slice::from_ref(&selected),
+            &Cancel::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error_code(&stale), ErrorCode::PlanDrift);
+        selected.parent = root.join("..");
+        let outside = verify_search_hits(
+            &reader,
+            &root,
+            std::slice::from_ref(&selected),
+            &Cancel::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error_code(&outside), ErrorCode::InvalidInput);
+    }
+
+    #[test]
     fn unicode_normalisierung_findet_den_unveraenderten_originalnamen() {
         let tree = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tree.path()).unwrap();
@@ -512,6 +1107,7 @@ mod tests {
                     query: query.into(),
                     case_sensitive,
                     include_hidden: false,
+                    ..Default::default()
                 },
                 NameSearchLimits::default(),
                 &Cancel::new(),
@@ -539,6 +1135,7 @@ mod tests {
                 query: query.into(),
                 case_sensitive: false,
                 include_hidden: false,
+                ..Default::default()
             },
             limits,
             cancel,
@@ -685,7 +1282,8 @@ mod tests {
                 &NameSearchOptions {
                     query: query.into(),
                     case_sensitive: false,
-                    include_hidden: false
+                    include_hidden: false,
+                    ..Default::default()
                 },
                 NameSearchLimits::default(),
                 &cancel,
@@ -696,7 +1294,7 @@ mod tests {
         assert!(reader.calls.lock().unwrap().is_empty());
     }
     struct ScriptedReader {
-        entries: Vec<(Entry, bool)>,
+        entries: Vec<NameSearchListedEntry>,
         complete: bool,
         calls: Mutex<Vec<PathBuf>>,
     }
@@ -718,6 +1316,15 @@ mod tests {
             }
         }
     }
+    fn listed(entry: Entry, safely_decoded: bool) -> NameSearchListedEntry {
+        NameSearchListedEntry {
+            entry,
+            safely_decoded,
+            size_known: true,
+            provider_token: None,
+        }
+    }
+
     fn entry(name: &str, is_dir: bool) -> Entry {
         Entry {
             name: name.into(),
@@ -741,9 +1348,9 @@ mod tests {
     fn unsichere_namen_und_listingluecken_bleiben_begrenzt_sichtbar() {
         let reader = ScriptedReader {
             entries: vec![
-                (entry("../escape", true), true),
-                (entry("nicht-dekodiert", true), false),
-                (entry("sichtbar", true), true),
+                listed(entry("../escape", true), true),
+                listed(entry("nicht-dekodiert", true), false),
+                listed(entry("sichtbar", true), true),
             ],
             complete: false,
             calls: Mutex::new(Vec::new()),
@@ -795,8 +1402,8 @@ mod tests {
         ] {
             let reader = ScriptedReader {
                 entries: vec![
-                    (entry("ordner1", true), true),
-                    (entry("ordner2", true), true),
+                    listed(entry("ordner1", true), true),
+                    listed(entry("ordner2", true), true),
                 ],
                 complete: true,
                 calls: Mutex::new(Vec::new()),
@@ -855,7 +1462,7 @@ mod tests {
         impl NameSearchReader for EndlessReader {
             fn read_directory(&self, _: &Path, _: &Cancel) -> io::Result<NameSearchListing> {
                 Ok(NameSearchListing {
-                    entries: vec![(entry("kind", true), true)],
+                    entries: vec![listed(entry("kind", true), true)],
                     complete: true,
                     omissions: vec![],
                 })

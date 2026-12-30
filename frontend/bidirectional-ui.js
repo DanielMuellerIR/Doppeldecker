@@ -1,8 +1,11 @@
-import { confirmForwardBidirectional } from "./forward-bidirectional-ui.js";
+import { confirmForwardBidirectional, forwardSyncImpactHtml } from "./forward-bidirectional-ui.js";
 import { conflictChoiceModal } from "./conflict-dialog.js";
-import { t } from "./i18n.js";
+import { t, tn } from "./i18n.js";
 import { choiceModal } from "./modal.js";
 import { paneEndpoint } from "./pane-endpoint.js";
+import { bidirectionalActionCount, bidirectionalPlanHtml, bidirectionalRouteHtml, wireBidirectionalPlan } from "./sync-bidirectional-plan.js";
+import { syncEffectBreakdownHtml, syncStartText } from "./sync-effects.js";
+import { syncRouteHtml, syncSideLabel } from "./sync-route.js";
 import { invoke } from "./tauri-api.js";
 import { escapeHtml } from "./ui-utils.js";
 
@@ -84,6 +87,8 @@ function warningsHtml(preview) {
 /** Kapselt Assistent, Bestätigung und Recovery-Bedienung.
  * @param {object} options
  * @param {{left: PaneEndpointLocation, right: PaneEndpointLocation}} options.panes
+ * @param {(pane: PaneEndpointLocation) => object} options.describePane
+ * @param {(presentation: object) => void} options.showPreview
  * @param {() => string} options.syncScope
  * @param {() => boolean} options.realRunActive
  * @param {() => boolean} options.running
@@ -95,6 +100,7 @@ function warningsHtml(preview) {
  */
 export function createBidirectionalUi({
   panes,
+  describePane,
   syncScope,
   realRunActive,
   running,
@@ -103,6 +109,7 @@ export function createBidirectionalUi({
   dockRevision = () => 0,
   showDock,
   showError,
+  showPreview,
 }) {
   let pendingAction = null;
   /** @type {RecoveryIdentity | null} */
@@ -129,8 +136,9 @@ export function createBidirectionalUi({
    * @param {() => boolean} current
    * @param {boolean} [forward]
    * @param {string | null} [operationId]
+   * @param {Parameters<typeof bidirectionalRouteHtml>[2]} [route]
    */
-  async function decideConflicts(preview, visibleRoles, current, forward = false, operationId = null) {
+  async function decideConflicts(preview, visibleRoles, current, forward = false, operationId = null, route) {
     /** @type {import("./bidirectional-wire.js").ConflictResolutionWire[]} */
     const resolutions = [];
     let conflicts = preview.conflict_details;
@@ -140,7 +148,7 @@ export function createBidirectionalUi({
     while (conflicts.length) {
       const conflict = conflicts[0];
       if (!current()) return null;
-      const visibleRole = role => visibleRoles.left === role ? t("syncui.common.left") : t("syncui.common.right");
+      const visibleRole = role => syncSideLabel(visibleRoles.left === role ? "left" : "right", route?.queued);
       const visibleGermanRole = role => visibleRoles.left === role ? "links" : "rechts";
       const choices = conflict.choices.map((choice, value) => {
         const decision = choice.decision;
@@ -174,7 +182,8 @@ export function createBidirectionalUi({
       const value = await conflictChoiceModal({
         title: t("syncui.bidi.conflict.title", { index: index + 1, total }),
         conflicts: [{ ...conflict, left: conflict[visibleRoles.left], right: conflict[visibleRoles.right] }],
-        leftRole: t("syncui.common.left"), rightRole: t("syncui.common.right"), choices,
+        leftRole: syncSideLabel("left", route?.queued), rightRole: syncSideLabel("right", route?.queued), choices,
+        contextHtml: bidirectionalRouteHtml(preview.plan, visibleRoles, route),
         note: t("syncui.bidi.conflict.note", { index: index + 1, total }),
       });
       if (value == null || !current()) return null;
@@ -262,7 +271,8 @@ export function createBidirectionalUi({
         preview = await invoke("prepare_forward_bidirectional_queue_recovery", { operationId, resolutions: [], expectedUnresolvedDigest: null });
       }
       if (preview.plan.conflicts > 0) {
-        const resolutions = await decideConflicts(preview, { left: "left", right: "right" }, () => true, true, operationId);
+        const resolutions = await decideConflicts(preview, { left: "left", right: "right" }, () => true, true, operationId,
+          { left: entry.operation.left, right: entry.operation.right, queued: true });
         if (!resolutions) { await discardQueuePreparation(); return false; }
         preview = await invoke("prepare_forward_bidirectional_queue_recovery", { operationId, resolutions, expectedUnresolvedDigest: preview.unresolved_digest });
       }
@@ -331,8 +341,8 @@ export function createBidirectionalUi({
     }
     const confirmed = await choiceModal(
       decision === "resume" ? t("syncui.bidi.resumeConfirmTitle") : t("syncui.bidi.rollbackConfirmTitle"),
-      `<p>${escapeHtml(entry.operation.pair_name)} · ` +
-        `${escapeHtml(entry.operation.left?.root || t("syncui.bidi.leftLower"))} ↔ ${escapeHtml(entry.operation.right?.root || t("syncui.bidi.rightLower"))}</p>` +
+      bidirectionalRouteHtml(preview.plan, { left: "left", right: "right" }, { left: entry.operation.left, right: entry.operation.right, queued: true }) +
+        `<p>${escapeHtml(entry.operation.pair_name)}</p>` +
         (preview.recovery_kind === "resume" ? impactHtml(preview) + warningsHtml(preview)
           : `<p>${escapeHtml(t("syncui.bidi.rollbackDetail", { count: preview.committed_projections }))}</p>`),
       [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" },
@@ -361,14 +371,14 @@ export function createBidirectionalUi({
     }
   }
 
-  async function run() {
+  async function run({ onlyPreview = false } = {}) {
     if (running() || realRunActive() || starting) return;
     starting = true;
     const scope = syncScope();
     const owner = generation;
     const current = () => scope === syncScope() && owner === generation;
     try {
-      return await runCurrent(scope, current);
+      return await runCurrent(scope, current, onlyPreview);
     } finally {
       // Bis einschließlich Discard bleibt dieser Start alleiniger Besitzer der
       // Backendvorbereitung; ein später Cleanup darf keinen neuen Start treffen.
@@ -376,9 +386,11 @@ export function createBidirectionalUi({
     }
   }
 
-  async function runCurrent(scope, current) {
+  async function runCurrent(scope, current, onlyPreview) {
     const left = paneEndpoint(panes.left);
     const right = paneEndpoint(panes.right);
+    const route = { left: { ...left, ...describePane(panes.left) }, right: { ...right, ...describePane(panes.right) } };
+    const displayedRoute = () => syncRouteHtml({ direction: "both", ...route });
     const forward = left.provider !== "local" || right.provider !== "local";
     const discardCommand = forward ? "discard_forward_bidirectional_sync" : "discard_bidirectional_sync";
     let recovery = false;
@@ -388,7 +400,7 @@ export function createBidirectionalUi({
       // Paar-ID und Rollen stammen aus einer appweiten Backend-Transaktion. Zwei
       // Fenster und ein Pane-Tausch können deshalb niemals getrennte Baselines
       // oder Locks für dieselbe ungeordnete Endpunktmenge erzeugen.
-      pair = await invoke(forward ? "register_forward_bidirectional_pair" : "register_bidirectional_pair", { left, right });
+      pair = await invoke(forward ? "register_forward_bidirectional_pair" : "register_bidirectional_pair", { left, right, ...(onlyPreview ? { previewOnly: true } : {}) });
       if (!current()) {
         await discardPendingAction();
         return;
@@ -401,15 +413,19 @@ export function createBidirectionalUi({
       try {
         const status = await invoke("forward_bidirectional_pair_status", { pairId: pair.pairId });
         if (!current()) return;
+        if (onlyPreview && status) {
+          const note = status.baseline_completion_available ? t("syncui.bidi.baselineCheckBody") : t("syncui.bidi.reconcilePairBody");
+          return showPreview({ routeHtml: displayedRoute(), detailsHtml: `<p>${escapeHtml(note)}</p>` });
+        }
         if (status?.baseline_completion_available) {
-          if (await choiceModal(t("syncui.bidi.baselineCheckTitle"), t("syncui.bidi.baselineCheckBody"), [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.bidi.btnFinishBaseline"), value: true, cls: "primary" }]) && current()) {
+          if (await choiceModal(t("syncui.bidi.baselineCheckTitle"), displayedRoute() + `<p>${escapeHtml(t("syncui.bidi.baselineCheckBody"))}</p>`, [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.bidi.btnFinishBaseline"), value: true, cls: "primary" }]) && current()) {
             await invoke("finish_forward_bidirectional_pair_completion", { pairId: pair.pairId });
             showDock(`<span class="pill ok">${escapeHtml(t("syncui.bidi.baselineFinishedPill"))}</span>${escapeHtml(t("syncui.bidi.baselineFinishedDetail"))}`, { closable: true });
           }
           return;
         }
         if (status) {
-          recovery = await choiceModal(t("syncui.bidi.reconcilePairTitle"), t("syncui.bidi.reconcilePairBody"), [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.common.reconcileAgain"), value: true, cls: "danger" }]);
+          recovery = await choiceModal(t("syncui.bidi.reconcilePairTitle"), displayedRoute() + `<p>${escapeHtml(t("syncui.bidi.reconcilePairBody"))}</p>`, [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" }, { label: t("syncui.common.reconcileAgain"), value: true, cls: "danger" }]);
           if (!recovery || !current()) return;
         }
       } catch (error) { return showError(t("syncui.bidi.recoveryBlockedTitle"), error); }
@@ -432,8 +448,8 @@ export function createBidirectionalUi({
       preparingForward = forward;
       try {
         return forward
-          ? await invoke("prepare_forward_bidirectional_sync", { request: { ...request, recovery } })
-          : await invoke("prepare_bidirectional_sync", { request });
+          ? await invoke("prepare_forward_bidirectional_sync", { request: { ...request, recovery, ...(onlyPreview ? { previewOnly: true } : {}) } })
+          : await invoke("prepare_bidirectional_sync", { request, ...(onlyPreview ? { previewOnly: true } : {}) });
       } finally {
         preparingForward = false;
       }
@@ -445,12 +461,12 @@ export function createBidirectionalUi({
         }
         if (!current()) return;
         preview = await prepareCurrentRequest();
-        pendingAction = { key: actionKey, preview, scope, forward };
+        if (!onlyPreview) pendingAction = { key: actionKey, preview, scope, forward };
       }
       if (!await checkCurrent()) return;
       if (forward) requireForwardPreview(preview);
-      if (preview.plan.conflicts > 0) {
-        const resolutions = await decideConflicts(preview, roles, current, forward);
+      if (!onlyPreview && preview.plan.conflicts > 0) {
+        const resolutions = await decideConflicts(preview, roles, current, forward, null, route);
         await invoke(discardCommand);
         pendingAction = null;
         if (!resolutions || !current()) return;
@@ -464,12 +480,28 @@ export function createBidirectionalUi({
     } catch (error) {
       return showError(t("syncui.bidi.blockedErrorTitle"), error);
     }
+    if (onlyPreview) {
+      // Die reine Vorschau übergibt kein Permit an die Ausführung. Beim Start
+      // werden Bestand und Konfliktentscheidungen erneut durch den Kern gebunden.
+      if (!await discardPendingAction()) {
+        return showError(t("syncui.bidi.blockedErrorTitle"), new Error(t("syncui.bidi.err.previousDiscardFailed")));
+      }
+      if (!current()) return;
+      const impact = impactOf(preview);
+      const effects = forward ? forwardSyncImpactHtml(preview, roles) : impactHtml(preview) +
+        syncEffectBreakdownHtml({ savedReplacements: impact.replacements, savedRemovals: impact.deletes });
+      const blocker = preview.stage_blocker ? `<p class="real-warning">${escapeHtml(preview.stage_blocker)}</p>` : "";
+      const conflict = preview.plan.conflicts > 0
+        ? `<p class="real-warning">${escapeHtml(tn("syncui.bidi.previewConflicts", preview.plan.conflicts))}</p>` : "";
+      return showPreview({ routeHtml: bidirectionalRouteHtml(preview.plan, roles, route), permanentRemovals: forward ? null : false,
+        detailsHtml: effects + blocker + conflict + warningsHtml(preview) + bidirectionalPlanHtml(preview.plan, roles) });
+    }
     if (preview.stage_blocker) {
       await discardPendingAction();
       return showDock(`<span class="pill delete">${escapeHtml(t("syncui.bidi.blockedPill"))}</span>${escapeHtml(preview.stage_blocker)}`, { closable: true });
     }
     if (forward) {
-      const confirmed = await confirmForwardBidirectional(requireForwardPreview(preview), { pairName: pair.pairName, left, right, visibleRoles: roles });
+      const confirmed = await confirmForwardBidirectional(requireForwardPreview(preview), { pairName: pair.pairName, ...route, visibleRoles: roles });
       if (!await checkCurrent()) return;
       if (!confirmed) {
         await discardPendingAction();
@@ -483,13 +515,19 @@ export function createBidirectionalUi({
         return true;
       } catch (error) { return showError(t("syncui.bidi.startErrorTitle"), error); }
     }
+    const impact = impactOf(preview);
     const confirmed = await choiceModal(
       t("syncui.bidi.localConfirmTitle", { pairName: pair.pairName }),
-      `<div class="sync-bound-roots"><b>${escapeHtml(t("syncui.bidi.leftColon"))}</b> <code>${escapeHtml(left.root)}</code><br>` +
-        `<b>${escapeHtml(t("syncui.bidi.rightColon"))}</b> <code>${escapeHtml(right.root)}</code></div>` + impactHtml(preview) + warningsHtml(preview) +
-        `<p>${escapeHtml(t("syncui.bidi.localConfirmBackupNote"))}</p>`,
+      bidirectionalRouteHtml(preview.plan, roles, route) +
+        impactHtml(preview) + syncEffectBreakdownHtml({ savedReplacements: impact.replacements, savedRemovals: impact.deletes }) + warningsHtml(preview) +
+        `<p>${escapeHtml(t("syncui.bidi.localConfirmBackupNote"))}</p>` +
+        bidirectionalPlanHtml(preview.plan, roles),
       [{ label: t("syncui.common.cancel"), value: false, cls: "ghost" },
         { label: t("syncui.common.startSync"), value: true, cls: "danger" }],
+      { onRender: (body, bar) => {
+        wireBidirectionalPlan(body, false);
+        syncStartText(bar.lastElementChild, t("syncui.common.startSync"), bidirectionalActionCount(preview.plan));
+      } },
     );
     if (!await checkCurrent()) return;
     if (!confirmed) {

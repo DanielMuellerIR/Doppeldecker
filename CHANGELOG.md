@@ -5,6 +5,17 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
+- Lokale Vorschauen folgen der Auswahl, Videos spielen sofort. F4 wechselt den Inspektorreiter. ⌘I oder Strg+I öffnet die Dateieigenschaften direkt im Inspektor. Geöffnete Abschnitte bleiben beim Blättern erhalten. Beide Reiter bieten Tag Explosion an.
+- Dateilisten starten mit 27 Pixeln Zeilenhöhe. 31 und 35 Pixel stehen zur Wahl. Die Listen bündeln Scroll- und Größenänderungen und geben große inaktive Tab-Bestände frei.
+- Richtungspfeile, freie Zielkapazität, Ordnerpaare, gekoppelte Navigation und der direkte Listenvergleich unterstützen die Arbeit zwischen zwei Orten. Hilfe und Befehlssuche zeigen passende Tasten. Vier Flugzeugsymbole ergänzen die Titelleiste.
+- Synchronisieren zeigt feste Seiten, Pfade, Quelle, Ziel und die Wirkung bis zur Bestätigung. Bei geeigneten lokalen Updates auf APFS, Btrfs und XFS schreibt Doppeldecker nur geänderte Blöcke in einen geprüften Klon.
+- Der größenverstellbare Inspektor zeigt Bilder, PDF-Seiten, Text, Audio und Video sowie Datei-Informationen. Optional liefert Tag Explosion weitere Metadaten und Werte für lokale Stapelnamen.
+- F3 und Inspektor spielen große Audio- und Videodateien mit Sprungfunktion lokal sowie über geeignete Server ab. Für notwendige vollständige Kopien über 8 MiB zeigt die Vorschau vorab die Größe. Auch Tag Explosion und Metadatenregeln für Stapelnamen nutzen große Dateien. Bilder und PDF-Seiten werden in einem separaten Prozess verkleinert.
+- Suchfilter für Typ, Größe, Zeitraum, Muster und Textinhalt lassen sich kombinieren. Die letzte Trefferliste bleibt je Seite erreichbar und kann Auswahlen in die Kopierwarteschlange geben.
+- Lokal gibt es Prüfsummenvergleich, Duplikatsuche, Größenanalyse und einen Fensterverlauf für einzelne Umbenennungen und Verschiebungen. Die Speicherverwaltung zeigt Arbeitskopien, Sicherungen und Caches.
+- [Schnellstart](docs/schnellstart.md) und [Quick start](docs/quick-start.md) erklären die häufigsten Abläufe.
 - Die Oberfläche verwendet unter Linux und Windows Geist. Pfade, Rechte und technische Details verwenden Geist Mono.
 - AppImage-Updates behalten die zuletzt laufende Fassung als Rückweg. Beim nächsten erfolgreichen Wechsel werden nachweislich eigene ältere Sicherungen abgebaut.
 - Verschieben unter Windows prüft benannte Datenströme vor der Quellentfernung. Typwechsel im beidseitigen Sync lassen sich nach den einzelnen Umbenennungen wieder aufnehmen.
@@ -25,6 +36,9 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 - AppImage-Bereinigung erhält vorhandene Benutzer-Sicherungen. Ein unlesbarer
   Unterordner bricht den Linux-Paketnachweis ab. Ältere Remote-Snapshots mit
   einem eigenständigen Dateinamen in abweichender Großschreibung bleiben nutzbar.
+- Dateisuche und Duplikatübergabe prüfen Treffer vor Folgeaktionen. Laufende Eigenschaftenänderungen bleiben beim Wechsel oder Schließen des Inspektors abbrechbar.
+- Bidirektionale Vorschauen zeigen tatsächliche Löschwirkungen je Zielseite. Unbestätigte Vorschauen registrieren kein neues Paar. Delta-Updates prüfen die Quelle nach dem Rücklesen und beachten den Abbruch bis zum Commit.
+- Die Dateivorschau erkennt weitere HEIF-Kennungen. WebDAV hält die beobachtete Dateiversion fest und bietet bei fehlender Bereichslesung einen bestätigten Download an. Die Speicherverwaltung erfasst vollständige Serverkopien aus der Vorschau.
 
 ## [1.1.1] - 2026-12-26
 

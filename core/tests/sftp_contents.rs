@@ -27,6 +27,7 @@ enum Fault {
     Grow,
     EmptyData,
     OversizedData,
+    IgnoreReadOffset,
     FstatDrift,
     ReadbackDenied,
     LostResponse,
@@ -49,6 +50,7 @@ struct State {
     read_started: bool,
     opens: usize,
     bytes_read: u64,
+    preview_size: Option<u64>,
     mutations: usize,
     allow_writes: bool,
     lose_mutation_response: bool,
@@ -137,6 +139,7 @@ impl Server {
             read_started: false,
             opens: 0,
             bytes_read: 0,
+            preview_size: None,
             mutations: 0,
             allow_writes: false,
             lose_mutation_response: false,
@@ -205,6 +208,133 @@ impl Server {
             .unwrap();
         (provider, vfs)
     }
+}
+
+#[test]
+fn preview_ranges_sftp_haelt_einen_handle_fuer_parallele_spruenge() {
+    let size = 8 * 1024 * 1024 * 1024u64 + 31;
+    let server = Server::new(Vec::new(), Fault::None);
+    server.state.lock().unwrap().preview_size = Some(size);
+    let cancel = Cancel::new();
+    let (_provider, vfs) = server.context(&cancel);
+    let path = Path::new("/pane/inhalt.txt");
+    let entry = vfs.stat(path).unwrap();
+    let ranges = vfs.preview_ranges(path, &entry, &cancel).unwrap();
+    {
+        let state = server.state.lock().unwrap();
+        assert_eq!((state.opens, state.bytes_read), (1, 0));
+    }
+
+    let head = size / 2 + 4;
+    let tail = size - 17;
+    let first = ranges.open(head, 64 * 1024 + 19).unwrap();
+    let second = ranges.open(tail, 17).unwrap();
+    let (near_start, near_end) = std::thread::scope(|scope| {
+        let read = |mut stream: Box<dyn Read + Send>| {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        let first = scope.spawn(move || read(first));
+        let second = scope.spawn(move || read(second));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let content = |offset, length| {
+        (offset..offset + length)
+            .map(|position| (position % 251) as u8)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(near_start, content(head, 64 * 1024 + 19));
+    assert_eq!(near_end, content(tail, 17));
+    assert!(ranges.open(tail, 18).is_err());
+    assert!(ranges.open(u64::MAX, 1).is_err());
+    assert!(ranges.open(0, 0).is_err());
+    drop(ranges);
+    for _ in 0..100 {
+        if server.state.lock().unwrap().closes == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let state = server.state.lock().unwrap();
+    assert_eq!((state.opens, state.closes, state.mutations), (1, 1, 0));
+    assert_eq!(state.bytes_read, 64 * 1024 + 19 + 17);
+}
+
+#[test]
+fn preview_ranges_sftp_meldet_handledrift_und_abbruch_als_fehler() {
+    for error in [ErrorCode::PlanDrift, ErrorCode::Interrupted] {
+        let server = Server::new(vec![b'x'; 128 * 1024], Fault::None);
+        let cancel = Cancel::new();
+        let (_provider, vfs) = server.context(&cancel);
+        let path = Path::new("/pane/inhalt.txt");
+        let entry = vfs.stat(path).unwrap();
+        let ranges = vfs.preview_ranges(path, &entry, &cancel).unwrap();
+        let mut reader = ranges.open(42, 4096).unwrap();
+        if error == ErrorCode::Interrupted {
+            cancel.cancel();
+        } else {
+            server.state.lock().unwrap().fault = Fault::FstatDrift;
+        }
+        let mut bytes = Vec::new();
+        let failure = reader.read_to_end(&mut bytes).unwrap_err();
+        assert_eq!(error_code(&failure), error);
+        assert!(bytes.is_empty());
+        assert_eq!(server.state.lock().unwrap().mutations, 0);
+        if error == ErrorCode::PlanDrift {
+            server.state.lock().unwrap().fault = Fault::None;
+            assert_eq!(
+                error_code(&ranges.open(0, 1).err().unwrap()),
+                ErrorCode::PlanDrift
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_ranges_sftp_lehnt_ignorierte_byteposition_ab() {
+    let server = Server::new(b"inhalt".to_vec(), Fault::IgnoreReadOffset);
+    let cancel = Cancel::new();
+    let (_provider, vfs) = server.context(&cancel);
+    let path = Path::new("/pane/inhalt.txt");
+    let expected = vfs.stat(path).unwrap();
+    let error = vfs.preview_ranges(path, &expected, &cancel).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(server.state.lock().unwrap().bytes_read, 1);
+}
+
+#[test]
+fn name_search_liest_sftp_inhalte_in_verschachtelten_ordnern() {
+    use doppeldecker_core::name_search::{
+        search_names, ContentSearchReader, NameSearchContentSource, NameSearchLimits,
+        NameSearchOptions, NameSearchStatus, SftpNameSearchReader,
+    };
+    let server = Server::tree();
+    let vfs = server.connect();
+    let reader = ContentSearchReader {
+        listing: &SftpNameSearchReader::new(&vfs),
+        source: &NameSearchContentSource::Sftp(vfs.clone()),
+    };
+    let mut updates = Vec::new();
+    search_names(
+        &reader,
+        Path::new("/pane"),
+        &NameSearchOptions {
+            content: Some("Bauminhalt".into()),
+            ..Default::default()
+        },
+        NameSearchLimits::default(),
+        &Cancel::new(),
+        &mut |update| updates.push(update.clone()),
+    )
+    .unwrap();
+    let hits: Vec<_> = updates.iter().flat_map(|update| &update.hits).collect();
+    assert_eq!(hits.len(), 1, "{updates:?}");
+    assert_eq!(hits[0].relative_path, Path::new("Baum/Kind.txt"));
+    assert_eq!(updates.last().unwrap().status, NameSearchStatus::Complete);
+    let state = server.state.lock().unwrap();
+    assert_eq!(state.opens, 1);
+    assert_eq!(state.mutations, 0);
 }
 
 #[test]
@@ -2160,7 +2290,11 @@ fn attrs(state: &State, file: bool) -> FileAttributes {
         } else if file && state.fault == Fault::TooLarge {
             Some((8 * 1024 * 1024 * 1024u64) + 1)
         } else {
-            Some(if file { state.data.len() as u64 } else { 0 })
+            Some(if file {
+                state.preview_size.unwrap_or(state.data.len() as u64)
+            } else {
+                0
+            })
         },
         uid: Some(1000),
         gid: Some(1000),
@@ -2462,7 +2596,11 @@ impl russh_sftp::server::Handler for Sftp {
         }
         let state = self.state.lock().unwrap();
         let mut attributes = self.handles[&handle].2.clone();
-        attributes.size = Some(self.handles[&handle].0.len() as u64);
+        attributes.size = Some(
+            state
+                .preview_size
+                .unwrap_or(self.handles[&handle].0.len() as u64),
+        );
         if attributes.mtime.is_some() && state.mtime != 123456 {
             attributes.mtime = Some(state.mtime);
         }
@@ -2498,6 +2636,22 @@ impl russh_sftp::server::Handler for Sftp {
                 id,
                 data: vec![0x70; length as usize + 1],
             });
+        }
+        let offset = if state.fault == Fault::IgnoreReadOffset {
+            0
+        } else {
+            offset
+        };
+        if let Some(size) = state.preview_size {
+            if offset >= size {
+                return Err(StatusCode::Eof);
+            }
+            let end = offset.saturating_add(u64::from(length)).min(size);
+            let data = (offset..end)
+                .map(|position| (position % 251) as u8)
+                .collect();
+            state.bytes_read += end - offset;
+            return Ok(Data { id, data });
         }
         let offset = usize::try_from(offset).map_err(|_| StatusCode::Failure)?;
         if offset >= data.len() {
@@ -3732,6 +3886,69 @@ fn sftp_baum_unterscheidet_verschachtelte_pfade_von_backslash_namen() {
         std::fs::read(destination.join(r"Baum/Leer\payload")).unwrap(),
         b"literal"
     );
+}
+
+#[test]
+fn sftp_zu_sftp_kopiert_backslashes_ohne_zusaetzliche_ordner() {
+    let source_server = Server::tree();
+    tree_file(&source_server, r"/vault/pane/Baum/A\B", b"kind".to_vec());
+    tree_file(&source_server, r"/vault/pane/C\D", b"datei".to_vec());
+    let target_server = Server::tree();
+    target_server.state.lock().unwrap().allow_writes = true;
+    let source = ProviderEndpoint::sftp(source_server.connect(), Path::new("/pane")).unwrap();
+    let target = ProviderEndpoint::sftp(target_server.connect(), Path::new("/pane")).unwrap();
+    let items = [PathBuf::from("/pane/Baum"), PathBuf::from(r"/pane/C\D")];
+    let cancel = Cancel::new();
+    let contexts = source
+        .interactive_file_contexts(&target, &items, false, false, &cancel)
+        .unwrap();
+    fileops::copy_items(
+        fileops::FileOperationRequest {
+            src: contexts.source_vfs.as_ref(),
+            dst: contexts.target_vfs.as_ref(),
+            items: &items,
+            dst_dir: target.root(),
+            policy: OverwritePolicy::Skip,
+            sandbox: &None,
+        },
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let state = target_server.state.lock().unwrap();
+    let files = state.tree.as_ref().unwrap();
+    assert_eq!(files[r"/vault/pane/Baum/A\B"].1, b"kind");
+    assert_eq!(files[r"/vault/pane/C\D"].1, b"datei");
+    assert!(!files.contains_key("/vault/pane/Baum/A"));
+    assert!(!files.contains_key("/vault/pane/C"));
+}
+
+#[cfg(windows)]
+#[test]
+fn sftp_kopie_meldet_ausgelassene_ntfs_stroeme_einer_neuen_datei() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let source_file = root.join("neu.txt");
+    std::fs::write(&source_file, b"hauptinhalt").unwrap();
+    std::fs::write(root.join("neu.txt:zusatz"), b"benannter Datenstrom").unwrap();
+    let src = ProviderEndpoint::local(&root).unwrap();
+    let remote = Server::tree();
+    remote.state.lock().unwrap().allow_writes = true;
+    let dst = ProviderEndpoint::sftp(remote.connect(), Path::new("/pane")).unwrap();
+    let items = [source_file.clone()];
+    let cancel = Cancel::new();
+    let contexts = src.interactive_file_contexts(&dst, &items, false, false, &cancel).unwrap();
+    let stats = fileops::copy_items(fileops::FileOperationRequest {
+        src: contexts.source_vfs.as_ref(),
+        dst: contexts.target_vfs.as_ref(),
+        items: &items,
+        dst_dir: dst.root(),
+        policy: OverwritePolicy::Skip,
+        sandbox: &Some(root.clone()),
+    }, &cancel, &mut |_| {}).unwrap();
+    assert_eq!(stats.files, 1);
+    assert!(stats.target_write_limitations.iter().any(|note| note.contains("NTFS")));
+    assert_eq!(std::fs::read(root.join("neu.txt:zusatz")).unwrap(), b"benannter Datenstrom");
 }
 
 #[test]

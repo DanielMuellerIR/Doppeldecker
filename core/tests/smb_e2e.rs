@@ -5,7 +5,7 @@
 //! Produkt nur die Schlüsselbundreferenz, niemals den Wert.
 
 use std::env;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -84,6 +84,7 @@ fn smb3_guid_paging_stream_quarantaene_reconnect_und_queue_bleiben_gebunden() {
         password_reference: KeychainSecretReference::new("Doppeldecker-Test", "smb").unwrap(),
     };
 
+    smb_preview_ranges_on_share(&config, &sandbox);
     smb_batch_minimal_probe(&config, server_root);
 
     let mut wrong_guid = config.clone();
@@ -878,6 +879,53 @@ fn ordinary_cancel_cleanup(config: &SmbConnectionConfig, remote: &Path) {
 
 fn required(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("{name} fehlt"))
+}
+
+fn smb_preview_ranges_on_share(config: &SmbConnectionConfig, sandbox: &Path) {
+    let path = Path::new("/preview-ranges.mp4");
+    let file = sandbox.join(path.file_name().unwrap());
+    // Ein großer logischer Offset braucht im Wegwerf-Share nur zwei physische
+    // Datenbereiche. Der Prüfpfad führt durch echtes SMB, nicht SMB-Mock.
+    let size = 5 * 1024 * 1024 * 1024 + 4096;
+    let mut fixture = std::fs::File::create(&file).unwrap();
+    fixture.write_all(&[0x42; 4096]).unwrap();
+    fixture.seek(SeekFrom::Start(size - 4096)).unwrap();
+    fixture.write_all(&[0x83; 4096]).unwrap();
+    drop(fixture);
+
+    let provider = Arc::new(SmbVfs::connect(config.clone(), Arc::new(TestSecrets)).unwrap());
+    let endpoint = ProviderEndpoint::smb(provider, Path::new("/")).unwrap();
+    let (view, _) = endpoint.file_context().unwrap();
+    let expected = view.stat(path).unwrap();
+    assert_eq!(expected.size, size);
+    let cancel = Cancel::new();
+    let ranges = view.preview_ranges(path, &expected, &cancel).unwrap();
+    std::thread::scope(|scope| {
+        let seek = |offset, expected| {
+            let mut reader = ranges.open(offset, 4096).unwrap();
+            let mut data = Vec::new();
+            reader.read_to_end(&mut data).unwrap();
+            assert_eq!(data, vec![expected; 4096]);
+        };
+        let last = scope.spawn(move || seek(size - 4096, 0x83));
+        seek(0, 0x42);
+        last.join().unwrap();
+    });
+
+    // Eine lokale Serveränderung umgeht die SMB-Share-Grenzen. Der Vergleich
+    // der gehaltenen Dateifakten muss sie trotzdem vor der Ausgabe erkennen.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(size - 1)
+        .unwrap();
+    let mut reader = ranges.open(0, 4096).unwrap();
+    let error = reader.read_exact(&mut [0; 4096]).unwrap_err();
+    assert_eq!(error_code(&error), ErrorCode::PlanDrift);
+    drop((reader, ranges));
+    std::fs::remove_file(file).unwrap();
+    eprintln!("SMB-E2E: Bereichsleser über 4 GiB und lokale Dateidrift bestätigt");
 }
 
 fn smb_batch_minimal_probe(config: &SmbConnectionConfig, server_root: &Path) {

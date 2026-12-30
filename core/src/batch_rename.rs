@@ -293,6 +293,16 @@ pub(crate) fn plan_rows_with_chains(
     options: &BatchRenameOptions,
     allow_chains: bool,
 ) -> (Vec<BatchRenameRow>, Vec<Option<Entry>>) {
+    plan_rows_with_prefixes(listing, names, options, allow_chains, None)
+}
+
+fn plan_rows_with_prefixes(
+    listing: &crate::vfs::CompleteDirectoryListing,
+    names: &[String],
+    options: &BatchRenameOptions,
+    allow_chains: bool,
+    prefixes: Option<&HashMap<String, io::Result<String>>>,
+) -> (Vec<BatchRenameRow>, Vec<Option<Entry>>) {
     let occupied: HashSet<_> = listing
         .entries
         .iter()
@@ -327,11 +337,31 @@ pub(crate) fn plan_rows_with_chains(
             None
         };
         if let Some(proof) = &proof {
-            row.new_name = match candidate(name, proof.is_file, options, index) {
+            let proposed = match prefixes {
+                None => candidate(name, proof.is_file, options, index),
+                Some(values) => match values.get(name) {
+                    Some(Ok(prefix)) => {
+                        let mut individual = options.clone();
+                        individual.prefix.insert_str(0, prefix);
+                        candidate(name, proof.is_file, &individual, index)
+                    }
+                    Some(Err(error)) => Err(crate::coded_error(
+                        error.kind(),
+                        crate::error_code(error),
+                        error.to_string(),
+                    )),
+                    None => Err(invalid(tr(
+                        "Kein lesbarer Wert für das gewählte tagx-Feld",
+                        "No readable value for the selected tagx field",
+                    ))),
+                },
+            };
+            row.new_name = match proposed {
                 Ok(name) => name,
                 Err(error) => {
                     row.new_name = "—".into();
                     set_status(&mut row, BatchRenameStatus::Blocked, error.to_string());
+                    row.code = Some(crate::error_code(&error));
                     rows.push(row);
                     proofs.push(Some(proof.clone()));
                     continue;
@@ -855,12 +885,26 @@ pub(crate) fn windows_journaled_exchange(
     Ok(())
 }
 
+pub type MetadataReader<'a> = dyn FnMut(&Path) -> io::Result<Option<String>> + 'a;
+
 impl PreparedBatchRename {
     pub fn prepare(
         root: &Path,
         names: &[String],
         options: &BatchRenameOptions,
         sandbox: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        Self::prepare_with_metadata(root, names, options, sandbox, None)
+    }
+
+    /// Liest optionale Präfixe erst nach der Root- und Sandboxprüfung. In die
+    /// Ausführung gehen nur die hier geprüften und angezeigten Zielnamen ein.
+    pub fn prepare_with_metadata(
+        root: &Path,
+        names: &[String],
+        options: &BatchRenameOptions,
+        sandbox: Option<PathBuf>,
+        reader: Option<&mut MetadataReader<'_>>,
     ) -> io::Result<Self> {
         validate_batch_rename_request(names, options)?;
         if crate::validate_file_operation_root(root)?.as_os_str() != root.as_os_str()
@@ -888,7 +932,36 @@ impl PreparedBatchRename {
                 "The local folder could not be read completely",
             )));
         }
-        let (mut rows, proofs) = plan_rows_with_chains(&listing, names, options, true);
+        let mut prefixes = None;
+        if let Some(read) = reader {
+            let selected: HashSet<_> = names.iter().collect();
+            let mut values = HashMap::new();
+            for item in &listing.entries {
+                let entry = &item.entry;
+                if item.safely_decoded
+                    && entry.is_file
+                    && !entry.is_symlink
+                    && selected.contains(&entry.name)
+                    && crate::validate_file_name(&entry.name).is_ok()
+                {
+                    match read(&root.join(&entry.name)) {
+                        Ok(Some(value)) if !value.trim().is_empty() => {
+                            values.insert(entry.name.clone(), Ok(value));
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            return Err(error)
+                        }
+                        Err(error) => {
+                            values.insert(entry.name.clone(), Err(error));
+                        }
+                    }
+                }
+            }
+            prefixes = Some(values);
+        }
+        let (mut rows, proofs) =
+            plan_rows_with_prefixes(&listing, names, options, true, prefixes.as_ref());
         let exchange_cycles = local_closed_cycles(&listing, &rows);
         let (mut execution_order, mut dependencies, exchange_partners) =
             local_execution_plan(&listing, &mut rows);
@@ -1964,6 +2037,38 @@ mod tests {
     }
     fn names(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn metadata_prefix_is_validated_and_missing_values_are_blocked() {
+        let (_temp, root) = fixture();
+        for name in ["alt.jpg", "leer.jpg", "pfad.jpg"] {
+            std::fs::write(root.join(name), b"foto").unwrap();
+        }
+        std::fs::create_dir(root.join("ordner")).unwrap();
+        let mut reads = 0;
+        let plan = PreparedBatchRename::prepare_with_metadata(
+            &root,
+            &names(&["alt.jpg", "leer.jpg", "pfad.jpg", "ordner", "../x"]),
+            &options(),
+            None,
+            Some(&mut |path| {
+                reads += 1;
+                Ok(match path.file_name().unwrap().to_str().unwrap() {
+                    "alt.jpg" => Some("2025-11-02_".into()),
+                    "pfad.jpg" => Some("../".into()),
+                    _ => None,
+                })
+            }),
+        )
+        .unwrap();
+        assert_eq!(reads, 3);
+        assert_eq!(plan.rows[0].new_name, "2025-11-02_neu.jpg");
+        assert_eq!(plan.rows[0].status, BatchRenameStatus::Ready);
+        assert!(plan.rows[1..]
+            .iter()
+            .all(|r| r.status == BatchRenameStatus::Blocked));
+        assert!(root.join("alt.jpg").is_file());
     }
 
     fn spelling_options(old: &str, new: &str) -> BatchRenameOptions {

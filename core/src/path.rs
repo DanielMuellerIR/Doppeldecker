@@ -108,6 +108,23 @@ pub fn join_remote_path(base: &Path, child: &str) -> PathBuf {
     }
 }
 
+/// Virtuelle Pfade vergleichen Backslashes als Namensteil.
+pub(crate) fn file_path_within(path: &Path, root: &Path) -> bool {
+    if !path.is_absolute() && is_remote_absolute(path) {
+        return path
+            .to_str()
+            .zip(root.to_str())
+            .is_some_and(|(path, root)| {
+                root == "/"
+                    || path == root
+                    || path
+                        .strip_prefix(root)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            });
+    }
+    path.starts_with(root)
+}
+
 /// Windows-Pfadmethoden würden einen wörtlichen Backslash als Trenner behandeln.
 pub(crate) fn remote_parent_name(path: &Path) -> Option<(&Path, &str)> {
     let (parent, name) = path.to_str()?.rsplit_once('/')?;

@@ -337,7 +337,7 @@ test("Dateiinformationen beschriften Sichtbarkeit und native Dateiflags nach Pla
       panes: { left: pane(path) },
       selectedEntries: () => [{ name: "datei.txt", is_file: true }],
     });
-    info.open("left");
+    info.open("left", body);
     try {
       await new Promise(resolve => setImmediate(resolve));
       for (const label of labels) assert.ok(body.innerHTML.includes(`checked>${label}</label>`), label);

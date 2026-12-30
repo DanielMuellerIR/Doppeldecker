@@ -856,8 +856,14 @@ pub fn recover_trash_journals(journal_dir: &Path) -> io::Result<RecoveryStats> {
     }
     let root = RootHandle::open_nofollow(journal_dir)?;
     for name in names {
-        match read_journal_file(&root, &name) {
-            Ok(journal) => {
+        let read = (|| -> io::Result<_> {
+            let file = local_fs::open_read_beneath(&root, &journal_dir.join(&name))?;
+            let version = crate::local_read::FileVersion::from_file(&file)?;
+            let journal = parse_journal(&file)?;
+            Ok((journal, version, file))
+        })();
+        match read {
+            Ok((journal, version, _held)) => {
                 let mut all_resolved = true;
                 for entry in &journal.entries {
                     match entry.status.as_str() {
@@ -906,7 +912,7 @@ pub fn recover_trash_journals(journal_dir: &Path) -> io::Result<RecoveryStats> {
                     }
                 }
                 if all_resolved {
-                    root.unlink_child(OsStr::new(&name))?;
+                    root.unlink_child_version(OsStr::new(&name), &version)?;
                 }
             }
             Err(err) => {

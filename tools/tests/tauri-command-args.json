@@ -37,6 +37,10 @@
     "profileId": "String",
     "provider": "FavoriteProvider"
   },
+  "analyze_files_in_window": {
+    "clientToken": "u64",
+    "request": "AnalysisRequest"
+  },
   "app_version": {},
   "approve_bidirectional_queue_entry": {
     "effectsConfirmed": "bool",
@@ -93,6 +97,9 @@
   "cancel_directory_sizes": {
     "side": "String"
   },
+  "cancel_file_analysis": {
+    "clientToken": "u64"
+  },
   "cancel_file_property_edit": {
     "requestId": "String"
   },
@@ -141,6 +148,9 @@
   "check_provider_file_operation": {
     "choice": "Option<ProviderFileChoiceRequest>",
     "request": "ProviderFileRequest"
+  },
+  "cleanup_storage_cache": {
+    "kind": "StorageCacheKind"
   },
   "clear_file_clipboard_if_unchanged": {
     "version": "String"
@@ -322,6 +332,9 @@
   "execute_batch_rename": {
     "planId": "String"
   },
+  "file_preview_range_failure": {
+    "requestId": "String"
+  },
   "file_type_icons": {
     "keys": "Vec<String>"
   },
@@ -360,7 +373,11 @@
   },
   "get_metadata_admin_status": {},
   "import_finder_favorites": {},
+  "inspect_file_information": {
+    "request": "FilePreviewRequest"
+  },
   "inspect_recovery": {},
+  "inspect_storage": {},
   "install_cli": {},
   "install_update": {
     "expectedVersion": "String"
@@ -373,6 +390,7 @@
   },
   "list_favorites": {},
   "list_ftps_profiles": {},
+  "list_name_changes": {},
   "list_operation_queue": {},
   "list_provider_quarantine_entries": {
     "endpoint": "BidirectionalEndpointRequest",
@@ -478,6 +496,7 @@
     "operationId": "String"
   },
   "prepare_bidirectional_sync": {
+    "previewOnly": "Option<bool>",
     "request": "PrepareBidirectionalRequest"
   },
   "prepare_content_sync": {
@@ -576,12 +595,17 @@
     "context": "String"
   },
   "register_bidirectional_pair": {
+    "previewOnly": "Option<bool>",
     "left": "BidirectionalEndpointRequest",
     "right": "BidirectionalEndpointRequest"
   },
   "register_forward_bidirectional_pair": {
+    "previewOnly": "Option<bool>",
     "left": "BidirectionalEndpointRequest",
     "right": "BidirectionalEndpointRequest"
+  },
+  "release_file_preview": {
+    "requestId": "String"
   },
   "remember_window": {
     "activeSide": "String",
@@ -707,6 +731,7 @@
     "secretId": "Option<String>"
   },
   "scan_dir": {
+    "duplicateHandoff": "Option<doppeldecker_core::file_analysis::DuplicateHandoffRequest>",
     "path": "String",
     "showHidden": "bool"
   },
@@ -759,6 +784,9 @@
   "trash_paths": {
     "items": "Vec<String>"
   },
+  "undo_name_change": {
+    "id": "String"
+  },
   "update_desktop_preferences": {
     "onlyIfUninitialized": "Option<bool>",
     "patch": "PreferencePatch"
@@ -766,6 +794,9 @@
   "verify_ftps_certificate": {
     "host": "String",
     "port": "u16"
+  },
+  "verify_name_search_hits": {
+    "request": "VerifyNameSearchHitsRequest"
   },
   "write_file_clipboard": {
     "cut": "bool",

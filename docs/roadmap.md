@@ -1,7 +1,7 @@
 # Produktziele und Roadmap
 
-Stand: 2026-11-18. Ziel ist ein komfortabler, umfassender und effizienter
-Two-Pane-Dateimanager für macOS und Linux. Offene Einzelaufgaben stehen nur im
+Stand: 2026-12-29. Ziel ist ein komfortabler, umfassender und effizienter
+Dateimanager mit zwei Listen für macOS, Linux und Windows. Offene Einzelaufgaben stehen nur im
 [Backlog](../backlog.md); die [Funktionsmatrix](function-audit.md) beschreibt das
 aktuell implementierte Verhalten.
 
@@ -22,37 +22,23 @@ aktuell implementierte Verhalten.
    bei Wiederholung schnell. Am echten Fenster auch Beschriftung, Lesbarkeit,
    Ausrichtung und Darstellung bei knapper Breite beurteilen.
 3. **Kandidaten abnehmen und ausliefern.** Den gewählten Stand als echte App
-   und Paket auf macOS und Linux prüfen. Funktionsmatrix, READMEs, Release Notes
+   und Paket auf macOS, Linux und Windows prüfen. Funktionsmatrix, READMEs, Release Notes
    und Website an den abgenommenen Stand angleichen. Die Veröffentlichung
    braucht einen eigenen Auftrag. [Release- und Plattformplan](release-plan.md).
 
-## Kriterien für Version 1.0
+## Nächste Abnahme
 
-Zur Abnahme von Version 1.0 gehören:
+- Dateilisten, Inspektor, Suche und Sync auch im schmalen Fenster mit Maus
+  und Tastatur bedienen. Im Sync müssen Richtung, betroffene Seite und dauerhafte
+  Änderungen vom Vergleich bis zur Freigabe erkennbar bleiben.
+- Größere lokale Updates auf geeigneten Volumes und den Rückfall zur
+  Vollkopie getrennt prüfen. Schreibmenge, Lesemenge und Laufzeit getrennt
+  bewerten. Die bestehende Wiederherstellung muss erhalten bleiben.
+- Vor einer Freigabe die [Plattformgrenzen unter Windows](windows.md), die
+  Paketprüfungen und die Installations- und Wiederherstellungswege abgleichen.
 
-- direkt bedienbare gewöhnliche lokale und entfernte Dateiaktionen mit klaren
-  Konflikt-, Abbruch- und Fehlerzuständen, auch bei großen Beständen;
-- auffindbare und per Tastatur bedienbare Abläufe sowie den belegten
-  [Metadaten-Paritätsumfang](forklift-parity.md);
-- zuverlässige fenstereigene Queues, nachvollziehbare Wiederherstellung sowie
-  einseitigen und bidirektionalen Sync mit verständlicher Wirkungsvorschau,
-  einstellbaren Ausschlüssen und wiederverwendbaren Aufträgen;
-- reproduzierbare macOS-/Linux-Pakete mit belegter Installation, Upgrade,
-  Recovery und konsistenten öffentlichen Funktionszusagen.
-
-Fehlende lokale Atomaritätsgarantien auf entfernten Protokollen verlangen passende
-Best-Effort-Wege, keine pauschale Schreibsperre. Gewöhnliche Dateiaktionen brauchen
-keine allgemeine Vorschau. Remote-Quarantäne, plattformübergreifende ACL-Übersetzung,
-Dateisystem-Snapshots und vollständige Backupgarantien sind kein 1.0-Ziel.
-
-## Aktueller Stand
-
-Lokale/entfernte Dateiaktionen, mehrere Fenster und Pane-Tabs, Zwischenablage,
-Hintergrundarbeit, Suche, passive Vorschau, Stapelumbenennung, lokale ZIP-Erzeugung,
-Archivnavigation und Entpacken in lokale oder entfernte Ziele sind implementiert. Einseitiger
-und bidirektionaler gewöhnlicher Inhaltssync unterstützen die angebotenen Provider.
-Der konkrete Prüf- und Einschränkungsstand steht in der Funktionsmatrix und den
-verlinkten Verträgen; daraus folgt keine neue Releasefreigabe.
+Für die veröffentlichte Fassung gelten die [Versionshinweise](release-notes-1.2.0.md).
+Die [Anleitung](schnellstart.md) zeigt die Bedienung in Version 1.2.0.
 
 ## Dokumentation pflegen
 

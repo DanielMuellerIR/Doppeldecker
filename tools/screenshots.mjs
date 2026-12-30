@@ -2,7 +2,7 @@
 
 /** Reproduzierbare README-Screenshots gegen die echte Oberfläche und die
  * Demo-Daten des Mock-Servers (`?demo`). Erzeugt hochauflösende PNGs (Retina,
- * Petrol hell und dunkel, Übersicht auf Englisch und Deutsch) in `screenshots/`.
+ * Petrol hell und dunkel, Übersicht und Sync auf Englisch und Deutsch, Auswahl der Titelsymbole) in `screenshots/`.
  * Verändert keine Nutzerdaten und kein echtes App-Profil. Rendert `frontend/` über die kontrollierte
  * Tauri-Mockbrücke.
  *
@@ -79,7 +79,6 @@ const VIEWS = [
     async setup(page, left, english) {
       await left.getByText(english ? "note.txt" : "notiz.txt").click();
       await page.locator("#btn-inspector").click();
-      await page.getByRole("button", { name: english ? "Load Preview" : "Vorschau laden" }).click();
       await page.locator("#inspector pre").waitFor();
       await page.mouse.move(0, 0);
     },
@@ -88,6 +87,7 @@ const VIEWS = [
     name: "sync",
     async setup(page) {
       await page.evaluate(() => window.__MOCK_EMIT__("menu", "sync_mode"));
+      await page.locator("#sync-update").check();
       await page.locator("#sync-comparison-list [role=option]").first().waitFor();
       await page.waitForTimeout(300);
     },
@@ -173,7 +173,6 @@ try {
     }, { chosenTheme: theme, icons, english });
 
     for (const view of VIEWS) {
-      if (english && view.name === "sync") continue;
       const page = await context.newPage();
       const problems = [];
       page.on("pageerror", error => problems.push(error.message));
@@ -186,9 +185,10 @@ try {
         await page.locator("#btn-settings").click();
         await page.locator('input[name="palette"][value="petrol"]').check();
         await page.waitForFunction(() => document.documentElement.dataset.palette === "petrol");
-        await page.locator(".toolbar-settings summary").click();
-        await page.getByRole("button", { name: english ? "Add Refresh" : "Aktualisieren hinzufügen" }).click();
-        await page.getByRole("button", { name: english ? "Add New Folder" : "Neuer Ordner hinzufügen" }).click();
+        if (!english && theme === "light") {
+          await page.locator("#wing-choices").screenshot({ path: join(OUT, "flugzeuge.png") });
+          written.push("screenshots/flugzeuge.png");
+        }
         await page.getByRole("button", { name: english ? "Done" : "Fertig", exact: true }).click();
       }
       // Der Browser hat keine nativen Ampelknöpfe im Fensterkopf.

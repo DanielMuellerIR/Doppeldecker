@@ -16,6 +16,8 @@ function uniqueInventory(entries) {
 }
 
 const argumentEnums = uniqueInventory([
+  ["AnalysisMode", ["checksum", "duplicates", "space"]],
+  ["StorageCacheKind", ["opened", "diff", "preview", "archive"]],
   ...Object.entries(desktopPreferenceContract.enums),
   ["FavoriteProvider", JSON.parse(readFileSync(new URL("./tests/favorite-wire.json", import.meta.url))).providers],
 ]);
@@ -30,9 +32,11 @@ registerUnique(argumentEnums, "FileFlagKind", ["locked", "hiddenExtension"]);
 const remoteProviders = ["sftp", "ftps", "webdav", "smb"];
 registerUnique(argumentEnums, "RemoteOpenMode", ["passive", "original", "edit"]);
 registerUnique(argumentEnums, "SnapshotVerification", ["streaming", "full_readback"]);
+registerUnique(argumentEnums, "NameSearchKind", ["any", "file", "folder", "link", "other"]);
 const endpointFields = { provider: "EndpointProvider", root: "String" };
 registerUnique(argumentEnums, "EndpointProvider", ["local", ...remoteProviders]);
 registerUnique(argumentEnums, "ArchivePackCompression", ["stored", "deflate"]);
+registerUnique(argumentEnums, "MetadataPrefix", ["taken", "artist", "album", "title", "date"]);
 registerUnique(argumentEnums, "BatchRenameNumberPosition", ["before", "after"]);
 registerUnique(argumentEnums, "RemoteDeleteMode", ["quarantine", "permanent"]);
 registerUnique(argumentEnums, "RenameExecutionClass", ["assured", "best_effort"]);
@@ -94,7 +98,7 @@ const providerFileFields = { ...fileIntentFields, generatedOperationId: "Option<
 const syncEndpointPair = { source: "BidirectionalEndpointRequest", target: "BidirectionalEndpointRequest", options: "SyncOptions" };
 const knownObjects = uniqueInventory([
   ["PrepareBidirectionalRequest", () => prepareBidirectionalFields],
-  ["ForwardPrepareRequest", () => ({ ...prepareBidirectionalFields, recovery: "Default<bool>" })],
+  ["ForwardPrepareRequest", () => ({ ...prepareBidirectionalFields, recovery: "Default<bool>", previewOnly: "Default<bool>" })],
   ["ConflictResolution", () => ({ path: "Vec<Vec<u8>>", decision: "ConflictDecision" })],
   ["ConflictDecision", properties => ({
     decision: "ConflictDecisionTag",
@@ -248,14 +252,14 @@ const knownObjects = uniqueInventory([
   })],
   ["ArchiveOpenRequest", () => ({ endpoint: "BidirectionalEndpointRequest", path: "String" })],
   ["PrepareBatchRenameRequest", () => ({
-    requestId: "Option<String>", endpoint: "BidirectionalEndpointRequest", names: "Vec<String>", options: "BatchRenameOptions",
+    requestId: "Option<String>", endpoint: "BidirectionalEndpointRequest", names: "Vec<String>", options: "BatchRenameOptions", metadata: "Option<MetadataPrefix>",
   })],
   ["BatchRenameOptions", () => ({
     find: "String", replacement: "String", prefix: "String", suffix: "String",
     preserveExtension: "Default<bool>", trimOuterSpaces: "Default<bool>", numbering: "Option<BatchRenameNumbering>",
   })],
   ["BatchRenameNumbering", () => ({ start: "u32", step: "u32", minDigits: "u8", position: "BatchRenameNumberPosition" })],
-  ["FilePreviewRequest", () => ({ endpoint: "BidirectionalEndpointRequest", path: "String" })],
+  ["FilePreviewRequest", () => ({ endpoint: "BidirectionalEndpointRequest", path: "String", requestId: "Option<String>", downloadBytes: "Option<u64>" })],
   ["LocalFileTransferRequest", () => ({
     items: "Vec<String>",
     destDir: "String",
@@ -282,11 +286,36 @@ const knownObjects = uniqueInventory([
   }],
   ["DirectorySizeRequest", () => directorySizeFields],
   ["DuplicateRequest", () => ({ provider: "String", root: "String", items: "Vec<String>" })],
+  ["AnalysisRequest", properties => properties.get("mode")?.type?.value === "checksum"
+    ? { mode: "AnalysisMode", files: "[AnalysisFileSelection;2]" }
+    : { mode: "AnalysisMode", root: "String" }],
+  ["doppeldecker_core::file_analysis::DuplicateHandoffRequest", () => ({
+    root: "String", groups: "Vec<DuplicateHandoff>",
+  })],
+  ["DuplicateHandoff", () => ({
+    selected: "Vec<DuplicateVersion>", retained: "Vec<DuplicateVersion>",
+  })],
+  ["DuplicateVersion", () => ({ path: "String", version: "String" })],
+  ["AnalysisFileSelection", () => ({ parent: "String", name: "String" })],
   ["NameSearchRequest", () => ({
     side: "String", endpoint: "BidirectionalEndpointRequest", sessionGeneration: "Option<u64>",
     options: "NameSearchOptions", clientToken: "u64",
   })],
-  ["NameSearchOptions", () => ({ query: "String", caseSensitive: "Default<bool>", includeHidden: "Default<bool>" })],
+  ["NameSearchOptions", () => ({
+    query: "Default<String>", caseSensitive: "Default<bool>", includeHidden: "Default<bool>",
+    wildcard: "Default<bool>", kind: "Default<NameSearchKind>", minBytes: "Option<u64>",
+    maxBytes: "Option<u64>", modifiedFrom: "Option<i64>", modifiedBefore: "Option<i64>",
+    content: "Option<String>",
+  })],
+  ["VerifyNameSearchHitsRequest", () => ({
+    endpoint: "BidirectionalEndpointRequest", sessionGeneration: "Option<u64>",
+    clientToken: "u64", hits: "Vec<NameSearchSelection>",
+  })],
+  ["NameSearchSelection", () => ({ parent: "String", name: "String", observation: "NameSearchObservation" })],
+  ["NameSearchObservation", () => ({
+    kind: "NameSearchKind", size: "Option<String>", mtime: "Option<i64>", device: "Option<String>",
+    inode: "Option<String>", inode_high: "Option<String>", provider_version: "Option<String>",
+  })],
 ]);
 
 function argumentType(rustType) {

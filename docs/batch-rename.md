@@ -1,6 +1,6 @@
 # Stapelumbenennung
 
-Stand: 2026-11-01.
+Stand: 2026-12-29.
 
 „Befehle → Stapelumbenennen …“ und das Dateikontextmenü bearbeiten die Auswahl
 der aktiven Pane. Unterstützt werden lokale, SFTP-, FTP-/FTPS-, WebDAV- und
@@ -25,6 +25,24 @@ Ein vollständiger frischer Bestand bindet die Auswahl. Ein nicht ausgewählter,
 unveränderter oder blockierter Eintrag gibt seinen Namen nicht frei. Ketten
 laufen in der nötigen Reihenfolge: Bei Präfix `a` und Auswahl `a`, `aa` wird
 zuerst `aa → aaa`, dann `a → aa` ausgeführt. Die sichtbare Reihenfolge bleibt gleich.
+
+## Namen aus Metadaten
+
+Bei lokalen Dateien kann die optionale [Tag-Explosion-CLI](file-preview.md#optionale-inhaltsinformationen-von-tag-explosion)
+das Aufnahmedatum, den Interpreten, das Album, den Titel oder das Erscheinungsdatum
+liefern. Aus `Bild.jpg` wird etwa `2026-07-14_Bild.jpg`. Die Regel setzt den Wert
+vor das manuelle Präfix. Bei anderen Feldern folgt auf den Wert ein Bindestrich
+mit Leerzeichen. Pfadtrenner, Steuerzeichen und problematische Sonderzeichen
+werden durch Bindestriche ersetzt.
+
+Die Vorschau liest jede ausgewählte reguläre Datei einzeln, auch bei großen
+Medien. Für die ausdrücklich gewählte Regel legt sie pro Datei einen privaten
+Klon an. Ohne Klonunterstützung wird die Datei blockweise temporär kopiert.
+Dann muss für die jeweils größte Datei ausreichend Platz frei sein. Die
+Arbeitsdatei wird vor der nächsten entfernt. Bei fehlender CLI,
+fehlendem Feld oder nicht lesbarem Inhalt bleibt die Zeile gesperrt. Die
+übrigen Namen durchlaufen weiter die reguläre Namens- und Kollisionsprüfung.
+Die Ausführung verwendet ausschließlich die vorbereiteten Namen.
 
 ## Namenstausch und Schreibweise
 

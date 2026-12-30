@@ -1100,6 +1100,15 @@ impl SmbVfs {
 }
 
 impl Vfs for SmbVfs {
+    fn preview_ranges(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Arc<dyn crate::vfs::PreviewRanges>> {
+        named_streams::preview_ranges::bind(self, path, expected, cancel)
+    }
+
     fn created_directory_foreign_root_scope(
         &self,
         root: &crate::RootIdentity,
@@ -1498,36 +1507,14 @@ impl Read for SmbRead {
         let length = (buffer.len() as u64)
             .min(self.size - self.offset)
             .min(self.max_read as u64) as u32;
-        let request = ReadRequest {
-            padding: 0x50,
-            flags: 0,
+        let bytes = self.runtime.block_on(read_handle_at(
+            &self.connection,
+            &self.tree,
+            self.file_id,
+            self.offset,
             length,
-            offset: self.offset,
-            file_id: self.file_id,
-            minimum_count: 0,
-            channel: SMB2_CHANNEL_NONE,
-            remaining_bytes: 0,
-            read_channel_info: Vec::new(),
-        };
-        let frame = self
-            .runtime
-            .block_on(self.connection.execute_with_credits(
-                Command::Read,
-                &request,
-                Some(self.tree.tree_id),
-                CreditCharge((u64::from(length).div_ceil(65_536).max(1)) as u16),
-            ))
-            .map_err(smb_error)?;
-        require_status(&frame, Command::Read)?;
-        let response =
-            ReadResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
-        if response.data.len() > length as usize || response.data.len() > buffer.len() {
-            return Err(invalid(tr(
-                "SMB-READ lieferte mehr Bytes als angefordert",
-                "SMB READ returned more bytes than requested",
-            )));
-        }
-        if response.data.is_empty() && self.offset < self.size {
+        ))?;
+        if bytes.is_empty() && self.offset < self.size {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 tr(
@@ -1536,10 +1523,75 @@ impl Read for SmbRead {
                 ),
             ));
         }
-        let count = response.data.len();
-        buffer[..count].copy_from_slice(&response.data);
+        let count = bytes.len();
+        buffer[..count].copy_from_slice(&bytes);
         self.offset += count as u64;
         Ok(count)
+    }
+}
+
+// Den Byte-Offset trägt die einzelne SMB-Anfrage. Unabhängige Reader
+// dürfen dasselbe Handle parallel nutzen, ohne einen gemeinsamen Cursor.
+async fn read_handle_at(
+    connection: &Connection,
+    tree: &Tree,
+    file_id: FileId,
+    offset: u64,
+    length: u32,
+) -> io::Result<Vec<u8>> {
+    let request = ReadRequest {
+        padding: 0x50,
+        flags: 0,
+        length,
+        offset,
+        file_id,
+        minimum_count: 0,
+        channel: SMB2_CHANNEL_NONE,
+        remaining_bytes: 0,
+        read_channel_info: Vec::new(),
+    };
+    let frame = connection
+        .execute_with_credits(
+            Command::Read,
+            &request,
+            Some(tree.tree_id),
+            CreditCharge((u64::from(length).div_ceil(65_536).max(1)) as u16),
+        )
+        .await
+        .map_err(smb_error)?;
+    if frame.header.command != Command::Read {
+        return Err(invalid(tr(
+            "SMB-READ lieferte einen anderen Antworttyp",
+            "SMB READ returned a different response type",
+        )));
+    }
+    require_status(&frame, Command::Read)?;
+    let response = ReadResponse::unpack(&mut ReadCursor::new(&frame.body)).map_err(smb_error)?;
+    if response.data.len() > length as usize {
+        return Err(invalid(tr(
+            "SMB-READ lieferte mehr Bytes als angefordert",
+            "SMB READ returned more bytes than requested",
+        )));
+    }
+    if response.data.is_empty() {
+        return Ok(response.data);
+    }
+    let fixed = usize::from(ReadResponse::STRUCTURE_SIZE) - 1;
+    let data_start = usize::from(response.data_offset)
+        .checked_sub(smb2::msg::header::Header::SIZE)
+        .filter(|start| *start >= fixed);
+    match data_start {
+        Some(start) if start == fixed => Ok(response.data),
+        Some(start) if start + response.data.len() <= frame.body.len() => {
+            // Der Decoder in smb2 beginnt direkt nach den festen Feldern.
+            // Bei einem Abstand enthält dieses Ergebnis Padding. Die Wire-
+            // Angabe ist relativ zum gesamten SMB2-Paket einschließlich Header.
+            Ok(frame.body[start..start + response.data.len()].to_vec())
+        }
+        _ => Err(invalid(tr(
+            "SMB-READ-Datenoffset liegt außerhalb der Antwort",
+            "The SMB READ data offset is outside the response",
+        ))),
     }
 }
 
@@ -2682,6 +2734,234 @@ mod tests {
         header.pack(&mut cursor);
         body.pack(&mut cursor);
         cursor.into_inner()
+    }
+
+    #[test]
+    fn smb_preview_ranges_hold_one_handle_for_independent_offsets_and_detect_drift() {
+        use smb2::msg::close::{CloseRequest, CloseResponse};
+        use smb2::msg::create::CreateAction;
+
+        let (vfs, mock) = mock_smb_vfs(RemoteCapabilities::default());
+        let provider = Arc::new(vfs);
+        let root_id = FileId {
+            persistent: 11,
+            volatile: 12,
+        };
+        let file_id = FileId {
+            persistent: 13,
+            volatile: 14,
+        };
+        let size = 9 * 1024 * 1024 * 1024;
+        let entry = SmbListedEntry {
+            name: "film.mp4".into(),
+            is_dir: false,
+            is_symlink: false,
+            size,
+            mtime: None,
+            created: None,
+            change_time: 31,
+            file_id: 42,
+            hard_links: Some(1),
+        };
+        let file_info = |entry: &SmbListedEntry| {
+            let attributes = if entry.is_dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            };
+            let mut basic = vec![0; 40];
+            basic[24..32].copy_from_slice(&entry.change_time.to_le_bytes());
+            basic[32..36].copy_from_slice(&attributes.to_le_bytes());
+            let mut standard = vec![0; 24];
+            standard[8..16].copy_from_slice(&entry.size.to_le_bytes());
+            standard[16..20].copy_from_slice(&1u32.to_le_bytes());
+            standard[21] = u8::from(entry.is_dir);
+            for output_buffer in [basic, standard, entry.file_id.to_le_bytes().to_vec()] {
+                mock.queue_response(mock_response(
+                    Command::QueryInfo,
+                    NtStatus::SUCCESS,
+                    &QueryInfoResponse { output_buffer },
+                ));
+            }
+        };
+        let open = |file_id, entry: &SmbListedEntry| {
+            let opened = CreateResponse {
+                oplock_level: OplockLevel::None,
+                flags: 0,
+                create_action: CreateAction::FileOpened,
+                creation_time: FileTime(0),
+                last_access_time: FileTime(0),
+                last_write_time: FileTime(0),
+                change_time: FileTime(entry.change_time),
+                allocation_size: entry.size,
+                end_of_file: entry.size,
+                file_attributes: if entry.is_dir {
+                    FILE_ATTRIBUTE_DIRECTORY
+                } else {
+                    FILE_ATTRIBUTE_NORMAL
+                },
+                file_id,
+                create_contexts: vec![],
+            };
+            mock.queue_response(mock_response(Command::Create, NtStatus::SUCCESS, &opened));
+            file_info(entry);
+        };
+        let close = || {
+            let response = CloseResponse {
+                flags: 0,
+                creation_time: FileTime(0),
+                last_access_time: FileTime(0),
+                last_write_time: FileTime(0),
+                change_time: FileTime(0),
+                allocation_size: 0,
+                end_of_file: 0,
+                file_attributes: FILE_ATTRIBUTE_NORMAL,
+            };
+            mock.queue_response(mock_response(Command::Close, NtStatus::SUCCESS, &response));
+        };
+        let root = SmbListedEntry {
+            is_dir: true,
+            size: 0,
+            file_id: 1,
+            ..entry.clone()
+        };
+        open(root_id, &root);
+        open(file_id, &entry);
+        close();
+
+        let endpoint = crate::ProviderEndpoint::smb(provider.clone(), Path::new("/")).unwrap();
+        let (view, _) = endpoint.file_context().unwrap();
+        let cancel = crate::Cancel::new();
+        let ranges = view
+            .preview_ranges(Path::new("/film.mp4"), &entry.entry(), &cancel)
+            .unwrap();
+        let read_reply = |data: &[u8], entry: &SmbListedEntry| {
+            let mut response = mock_response(
+                Command::Read,
+                NtStatus::SUCCESS,
+                &ReadResponse {
+                    data_offset: 88,
+                    data_remaining: 0,
+                    flags: 0,
+                    data: data.to_vec(),
+                },
+            );
+            response.splice(80..80, [0xff; 8]);
+            mock.queue_response(response);
+            file_info(entry);
+        };
+        let mut tail = ranges.open(size - 4, 4).unwrap();
+        let mut head = ranges.open(2, 4).unwrap();
+        read_reply(b"he", &entry);
+        read_reply(b"ad", &entry);
+        read_reply(b"tail", &entry);
+        let mut bytes = [0; 4];
+        head.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"head");
+        assert_eq!(head.read(&mut bytes).unwrap(), 0);
+        tail.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"tail");
+        assert_eq!(tail.read(&mut bytes).unwrap(), 0);
+
+        let changed = SmbListedEntry {
+            change_time: 32,
+            ..entry.clone()
+        };
+        let mut drift = ranges.open(8, 4).unwrap();
+        read_reply(b"neu!", &changed);
+        assert_eq!(
+            crate::error_code(&drift.read_exact(&mut bytes).unwrap_err()),
+            crate::ErrorCode::PlanDrift
+        );
+        assert_eq!(
+            &bytes, b"tail",
+            "Eine Driftantwort darf keine neuen Bytes offenlegen"
+        );
+
+        let mut pending = ranges.open(10, 4).unwrap();
+        let sent = mock.sent_count();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| pending.read_exact(&mut [0; 4]).unwrap_err());
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while mock.sent_count() == sent && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                mock.sent_count(),
+                sent + 1,
+                "READ muss vor Abbruch auf dem Draht liegen"
+            );
+            cancel.cancel();
+            assert_eq!(
+                crate::error_code(&waiting.join().unwrap()),
+                crate::ErrorCode::Interrupted
+            );
+        });
+        assert_eq!(
+            crate::error_code(&pending.read_exact(&mut bytes).unwrap_err()),
+            crate::ErrorCode::Interrupted
+        );
+        assert_eq!(
+            mock.sent_count(),
+            sent + 1,
+            "Abbruch darf keinen weiteren READ auslösen"
+        );
+
+        // Der Transport muss auch die verspätete READ-Antwort entsorgen,
+        // damit CLOSE seine eigene Antwort erhält.
+        mock.queue_response(mock_response(
+            Command::Read,
+            NtStatus::SUCCESS,
+            &ReadResponse {
+                data_offset: 80,
+                data_remaining: 0,
+                flags: 0,
+                data: vec![1; 4],
+            },
+        ));
+        close();
+        let sent_before_close = mock.sent_count();
+        drop((endpoint, provider));
+        let caller = RuntimeBuilder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        caller.block_on(async { drop((pending, drift, head, tail, ranges)) });
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while (mock.sent_count() == sent_before_close || mock.pending_responses() != 0)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut reads = Vec::new();
+        let mut closes = Vec::new();
+        let mut file_opens = 0;
+        for message in mock.sent_messages() {
+            let mut cursor = ReadCursor::new(&message);
+            match Header::unpack(&mut cursor).unwrap().command {
+                Command::Create => {
+                    let request = CreateRequest::unpack(&mut cursor).unwrap();
+                    if request.name == "film.mp4" {
+                        assert_eq!(
+                            request.share_access,
+                            ShareAccess(ShareAccess::FILE_SHARE_READ)
+                        );
+                        file_opens += 1;
+                    }
+                }
+                Command::Read => {
+                    let request = ReadRequest::unpack(&mut cursor).unwrap();
+                    assert_eq!(request.file_id, file_id);
+                    reads.push((request.offset, request.length));
+                }
+                Command::Close => closes.push(CloseRequest::unpack(&mut cursor).unwrap().file_id),
+                _ => {}
+            }
+        }
+        assert_eq!(file_opens, 1);
+        assert_eq!(reads, [(2, 4), (4, 2), (size - 4, 4), (8, 4), (10, 4)]);
+        assert_eq!(closes, [root_id, file_id]);
+        mock.assert_fully_consumed();
     }
 
     #[test]

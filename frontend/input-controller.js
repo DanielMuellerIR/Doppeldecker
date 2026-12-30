@@ -7,11 +7,13 @@ import { isTextTarget, isMac } from "./file-clipboard.js";
 // ausdrücklich beachten, damit sie keinen hinter dem Dialog liegenden Pane-Scope
 // ändern. Darstellungseinstellungen und die Updateprüfung bleiben unabhängig.
 const PANE_MENU_ACTIONS = new Set([
+  "file_history", "sidebar", "link_folders", "compare_folders", "save_pair", "commands", "help_topics", "name_search", "new_tab", "close_tab", "show_queue",
   "open", "toggle_hidden", "refresh", "sort_name", "sort_size", "sort_date",
   "swap_panes", "back", "forward", "up", "home", "goto", "saved_connections", "quarantine",
   "duplicate", "archive_pack", "archive_extract", "sync_mode", "new_folder", "copy_over", "resumable_copy", "move_over", "rename", "trash",
   "information", "view_options", "inspector", "quick_filter",
   "compare_files", "file_preview", "archive_read", "batch_rename",
+  "checksum_compare", "find_duplicates", "disk_usage",
   "paste_move",
   "files_copy", "files_cut", "files_paste", "files_move",
 ]);
@@ -58,6 +60,12 @@ export function createInputController(actions) {
       return;
     }
 
+    if (actions.inspectorKey?.(event)) return event.preventDefault();
+    if (!event.isComposing && !event.altKey && (event.key === "F1" ||
+      (modifier && event.shiftKey && event.code === "KeyK"))) {
+      actions.showCommands(event.key === "F1");
+      return event.preventDefault();
+    }
     if (modifier && !event.altKey && !event.shiftKey
       && !event.isComposing && event.code === "KeyK" && !isTextTarget(event.target)) {
       actions.focusConnections();
@@ -308,12 +316,26 @@ export function createInputController(actions) {
     if (actions.syncView.isOpen() && !["theme_auto", "theme_light", "theme_dark", "sync_mode"].includes(id)) return;
     const side = actions.activeSide();
     switch (id) {
+      case "file_history": return actions.showHistory();
+      case "commands": return actions.showCommands(false);
+      case "help_topics": return actions.showCommands(true);
+      case "sidebar": return actions.workspaceTools.toggleSidebar();
+      case "link_folders": return actions.workspaceTools.toggleLink();
+      case "compare_folders": return actions.workspaceTools.toggleCompare();
+      case "save_pair": return actions.workspaceTools.addPair();
+      case "name_search": return actions.showNameSearch(side);
+      case "new_tab": return actions.addTab(side);
+      case "close_tab": return actions.closeTab(side);
+      case "show_queue": return $("#btn-queue").click();
       case "open": return actions.openCursor(side);
       case "file_preview": return actions.showPreview(side);
       case "archive_read": return actions.showArchiveRead(side);
       case "batch_rename": return actions.showBatchRename(side);
       case "information": return actions.showInformation(side);
       case "compare_files": return actions.compareFiles();
+      case "checksum_compare": return actions.showAnalysis("checksum", side);
+      case "find_duplicates": return actions.showAnalysis("duplicates", side);
+      case "disk_usage": return actions.showAnalysis("space", side);
       case "theme_auto": return actions.setTheme("auto");
       case "theme_light": return actions.setTheme("light");
       case "theme_dark": return actions.setTheme("dark");

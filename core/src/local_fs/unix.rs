@@ -16,6 +16,11 @@ use crate::i18n::{is_en, tr};
 #[cfg(target_os = "macos")]
 #[path = "copy_metadata.rs"]
 pub(crate) mod copy_metadata;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "sync_delta.rs"]
+mod sync_delta;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use sync_delta::open_sync_delta_temp;
 #[cfg(target_os = "macos")]
 #[path = "file_flags.rs"]
 pub(crate) mod file_flags;
@@ -1257,13 +1262,14 @@ fn read_dir_entries<T>(
     path: &Path,
     mut build: impl FnMut(&[u8], &OsStr, Entry, bool) -> T,
 ) -> io::Result<Vec<T>> {
-    read_dir_entries_checked(root, path, None, &mut build)
+    read_dir_entries_checked(root, path, None, usize::MAX, &mut build)
 }
 
 fn read_dir_entries_checked<T>(
     root: Option<&RootHandle>,
     path: &Path,
     cancel: Option<&crate::Cancel>,
+    limit: usize,
     mut build: impl FnMut(&[u8], &OsStr, Entry, bool) -> T,
 ) -> io::Result<Vec<T>> {
     let directory = open_dir_nofollow_from(root, path, false)?;
@@ -1274,13 +1280,16 @@ fn read_dir_entries_checked<T>(
         if bytes == b"." || bytes == b".." {
             continue;
         }
+        if out.len() == limit {
+            break;
+        }
         if cancel.is_some_and(crate::Cancel::is_cancelled) {
             return Err(crate::coded_error(
                 io::ErrorKind::Interrupted,
                 crate::ErrorCode::Interrupted,
                 tr(
-                    "Lokales Uploadlisting abgebrochen",
-                    "Local upload listing canceled",
+                    "Lokales Verzeichnislisting abgebrochen",
+                    "Local directory listing canceled",
                 ),
             ));
         }
@@ -1338,10 +1347,20 @@ pub(crate) fn list_upload_beneath(
     path: &Path,
     cancel: &crate::Cancel,
 ) -> io::Result<Vec<ProofListEntry>> {
+    list_analysis_entries(root, path, cancel, usize::MAX)
+}
+
+pub(crate) fn list_analysis_entries(
+    root: &RootHandle,
+    path: &Path,
+    cancel: &crate::Cancel,
+    limit: usize,
+) -> io::Result<Vec<ProofListEntry>> {
     read_dir_entries_checked(
         Some(root),
         path,
         Some(cancel),
+        limit,
         |raw, name, entry, _hidden| ProofListEntry {
             entry,
             raw_name: raw.to_vec(),
@@ -2258,6 +2277,20 @@ pub(crate) fn open_read(path: &Path) -> io::Result<File> {
 
 pub(crate) fn open_read_beneath(root: &RootHandle, path: &Path) -> io::Result<File> {
     open_read_from(Some(root), path)
+}
+
+pub(crate) fn open_analysis_file(root: &RootHandle, path: &Path) -> io::Result<File> {
+    let fd = open_final_from(Some(root), path, OFlags::RDONLY, Mode::empty())?;
+    if mount_identity_from_fd(&fd)? != root.mount {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            tr(
+                "Datei liegt auf einem anderen Mount",
+                "File is on a different mount",
+            ),
+        ));
+    }
+    Ok(File::from(fd))
 }
 
 fn open_read_from(root: Option<&RootHandle>, path: &Path) -> io::Result<File> {

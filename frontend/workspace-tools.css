@@ -1,0 +1,69 @@
+/* Der Fensterkopf behält auch mit allen optionalen Werkzeugen einen Ziehbereich. */
+.window-head kbd, .command-result kbd {
+  font: inherit; font-size: 11px; color: var(--text-dim); padding: 1px 5px;
+  background: var(--panel-solid); border: 1px solid var(--border); border-radius: 4px;
+}
+.window-head .reverse .glyph { transform: scaleX(-1); }
+.window-head button:disabled { opacity: .48; cursor: default; }
+.window-head.icons-only kbd { display: none; }
+.window-head:not(.icons-only) :is([data-tool="commands"], [data-tool="sidebar"]) .tool-caption { display: none; }
+.window-head :is([data-tool="copy_over"],[data-tool="move_over"]) .glyph { color: var(--accent); }
+@media (max-width: 930px) {
+  .window-head.icons-only { gap: 2px; padding-right: 5px; }
+  .window-head.icons-only button { padding: 0 5px; }
+  .window-head.icons-only .window-version { display: none; }
+}
+@media (max-width: 830px) {
+  .window-head.icons-only:has([data-tool]:nth-last-child(14)) .window-title { display: none; }
+}
+.pane.active .pane-head {
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel-solid));
+  box-shadow: inset 0 -2px var(--accent);
+}
+.side-head .fold { width: 18px; margin-right: -3px; }
+.fold[aria-expanded="true"] .glyph { transform: rotate(90deg); }
+.side-section.folded > :not(.side-head), .side-section.folded .side-head #fav-add { display: none; }
+#pair-list li { display: flex; padding: 0 6px; align-items: center; }
+#pair-list button {
+  background: transparent; border: 0; border-radius: 5px; color: var(--text);
+  min-height: 27px; padding: 4px 7px; cursor: pointer; font: inherit;
+}
+#pair-list button:first-child { flex: 1; text-align: left; min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#pair-list button .glyph { margin-right: 7px; vertical-align: middle; }
+#pair-list button:hover { background: var(--accent-soft); }
+#work-strip, #compare-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+}
+#work-strip { padding: 3px 12px; background: var(--panel-2); color: var(--text); font-size: 12px; border-bottom: 1px solid var(--border); }
+.sync-mode #work-strip { display: none; }
+#compare-controls { flex: 1; }
+#compare-controls label { display: flex; gap: 5px; margin-left: auto; }
+#compare-controls input { accent-color: var(--accent); }
+.compare-tag { display: inline-block; width: 18px; text-align: center; margin-right: 5px; font-size: 12px; font-weight: 650; color: var(--accent); border-radius: 4px; background: var(--accent-soft); }
+.row[data-comparison="match"] .compare-tag { color: var(--text-dim); background: transparent; }
+.row[data-comparison="different"] .compare-tag { color: var(--warning); background: var(--warning-soft); }
+.modal.commands { width: min(590px, 94vw); }
+.commands #modal-body { display: flex; flex-direction: column; min-height: 0; }
+.command-results { overflow: auto; min-height: 0; max-height: 47vh; margin-top: 9px; }
+.command-result {
+  display: flex; align-items: center; justify-content: space-between; gap: 15px;
+  width: 100%; padding: 7px 10px; text-align: left; cursor: pointer;
+  background: transparent; color: var(--text); border: 0; border-radius: 5px; font: inherit;
+}
+.command-result:hover, .command-result[aria-selected="true"] { background: var(--accent-soft); }
+.command-result kbd { white-space: nowrap; }
+.command-help { margin: 0 0 12px; line-height: 1.5; font-size: 13px; }
+.command-help strong { display: block; margin-bottom: 3px; }
+#app.no-sidebar:not(.sync-mode) .workspace:has(.inspector[data-dock="bottom"]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+.wing-mark { width: 23px; height: 23px; flex: none; vertical-align: middle; }
+.window-title .wing-mark { margin-right: 7px; pointer-events: none; }
+.wing-body { fill: var(--text); }
+.wing-nose { fill: var(--accent); }
+.wing-propeller { fill: none; stroke: var(--panel-solid); stroke-width: 1.8; stroke-linecap: round; }
+#wing-choices { display: flex; flex-wrap: wrap; gap: 5px; }
+#wing-choices label { border: 1px solid var(--border); border-radius: 7px; padding: 6px; cursor: pointer; font-size: 11px; gap: 4px; }
+#wing-choices label:has(:checked) { background: var(--accent-soft); border-color: var(--accent); }
+#wing-choices input { margin: 0; accent-color: var(--accent); }
+#wing-choices .wing-mark { width: 30px; height: 30px; }
+.history-row small { color: var(--text-dim); }
+.history-row { flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; white-space: normal; overflow-wrap: anywhere; border: 1px solid var(--border); }

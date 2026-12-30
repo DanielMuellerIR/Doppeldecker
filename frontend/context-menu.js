@@ -3,6 +3,7 @@
 // als Item-Liste bzw. Callbacks herein. Dadurch kennt dieses Modul weder Queue noch
 // Providerzustände und lässt sich auch von der Seitenleiste (Favoriten) nutzen.
 
+import { analysisTitle } from "./analysis-tools.js";
 import { formatShortcut, t } from "./i18n.js";
 import { $$, isEntryNameSafe, joinPath } from "./ui-utils.js";
 
@@ -64,8 +65,8 @@ export function openMenu({ x, y, items, keyboard = false, ariaLabel = t("ws.menu
   menu.style.visibility = "hidden";
   document.body.appendChild(menu);
   const rect = menu.getBoundingClientRect();
-  menu.style.left = Math.min(x, window.innerWidth - rect.width - 6) + "px";
-  menu.style.top = Math.min(y, window.innerHeight - rect.height - 6) + "px";
+  menu.style.left = Math.max(6, Math.min(x, window.innerWidth - rect.width - 6)) + "px";
+  menu.style.top = Math.max(6, Math.min(y, window.innerHeight - rect.height - 6)) + "px";
   menu.style.visibility = "visible";
   const menuItems = $$(".ctx-item", menu);
   if (menuItems.length) menuItems[0].tabIndex = 0;
@@ -156,6 +157,15 @@ export function createContextMenu(actions) {
     if (entries.length) {
       if (entries.some(isEntryNameSafe)) items.push({ label: t("ws.menu.batchRename"), action: () => actions.batchRename(side) });
       items.push({ label: t("ws.menu.info", { shortcut: formatShortcut("mod+i", platform) }), action: () => actions.information(side) });
+      items.push({ separator: true });
+    }
+    const analysisModes = ["checksum", "duplicates", "space"].filter(mode => (
+      (mode !== "checksum" || entries.length) && actions.analysisTools?.available(mode, side)
+    ));
+    if (analysisModes.length) {
+      for (const mode of analysisModes) {
+        items.push({ label: analysisTitle(mode), action: () => actions.analysisTools.open(mode, side) });
+      }
       items.push({ separator: true });
     }
     // Die Operationen laufen für Remote-Ziele durch dieselben Capability- und

@@ -567,6 +567,14 @@ impl PairId {
         Ok(Self(value))
     }
 
+    /// Stabile ID für ein bisher unregistriertes Paar in einer lesenden Vorschau.
+    pub fn preview_for_key(key: &str) -> Self {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"doppeldecker-preview-pair-v1");
+        hash.update(key.as_bytes());
+        Self(hash.finalize().as_bytes()[..16].try_into().unwrap())
+    }
+
     fn validate(self) -> io::Result<()> {
         if self.0 == [0; 16] {
             Err(invalid_data(tr(
@@ -3918,6 +3926,7 @@ pub fn prepare_local_bidirectional_with_decisions_bound_for_queue(
         baseline_path,
         resolutions,
         expected_unresolved_digest,
+        false,
     )
 }
 
@@ -3943,7 +3952,32 @@ pub fn prepare_local_bidirectional_with_decisions_bound_for_queue_operation(
         baseline_path,
         resolutions,
         expected_unresolved_digest,
+        false,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn preview_local_bidirectional_for_queue(
+    queue: &crate::OperationQueue,
+    pair_id: PairId,
+    pair_name: &str,
+    left: &Path,
+    right: &Path,
+    baseline_path: &Path,
+) -> io::Result<LocalBidirectionalPreview> {
+    prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
+        queue,
+        None,
+        pair_id,
+        pair_name,
+        left,
+        right,
+        baseline_path,
+        &[],
+        None,
+        true,
+    )
+    .map(|prepared| prepared.preview)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3957,6 +3991,7 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
     baseline_path: &Path,
     resolutions: &[ConflictResolution],
     expected_unresolved_digest: Option<[u8; 32]>,
+    preview_only: bool,
 ) -> io::Result<PreparedLocalBidirectionalRun> {
     validate_strict_queue_operation(queue, operation_id, baseline_path)?;
     validate_pair_name(pair_name)?;
@@ -3997,7 +4032,11 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
     )?;
     let left_binding = EndpointBinding::local(&left_snapshot.root_identity)?;
     let right_binding = EndpointBinding::local(&right_snapshot.root_identity)?;
-    let store = BaselineStore::open(baseline_path)?;
+    let store = if preview_only {
+        BaselineStore::open_preview(baseline_path)?
+    } else {
+        BaselineStore::open(baseline_path)?
+    };
     if store.load_run_journal()?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -4046,7 +4085,8 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
         )
     });
     staging.check(false, false)?;
-    let journal_required = stage_blocker.is_none()
+    let journal_required = !preview_only
+        && stage_blocker.is_none()
         && (operation_id.is_some()
             || baseline.is_none()
             || baseline.as_ref().is_some_and(baseline_has_quarantine_paths)
@@ -4064,22 +4104,23 @@ fn prepare_local_bidirectional_with_decisions_bound_for_queue_owned(
         )?;
         store.save_run_journal(&journal)?;
     }
-    let (prepared_runs, prepared_run_ordinals, deferred_run_ordinals) = if stage_blocker.is_none() {
-        prepare_projection_runs(
-            &plan,
-            &LocalProjectionContext::local(
-                left_vfs.clone(),
-                right_vfs.clone(),
-                left_root.clone(),
-                right_root.clone(),
-                staging.clone(),
-            )?,
-            None,
-            true,
-        )?
-    } else {
-        (Vec::new(), Vec::new(), Vec::new())
-    };
+    let (prepared_runs, prepared_run_ordinals, deferred_run_ordinals) =
+        if !preview_only && stage_blocker.is_none() {
+            prepare_projection_runs(
+                &plan,
+                &LocalProjectionContext::local(
+                    left_vfs.clone(),
+                    right_vfs.clone(),
+                    left_root.clone(),
+                    right_root.clone(),
+                    staging.clone(),
+                )?,
+                None,
+                true,
+            )?
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
 
     let now = std::time::SystemTime::now();
     let expires_at = now + crate::REAL_PERMIT_LIFETIME;
@@ -8278,8 +8319,7 @@ fn local_sync_vfs(
     }))
 }
 
-fn bidirectional_scope_warnings(
-    plan: &BidirectionalPlan,
+fn bidirectional_root_warnings(
     left: &TreeSnapshot,
     left_root: &Path,
     right: &TreeSnapshot,
@@ -8291,6 +8331,17 @@ fn bidirectional_scope_warnings(
             warnings.extend(crate::real_mode::target_scope_warnings(root)?);
         }
     }
+    Ok(warnings)
+}
+
+fn bidirectional_scope_warnings(
+    plan: &BidirectionalPlan,
+    left: &TreeSnapshot,
+    left_root: &Path,
+    right: &TreeSnapshot,
+    right_root: &Path,
+) -> io::Result<Vec<String>> {
+    let mut warnings = bidirectional_root_warnings(left, left_root, right, right_root)?;
     for (direction, target_side, source, target, label) in [
         (
             SyncDirection::LeftToRight,
@@ -8832,7 +8883,7 @@ fn plan_digest(plan: &BidirectionalPlan) -> io::Result<[u8; 32]> {
 /// offen, sodass zwei Prozesse niemals dasselbe Paar parallel fortschreiben.
 pub struct BaselineStore {
     path: PathBuf,
-    process_lock: File,
+    process_lock: Option<File>,
     lock_owner: u32,
 }
 
@@ -8844,7 +8895,9 @@ impl Drop for BaselineStore {
         // deshalb ausdrücklich frei; ein nach fork geerbtes Objekt darf dagegen
         // den noch laufenden Besitz seines Elternprozesses nicht freigeben.
         if self.lock_owner == std::process::id() {
-            let _ = crate::os_lock::unlock(&self.process_lock);
+            if let Some(lock) = &self.process_lock {
+                let _ = crate::os_lock::unlock(lock);
+            }
         }
     }
 }
@@ -8948,7 +9001,32 @@ impl BaselineStore {
         }
         Ok(Self {
             path,
-            process_lock: lock,
+            process_lock: Some(lock),
+            lock_owner: std::process::id(),
+        })
+    }
+
+    fn open_preview(path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        crate::os_io::configure_private_write_nofollow(&mut options);
+        let process_lock = match options.open(baseline_lock_path(path)?) {
+            Ok(lock) if crate::os_lock::try_lock_shared(&lock)? => Some(lock),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    tr(
+                        "Das Paar wird bereits bearbeitet",
+                        "The pair is already being processed",
+                    ),
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            path: path.into(),
+            process_lock,
             lock_owner: std::process::id(),
         })
     }

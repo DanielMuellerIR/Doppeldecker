@@ -33,7 +33,7 @@ async function setup(page, theme = "light") {
 async function open(page) {
   await page.getByRole("listbox", { name: /Linke Dateiliste/ }).getByRole("option", { name: /Alpha.txt/ }).click();
   await page.keyboard.press("ControlOrMeta+I");
-  const dialog = page.getByRole("dialog", { name: "Informationen · Alpha.txt" });
+  const dialog = page.getByRole("region", { name: "Informationen · Alpha.txt" });
   await dialog.locator('[data-file-info-editor="comments"] summary').waitFor();
   return dialog;
 }
@@ -98,12 +98,13 @@ export async function runFinderCommentCases(runCase) {
     await setup(page);
     await page.evaluate(async () => {
       window.__COMMENT_PERMISSION__ = true;
+      document.querySelector("#inspector").hidden = false;
       const { createFileInformationUi } = await import("/file-information.js");
       const pane = { provider:"local", path:"/mock/quelle" };
       const entries = Array.from({length:42}, (_, i) => ({name:`Objekt-${String(i).padStart(2,"0")}`,is_file:true,is_dir:false,size:1}));
-      createFileInformationUi({panes:{left:pane},selectedEntries:()=>entries,requestDirectorySizes:()=>{}}).open("left");
+      createFileInformationUi({panes:{left:pane},selectedEntries:()=>entries,requestDirectorySizes:()=>{}}).open("left", document.querySelector("#inspector-body"));
     });
-    const dialog=page.getByRole("dialog",{name:"Informationen · 42 Objekte"});
+    const dialog=page.getByRole("region",{name:"Informationen · 42 Objekte"});
     await dialog.locator('[data-file-info-editor="comments"] summary').click();
     const input=dialog.getByLabel("Neuer Kommentar für alle 42 ausgewählten Objekte",{exact:true});
     await input.fill("Gemeinsamer Entwurf <&> ä");
@@ -133,12 +134,12 @@ export async function runFinderCommentCases(runCase) {
     const input=dialog.getByLabel("Kommentar",{exact:true});await input.fill("Abbruchprobe");
     await dialog.getByRole("button",{name:"Kommentar speichern",exact:true}).click();
     assert.equal(await input.isDisabled(),true);
-    assert.equal(await dialog.getByRole("button",{name:"Schließen",exact:true}).isDisabled(),true);
+    assert.equal(await dialog.locator("[data-file-info-permissions]").isDisabled(),true);
     await dialog.locator('[data-file-info-property-cancel="comments"]').click();
     await dialog.getByRole("region",{name:"Ergebnis der Kommentaränderung"}).getByText(/Vor der Änderung abgebrochen/).waitFor();
     const result=await page.evaluate(()=>({request:window.__COMMENT_CALLS__.find(call=>call.command==="change_file_finder_comments").request,cancel:window.__COMMENT_CANCEL__}));
     assert.deepEqual(result.cancel,{requestId:result.request.requestId});
-    assert.equal(await dialog.getByRole("button",{name:"Schließen",exact:true}).isEnabled(),true);
+    assert.equal(await dialog.locator("[data-file-info-permissions]").isEnabled(),true);
   });
 
 }

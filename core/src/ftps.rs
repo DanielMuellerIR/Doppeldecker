@@ -13,6 +13,8 @@ mod transport_tests;
 #[path = "ftps_read.rs"]
 mod content_read;
 pub(crate) use content_read::ftp_content_read_limitation;
+#[path = "ftps_preview.rs"]
+mod preview;
 #[path = "ftps_resume.rs"]
 pub(crate) mod resume;
 
@@ -54,6 +56,8 @@ const REQUIRED_MLST_FACTS: &str = "Type;Size;Modify;";
 struct FtpsSession {
     stream: RustlsFtpStream,
     identity: FtpsServerIdentity,
+    data_tls: Option<Arc<rustls::ClientConfig>>,
+    rest_stream_supported: bool,
     resume_supported: bool,
     read_mlst_facts: Option<String>,
     mode_facts_selected: bool,
@@ -1597,6 +1601,29 @@ fn revoke_probe_capabilities(capabilities: &mut RemoteCapabilities, kind: ProbeK
 }
 
 impl Vfs for FtpsVfs {
+    fn preview_ranges(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Arc<dyn crate::vfs::PreviewRanges>> {
+        preview::bind(self, path, expected, None, cancel)
+    }
+
+    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        preview::observe_entry(self, path, cancel).map(|(entry, stamp)| (entry, Some(stamp.to_vec())))
+    }
+
+    fn preview_ranges_bound(
+        self: Arc<Self>,
+        path: &Path,
+        expected: &Entry,
+        version: Option<&[u8]>,
+        cancel: &crate::Cancel,
+    ) -> io::Result<Arc<dyn crate::vfs::PreviewRanges>> {
+        preview::bind(self, path, expected, version, cancel)
+    }
+
     fn interactive_write_limitations(&self) -> Vec<String> {
         if self.content_sync_metadata {
             vec![tr("FTP/FTPS versucht normale rwx-Rechte mit SITE CHMOD zu setzen und über unix.mode exakt zurückzulesen. Konkrete Serverablehnung oder fehlender/abweichender Modusreadback wird je Eintrag als Metadatenauslassung bilanziert; Sonderbits besitzen einen getrennten Vertrag.", "FTP/FTPS tries to set ordinary rwx permissions with SITE CHMOD and read them back exactly through unix.mode. A server rejection, missing mode or mismatched mode is reported as a metadata omission for that entry. Special bits have a separate contract.").into(), tr("FTP/FTPS versucht Dateizeiten am eigenen Uploadtemp und an bestätigten neuen oder vorhandenen Ordnern mit MFMT zu setzen und exakt zurückzulesen. Nur tatsächlich bestätigte Zeitwerte gelten als übertragen; konkrete Serverablehnung oder Zeitrundung wird je Eintrag als Metadatenauslassung bilanziert.", "FTP/FTPS tries to set file times with MFMT on its temporary upload and on confirmed new or existing directories, then reads them back exactly. Only verified times count as transferred. Server rejection or time rounding is reported as a metadata omission for that entry.").into()]
@@ -2752,8 +2779,8 @@ fn connect_once(
 ) -> io::Result<FtpsSession> {
     config.validate()?;
     let (plain, welcome) = connect_plain(config.candidate_hosts(), config.port)?;
-    let (mut stream, certificate) = match config.transport_security {
-        FtpTransportSecurity::Plaintext => (plain, None),
+    let (mut stream, certificate, data_tls) = match config.transport_security {
+        FtpTransportSecurity::Plaintext => (plain, None, None),
         FtpTransportSecurity::ExplicitTls => {
             let policy = config.certificate_policy.ok_or_else(|| {
                 invalid(tr(
@@ -2774,7 +2801,7 @@ fn connect_once(
             });
             let tls = tls_config(verifier.clone())?;
             let stream = plain
-                .into_secure(RustlsConnector::from(tls), &config.host)
+                .into_secure(RustlsConnector::from(tls.clone()), &config.host)
                 .map_err(|error| certificate_handshake_error(error, &verifier))?;
             // Ein Profilpin ist Vertrauenskonfiguration. Laufende Pläne und
             // Reconnects binden dagegen das tatsächlich geprüfte Zertifikat.
@@ -2784,7 +2811,7 @@ fn connect_once(
                     "The FTPS certificate is missing after the TLS handshake",
                 ))
             })?;
-            (stream, Some(FtpsCertificatePin { sha256 }))
+            (stream, Some(FtpsCertificatePin { sha256 }), Some(tls))
         }
     };
     let password: SecretString = secrets.resolve(&config.password_reference)?;
@@ -2846,6 +2873,8 @@ fn connect_once(
     Ok(FtpsSession {
         stream,
         identity,
+        data_tls,
+        rest_stream_supported: resume::supports_rest_stream(&features),
         resume_supported: resume::supports_resume(&features),
         read_mlst_facts,
         mode_facts_selected: false,
@@ -3535,16 +3564,49 @@ fn raw_mlsd_current_for(
     stream: &mut RustlsFtpStream,
     bind_facts: bool,
 ) -> io::Result<Vec<ProofListEntry>> {
-    let (_, mut data) = stream
+    raw_mlsd_current_checked(stream, bind_facts, None, || Ok(()))
+}
+
+fn raw_mlsd_current_checked(
+    stream: &mut RustlsFtpStream,
+    bind_facts: bool,
+    preview_deadline: Option<Instant>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<Vec<ProofListEntry>> {
+    check()?;
+    let (_, data) = stream
         .custom_data_command("MLSD", &[Status::AboutToSend, Status::AlreadyOpen])
         .map_err(ftp_error)?;
+    if preview_deadline.is_some() {
+        data.get_ref().set_read_timeout(Some(Duration::from_millis(250)))?;
+    }
+    let mut data = data.take((MAX_MLSD_BYTES + 1) as u64);
     let mut bytes = Vec::new();
-    let read = Read::by_ref(&mut data)
-        .take((MAX_MLSD_BYTES + 1) as u64)
-        .read_to_end(&mut bytes);
-    let close = stream.close_data_connection(data).map_err(ftp_error);
-    read?;
-    close?;
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        // Im Abbruchfall gehört diese separate Sitzung allein der Vorschau.
+        // Die Datenverbindung fällt hier weg, ohne auf eine FTP-Abschlussantwort zu warten.
+        check()?;
+        match data.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if preview_deadline.is_some() && matches!(error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
+            Err(error) => {
+                let _ = stream.close_data_connection(data.into_inner());
+                return Err(error);
+            }
+        }
+    }
+    check()?;
+    if let Some(deadline) = preview_deadline {
+        stream.get_ref().set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1))))?;
+    }
+    stream
+        .close_data_connection(data.into_inner())
+        .map_err(ftp_error)?;
     if bytes.len() > MAX_MLSD_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -3566,6 +3628,7 @@ fn raw_mlsd_current_for(
     let mut names = BTreeSet::new();
     let mut result = Vec::new();
     for raw_line in text.split_terminator('\n') {
+        check()?;
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         if line.is_empty() {
             continue;

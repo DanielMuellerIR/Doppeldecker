@@ -9,7 +9,9 @@ use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use doppeldecker_core::bidirectional::finish_bidirectional_run_completion;
@@ -25,6 +27,7 @@ use doppeldecker_core::{
     SyncOptions, Vfs, WebDavConnectionConfig, WebDavVfs,
 };
 use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Bytes, Frame};
 use hyper::{server::conn::http1, service::service_fn, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use percent_encoding::percent_decode_str;
@@ -33,7 +36,7 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use tokio_rustls::TlsAcceptor;
 
 const AUTHORIZATION: &str = "Basic dGVzdGVyOndlcnRsb3M=";
-type TestBody = Full<hyper::body::Bytes>;
+type TestBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 fn private_tempdir() -> tempfile::TempDir {
     #[cfg(unix)]
@@ -65,72 +68,7 @@ fn webdav_pin_auth_listing_stream_und_reconnect_bleiben_gebunden() {
     std::fs::create_dir(root.path().join("ordner")).unwrap();
     std::fs::create_dir(root.path().join("auswahl")).unwrap();
 
-    let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let cert_der = certified.cert.der().clone();
-    let key_der = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let server_tls = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der.into())
-        .unwrap();
-
-    let port = free_port();
-    let server_root = root.path().to_path_buf();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async move {
-            let acceptor = TlsAcceptor::from(Arc::new(server_tls));
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .unwrap();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let acceptor = acceptor.clone();
-                let server_root = server_root.clone();
-                tokio::spawn(async move {
-                    let Ok(stream) = acceptor.accept(stream).await else {
-                        return;
-                    };
-                    let service = service_fn(move |request| {
-                        let server_root = server_root.clone();
-                        async move {
-                            let authorized = request
-                                .headers()
-                                .get(hyper::header::AUTHORIZATION)
-                                .and_then(|value| value.to_str().ok())
-                                == Some(AUTHORIZATION);
-                            if !authorized {
-                                let mut response = Response::new(empty_body());
-                                *response.status_mut() = StatusCode::UNAUTHORIZED;
-                                return Ok::<_, Infallible>(response);
-                            }
-                            Ok::<_, Infallible>(mock_response(request, &server_root).await)
-                        }
-                    });
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
-                });
-            }
-        });
-    });
-    wait_for_server(port);
-
-    let origin = format!("https://localhost:{port}");
-    let pin = discover_webdav_certificate(&origin).unwrap();
-    let config = WebDavConnectionConfig {
-        origin,
-        username: "tester".into(),
-        requested_root: "/".into(),
-        certificate: pin,
-        certificate_policy: FtpsCertificatePolicy::PinnedCertificate,
-        password_reference: KeychainSecretReference::new("Doppeldecker-Test", "webdav").unwrap(),
-    };
+    let config = start_test_webdav(root.path());
     let mut wrong_pin = config.clone();
     wrong_pin.certificate.sha256[0] ^= 0xff;
     assert!(WebDavVfs::connect(wrong_pin, Arc::new(TestSecrets)).is_err());
@@ -788,6 +726,139 @@ fn webdav_pin_auth_listing_stream_und_reconnect_bleiben_gebunden() {
     );
 }
 
+fn start_test_webdav(root: &Path) -> WebDavConnectionConfig {
+    let certified = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert_der = certified.cert.der().clone();
+    let key_der = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server_tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der.into())
+        .unwrap();
+
+    let port = free_port();
+    let server_root = root.to_path_buf();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let acceptor = TlsAcceptor::from(Arc::new(server_tls));
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                let server_root = server_root.clone();
+                tokio::spawn(async move {
+                    let Ok(stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let service = service_fn(move |request| {
+                        let server_root = server_root.clone();
+                        async move {
+                            let authorized = request
+                                .headers()
+                                .get(hyper::header::AUTHORIZATION)
+                                .and_then(|value| value.to_str().ok())
+                                == Some(AUTHORIZATION);
+                            if !authorized {
+                                let mut response = Response::new(empty_body());
+                                *response.status_mut() = StatusCode::UNAUTHORIZED;
+                                return Ok::<_, Infallible>(response);
+                            }
+                            Ok::<_, Infallible>(mock_response(request, &server_root).await)
+                        }
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+    });
+    wait_for_server(port);
+
+    let origin = format!("https://localhost:{port}");
+    let pin = discover_webdav_certificate(&origin).unwrap();
+    WebDavConnectionConfig {
+        origin,
+        username: "tester".into(),
+        requested_root: "/".into(),
+        certificate: pin,
+        certificate_policy: FtpsCertificatePolicy::PinnedCertificate,
+        password_reference: KeychainSecretReference::new("Doppeldecker-Test", "webdav").unwrap(),
+    }
+}
+
+#[test]
+fn webdav_preview_streams_seekable_ranges_and_cancels_pending_io() {
+    let root = tempfile::tempdir().unwrap();
+    let config = start_test_webdav(root.path());
+    let provider = Arc::new(WebDavVfs::connect(config, Arc::new(TestSecrets)).unwrap());
+    webdav_preview_ranges(root.path(), &provider);
+}
+
+#[test]
+fn webdav_preview_kopiert_erst_nach_groessenfreigabe_und_gibt_die_datei_frei() {
+    use doppeldecker_core::preview::{PreviewSource, StagedPreview, PREVIEW_MAX_BYTES};
+    let root = tempfile::tempdir().unwrap();
+    let path = Path::new("/Originalname.mp4");
+    let file = root.path().join(path.file_name().unwrap());
+    let size = PREVIEW_MAX_BYTES + 123;
+    std::fs::File::create(&file).unwrap().set_len(size).unwrap();
+    let config = start_test_webdav(root.path());
+    let provider = Arc::new(WebDavVfs::connect(config, Arc::new(TestSecrets)).unwrap());
+    let endpoint = ProviderEndpoint::webdav(provider, Path::new("/")).unwrap();
+    let cancel = Cancel::new();
+    let source = PreviewSource::bind(&endpoint, path, &cancel).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let work = cache.path().canonicalize().unwrap();
+    let work = doppeldecker_core::path::strip_windows_verbatim_prefix(&work);
+    assert_eq!(source.size, size);
+    assert!(matches!(
+        source.stage(&work, None, &cancel).unwrap(),
+        StagedPreview::Confirm(_)
+    ));
+    assert!(source.stage(&work, Some(size - 1), &cancel).is_err());
+    assert!(work.read_dir().unwrap().next().is_none());
+    let StagedPreview::Ready(input) = source.stage(&work, Some(size), &cancel).unwrap() else {
+        panic!("Freigabe nicht umgesetzt")
+    };
+    assert_eq!(input.path().file_name().unwrap(), "input.mp4");
+    {
+        let local = ProviderEndpoint::local(input.directory()).unwrap();
+        let copy = PreviewSource::bind(&local, input.path(), &cancel).unwrap();
+        assert_eq!(copy.size, size);
+        let mut bytes = Vec::new();
+        copy.ranges(&cancel)
+            .unwrap()
+            .open(size - 3, 3)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, [0; 3]);
+    }
+    let future = std::time::SystemTime::now()
+        + doppeldecker_core::SNAPSHOT_RETENTION
+        + std::time::Duration::from_secs(60);
+    let usage =
+        doppeldecker_core::remote_snapshot::inspect_snapshot_cache(&work, None, future).unwrap();
+    assert_eq!(serde_json::to_value(usage).unwrap()["bytes"], size);
+    assert_eq!(
+        doppeldecker_core::remote_snapshot::cleanup_snapshot_cache(&work, None, future).unwrap(),
+        0
+    );
+    let input_path = input.path().to_owned();
+    drop(input);
+    assert!(!input_path.exists());
+    assert_eq!(file.metadata().unwrap().len(), size);
+}
+
 async fn mock_response(
     mut request: Request<hyper::body::Incoming>,
     root: &Path,
@@ -922,6 +993,9 @@ async fn mock_response(
         let Some(local) = local_path(root, path).filter(|path| path.is_file()) else {
             return empty_response(StatusCode::NOT_FOUND);
         };
+        if path.starts_with("/preview-media-") {
+            return preview_media_reply(&request, root, &local).await;
+        }
         let bytes = std::fs::read(local).unwrap();
         let etag = etag_for(&bytes);
         if request
@@ -1340,6 +1414,249 @@ fn record_rename_child_followup(root: &Path, path: &str, method: &str) {
     }
 }
 
+// Die Loopback-Quelle meldet ein großes Objekt ohne mehr als die jeweils
+// angeforderten Bytes bereitzustellen. Das Versionsbyte steht in der Fixture.
+const PREVIEW_SIZE: u64 = 5 * 1024 * 1024 * 1024 + 19;
+
+fn preview_media_bytes(start: u64, length: u64, version: u8) -> Vec<u8> {
+    (start..start + length)
+        .map(|offset| ((offset % 251) as u8) ^ version)
+        .collect()
+}
+
+fn preview_etag(path: &Path) -> String {
+    format!("\"media-{}\"", std::fs::read(path).unwrap()[0])
+}
+
+fn webdav_preview_ranges(root: &Path, provider: &Arc<WebDavVfs>) {
+    let path = Path::new("/preview-media-fast.mp4");
+    let file = root.join(path.file_name().unwrap());
+    std::fs::write(&file, [1]).unwrap();
+    let endpoint = ProviderEndpoint::webdav(provider.clone(), Path::new("/")).unwrap();
+    let (view, _) = endpoint.file_context().unwrap();
+    let cancel = Cancel::new();
+    let selected =
+        doppeldecker_core::preview::PreviewSource::bind(&endpoint, path, &cancel).unwrap();
+    assert_eq!(selected.size, PREVIEW_SIZE);
+    let source = selected.ranges(&cancel).unwrap();
+    std::thread::scope(|scope| {
+        let seek = |offset, length| {
+            let mut reader = source.open(offset, length).unwrap();
+            let mut bytes = vec![];
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, preview_media_bytes(offset, length, 1));
+        };
+        let near_end = scope.spawn(move || seek(PREVIEW_SIZE - 35_117, 35_117));
+        seek(508, 4096);
+        near_end.join().unwrap();
+    });
+    let bad_range = source.open(PREVIEW_SIZE - 1, 2).err().unwrap();
+    assert_eq!(bad_range.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Gleiche Größe und Zeit täuschen keine Übereinstimmung vor: nur If-Match
+    // verhindert, dass eine neue Dateiversion in alte Playerdaten gelangt.
+    std::fs::write(&file, [2]).unwrap();
+    let rebound = selected.ranges(&cancel).err().unwrap();
+    assert_eq!(error_code(&rebound), ErrorCode::PlanDrift);
+    let changed = source.open(4096, 4096).err().unwrap();
+    assert_eq!(error_code(&changed), ErrorCode::PlanDrift);
+    std::fs::remove_file(file).unwrap();
+
+    let path = Path::new("/preview-media-ignore-range.mp4");
+    let file = root.join(path.file_name().unwrap());
+    std::fs::write(&file, [1]).unwrap();
+    let source = view
+        .clone()
+        .preview_ranges(path, &view.stat(path).unwrap(), &Cancel::new())
+        .unwrap();
+    assert_eq!(
+        source.open(10, 4).err().unwrap().kind(),
+        std::io::ErrorKind::Unsupported,
+    );
+    std::fs::remove_file(file).unwrap();
+
+    for (name, kind) in [
+        ("preview-media-short.mp4", std::io::ErrorKind::UnexpectedEof),
+        ("preview-media-long.mp4", std::io::ErrorKind::InvalidData),
+    ] {
+        let path = Path::new(name);
+        let file = root.join(path);
+        std::fs::write(&file, [1]).unwrap();
+        let path = Path::new("/").join(path);
+        let source = view
+            .clone()
+            .preview_ranges(&path, &view.stat(&path).unwrap(), &Cancel::new())
+            .unwrap();
+        let mut reader = source.open(4096, 4096).unwrap();
+        assert_eq!(reader.read_exact(&mut [0; 4096]).unwrap_err().kind(), kind);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    let path = Path::new("/preview-media-prefix.mp4");
+    let file = root.join(path.file_name().unwrap());
+    std::fs::write(&file, [1]).unwrap();
+    let playback = Cancel::new();
+    let source = view
+        .clone()
+        .preview_ranges(path, &view.stat(path).unwrap(), &playback)
+        .unwrap();
+    let read_source = source.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut reader = read_source.open(0, PREVIEW_SIZE).unwrap();
+        let mut data = vec![0; 64 * 1024];
+        reader.read_exact(&mut data).unwrap();
+        assert_eq!(data, preview_media_bytes(0, data.len() as u64, 1));
+        send.send(()).unwrap();
+        let error = reader.read(&mut data).unwrap_err();
+        assert_eq!(error_code(&error), ErrorCode::Interrupted);
+    });
+    let prefix = receive.recv_timeout(Duration::from_secs(3));
+    playback.cancel();
+    reader.join().unwrap();
+    prefix.expect("Der erste 64-KiB-Block muss vor dem Ende der 5-GiB-Antwort verfügbar sein");
+    let caller = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    caller.block_on(async { drop(source) });
+    std::fs::remove_file(file).unwrap();
+
+    let path = Path::new("/preview-media-slow.mp4");
+    let file = root.join(path.file_name().unwrap());
+    std::fs::write(&file, [1]).unwrap();
+    let source = view
+        .clone()
+        .preview_ranges(path, &view.stat(path).unwrap(), &cancel)
+        .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let error = source.open(0, 4096).err().unwrap();
+        send.send(error_code(&error)).unwrap();
+    });
+    let marker = root.join(".preview-media-request-started");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        marker.exists(),
+        "Das GET muss vor dem Abbruch am Server angekommen sein"
+    );
+    cancel.cancel();
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+        ErrorCode::Interrupted,
+    );
+    thread.join().unwrap();
+    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_file(file).unwrap();
+}
+
+// Der Player muss den ersten Block verarbeiten können, obwohl danach keine
+// weiteren Bytes eintreffen. Der Server legt den Rest der Datei nie an.
+struct MediaPrefix(Option<Bytes>);
+
+impl Body for MediaPrefix {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0.take().map_or(Poll::Pending, |bytes| {
+            Poll::Ready(Some(Ok(Frame::data(bytes))))
+        })
+    }
+}
+
+async fn preview_media_reply(
+    request: &Request<hyper::body::Incoming>,
+    root: &Path,
+    local: &Path,
+) -> Response<TestBody> {
+    let path = request.uri().path();
+    let headers = request.headers();
+    let version = std::fs::read(local).unwrap()[0];
+    let etag = preview_etag(local);
+    if headers
+        .get("if-match")
+        .and_then(|value| value.to_str().ok())
+        != Some(etag.as_str())
+    {
+        return empty_response(StatusCode::PRECONDITION_FAILED);
+    }
+    if headers
+        .get("accept-encoding")
+        .and_then(|value| value.to_str().ok())
+        != Some("identity")
+    {
+        return empty_response(StatusCode::BAD_REQUEST);
+    }
+    let Some((start, end)) = headers
+        .get("range")
+        .and_then(|range| range.to_str().ok())
+        .and_then(|range| range.strip_prefix("bytes="))
+        .and_then(|range| range.split_once('-'))
+        .and_then(|(start, end)| Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?)))
+    else {
+        return empty_response(StatusCode::BAD_REQUEST);
+    };
+    if end < start || end >= PREVIEW_SIZE {
+        return empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    if path == "/preview-media-prefix.mp4" {
+        if start != 0 || end != PREVIEW_SIZE - 1 {
+            return empty_response(StatusCode::BAD_REQUEST);
+        }
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header("ETag", etag)
+            .header(
+                "Content-Range",
+                format!("bytes {start}-{end}/{PREVIEW_SIZE}"),
+            )
+            .header("Content-Length", PREVIEW_SIZE)
+            .body(MediaPrefix(Some(preview_media_bytes(0, 64 * 1024, version).into())).boxed())
+            .unwrap();
+    }
+    if end - start >= 128 * 1024 {
+        return empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    if path == "/preview-media-ignore-range.mp4" {
+        return Response::builder()
+            .header("ETag", etag)
+            .body(full_body("keine Teilantwort"))
+            .unwrap();
+    }
+    if path == "/preview-media-slow.mp4" {
+        std::fs::write(root.join(".preview-media-request-started"), []).unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    let announced = end - start + 1;
+    let (length, chunked) = match path {
+        "/preview-media-short.mp4" => (announced - 1, true),
+        "/preview-media-long.mp4" => (announced + 1, true),
+        _ => (announced, false),
+    };
+    let mut reply = Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header("ETag", etag)
+        .header(
+            "Content-Range",
+            format!("bytes {start}-{end}/{PREVIEW_SIZE}"),
+        );
+    // Ohne Content-Length muss der Bereichsreader das tatsächliche Ende
+    // prüfen. Ansonsten wäre schon die Antwortkopfprüfung ausreichend.
+    if chunked {
+        reply = reply.header("Transfer-Encoding", "chunked");
+    }
+    reply
+        .body(full_body(preview_media_bytes(start, length, version)))
+        .unwrap()
+}
+
 fn resource_response(href: &str, path: &Path) -> String {
     // PROPFIND liefert URL-Pfade, keine bereits dekodierten Dateinamen. Das
     // segmentweise Kodieren bildet insbesondere ein wörtliches `%2F` korrekt als
@@ -1362,11 +1679,14 @@ fn resource_response(href: &str, path: &Path) -> String {
             href = href.trim_end_matches('/')
         )
     } else {
-        let bytes = std::fs::read(path).unwrap();
+        let (length, etag) = if href.starts_with("/preview-media-") {
+            (PREVIEW_SIZE, preview_etag(path))
+        } else {
+            let bytes = std::fs::read(path).unwrap();
+            (bytes.len() as u64, etag_for(&bytes))
+        };
         format!(
             "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>{length}</D:getcontentlength><D:getlastmodified>Sun, 12 Jul 2026 20:00:00 GMT</D:getlastmodified><D:getetag>{etag}</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
-            length = bytes.len(),
-            etag = etag_for(&bytes)
         )
     }
 }
@@ -1425,11 +1745,11 @@ fn empty_response(status: StatusCode) -> Response<TestBody> {
 }
 
 fn empty_body() -> TestBody {
-    Full::new(hyper::body::Bytes::new())
+    Full::new(Bytes::new()).boxed()
 }
 
 fn full_body(value: impl Into<hyper::body::Bytes>) -> TestBody {
-    Full::new(value.into())
+    Full::new(value.into()).boxed()
 }
 
 fn free_port() -> u16 {

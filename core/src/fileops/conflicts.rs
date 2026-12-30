@@ -22,8 +22,20 @@ fn target_path_in(dst_dir: &Path, source: &Path) -> io::Result<PathBuf> {
     if crate::path::is_remote_absolute(dst_dir) && !dst_dir.is_absolute() {
         Ok(crate::path::join_remote_path(dst_dir, &name))
     } else {
+        #[cfg(windows)]
+        crate::path::validate_windows_file_name(&name)?;
         Ok(dst_dir.join(name))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sftp_basename_is_preserved_in_transfer_targets() {
+    let source = Path::new(r"/pane/A\B");
+    let remote = target_path_in(Path::new("/target"), source).unwrap();
+    assert_eq!(remote.to_str(), Some(r"/target/A\B"));
+    #[cfg(windows)]
+    assert!(target_path_in(Path::new(r"C:\target"), source).is_err());
 }
 
 /// Nur additive Copy-Quellen dürfen den ausdrücklich schwächeren Baumvertrag
@@ -548,7 +560,7 @@ fn capture_file_proofs(
     let mut paths_by_parent = BTreeMap::<&Path, Vec<(&Path, String)>>::new();
     for conflict in conflicts {
         let path = Path::new(conflict);
-        let parent = path.parent().ok_or_else(|| {
+        let parent = crate::path::file_parent(path).ok_or_else(|| {
             coded_error(
                 io::ErrorKind::InvalidInput,
                 ErrorCode::InvalidInput,
@@ -616,7 +628,7 @@ pub fn capture_file_source_proofs(
             if !entry.is_file
                 || entry.is_dir
                 || entry.is_symlink
-                || Some(entry.name.as_str()) != path.file_name().and_then(|name| name.to_str())
+                || Some(entry.name.as_str()) != file_name(path).as_deref()
             {
                 return Err(invalid_transfer(
                     tr("Interaktiver Quellbeleg ist keine eindeutig benannte reguläre Datei", "The source record for this operation does not identify a regular file with an unambiguous name"),

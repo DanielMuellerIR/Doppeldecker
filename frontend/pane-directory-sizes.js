@@ -2,7 +2,7 @@
 
 import { t } from "./i18n.js";
 import { paneEndpoint } from "./pane-endpoint.js";
-import { directorySizeEligible } from "./pane-rows.js";
+import { directorySizeEligible, knownDirectorySize } from "./pane-rows.js";
 import { invoke } from "./tauri-api.js";
 import { localFolderSizesEnabled, setLocalFolderSizesEnabled } from "./view-options.js";
 
@@ -14,27 +14,30 @@ import { localFolderSizesEnabled, setLocalFolderSizesEnabled } from "./view-opti
 /** @typedef {{ name: string, directorySize?: DirectorySizeStatus }} SizeEntry */
 /** @typedef {{ side: PaneSide, parent: string, client_token: number }} DirectorySizeEvent */
 /** @typedef {PaneEndpointLocation & {
- * entries: SizeEntry[], allEntries: SizeEntry[], directorySizeToken: number,
+ * entries: SizeEntry[], directoriesByName: Map<string, SizeEntry>,
+ * directorySizeEntries: Set<SizeEntry>, directorySizeToken: number,
  * sessionGeneration?: number | null, el?: HTMLElement | null, viewPopover?: { sync: () => void } | null
  * }} DirectorySizePane */
 
 /** @param {{
  * panes: Record<PaneSide, DirectorySizePane>,
- * onDirectorySizeChange: (side: PaneSide, entry: SizeEntry) => void,
  * onGlobalPreferenceChange: (change: {localFolderSizes: boolean}) => void,
- * renderDirectorySizeChange: (side: PaneSide) => void,
+ * renderDirectorySizeChange: (side: PaneSide, entries: Iterable<SizeEntry>, sortChanged: boolean) => void,
  * showError: (context: string, error: unknown) => void
  * }} dependencies */
 export function createPaneDirectorySizes({
-  panes, onDirectorySizeChange, onGlobalPreferenceChange, renderDirectorySizeChange, showError,
+  panes, onGlobalPreferenceChange, renderDirectorySizeChange, showError,
 }) {
   /** @param {PaneSide} side */
   async function cancelDirectorySizeRun(side, { clear = true } = {}) {
     const pane = panes[side];
     pane.directorySizeToken += 1;
-    if (clear) {
-      for (const entry of pane.allEntries) delete entry.directorySize;
-      if (pane.el) renderDirectorySizeChange(side);
+    if (clear && pane.directorySizeEntries.size) {
+      const changed = [...pane.directorySizeEntries];
+      const sortChanged = changed.some(entry => knownDirectorySize(entry.directorySize) != null);
+      for (const entry of changed) delete entry.directorySize;
+      pane.directorySizeEntries.clear();
+      if (pane.el) renderDirectorySizeChange(side, changed, sortChanged);
     }
     // Ein fehlgeschlagener Abbruch darf Navigation nicht sperren. Das Frontend-
     // Token verwirft in diesem Fehlerfall weiterhin jedes verspätete Resultat.
@@ -51,21 +54,26 @@ export function createPaneDirectorySizes({
    */
   async function startDirectorySizes(side, names, { recalculate = false, automatic = false } = {}) {
     const pane = panes[side];
-    const requested = new Set(names);
-    const entries = pane.entries.filter(
-      entry => requested.has(entry.name) && directorySizeEligible(entry),
-    );
+    const entries = [...new Set(names)].map(name => pane.directoriesByName.get(name)).filter(entry => entry !== undefined);
     if (!entries.length || !pane.path) return;
 
     // Pro Pane existiert genau ein Größenlauf. Ein manueller Neulauf ersetzt einen
     // noch laufenden Batch; fertige Resultate anderer Ordner bleiben sichtbar.
     const token = ++pane.directorySizeToken;
-    for (const entry of pane.entries) {
-      if (entry.directorySize?.status === "loading") delete entry.directorySize;
+    const changed = new Set(entries);
+    for (const entry of pane.directorySizeEntries) {
+      if (entry.directorySize?.status === "loading") {
+        delete entry.directorySize;
+        pane.directorySizeEntries.delete(entry);
+        changed.add(entry);
+      }
     }
-    for (const entry of entries) entry.directorySize = { status: "loading" };
-    renderDirectorySizeChange(side);
-    for (const entry of entries) onDirectorySizeChange(side, entry);
+    const sortChanged = entries.some(entry => knownDirectorySize(entry.directorySize) != null);
+    for (const entry of entries) {
+      entry.directorySize = { status: "loading" };
+      pane.directorySizeEntries.add(entry);
+    }
+    renderDirectorySizeChange(side, changed, sortChanged);
     const parent = pane.path;
     try {
       await invoke("start_directory_sizes", {
@@ -83,8 +91,7 @@ export function createPaneDirectorySizes({
     } catch (error) {
       if (token !== pane.directorySizeToken || parent !== pane.path) return;
       for (const entry of entries) entry.directorySize = { status: "failed", error };
-      renderDirectorySizeChange(side);
-      for (const entry of entries) onDirectorySizeChange(side, entry);
+      renderDirectorySizeChange(side, entries, false);
       showError(automatic ? t("ws.dirSize.autoError") : t("ws.dirSize.error"), error);
     }
   }
@@ -125,11 +132,12 @@ export function createPaneDirectorySizes({
   function onDirectorySizeResult(payload) {
     const side = payload?.side;
     if (!panes[side] || !directorySizeEventMatches(side, payload)) return;
-    const entry = panes[side].allEntries.find(item => item.name === payload.name);
-    if (!entry || !directorySizeEligible(entry)) return;
+    const pane = panes[side];
+    const entry = pane.directoriesByName.get(payload.name);
+    if (!entry || !pane.directorySizeEntries.has(entry)) return;
+    const sortChanged = knownDirectorySize(entry.directorySize) !== knownDirectorySize(payload.result);
     entry.directorySize = payload.result;
-    renderDirectorySizeChange(side);
-    onDirectorySizeChange(side, entry);
+    renderDirectorySizeChange(side, [entry], sortChanged);
   }
 
   /**
@@ -145,13 +153,14 @@ export function createPaneDirectorySizes({
     const side = payload?.side;
     if (!panes[side] || !directorySizeEventMatches(side, payload)) return false;
     const pane = panes[side];
-    for (const entry of pane.allEntries) {
+    const changed = [];
+    for (const entry of pane.directorySizeEntries) {
       if (entry.directorySize?.status === "loading") {
         entry.directorySize = pendingResult;
-        onDirectorySizeChange(side, entry);
+        changed.push(entry);
       }
     }
-    renderDirectorySizeChange(side);
+    if (changed.length) renderDirectorySizeChange(side, changed, false);
     return true;
   }
 
