@@ -2787,7 +2787,7 @@ fn stream_names(base: &OwnedHandle) -> io::Result<Vec<String>> {
         let header = data.get(..24).ok_or_else(invalid)?;
         let next = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
         let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-        if len % 2 != 0 || (next != 0 && next < 24 + len) {
+        if !len.is_multiple_of(2) || (next != 0 && next < 24 + len) {
             return Err(invalid());
         }
         let units: Vec<_> = data

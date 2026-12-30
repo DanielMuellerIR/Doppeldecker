@@ -518,7 +518,8 @@ fn download_snapshot(
             Ok(entry)
         }
     };
-    let entry = observe().map_err(|error| with_context(error, tr("Quellprüfung", "Source check")))?;
+    let entry =
+        observe().map_err(|error| with_context(error, tr("Quellprüfung", "Source check")))?;
     if !entry.is_file || entry.is_symlink {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

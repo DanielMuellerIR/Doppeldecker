@@ -1924,7 +1924,9 @@ mod tests {
         .unwrap();
         assert!(preview.stage_blocker.is_some());
         assert!(preview.effects.is_empty());
-        assert!(forward_bidirectional_journal_status(&fixture.baseline).unwrap().is_none());
+        assert!(forward_bidirectional_journal_status(&fixture.baseline)
+            .unwrap()
+            .is_none());
         assert!(!baseline_lock_path(&fixture.baseline).unwrap().exists());
         drop(queue);
 
@@ -1935,12 +1937,22 @@ mod tests {
         let previous = load(&store).unwrap();
         drop(store);
         let queue = crate::OperationQueue::open(
-            fixture.left.parent().unwrap().join("config/operations-queue.json"),
-        ).unwrap();
+            fixture
+                .left
+                .parent()
+                .unwrap()
+                .join("config/operations-queue.json"),
+        )
+        .unwrap();
         let preview = preview_forward_bidirectional_for_queue(
-            &queue, fixture.pair, ProviderEndpoint::local(&fixture.left).unwrap(),
-            ProviderEndpoint::local(&fixture.right).unwrap(), &fixture.baseline, &Cancel::new(),
-        ).unwrap();
+            &queue,
+            fixture.pair,
+            ProviderEndpoint::local(&fixture.left).unwrap(),
+            ProviderEndpoint::local(&fixture.right).unwrap(),
+            &fixture.baseline,
+            &Cancel::new(),
+        )
+        .unwrap();
         assert_eq!(preview.effects.len(), 1);
         assert_eq!(preview.effect_targets, [EndpointSide::Right]);
         let store = BaselineStore::open_preview(&fixture.baseline).unwrap();

@@ -8228,7 +8228,8 @@ fn preview_ranges_ftp_und_ftps_springen_ohne_vollread_oder_hash() {
         let expected = vfs.stat(path).unwrap();
         let cancel = Cancel::new();
         let endpoint = ProviderEndpoint::ftps(vfs.clone(), Path::new("/from")).unwrap();
-        let source = doppeldecker_core::preview::PreviewSource::bind(&endpoint, path, &cancel).unwrap();
+        let source =
+            doppeldecker_core::preview::PreviewSource::bind(&endpoint, path, &cancel).unwrap();
         let ranges = source.ranges(&cancel).unwrap();
         let probe = data.len() - 4096;
         assert_eq!(*control.retr_offsets.lock().unwrap(), [probe], "TLS={tls}");

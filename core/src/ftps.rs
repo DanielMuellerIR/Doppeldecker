@@ -1610,8 +1610,13 @@ impl Vfs for FtpsVfs {
         preview::bind(self, path, expected, None, cancel)
     }
 
-    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
-        preview::observe_entry(self, path, cancel).map(|(entry, stamp)| (entry, Some(stamp.to_vec())))
+    fn preview_stat(
+        &self,
+        path: &Path,
+        cancel: &crate::Cancel,
+    ) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        preview::observe_entry(self, path, cancel)
+            .map(|(entry, stamp)| (entry, Some(stamp.to_vec())))
     }
 
     fn preview_ranges_bound(
@@ -3578,7 +3583,8 @@ fn raw_mlsd_current_checked(
         .custom_data_command("MLSD", &[Status::AboutToSend, Status::AlreadyOpen])
         .map_err(ftp_error)?;
     if preview_deadline.is_some() {
-        data.get_ref().set_read_timeout(Some(Duration::from_millis(250)))?;
+        data.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(250)))?;
     }
     let mut data = data.take((MAX_MLSD_BYTES + 1) as u64);
     let mut bytes = Vec::new();
@@ -3591,8 +3597,15 @@ fn raw_mlsd_current_checked(
             Ok(0) => break,
             Ok(count) => bytes.extend_from_slice(&chunk[..count]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if preview_deadline.is_some() && matches!(error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => continue,
+            Err(error)
+                if preview_deadline.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                continue
+            }
             Err(error) => {
                 let _ = stream.close_data_connection(data.into_inner());
                 return Err(error);
@@ -3601,8 +3614,11 @@ fn raw_mlsd_current_checked(
     }
     check()?;
     if let Some(deadline) = preview_deadline {
-        stream.get_ref().set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1))))?;
+        stream.get_ref().set_read_timeout(Some(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1)),
+        ))?;
     }
     stream
         .close_data_connection(data.into_inner())

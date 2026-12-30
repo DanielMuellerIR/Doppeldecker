@@ -492,8 +492,14 @@ impl Vfs for WebDavVfs {
         preview_ranges::bind(self, path, expected, None, cancel)
     }
 
-    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
-        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
+    fn preview_stat(
+        &self,
+        path: &Path,
+        cancel: &crate::Cancel,
+    ) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let proof = self.stat_proof(path)?;
         Ok((proof.entry, proof.provider_token))
     }

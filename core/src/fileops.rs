@@ -5542,7 +5542,10 @@ fn commit_temp_present(
         let name = file_name(temp_path).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                tr("Tempname ist nicht UTF-8", "The temporary name is not UTF-8"),
+                tr(
+                    "Tempname ist nicht UTF-8",
+                    "The temporary name is not UTF-8",
+                ),
             )
         })?;
         if listing.entries.iter().any(|item| item.entry.name == name) {

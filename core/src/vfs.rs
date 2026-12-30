@@ -713,8 +713,14 @@ pub trait Vfs: Send + Sync {
     }
 
     /// Optionale serverseitige Version aus exakt derselben Beobachtung wie Entry.
-    fn preview_stat(&self, path: &Path, cancel: &crate::Cancel) -> io::Result<(Entry, Option<Vec<u8>>)> {
-        if cancel.is_cancelled() { return Err(io::ErrorKind::Interrupted.into()); }
+    fn preview_stat(
+        &self,
+        path: &Path,
+        cancel: &crate::Cancel,
+    ) -> io::Result<(Entry, Option<Vec<u8>>)> {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         self.stat(path).map(|entry| (entry, None))
     }
 

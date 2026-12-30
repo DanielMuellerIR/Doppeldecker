@@ -39,12 +39,20 @@ fn ntfs_history_rejects_a_version_change_within_one_second() {
     let original = root.join("original.txt");
     let current = root.join("current.txt");
     std::fs::write(&original, b"Original").unwrap();
-    set_file_mtime(&original, FileTime::from_unix_time(1_600_000_000, 100_000_000)).unwrap();
+    set_file_mtime(
+        &original,
+        FileTime::from_unix_time(1_600_000_000, 100_000_000),
+    )
+    .unwrap();
 
     let movement = NameChange::capture(&original, &current, &sandbox).unwrap();
     std::fs::rename(&original, &current).unwrap();
     let undo = movement.confirmed().unwrap();
-    set_file_mtime(&current, FileTime::from_unix_time(1_600_000_000, 200_000_000)).unwrap();
+    set_file_mtime(
+        &current,
+        FileTime::from_unix_time(1_600_000_000, 200_000_000),
+    )
+    .unwrap();
 
     assert!(undo.restore(&sandbox).is_err());
     assert_eq!(std::fs::read(&current).unwrap(), b"Original");

@@ -199,8 +199,10 @@ fn resolve_registered(
                 &lp, cancel,
             )
             .map_err(AppError::from)?;
-    let right_binding =
-        doppeldecker_core::bidirectional::forward::bind_forward_bidirectional_endpoint(&rp, cancel)
+        let right_binding =
+            doppeldecker_core::bidirectional::forward::bind_forward_bidirectional_endpoint(
+                &rp, cancel,
+            )
             .map_err(AppError::from)?;
         registry::validate_registered_pair_at(
             &mut state.bidirectional_pairs.lock_recover(),

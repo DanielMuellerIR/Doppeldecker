@@ -3937,18 +3937,31 @@ fn sftp_kopie_meldet_ausgelassene_ntfs_stroeme_einer_neuen_datei() {
     let dst = ProviderEndpoint::sftp(remote.connect(), Path::new("/pane")).unwrap();
     let items = [source_file.clone()];
     let cancel = Cancel::new();
-    let contexts = src.interactive_file_contexts(&dst, &items, false, false, &cancel).unwrap();
-    let stats = fileops::copy_items(fileops::FileOperationRequest {
-        src: contexts.source_vfs.as_ref(),
-        dst: contexts.target_vfs.as_ref(),
-        items: &items,
-        dst_dir: dst.root(),
-        policy: OverwritePolicy::Skip,
-        sandbox: &Some(root.clone()),
-    }, &cancel, &mut |_| {}).unwrap();
+    let contexts = src
+        .interactive_file_contexts(&dst, &items, false, false, &cancel)
+        .unwrap();
+    let stats = fileops::copy_items(
+        fileops::FileOperationRequest {
+            src: contexts.source_vfs.as_ref(),
+            dst: contexts.target_vfs.as_ref(),
+            items: &items,
+            dst_dir: dst.root(),
+            policy: OverwritePolicy::Skip,
+            sandbox: &Some(root.clone()),
+        },
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(stats.files, 1);
-    assert!(stats.target_write_limitations.iter().any(|note| note.contains("NTFS")));
-    assert_eq!(std::fs::read(root.join("neu.txt:zusatz")).unwrap(), b"benannter Datenstrom");
+    assert!(stats
+        .target_write_limitations
+        .iter()
+        .any(|note| note.contains("NTFS")));
+    assert_eq!(
+        std::fs::read(root.join("neu.txt:zusatz")).unwrap(),
+        b"benannter Datenstrom"
+    );
 }
 
 #[test]
