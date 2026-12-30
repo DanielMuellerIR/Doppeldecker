@@ -1,8 +1,12 @@
 import { fileIcon } from "./file-icons.js";
 
-// Kleine Kontursymbole mit identischer Strichstärke auf beiden Plattformen.
+// Kleine Kontursymbole mit identischer Strichstärke auf allen Plattformen.
 // Nur feste Pfaddaten, Dateinamen gelangen nie in SVG-Markup.
 const paths = {
+  appMenu: "M3 5h18M3 12h18M3 19h18",
+  maximize: "M5 5h14v14H5z",
+  restore: "M4 8h12v12H4zM8 8V4h12v12h-4",
+  close: "M5 5l14 14M19 5 5 19",
   sidebar: "M3 4h18v16H3zM9 4v16",
   commands: "M5 8l4 4-4 4m7 0h6M2 4h20v16H2z",
   copyOver: "M9 7h12l-4-4m4 4-4 4M3 13h8v8H3zM6 13v-3h5",

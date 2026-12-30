@@ -186,6 +186,7 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<(), AppError> {
     // genau demselben Objekt, das früher das automatische Fenster erzeugte.
     let window = WebviewWindowBuilder::from_config(app, config)
         .map_err(|error| AppError::new("window", error.to_string()))?
+        .decorations(cfg!(target_os = "macos"))
         .build()
         .map_err(|error| AppError::new("window", error.to_string()))?;
     if let Err(error) = desktop_settings::apply_window_icon(&window) {
@@ -200,6 +201,8 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<(), AppError> {
 macro_rules! with_frontend_commands {
     ($consumer:ident) => {
         $consumer! {
+            menu::show_app_menu,
+            menu::request_app_exit,
             window_commands::new_app_window,
             window_commands::take_window_start_state,
             window_commands::take_startup_queue_error,
@@ -682,10 +685,13 @@ fn main() {
                     desktop_settings::initialize(app.handle())?;
                     let active_lang = desktop_settings::active_language(app.handle());
                     active_lang.activate();
-                    let app_menu = menu::build_menu(app.handle(), active_lang)
-                        .map_err(|error| AppError::new("window", error.to_string()))?;
-                    app.set_menu(app_menu)
-                        .map_err(|error| AppError::new("window", error.to_string()))?;
+                    #[cfg(target_os = "macos")]
+                    {
+                        let app_menu = menu::build_menu(app.handle(), active_lang, "")
+                            .map_err(|error| AppError::new("window", error.to_string()))?;
+                        app.set_menu(app_menu)
+                            .map_err(|error| AppError::new("window", error.to_string()))?;
+                    }
                     Ok(())
                 },
                 || {

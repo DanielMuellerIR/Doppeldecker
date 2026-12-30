@@ -54,6 +54,7 @@ export function commandList() {
     ["refresh", t("work.command.refresh"), "M+R"],
     ["preferences", t("work.command.preferences"), "M+,"],
     ["check_updates", t("work.command.check_updates")],
+    ...(document.documentElement.dataset.platform === "macos" ? [] : [["app_menu", t("header.menu"), "F10"]]),
     ["help_topics", t("work.command.help_topics"), "F1"],
     ["commands", t("work.command.commands"), "M+S+K"],
     ["file_history", t("work.command.file_history")],

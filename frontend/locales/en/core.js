@@ -3,6 +3,12 @@ export default Object.freeze({
   "pane.bytes.one": "{count} byte",
   "pane.bytes.other": "{count} bytes",
 
+  "header.controls": "Window Controls",
+  "header.menu": "Main menu",
+  "header.minimize": "Minimize",
+  "header.maximize": "Maximize",
+  "header.restore": "Restore",
+  "header.close": "Close window",
   "header.sync.label": "Synchronize",
   "header.sync.title": "Open or close Synchronize view",
   "header.queue.label": "Transfers",

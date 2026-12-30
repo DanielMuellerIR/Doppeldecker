@@ -1,6 +1,6 @@
 # Windows: Funktionen, Sicherheit, Installation und Updates
 
-Stand: 2026-12-27. Windows 11 (ARM64 und x64) nutzt denselben Rust-Kern,
+Stand: 2026-12-30. Windows 11 (ARM64 und x64) nutzt denselben Rust-Kern,
 dieselbe Tauri-v2-App, dieselbe CLI (`doppeldecker-cli.exe`) und dieselbe
 Oberfläche wie macOS und Linux. Die [Funktionsmatrix](function-audit.md) gilt
 gemeinsam; Abweichungen und Windows-spezifische Grenzen sind unten benannt.
@@ -17,7 +17,7 @@ gemeinsam; Abweichungen und Windows-spezifische Grenzen sind unten benannt.
 | exFAT, FAT32 und UNC | Ehrlich geprüfte Best-Effort-Fähigkeiten (kein vorgetäuschtes NTFS-No-Replace oder NTFS-ACL) |
 | Remote-Provider | SFTP (inkl. Windows-OpenSSH-Named-Pipe `\\.\pipe\openssh-ssh-agent` und Pageant), FTP/FTPS, WebDAV (`std::io::pipe()`), SMB 3.1.1, mDNS/LAN-Suche |
 | Gespeicherte Passwörter | Windows-Anmeldeinformationsverwaltung (`keyring`) und nativer Win32-Passwortdialog (`CredUIPromptForWindowsCredentialsW`); kein Geheimnis in Profildateien, WebView oder Logs |
-| Desktop-Integration | Explorer („Im Explorer anzeigen“), Standard-App (`ShellExecuteExW`), Dateityp- und `.exe`/`.lnk`/`.msi`-Icons (`SHGetFileInfoW`), Bildminiaturen (WIC mit 64-MP- und Platzhalterschutz), Laufwerke & Auswerfen/Trennen, native Datei-Zwischenablage (`CF_HDROP` + `Preferred DropEffect`), Drag & Drop mit HiDPI-Korrektur, dunkle Titelleiste (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Windows-Tastaturkürzel (`Entf`, `Alt+Pfeile`, `Alt+Enter`, `Strg+…`) |
+| Desktop-Integration | Explorer („Im Explorer anzeigen“), Standard-App (`ShellExecuteExW`), Dateityp- und `.exe`/`.lnk`/`.msi`-Icons (`SHGetFileInfoW`), Bildminiaturen (WIC mit 64-MP- und Platzhalterschutz), Laufwerke & Auswerfen/Trennen, native Datei-Zwischenablage (`CF_HDROP` + `Preferred DropEffect`), Drag & Drop mit HiDPI-Korrektur, gemeinsame Titel- und Werkzeugleiste mit Hauptmenü (**☰** oder **F10**, seit 1.2.0), Windows-Tastaturkürzel (`Entf`, `Alt+Pfeile`, `Alt+Enter`, `Strg+…`) |
 | macOS-/Linux-spezifische Felder | Finder-Tags, Finder-Kommentare, macOS-Dateiflags und Polkit-Eigentümerhelfer sind unter Windows nicht vorhanden und werden nicht vorgetäuscht |
 
 ## Unterbrochene Papierkorb-Aktionen

@@ -3368,12 +3368,14 @@ try {
     const additions = editor.locator(".toolbar-available button");
     while (await additions.count()) await additions.first().click();
     await page.keyboard.press("Escape");
-    for (const platform of ["macos", "linux"]) {
+    for (const platform of ["macos", "linux", "windows"]) {
       await page.evaluate(value => { document.documentElement.dataset.platform = value; }, platform);
-      await page.setViewportSize({ width: 760, height: 480 });
-      await page.waitForFunction(() => document.querySelector(".window-head").classList.contains("icons-only"));
-      assert.ok(await head.evaluate(node => node.scrollWidth <= node.clientWidth));
-      assert.ok((await head.locator(".window-drag-region").boundingBox()).width >= 64);
+      for (const width of [1050, 960, 931, 760]) {
+        await page.setViewportSize({ width, height: 480 });
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+        assert.ok(await head.evaluate(node => node.scrollWidth <= node.clientWidth), platform + " " + width);
+        assert.ok((await head.locator(".window-drag-region").boundingBox()).width >= 64);
+      }
     }
     await head.locator('[data-tool="view_options"]').click();
     await page.getByRole("dialog").waitFor();
@@ -3458,8 +3460,74 @@ try {
     assert.deepEqual(result.calls.flat().sort(), Array.from({length: 16}, (_, i) => "typ" + i).sort());
   });
 
+  for (const platform of ["Win32", "Linux x86_64"]) {
+    await runCase(`Fensterkopf vor dem ersten Menüaufruf · ${platform}`, "", async page => {
+      await page.evaluate(() => {
+        const original = window.__TAURI__.core.invoke;
+        window.windowActions = [];
+        window.__TAURI__.window = { getCurrentWindow: () => ({
+          minimize: async () => window.windowActions.push("minimize"),
+          toggleMaximize: async () => window.windowActions.push("toggle"),
+          close: async () => window.windowActions.push("close"),
+        }) };
+        window.__TAURI__.core.invoke = async (command, args) => {
+          if (command === "request_app_exit") return window.windowActions.push("quit");
+          return original(command, args);
+        };
+      });
+      await page.keyboard.press("Control+m");
+      await page.getByRole("button", { name: "Maximieren", exact: true }).click();
+      await page.keyboard.press("Control+w");
+      await page.keyboard.press("Control+q");
+      assert.deepEqual(await page.evaluate(() => window.windowActions), ["minimize", "toggle", "close", "quit"]);
+    }, {}, platform);
+  }
+
+  for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
+    await runCase(`Hauptmenü im Fensterkopf · ${platform}`, "?keyboard=1", async page => {
+      const button = page.getByRole("button", { name: "Hauptmenü", exact: true });
+      const native = platform === "MacIntel";
+      assert.equal(await button.count(), native ? 0 : 1);
+      await page.evaluate(() => {
+        const original = window.__TAURI__.core.invoke;
+        window.menuCalls = [];
+        window.__TAURI__.core.invoke = async (command, args) => {
+          if (command !== "show_app_menu") return original(command, args);
+          window.menuCalls.push(args);
+          await new Promise(resolve => { window.dismissMenu = resolve; });
+        };
+      });
+      await page.keyboard.press("F10");
+      if (native) {
+        assert.deepEqual(await page.evaluate(() => window.menuCalls), []);
+        return;
+      }
+      assert.equal(await button.getAttribute("aria-expanded"), "true");
+      await page.keyboard.press("F10");
+      await page.evaluate(() => window.dismissMenu());
+      await button.click();
+      const bounds = await button.boundingBox();
+      const calls = await page.evaluate(() => window.menuCalls);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0], calls[1]);
+      assert.ok(calls[0].x >= bounds.x && calls[0].x <= bounds.x + bounds.width);
+      assert.ok(calls[0].y >= bounds.y + bounds.height);
+      await page.evaluate(() => window.dismissMenu());
+      assert.equal(await button.getAttribute("aria-expanded"), "false");
+      await page.keyboard.press("F1");
+      await page.getByRole("option", { name: /Hauptmenü.*F10/ }).waitFor();
+      await page.keyboard.press("F10");
+      assert.equal(await page.evaluate(() => window.menuCalls.length), 2);
+      await page.getByRole("option", { name: /Hauptmenü.*F10/ }).click();
+      assert.equal(await page.evaluate(() => window.menuCalls.length), 3);
+      await page.evaluate(() => window.dismissMenu());
+      await page.keyboard.press("Shift+F10");
+      assert.equal(await page.evaluate(() => window.menuCalls.length), 3);
+    }, {}, platform);
+  }
+
   await runCase("Gemeinsamer Fensterkopf mit freier Ziehfläche und Queue", "", async page => {
-    for (const platform of ["macos", "linux"]) {
+    for (const platform of ["macos", "linux", "windows"]) {
       await page.evaluate(value => { document.documentElement.dataset.platform = value; }, platform);
       await page.setViewportSize({ width: 760, height: 480 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
@@ -3469,7 +3537,7 @@ try {
         return {
           width: drag.width, height: drag.height,
           marked: atCenter(drag).hasAttribute("data-tauri-drag-region"),
-          clickable: [...head.querySelectorAll("button")].every(button =>
+          clickable: [...head.querySelectorAll("button")].filter(button => button.getClientRects().length).every(button =>
             button.contains(atCenter(button.getBoundingClientRect()))),
         };
       });

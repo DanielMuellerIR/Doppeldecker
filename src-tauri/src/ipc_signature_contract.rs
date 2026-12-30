@@ -160,6 +160,13 @@ fn registered_function(
             wire_type(success)
                 .or_else(|| archive_read_wire_type(&source.path, first, success))
                 .or_else(|| sync_preview_wire_type(first, success))
+                // Hub::failure liefert genau diese drei statischen Fehlercodes.
+                .or_else(|| {
+                    (*first == "file_preview_range_failure"
+                        && matches!(type_parameter(success, "Option"), Some(Type::Reference(reference))
+                            if matches!(&*reference.elem, Type::Path(path) if path.path.is_ident("str"))))
+                    .then(|| r#""unsupported" | "plan_drift" | "interrupted" | null"#.into())
+                })
         }
     };
     CommandSignature {

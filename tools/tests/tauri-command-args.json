@@ -643,6 +643,7 @@
   "rename_provider_path": {
     "request": "RenameProviderPathRequest"
   },
+  "request_app_exit": {},
   "restore_provider_quarantine_entry": {
     "endpoint": "BidirectionalEndpointRequest",
     "relativePath": "String",
@@ -767,6 +768,10 @@
   },
   "set_queue_stop_on_error": {
     "stop": "bool"
+  },
+  "show_app_menu": {
+    "x": "f64",
+    "y": "f64"
   },
   "start_directory_sizes": {
     "request": "DirectorySizeRequest"

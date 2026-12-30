@@ -2,7 +2,9 @@
 
 [English](quick-start.md) · [Download](../README.de.md#download) · [Alle Themen](INDEX.md)
 
-Die Abbildungen verwenden Beispieldaten.
+Die Anleitung zeigt Doppeldecker 1.2.0 mit Beispieldaten.
+
+Unter Linux und Windows öffnest du das Hauptmenü mit **☰** oder **F10**. Die Pfeiltasten führen durch die Menüs, **Esc** schließt sie. **Umschalt+F10** öffnet weiterhin das Kontextmenü der Auswahl. Unter macOS verwendest du die Menüleiste am oberen Bildschirmrand.
 
 ## Zwei Ordner öffnen und kopieren
 

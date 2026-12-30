@@ -4,6 +4,7 @@ import { initWingMark } from "./wing-marks.js";
 import { createWorkspaceTools } from "./workspace-tools.js";
 import { showCommands } from "./command-search.js";
 import { createAnalysisTools } from "./analysis-tools.js";
+import { wireWindowControls } from "./window-controls.js";
 import { wireToolbar } from "./toolbar.js";
 import { createArchiveExtractUi } from "./archive-extract-ui.js";
 import { metadataClassLabels } from "./metadata-labels.js";
@@ -1145,6 +1146,7 @@ async function init() {
     // Optionale Werkzeuge liegen zunächst außerhalb des DOM. Sie müssen schon
     // beim Anlegen die aktive Sprache für Titel, Beschriftung und ARIA kennen.
     initWingMark();
+    wireWindowControls(showError);
     wireToolbar(onMenu, () => settingsUi?.open(true));
     applyDomTranslations();
     workspaceTools.wire();

@@ -39,6 +39,8 @@ The Windows installers for 1.2.0 have no Authenticode signature. On first instal
 
 ## Work with two folders
 
+On Linux and Windows, the window controls share a row with the toolbar. Click **☰** on the right or press **F10** to open the main menu. On macOS, use the menu bar at the top of the screen.
+
 To try a copy, open a folder on the left and an empty folder on the right.
 Select a file on the left and press **F5**. The copy appears on the right
 and the original stays on the left. **F6** moves the selection instead.

@@ -1,3 +1,16 @@
+.window-controls { display: flex; flex: none; align-items: center; }
+:root[data-platform="macos"] .window-controls { display: none; }
+.window-head .window-controls button { width: 36px; height: 32px; padding: 0; }
+.window-head .window-controls button:not(#btn-app-menu) .glyph { width: 15px; height: 15px; }
+.window-head .window-controls .window-close:hover { background: var(--danger-fill); color: white; }
+#btn-app-menu { margin-right: 13px; position: relative; }
+#btn-app-menu::after {
+  content: ""; position: absolute; right: -7px; height: 18px;
+  border-right: 1px solid var(--border); pointer-events: none;
+}
+@media (max-width: 930px) {
+  .window-head .window-controls button { width: 31px; }
+}
 .window-head button { white-space: nowrap; flex: none; }
 .window-head.icons-only .tool-caption,
 .sync-mode .window-head .pane-tool { display: none; }

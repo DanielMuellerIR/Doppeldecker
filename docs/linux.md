@@ -1,6 +1,6 @@
 # Linux: Funktionen, Installation und Updates
 
-Stand 2026-12-27. Linux und macOS verwenden dieselbe Oberfläche und denselben
+Stand 2026-12-30. Linux und macOS verwenden dieselbe Oberfläche und denselben
 Kern für Dateiaktionen, Serververbindungen, Synchronisation und Warteschlangen.
 Die [Funktionsmatrix](function-audit.md) nennt die Plattformgrenzen.
 
@@ -80,8 +80,9 @@ auf Linux erneut über die sichere Passworteingabe gespeichert werden.
 
 ## Darstellung
 
-Die Wahl Hell, Dunkel oder Automatisch gilt auch für die native Menüleiste und
-ihre aufklappenden Menüs. Automatisch folgt dem von WebKit erkannten Systemmodus;
+Seit 1.2.0 teilen sich Werkzeugleiste und Fensterknöpfe eine Zeile.
+**☰** oder **F10** öffnet das native Hauptmenü für das jeweilige Fenster.
+Die Wahl Hell, Dunkel oder Automatisch gilt auch für die Menüs. Automatisch folgt dem von WebKit erkannten Systemmodus;
 ein Wechsel zurück von Hell oder Dunkel übernimmt wieder diesen Systemmodus.
 Die Oberfläche verwendet Geist und für Pfade, Rechte
 und technische Angaben Geist Mono.

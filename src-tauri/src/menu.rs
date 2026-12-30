@@ -31,9 +31,13 @@ fn tr(lang: ResolvedLanguage, de: &'static str, en: &'static str) -> &'static st
 pub(crate) fn build_menu<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     lang: ResolvedLanguage,
+    owner: &str,
 ) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{AboutMetadata, MenuBuilder, SubmenuBuilder};
 
+    // Tauri verteilt Menüereignisse prozessweit. Das Popup kann dem Webview
+    // den Fokus nehmen, daher bindet die ID die Aktion an ihr Ursprungsfenster.
+    let action = |id: &str| format!("{owner}:{id}");
     let about = AboutMetadata {
         name: Some("Doppeldecker".into()),
         version: Some(env!("CARGO_PKG_VERSION").into()),
@@ -44,7 +48,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         .about(Some(about))
         .separator()
         .text(
-            "preferences",
+            action("preferences"),
             shortcut_label(
                 tr(lang, "Einstellungen …", "Settings…"),
                 "⌘,",
@@ -55,29 +59,28 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "check_updates",
+            action("check_updates"),
             tr(lang, "Nach Updates suchen …", "Check for Updates…"),
         )
         .separator();
     #[cfg(target_os = "macos")]
     let app_menu = app_menu.hide().quit();
     #[cfg(not(target_os = "macos"))]
-    let app_menu = app_menu.item(
-        &tauri::menu::MenuItemBuilder::with_id("quit", tr(lang, "Beenden", "Quit"))
-            .accelerator("Ctrl+Q")
-            .build(app)?,
+    let app_menu = app_menu.text(
+        action("quit"),
+        tr(lang, "Beenden  (Strg+Q)", "Quit  (Ctrl+Q)"),
     );
     let app_menu = app_menu.build()?;
 
     // Datei- und Pane-Kürzel liegen im Frontend, damit Menü und Tastatur sich
-    // nicht doppelt auslösen. Reine Fensteraktionen behandelt das native Menü.
+    // nicht doppelt auslösen. Außerhalb von macOS gilt das auch für Fensterkürzel.
     let file = SubmenuBuilder::new(app, tr(lang, "Datei", "File"))
         .text(
-            "open",
+            action("open"),
             shortcut_label(tr(lang, "Öffnen", "Open"), "⌘↓", "Strg+↓", "Ctrl+↓", lang),
         )
         .text(
-            "information",
+            action("information"),
             shortcut_label(
                 tr(lang, "Informationen", "Get Info"),
                 "⌘I",
@@ -86,18 +89,21 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
                 lang,
             ),
         )
-        .text("file_preview", tr(lang, "Vorschau  (F3)", "Preview  (F3)"))
         .text(
-            "compare_files",
+            action("file_preview"),
+            tr(lang, "Vorschau  (F3)", "Preview  (F3)"),
+        )
+        .text(
+            action("compare_files"),
             tr(lang, "Dateien vergleichen", "Compare Files"),
         )
         .text(
-            "checksum_compare",
+            action("checksum_compare"),
             tr(lang, "Prüfsummen vergleichen …", "Compare Checksums…"),
         )
         .separator()
         .text(
-            "new_folder",
+            action("new_folder"),
             shortcut_label(
                 tr(lang, "Neuer Ordner", "New Folder"),
                 "⌘⇧N",
@@ -107,13 +113,22 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .separator()
-        .text("files_copy", tr(lang, "Dateien kopieren", "Copy Files"))
-        .text("files_paste", tr(lang, "Dateien einfügen", "Paste Files"));
+        .text(
+            action("files_copy"),
+            tr(lang, "Dateien kopieren", "Copy Files"),
+        )
+        .text(
+            action("files_paste"),
+            tr(lang, "Dateien einfügen", "Paste Files"),
+        );
     #[cfg(not(target_os = "macos"))]
-    let file = file.text("files_cut", tr(lang, "Dateien ausschneiden", "Cut Files"));
+    let file = file.text(
+        action("files_cut"),
+        tr(lang, "Dateien ausschneiden", "Cut Files"),
+    );
     #[cfg(target_os = "macos")]
     let file = file.text(
-        "files_move",
+        action("files_move"),
         tr(
             lang,
             "Dateien hierher bewegen  (⌥⌘V)",
@@ -121,7 +136,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         ),
     );
     let file = file.separator().text(
-        "trash",
+        action("trash"),
         shortcut_label(
             tr(lang, "Löschen …", "Delete…"),
             "⌘⌫",
@@ -133,7 +148,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
     // Nur macOS hat einen Finder; auf Linux gäbe der Eintrag keinen Sinn.
     #[cfg(target_os = "macos")]
     let file = file.separator().text(
-        "import_finder_favorites",
+        action("import_finder_favorites"),
         tr(
             lang,
             "Finder-Favoriten übernehmen",
@@ -144,7 +159,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
 
     let edit = SubmenuBuilder::new(app, tr(lang, "Bearbeiten", "Edit"))
         .text(
-            "file_history",
+            action("file_history"),
             tr(
                 lang,
                 "Dateiaktionen rückgängig machen …",
@@ -161,7 +176,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         .select_all();
     #[cfg(target_os = "macos")]
     let edit = edit.separator().text(
-        "paste_move",
+        action("paste_move"),
         tr(
             lang,
             "Dateien hierher bewegen  (⌥⌘V)",
@@ -172,7 +187,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
 
     let view = SubmenuBuilder::new(app, tr(lang, "Darstellung", "View"))
         .text(
-            "commands",
+            action("commands"),
             shortcut_label(
                 tr(lang, "Befehl suchen …", "Find Command…"),
                 "⌘⇧K",
@@ -182,7 +197,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "help_topics",
+            action("help_topics"),
             tr(
                 lang,
                 "Hilfe und Tastenkürzel  (F1)",
@@ -191,23 +206,23 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "sidebar",
+            action("sidebar"),
             tr(lang, "Seitenleiste ein/aus", "Toggle Sidebar"),
         )
         .text(
-            "compare_folders",
+            action("compare_folders"),
             tr(lang, "Ordner vergleichen", "Compare Folders"),
         )
         .text(
-            "link_folders",
+            action("link_folders"),
             tr(lang, "Navigation koppeln/lösen", "Toggle Linked Navigation"),
         )
         .text(
-            "save_pair",
+            action("save_pair"),
             tr(lang, "Ordnerpaar speichern …", "Save Folder Pair…"),
         )
         .text(
-            "view_options",
+            action("view_options"),
             shortcut_label(
                 tr(lang, "Darstellungsoptionen …", "View Options…"),
                 "⌘J",
@@ -218,7 +233,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "inspector",
+            action("inspector"),
             shortcut_label(
                 tr(lang, "Inspektor ein/aus", "Toggle Inspector"),
                 "⌘⇧P",
@@ -228,7 +243,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "quick_filter",
+            action("quick_filter"),
             shortcut_label(
                 tr(lang, "Aktuellen Ordner filtern", "Filter Current Folder"),
                 "⌘F",
@@ -239,15 +254,15 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "theme_auto",
+            action("theme_auto"),
             tr(lang, "Darstellung: Automatisch", "Appearance: Automatic"),
         )
         .text(
-            "theme_light",
+            action("theme_light"),
             tr(lang, "Darstellung: Hell", "Appearance: Light"),
         )
         .text(
-            "theme_dark",
+            action("theme_dark"),
             tr(lang, "Darstellung: Dunkel", "Appearance: Dark"),
         )
         .separator()
@@ -255,7 +270,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         // Voreinstellung setzt das Frontend nach Plattform (macOS dezimal, Linux
         // binär); der Einstellungsdienst merkt jede Änderung prozessweit.
         .text(
-            "units_decimal",
+            action("units_decimal"),
             tr(
                 lang,
                 "Größen: Dezimal (KB, MB, GB)",
@@ -263,7 +278,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "units_binary",
+            action("units_binary"),
             tr(
                 lang,
                 "Größen: Binär (KiB, MiB, GiB)",
@@ -272,7 +287,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "toggle_hidden",
+            action("toggle_hidden"),
             shortcut_label(
                 tr(lang, "Versteckte Dateien ein/aus", "Toggle Hidden Files"),
                 "⌘⇧.",
@@ -282,7 +297,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "refresh",
+            action("refresh"),
             shortcut_label(
                 tr(lang, "Aktualisieren", "Refresh"),
                 "⌘R",
@@ -292,17 +307,23 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .separator()
-        .text("sort_name", tr(lang, "Sortieren nach Name", "Sort by Name"))
         .text(
-            "sort_size",
+            action("sort_name"),
+            tr(lang, "Sortieren nach Name", "Sort by Name"),
+        )
+        .text(
+            action("sort_size"),
             tr(lang, "Sortieren nach Größe", "Sort by Size"),
         )
         .text(
-            "sort_date",
+            action("sort_date"),
             tr(lang, "Sortieren nach Datum", "Sort by Date"),
         )
         .separator()
-        .text("swap_panes", tr(lang, "Panes tauschen", "Swap Panes"))
+        .text(
+            action("swap_panes"),
+            tr(lang, "Panes tauschen", "Swap Panes"),
+        )
         .build()?;
 
     // „Befehle" bündelt die Aktionen zwischen den Panes an einer festen Stelle.
@@ -310,7 +331,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
     // eigenen Modus mit Vorschau statt dauerhafter Kopfleisten-Steuerung.
     let commands = SubmenuBuilder::new(app, tr(lang, "Befehle", "Commands"))
         .text(
-            "duplicate",
+            action("duplicate"),
             shortcut_label(
                 tr(lang, "Duplizieren", "Duplicate"),
                 "⌘D",
@@ -320,28 +341,28 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "find_duplicates",
+            action("find_duplicates"),
             tr(lang, "Duplikate suchen …", "Find Duplicates…"),
         )
         .text(
-            "disk_usage",
+            action("disk_usage"),
             tr(lang, "Speicherplatz analysieren …", "Analyze Disk Usage…"),
         )
         .separator()
         .text(
-            "archive_pack",
+            action("archive_pack"),
             tr(lang, "ZIP-Archiv erstellen …", "Create ZIP Archive…"),
         )
         .text(
-            "archive_extract",
+            action("archive_extract"),
             tr(lang, "Archiv entpacken …", "Extract Archive…"),
         )
         .text(
-            "archive_read",
+            action("archive_read"),
             tr(lang, "Archivinhalt anzeigen …", "Inspect Archive…"),
         )
         .text(
-            "copy_over",
+            action("copy_over"),
             tr(
                 lang,
                 "Ins andere Pane kopieren  (F5)",
@@ -349,7 +370,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "resumable_copy",
+            action("resumable_copy"),
             tr(
                 lang,
                 "Dateiinhalt fortsetzbar kopieren",
@@ -357,21 +378,24 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "move_over",
+            action("move_over"),
             tr(
                 lang,
                 "Ins andere Pane verschieben  (F6)",
                 "Move to Other Pane  (F6)",
             ),
         )
-        .text("rename", tr(lang, "Umbenennen  (F2)", "Rename  (F2)"))
         .text(
-            "batch_rename",
+            action("rename"),
+            tr(lang, "Umbenennen  (F2)", "Rename  (F2)"),
+        )
+        .text(
+            action("batch_rename"),
             tr(lang, "Stapelumbenennen …", "Batch Rename…"),
         )
         .separator()
         .text(
-            "sync_mode",
+            action("sync_mode"),
             shortcut_label(
                 tr(lang, "Synchronisieren …", "Synchronize…"),
                 "⇧⌘S",
@@ -384,15 +408,15 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
 
     let go = SubmenuBuilder::new(app, tr(lang, "Gehe zu", "Go"))
         .text(
-            "back",
+            action("back"),
             shortcut_label(tr(lang, "Zurück", "Back"), "⌘[", "Strg+[", "Ctrl+[", lang),
         )
         .text(
-            "forward",
+            action("forward"),
             shortcut_label(tr(lang, "Vor", "Forward"), "⌘]", "Strg+]", "Ctrl+]", lang),
         )
         .text(
-            "up",
+            action("up"),
             shortcut_label(
                 tr(lang, "Übergeordneter Ordner", "Enclosing Folder"),
                 "⌘↑",
@@ -402,9 +426,9 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .separator()
-        .text("home", tr(lang, "Benutzerordner", "Home"))
+        .text(action("home"), tr(lang, "Benutzerordner", "Home"))
         .text(
-            "goto",
+            action("goto"),
             shortcut_label(
                 tr(lang, "Gehe zu Ordner…", "Go to Folder…"),
                 "⌘⇧G",
@@ -414,7 +438,7 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
             ),
         )
         .text(
-            "saved_connections",
+            action("saved_connections"),
             shortcut_label(
                 tr(lang, "Gespeicherte Verbindungen", "Saved Connections"),
                 "⌘K",
@@ -425,19 +449,22 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         )
         .separator()
         .text(
-            "quarantine",
+            action("quarantine"),
             tr(
                 lang,
                 "Frühere Versionen wiederherstellen…",
                 "Restore Previous Versions…",
             ),
         )
-        .text("recovery", tr(lang, "Wiederherstellung …", "Recovery…"))
+        .text(
+            action("recovery"),
+            tr(lang, "Wiederherstellung …", "Recovery…"),
+        )
         .build()?;
 
     let window = SubmenuBuilder::new(app, tr(lang, "Fenster", "Window"))
         .text(
-            "new_window",
+            action("new_window"),
             shortcut_label(
                 tr(lang, "Neues Fenster", "New Window"),
                 "⌘N",
@@ -452,22 +479,18 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
     // Auf Linux und Windows verwenden eigene Einträge weiterhin die normalen Exitgates.
     #[cfg(not(target_os = "macos"))]
     let window = window
-        .item(
-            &tauri::menu::MenuItemBuilder::with_id(
-                "minimize_window",
-                tr(lang, "Minimieren", "Minimize"),
-            )
-            .accelerator("Ctrl+M")
-            .build(app)?,
+        .text(
+            action("minimize_window"),
+            tr(lang, "Minimieren  (Strg+M)", "Minimize  (Ctrl+M)"),
         )
         .separator()
-        .item(
-            &tauri::menu::MenuItemBuilder::with_id(
-                "close_window",
-                tr(lang, "Fenster schließen", "Close Window"),
-            )
-            .accelerator("Ctrl+W")
-            .build(app)?,
+        .text(
+            action("close_window"),
+            tr(
+                lang,
+                "Fenster schließen  (Strg+W)",
+                "Close Window  (Ctrl+W)",
+            ),
         );
     let window = window.build()?;
 
@@ -482,24 +505,56 @@ pub(crate) fn build_menu<R: tauri::Runtime>(
         .build()
 }
 
+#[tauri::command]
+pub(crate) async fn show_app_menu(
+    window: tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+) -> Result<(), crate::AppError> {
+    use tauri::Manager;
+
+    let app = window.app_handle();
+    let menu = build_menu(
+        app,
+        crate::desktop_settings::active_language(app),
+        window.label(),
+    )
+    .map_err(|error| crate::AppError::new("window", error.to_string()))?;
+    window
+        .popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))
+        .map_err(|error| crate::AppError::new("window", error.to_string()))
+}
+
+/// Wie beim Menüpunkt „Beenden“ prüft ExitRequested zuerst alle Fensterqueues.
+#[tauri::command]
+pub(crate) fn request_app_exit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 pub(crate) fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     use tauri::Manager;
 
-    let id = event.id().0.as_str();
+    let Some((owner, id)) = event.id().0.split_once(':') else {
+        return;
+    };
     #[cfg(not(target_os = "macos"))]
     if id == "quit" {
-        app.exit(0);
+        request_app_exit(app.clone());
         return;
     }
     // Menüaktionen gehören ausschließlich zum aktiven Fenster. Ein Rundruf
     // würde beispielsweise F5 in mehreren Panes zugleich auslösen.
     // Unser Helfer bindet das Webview-Ziel: Tauris gleichnamiger Fensterversand
     // erreicht dagegen alle Webviews des Prozesses.
-    let target = app
-        .webview_windows()
-        .into_values()
-        .find(|window| window.is_focused().unwrap_or(false))
-        .or_else(|| app.get_webview_window("main"));
+    let target = if owner.is_empty() {
+        // Nur das macOS-Systemmenü hat kein eigenes Fenster.
+        app.webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .or_else(|| app.get_webview_window("main"))
+    } else {
+        app.get_webview_window(owner)
+    };
     if let Some(window) = target {
         #[cfg(not(target_os = "macos"))]
         match id {
@@ -514,7 +569,7 @@ pub(crate) fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::Menu
             _ => {}
         }
         let _ = crate::emit_to_window(&window, "menu", id);
-    } else if id == "new_window" {
+    } else if owner.is_empty() && id == "new_window" {
         let _ = crate::window_commands::new_default_app_window(app);
     }
 }

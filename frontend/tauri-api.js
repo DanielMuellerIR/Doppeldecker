@@ -30,5 +30,10 @@ export const listen = (event, callback) => (
   window.__TAURI__.webview.getCurrentWebview().listen(event, callback)
 );
 
-/** @returns {{onMoved: (callback: () => void) => Promise<() => void>, onResized: (callback: () => void) => Promise<() => void>} | undefined} */
+/** @returns {{
+ *   onMoved: (callback: () => void) => Promise<() => void>,
+ *   onResized: (callback: () => void) => Promise<() => void>,
+ *   minimize: () => Promise<void>, toggleMaximize: () => Promise<void>,
+ *   isMaximized: () => Promise<boolean>, close: () => Promise<void>
+ * } | undefined} */
 export const currentTauriWindow = () => window.__TAURI__?.window?.getCurrentWindow?.();

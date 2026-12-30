@@ -298,6 +298,8 @@ fn safe_context(raw: &str) -> String {
         | "Favorit öffnen"
         | "Fehler"
         | "Fenstericon"
+        | "Fenstersteuerung"
+        | "Window Controls"
         | "WebView2-Browserkürzel"
         | "Finder-Favoriten"
         | "Kopieren"

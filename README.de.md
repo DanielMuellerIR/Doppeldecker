@@ -39,6 +39,8 @@ Die Windows-Installer für 1.2.0 haben keine Authenticode-Signatur. Vergleiche b
 
 ## Mit zwei Ordnern arbeiten
 
+Unter Linux und Windows teilen sich Fensterknöpfe und Werkzeuge eine Zeile. **☰** rechts in der Leiste oder **F10** öffnet das Hauptmenü. Unter macOS stehen die Menüs am oberen Bildschirmrand.
+
 Öffne links einen Ordner mit Dateien und rechts einen leeren Ordner.
 Wähle links eine Datei aus und drücke **F5**. Die Kopie erscheint rechts,
 das Original bleibt links. Mit **F6** verschiebst du die Auswahl.

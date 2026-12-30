@@ -79,8 +79,10 @@ export function wireToolbar(onMenu, customize) {
 
   function fit() {
     // Die Titelzeile bleibt auch mit allen Werkzeugen bei 760 px ziehbar.
+    head.classList.remove("hide-title");
     head.classList.toggle("icons-only", layout.iconsOnly);
     if (!layout.iconsOnly && head.scrollWidth > head.clientWidth) head.classList.add("icons-only");
+    if (head.scrollWidth > head.clientWidth) head.classList.add("hide-title");
   }
   applyLayout = () => {
     for (const [id, button] of buttons) {

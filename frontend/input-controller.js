@@ -318,6 +318,7 @@ export function createInputController(actions) {
     switch (id) {
       case "file_history": return actions.showHistory();
       case "commands": return actions.showCommands(false);
+      case "app_menu": return $("#btn-app-menu").click();
       case "help_topics": return actions.showCommands(true);
       case "sidebar": return actions.workspaceTools.toggleSidebar();
       case "link_folders": return actions.workspaceTools.toggleLink();

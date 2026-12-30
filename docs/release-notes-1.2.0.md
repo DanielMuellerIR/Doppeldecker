@@ -1,5 +1,9 @@
 # Doppeldecker 1.2.0
 
+## Fenster und Menüs
+
+Unter Linux und Windows stehen die Fensterknöpfe und Werkzeuge in derselben Zeile. Mit **☰** oder **F10** öffnest du alle sieben Menüs des aktuellen Fensters. **Umschalt+F10** öffnet das Kontextmenü der Auswahl. Unter macOS bleiben die Menüs am oberen Bildschirmrand.
+
 ## Zwei Ordner im Blick behalten
 
 Speichere zum Beispiel den Fotoordner auf dem Rechner und die Freigabe auf dem NAS als Ordnerpaar. Du kannst beide mit einem Klick öffnen und in passenden Unterordnern gemeinsam weiterblättern. Der Listenvergleich markiert Unterschiede. Vor dem Kopieren zeigen Pfeil und freier Platz, wohin die Auswahl geht und wie viel Platz dort verfügbar ist.

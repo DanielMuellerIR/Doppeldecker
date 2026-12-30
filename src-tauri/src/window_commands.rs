@@ -103,14 +103,13 @@ fn build_window(app: &tauri::AppHandle, label: &str) -> Result<WebviewWindow, Ap
         .inner_size(1180.0, 760.0)
         .min_inner_size(760.0, 480.0);
     // Die Overlay-Titelleiste entspricht dem statisch konfigurierten macOS-Fenster.
-    // Auf Linux existieren diese Builder-Methoden nicht; dort bleibt die
-    // native Fenstertitelleiste sichtbar.
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .traffic_light_position(tauri::LogicalPosition::new(9.0, 23.0))
         .hidden_title(true);
     let window = builder
+        .decorations(cfg!(target_os = "macos"))
         .build()
         .map_err(|error| AppError::new("window", error.to_string()))?;
     // Ab hier existiert die Webview sichtbar. Ein gescheitertes Fenster-Icon ist

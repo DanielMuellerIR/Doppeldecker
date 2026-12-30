@@ -132,8 +132,8 @@ export interface GeneratedIpcResults {
   enqueue_smb_sync: QueueSnapshotWire;
   enqueue_webdav_sync: QueueSnapshotWire;
   execute_batch_rename: BatchRenameReportWire;
-  file_type_icons: Array<string>;
   file_preview_range_failure: "unsupported" | "plan_drift" | "interrupted" | null;
+  file_type_icons: Array<string>;
   finish_bidirectional_completion_recovery: QueueSnapshotWire;
   finish_forward_bidirectional_pair_completion: null;
   finish_forward_bidirectional_queue_completion: QueueSnapshotWire;
@@ -224,6 +224,7 @@ export interface GeneratedIpcResults {
   remove_webdav_profile: Array<VersionedProfileWire<WebDavProfileWire>>;
   rename_path: string;
   rename_provider_path: RenameProviderPathResponseWire;
+  request_app_exit: null;
   restore_provider_quarantine_entry: QuarantineRestoreWire;
   restore_quarantine_entry: QuarantineRestoreWire;
   restore_sftp_quarantine_entry: QuarantineRestoreWire;
@@ -250,6 +251,7 @@ export interface GeneratedIpcResults {
   set_metadata_admin_service: AdminStatusWire;
   set_queue_paused: QueueSnapshotWire;
   set_queue_stop_on_error: QueueSnapshotWire;
+  show_app_menu: null;
   start_name_search: NameSearchStartedWire;
   sync_native_theme: null;
   take_startup_app_error: string | null;

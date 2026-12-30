@@ -7,6 +7,7 @@ folgt Keep a Changelog; Versionen verwenden Semantic Versioning.
 
 ## [1.2.0] - 2026-12-30
 
+- Unter Linux und Windows teilen sich Fensterknöpfe und Werkzeuge eine Zeile. **☰** oder **F10** öffnet das Hauptmenü. macOS behält die Systemmenüleiste.
 - Lokale Vorschauen folgen der Auswahl, Videos spielen sofort. F4 wechselt den Inspektorreiter. ⌘I oder Strg+I öffnet die Dateieigenschaften direkt im Inspektor. Geöffnete Abschnitte bleiben beim Blättern erhalten. Beide Reiter bieten Tag Explosion an.
 - Dateilisten starten mit 27 Pixeln Zeilenhöhe. 31 und 35 Pixel stehen zur Wahl. Die Listen bündeln Scroll- und Größenänderungen und geben große inaktive Tab-Bestände frei.
 - Richtungspfeile, freie Zielkapazität, Ordnerpaare, gekoppelte Navigation und der direkte Listenvergleich unterstützen die Arbeit zwischen zwei Orten. Hilfe und Befehlssuche zeigen passende Tasten. Vier Flugzeugsymbole ergänzen die Titelleiste.

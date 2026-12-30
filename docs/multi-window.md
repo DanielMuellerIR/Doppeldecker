@@ -79,6 +79,12 @@ Profiländerung muss das betreffende Fenster vollständig neu vorbereiten.
 gerade sichtbaren Pane-Endpunkte des Ursprungsfensters. Die Tauri-Capability deckt
 `main` und `window-*` ab.
 
+Unter Linux und Windows öffnet der Fensterkopf über **☰** oder **F10** das
+Menü dieses Fensters. Jeder eigene Menüeintrag trägt das Fensterlabel, da
+das native Popup den Webview-Fokus übernehmen kann. Nach dem Schließen des
+Ursprungsfensters darf kein anderes Fenster den Befehl übernehmen.
+Unter macOS gilt weiterhin das gemeinsame Systemmenü.
+
 Fortschritt, Queue-Snapshots, Fehler und native Menüaktionen gehen gezielt nur an das
 Ursprungs- beziehungsweise fokussierte Fenster. Ein Rundruf ist für diese Ereignisse
 verboten. Fensterübergreifend bleiben ausschließlich bewusst gemeinsame Zustände wie

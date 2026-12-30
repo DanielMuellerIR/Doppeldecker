@@ -2,7 +2,9 @@
 
 [Deutsch](schnellstart.md) · [Downloads](../README.md#download) · [Technical guides in German](INDEX.md)
 
-Screenshots use sample folders.
+This guide uses Doppeldecker 1.2.0 and sample folders.
+
+On Linux and Windows, click **☰** or press **F10** to open the main menu. Use the arrow keys to navigate and **Esc** to close it. **Shift+F10** still opens the context menu for the selection. On macOS, use the menu bar at the top of the screen.
 
 ## Copy between two folders
 
