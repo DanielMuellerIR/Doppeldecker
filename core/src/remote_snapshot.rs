@@ -866,7 +866,25 @@ fn retire_snapshot(
         error
     };
     let held = unchanged().map_err(restore)?;
+    // Windows lässt das Umbenennen eines Ordners mit offenen Dateien nicht
+    // zuverlässig zu. Beide Aufrufer schließen daher ihre Dateihandles vor
+    // dem Rename. Während dieser Lücke könnte ein weiterer Leser das Manifest
+    // geöffnet haben. Erst den umbenannten Bestand prüfen und das gleiche
+    // Manifest erneut exklusiv sperren, bevor die erste Datei entfernt wird.
+    #[cfg(windows)]
+    let claim_lock = (|| -> io::Result<File> {
+        let file = held.open_child_rdwr_nofollow(MANIFEST.as_ref())?;
+        if FileVersion::from_file(&file)? != *manifest_version
+            || !crate::os_lock::try_lock_exclusive(&file)?
+        {
+            return Err(snapshot_drift());
+        }
+        Ok(file)
+    })()
+    .map_err(restore)?;
     if let Err(error) = unlink_snapshot_child(&held, file_name, snapshot_version) {
+        #[cfg(windows)]
+        drop(claim_lock);
         return Err(if unchanged().is_ok() {
             restore(error)
         } else {
@@ -882,7 +900,7 @@ fn retire_snapshot(
 /// die Speicherverwaltung dieselbe verifizierte Kopie direkt im Cache.
 pub(crate) struct PreviewSnapshot {
     pub(crate) path: PathBuf,
-    lease: SnapshotLease,
+    lease: Option<SnapshotLease>,
     cache: RootHandle,
 }
 
@@ -892,7 +910,7 @@ impl PreviewSnapshot {
         let cache = RootHandle::open_nofollow(cache)?;
         Ok(Self {
             path: snapshot.path.into(),
-            lease,
+            lease: Some(lease),
             cache,
         })
     }
@@ -900,7 +918,9 @@ impl PreviewSnapshot {
 
 impl Drop for PreviewSnapshot {
     fn drop(&mut self) {
-        let lease = &self.lease;
+        let Some(lease) = self.lease.take() else {
+            return;
+        };
         let Some(name) = lease
             .directory
             .path()
@@ -915,6 +935,9 @@ impl Drop for PreviewSnapshot {
         {
             return;
         }
+        // Der Ordner bleibt auch unter Windows über sein Handle gebunden.
+        #[cfg(windows)]
+        drop((lease.manifest, lease.snapshot));
         let _ = retire_snapshot(
             &self.cache,
             &lease.directory,
@@ -1044,6 +1067,13 @@ fn cleanup_bound_snapshots(
             continue;
         }
         if snapshot_id(name) {
+            #[cfg(windows)]
+            drop((
+                visible_manifest,
+                visible_snapshot,
+                manifest_file,
+                snapshot_file,
+            ));
             retire_snapshot(
                 cache,
                 &directory,

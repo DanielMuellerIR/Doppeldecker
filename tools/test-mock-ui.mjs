@@ -8510,7 +8510,7 @@ try {
     // Pane-Aktionen sind im offenen Sync-Modus absichtlich gesperrt. Für den
     // echten Tausch verlassen wir ihn kurz und öffnen dieselbe Richtung danach
     // erneut; genau dabei darf die dauerhafte Paarrolle nicht umkippen.
-    await page.getByRole("button", { name: "Schließen" }).click();
+    await page.getByRole("button", { name: "Schließen", exact: true }).click();
     await page.evaluate(() => window.__MOCK_EMIT__("menu", "swap_panes"));
     await page.waitForFunction(() =>
       document.querySelector('.pane[data-side="left"] .path')?.value === "/mock/ziel"

@@ -855,7 +855,11 @@ fn webdav_preview_kopiert_erst_nach_groessenfreigabe_und_gibt_die_datei_frei() {
     );
     let input_path = input.path().to_owned();
     drop(input);
-    assert!(!input_path.exists());
+    assert!(
+        !input_path.try_exists().unwrap(),
+        "Vorschaukopie blieb nach der Freigabe zurück"
+    );
+    assert!(work.read_dir().unwrap().next().is_none());
     assert_eq!(file.metadata().unwrap().len(), size);
 }
 
