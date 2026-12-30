@@ -727,6 +727,10 @@ mod tests {
         let mut csp = Some(Csp::Policy("media-src blob:".into()));
         let hub = Hub::start(&mut csp).unwrap();
         let tmp = tempfile::tempdir().unwrap();
+        // Auf macOS führt TMPDIR häufig über /var nach /private/var.
+        // Wie beim Vorschaucache der App den echten Pfad übergeben.
+        let work = tmp.path().canonicalize().unwrap();
+        let work = doppeldecker_core::path::strip_windows_verbatim_prefix(&work);
         let source_root = tempfile::tempdir().unwrap();
         let root = source_root.path().canonicalize().unwrap();
         let root = doppeldecker_core::path::strip_windows_verbatim_prefix(&root);
@@ -739,7 +743,7 @@ mod tests {
                 doppeldecker_core::preview::PreviewSource::bind(&endpoint, &original, &cancel)
                     .unwrap();
             let doppeldecker_core::preview::StagedPreview::Ready(copy) =
-                source.stage(tmp.path(), None, &cancel).unwrap()
+                source.stage(&work, None, &cancel).unwrap()
             else {
                 panic!("Arbeitskopie fehlt");
             };
